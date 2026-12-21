@@ -676,7 +676,10 @@ def resolveNoreturn (name : String) (ft : FunType) (s : Specs) (a : AttrInfo)
 
 /-- Whether `new`, a redeclaration's type compatible with `old`, has
 `may_alias` (`Quals.mayAlias`) somewhere that `old` has not, so that the
-composite type of the two has it there (`Quals.withMayAliasOf`). -/
+composite type of the two has it there (`Quals.withMayAliasOf`). It walks
+the types as trees, which sharing can make exponentially larger than in
+memory (#258), so its callers ask only once a type has been given
+`may_alias` (`State.mayAliasSeen`). -/
 partial def addsMayAlias (old new : QualType) : Bool :=
   (new.quals.mayAlias && !old.quals.mayAlias) ||
   match old.ty, new.ty with
@@ -803,7 +806,7 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
     -- (As for an object, `declareObject`: the calls before it have the
     -- earlier result type.)
-    if addsMayAlias f.type.ret ft.ret then
+    if (← get).mayAliasSeen && addsMayAlias f.type.ret ft.ret then
       fail pos "unsupported.attribute"
         s!"a redeclaration of '{name}' that makes its result type 'may_alias' is not supported"
     let f' : FunctionDecl :=
@@ -1086,7 +1089,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     -- it for the uses before the redeclaration too (`extern double *p;`,
     -- then `*p = 1`, then `D *p;`), which the AST has typed with the
     -- earlier type: not supported.
-    if addsMayAlias g.type t then
+    if (← get).mayAliasSeen && addsMayAlias g.type t then
       fail pos "unsupported.attribute"
         s!"a redeclaration of '{name}' that makes its type 'may_alias' is not supported"
     let symbol ← match asmLabel with
