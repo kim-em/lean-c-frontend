@@ -9,6 +9,7 @@ import LeanCFrontend.Emit.C
 import LeanCFrontend.Ast.Json
 import LeanCFrontend.Ast.EraseEnums
 import LeanCFrontend.TypedSource.Json
+import LeanCFrontend.TypedSource.Coverage
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link
 import LeanCFrontend.Syntax.RoundTrip
@@ -44,6 +45,9 @@ inductive Emit where
   /-- Check that decoding the typed source tree's JSON encoding gives back
   the tree (a test aid). -/
   | typedJsonRoundTrip
+  /-- Check that the typed source tree keeps every construct of the syntax
+  tree as written, with its span (`TypedSource.Coverage`, a test aid). -/
+  | typedCoverage
   /-- The composite and enum tables, for the layout cross-checks. -/
   | layout
   /-- The static data of every defined object, for the static-data
@@ -132,6 +136,8 @@ options:
   --emit=typed-json       the typed source tree (before lowering), as JSON
   --emit=typed-json-roundtrip
                           check that its JSON encoding decodes to the same tree
+  --emit=typed-coverage   check that the typed source tree keeps every construct
+                          as written, with its span (testing aid)
   --emit=locals-check     check that each typed body declares the automatic objects
                           typing made (testing aid)
   --decode-json           read FILE as an encoded program (--emit=json output),
@@ -264,6 +270,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=json-roundtrip" then parseArgs rest { cfg with emit := .jsonRoundTrip }
     else if a == "--emit=typed-json" then parseArgs rest { cfg with emit := .typedJson }
     else if a == "--emit=typed-json-roundtrip" then parseArgs rest { cfg with emit := .typedJsonRoundTrip }
+    else if a == "--emit=typed-coverage" then parseArgs rest { cfg with emit := .typedCoverage }
     else if a == "--decode-json" then parseArgs rest { cfg with action := .decodeJson }
     else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
@@ -691,13 +698,17 @@ def main (args : List String) : IO UInt32 := do
   let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip || cfg.emit == .run
   -- The typed source tree is written after typing: lowering and the
   -- checker do not run.
-  if cfg.emit == .typedJson || cfg.emit == .typedJsonRoundTrip then
+  if cfg.emit == .typedJson || cfg.emit == .typedJsonRoundTrip || cfg.emit == .typedCoverage then
     let (t, ds) ← timedPure cfg "elaborate" fun _ =>
       let (t, ds, _) := Elab.typeFull elabOpts sys tu (declSource toks origins)
       (t, ds)
     let diags := frontDiags ++ TokenOrigins.annotate origins ds
     printDiagnostics cfg diags
     if diags.any (·.severity == .error) then return 1
+    if cfg.emit == .typedCoverage then
+      let r := TypedSource.Coverage.check toks tu t
+      writeOutput cfg (r.render toks)
+      return if r.gaps.isEmpty then 0 else 1
     if cfg.emit == .typedJsonRoundTrip then
       match TypedSource.JsonCodec.roundTrip t with
       | .ok text => writeOutput cfg s!"typed json round trip ok: {text.utf8ByteSize} bytes\n"; return 0

@@ -384,10 +384,20 @@ def keptConstInt (H : Hooks) (site : TypedSource.ConstSite) (e : Syntax.Expr) (w
   keepConst site x v
   return v
 
+/-- The text of a string literal, as `strOfExpr?` takes it. -/
+def strLitText (lit : StrLit) : String :=
+  String.ofList (lit.elems.toList.filterMap fun (x : StrElem) => match x with
+    | .unit u => some (Char.ofNat u)
+    | .codePoint c => some (Char.ofNat c))
+
 /-- `_Static_assert` (C11 6.7.10). -/
-def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Option StrLit) :
+def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Option (Syntax.Loc × StrLit)) :
     ElabM Unit := do
   let v ← keptConstInt H .staticAssert cond "the static assertion"
+  -- (The message as written, #514.)
+  if let some (ml, m) := msg then
+    keepWritten (.text "_Static_assert" 1 (strLitText m) ml.pos (.ofPair ml.first ml.last))
+  let msg := msg.map (·.2)
   if v == 0 then
     let text := match msg with
       | some m => ": \"" ++ String.ofList (m.elems.toList.filterMap fun (x : StrElem) => match x with
@@ -657,12 +667,12 @@ def attrIntArg? (H : Hooks) (attr : String) (index : Nat) (e : Syntax.Expr) : El
   keepWritten (.attrExpr attr index x v?)
   return v?
 
-/-- Keep the identifier argument `name` (at `pos`) of the attribute `attr`
-as written, the argument `e`, with the operators around the name
+/-- Keep the identifier argument `name` (at `l`, the identifier's place)
+of the attribute `attr` as written, with the operators around the name
 (`wrappers`; `TypedSource.WrittenPart.attrName`, #508). -/
-def keepAttrName (attr : String) (index : Nat) (name : String) (pos : SrcPos) (e : Syntax.Expr)
+def keepAttrName (attr : String) (index : Nat) (name : String) (l : Syntax.Loc)
     (wrappers : Array (String × TypedSource.Span) := #[]) : ElabM Unit :=
-  keepWritten (.attrName attr index name wrappers pos (.ofPair e.loc.first e.loc.last))
+  keepWritten (.attrName attr index name wrappers l.pos (.ofPair l.first l.last))
 
 /-- The deallocator a `malloc` attribute's first argument names (`f`,
 `(f)`, `&f` or `*f`), as GCC 14 takes it (black-box tests): its
@@ -671,18 +681,18 @@ prototype. An argument that names no function is an error ("'malloc'
 attribute argument 1 does not name a function"), an undeclared name is
 one as in an expression; another form of argument, which GCC sometimes
 accepts (`free + 0`), is not supported. -/
-partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) (written : Syntax.Expr := e)
+partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr)
     (wrappers : Array (String × TypedSource.Span) := #[]) : ElabM (Option (List QualType × Bool)) := do
   let notFunction {α} : ElabM α :=
     fail pos "attr.bad-argument" "'malloc' attribute argument 1 does not name a function"
   let span (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
   match e with
-  | .paren l e' => deallocOf H pos e' written (wrappers.push ("paren", span l))
-  | .unary l .addrOf e' => deallocOf H pos e' written (wrappers.push ("addrOf", span l))
-  | .unary l .deref e' => deallocOf H pos e' written (wrappers.push ("deref", span l))
+  | .paren l e' => deallocOf H pos e' (wrappers.push ("paren", span l))
+  | .unary l .addrOf e' => deallocOf H pos e' (wrappers.push ("addrOf", span l))
+  | .unary l .deref e' => deallocOf H pos e' (wrappers.push ("deref", span l))
   | .ident l n =>
-    -- (The name, with the argument as written, #508.)
-    let keep : ElabM Unit := keepAttrName "malloc" 0 n l.pos written wrappers
+    -- (The name, with the operators written around it, #508.)
+    let keep : ElabM Unit := keepAttrName "malloc" 0 n l wrappers
     match ← lookupOrdinary n with
     | some (.function idx) =>
       match (← get).functions[idx]? with
@@ -722,6 +732,13 @@ def strOfExpr? : Syntax.Expr → Option String
 
 def isPow2 (n : Nat) : Bool := n > 0 && n &&& (n - 1) == 0
 
+/-- Keep the string literal argument `index` of the attribute `attr`, the
+argument `e`, whose text is `value`, as written
+(`TypedSource.WrittenPart.text`, #514). -/
+def keepAttrText (attr : String) (index : Nat) (e : Syntax.Expr) (value : String) : ElabM Unit :=
+  let l := (Syntax.Expr.initString? e).map (·.1) |>.getD e.loc
+  keepWritten (.text attr index value l.pos (.ofPair l.first l.last))
+
 def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attribute) :
     ElabM AttrInfo := do
   let .mk loc ns name args std := a
@@ -742,7 +759,13 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
           return info
         if site == .statement then return info
         let msg := match args with | .exprs #[e] => strOfExpr? e | _ => none
+        if let (.exprs #[e], some m) := (args, msg) then keepAttrText sn 0 e m
         return { info with deprecated := mergeDeprecated info.deprecated (some (msg, pos)) }
+      -- (The message of `nodiscard`, which typing does not read, as
+      -- written, #514.)
+      if sn == "nodiscard" && site != .statement then
+        if let .exprs #[e] := args then
+          if let some m := strOfExpr? e then keepAttrText sn 0 e m
       return info
     warn pos "attr.ignored" s!"attribute '{(ns.map (· ++ "::")).getD ""}{name}' ignored"
     return info
@@ -754,7 +777,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
   let strArg : ElabM String := do
     match args with
     | .exprs #[e] => match strOfExpr? e with
-      | some s => pure s
+      | some s => keepAttrText n 0 e s; pure s
       | none => fail pos "attr.bad-argument" s!"attribute '{n}' needs a string argument"
     | _ => fail pos "attr.bad-argument" s!"attribute '{n}' needs a string argument"
   if rejectedAttrs.contains n then
@@ -830,7 +853,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | .exprs #[e] =>
         match e.unparen with
         -- (The machine mode as written, with the argument, #508.)
-        | .ident l m => pure (normAttrName m, keepAttrName n 0 m l.pos e)
+        | .ident l m => pure (normAttrName m, keepAttrName n 0 m l)
         | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
@@ -877,7 +900,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     let msg ← match args with
       | .none | .exprs #[] => pure none
       | .exprs #[e] => match strOfExpr? e with
-        | some m => pure (some m)
+        | some m => keepAttrText n 0 e m; pure (some m)
         | none => fail pos "attr.bad-argument" "deprecated message is not a string"
       | _ => fail pos "attr.bad-argument" "wrong number of arguments specified for 'deprecated' attribute"
     match site with
@@ -1824,9 +1847,12 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     modify fun s => { s with typeofExprSeen := true }
     let t := if unqual then unqualDeep xt else xt.withWritten none
     return if std then dropFnQuals t else t
-  | .typeofType _ unqual std tn =>
+  | .typeofType l unqual std tn =>
     exemptUses (exempt := fun t => return !(← isVMM t.ty)) do
     let t ← elabTypeName H tn
+    -- The operand as written, with its typedef names, which
+    -- `typeof_unqual` removes (`TypedSource.WrittenPart.typeofType`, #514).
+    keepWritten (.typeofType unqual t l.pos (.ofPair l.first l.last))
     let t := if unqual then unqualDeep t else t
     return if std then dropFnQuals t else t
   | .atomic l tn =>
@@ -2484,12 +2510,15 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
     let len ← match size with
       | .none => pure ArrayLen.incomplete
-      | .star =>
+      | .star sl =>
         profileCheck pos .vla "[*]"
         modify fun s => { s with starUses := s.starUses.push pos }
         -- `[*]` only in a function prototype (6.7.6.2p4).
         if (← currentScopeKind) != .prototype then
           fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
+        -- The `*` as written, which the adjustment of a parameter's own
+        -- array drops (`TypedSource.WrittenPart.star`, #514).
+        keepWritten (.star sl.pos (.ofPair sl.first sl.last))
         pure ArrayLen.unspecified
       | .expr _ =>
         let x ← match sizeX with
@@ -2584,7 +2613,10 @@ partial def variableBound (x : AExpr) (pos : SrcPos) : ElabM ArrayLen := do
    if let .mk (.var (.local u)) ut _ _ _ := y.unparen then
     if (u.startsWith "__vla_bound" || TypedSource.TempId.kind? u == some .vlaBound) &&
         ut.ty == (← sizeTType).ty && ut.quals == Quals.none then
-      if (← getFn).isSome then return .variable u
+      if (← getFn).isSome then
+        -- (The size as written, #514.)
+        keepWritten (.boundSize u x)
+        return .variable u
   -- A hidden bound, which lowering makes (`TypedSource.TempId`).
   let b ← freshTemp .vlaBound
   modify fun s => { s with pendingBounds := s.pendingBounds.push (b, x, pos),

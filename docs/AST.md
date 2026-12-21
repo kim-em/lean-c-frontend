@@ -6711,7 +6711,9 @@ constructors, with the same fields and meaning, and in addition:
   `var`), `__builtin_complex` of constants and the complex `*` and `/` of
   constants folded to a `complexConst`, and a statement expression's
   value that GCC folds to an lvalue, `({ (0, y); })` (`written` the comma,
-  `value` the `var` of `y`; one that is the lvalue itself is not wrapped).
+  `value` the `var` of `y`; one that is the lvalue itself is not wrapped),
+  and an `asm` immediate, folded to its integer constant or, its
+  conditions decided, to its pointer constant (#514).
   `value` is typing's (the `var` read, or a constant); for a statement
   expression, whose `written` holds the lvalue too, `value` is that
   lvalue with each `folded` node in it replaced by its `value`
@@ -6727,13 +6729,29 @@ constructors, with the same fields and meaning, and in addition:
   to a constant (and those `__c11_atomic_is_lock_free` folds), the type
   selector of `__builtin_object_size` and
   `__builtin_dynamic_object_size`, the alignment (and the maximum) of
-  `__builtin_alloca_with_align` (`_and_max`), and the named parameter of
-  `va_start` before C23. `e` (a `builtinCall`, the `builtin` call itself,
+  `__builtin_alloca_with_align` (`_and_max`), the named parameter of
+  `va_start` before C23 and its second argument in C23 (typed, with its
+  declarations discarded, as GCC does; #514), and the expected value of
+  a `__sync` compare-and-swap at file scope, which typing replaces
+  (#514). `e` (a `builtinCall`, the `builtin` call itself,
   or the constant it folds to) has the type, category and position;
 - `extension e`: GNU `__extension__ e` as written, with the span of the
   keyword and `e` (#508);
 - `plus e`: unary `+` as written, with its span, around `e`, its operand
   promoted (#508);
+- `calleeWrappers (wrappers e)`: a call of a builtin, or of `alloca`,
+  whose name is written inside parentheses or after `&` or `*`
+  (`(__atomic_load_n) (p, 0)`, `(&alloca) (n)`), around `e`, the call
+  as typing made it, whose type, category and position the node has:
+  the operators around the name, outermost first (`paren`, `addrOf` or
+  `deref`, each with its span; #514);
+- `staticCompoundLit e`: a compound literal at file scope, whose object
+  typing makes a static object, around `e`, the `var` of that object
+  (#514);
+- `realImag (imag e)`: GNU `__real__` or `__imag__` of an operand of
+  real type (`imag` for `__imag__`), around `e`, what typing made of it
+  (the operand itself for `__real__`, the zero of its type for
+  `__imag__`, or a comma that evaluates the operand first; #514);
 - `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
   variable length array type, with the operand as written (typed), the
   size expression (as `vlaSizeof`'s) and whether the operand is evaluated
@@ -7059,9 +7077,34 @@ constructors, with the same fields and meaning, and in addition:
   of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`),
   typed, not evaluated, with its value when it is an integer constant;
   and `attrName attr index name wrappers loc span`, an identifier
-  argument (the machine mode of `mode`, the deallocator of `malloc`), with
-  the operators written around it, outermost first (`paren`, `addrOf`,
-  `deref`, each with its span: `malloc ((&f), 1)`). They are in the
+  argument (the machine mode of `mode`, the deallocator of `malloc`), its
+  span the identifier's, with the operators written around it, outermost
+  first (`paren`, `addrOf`, `deref`, each with its span: `malloc ((&f),
+  1)`). And, from #514: `star loc span`, the `*` of an array declarator
+  of unspecified size (`[*]`), as the type has it as
+  `ArrayLen.unspecified` but a parameter's own array is adjusted to a
+  pointer, so that `void f(int a[*]);` and `void f(int a[]);` have the
+  same type; `typeofType unqual type loc span`, a `typeof (type-name)` or
+  `typeof_unqual (type-name)` specifier, with the type name's type as
+  written (with its typedef names and qualifiers, which `typeof_unqual`
+  removes from the declared type); `text owner index value loc span`, a
+  string literal typing reads as text, the argument `index` of the
+  attribute `owner` (`section`, `alias`, `visibility`, `tls_model`,
+  `deprecated`, `nodiscard`) or the message of `_Static_assert` (owner
+  `_Static_assert`, index 1); `boundSize bound size`, a size expression
+  of a variable length array declarator that the tree holds nowhere
+  else (in the type name of a compound literal that GCC takes as its
+  object's initialiser list, not evaluated; or one that reads a bound,
+  a `__vla_bound` object of `--emit=c` output, whose array has that
+  bound); and `boundAssign bound written loc span`, the assignment of a
+  `__vla_bound` object of `--emit=c` output that typing takes as the
+  `vlaBound` statement, with the constructs written for it (`paren`,
+  `assign`, `var`, each with its span); `typeName type loc span`, the
+  type name as written of an expression whose node does not hold it
+  (`va_arg`'s, whose node has the type unqualified, as the AST has it);
+  and `initParens spans`, the parentheses around a compound literal that
+  GCC takes as its object's initialiser list (`Init.compound`), each
+  pair's span, outermost first. They are in the
   `writtenParts` of the function body they are written in, or of the
   program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
   An attribute typing ignores or refuses keeps nothing.
@@ -7173,7 +7216,7 @@ writes them as the AST's does (*JSON*, `declLoc`).
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr`, `alignofExpr`, `offsetof` or
-`typesCompatible` node its `value`, an `unevaluatedBounds`, `foldedArgs`, `extension` or `plus` node its `e`, a `folded` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
+`typesCompatible` node its `value`, an `unevaluatedBounds`, `foldedArgs`, `extension`, `plus`, `calleeWrappers`, `staticCompoundLit` or `realImag` node its `e`, a `folded` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
 `lowering` gives, an `atomicCompound` and an `atomicOp` the expansion of
 their atomic operation (`AtomicLowering.toAst`, below), and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
@@ -7531,8 +7574,11 @@ which `tests/json/run.sh` checks is up to date):
   `unevaluatedBounds`, with members `bounds` (an array of `bound` and
   `size`, as `typesCompatible`'s) and `e`;
 - the kind `folded`, with members `written` and `value`, the kind
-  `foldedArgs`, with members `args` (not empty) and `e`, and the kinds
-  `extension` and `plus`, with the member `e`;
+  `foldedArgs`, with members `args` (not empty) and `e`, the kinds
+  `extension`, `plus` and `staticCompoundLit`, with the member `e`, the
+  kind `calleeWrappers`, with members `wrappers` (not empty, each with
+  `kind`, `paren`, `addrOf` or `deref`, and `span`) and `e`, and the kind
+  `realImag`, with members `imag` and `e`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`, an atomic operation, and the kind
   `atomicOp`, with the member `value`, an atomic operation;
@@ -7591,12 +7637,24 @@ which `tests/json/run.sh` checks is up to date):
   `params`, each with `name` and `type`), `attrExpr` (with `attribute`,
   `index`, `e` and `value`, an integer or `null`) or `attrName` (with
   `attribute`, `index`, `name`, `wrappers`, each with `kind`, `paren`,
-  `addrOf` or `deref`, and `span`, `loc` and `span`);
+  `addrOf` or `deref`, and `span`, `loc` and `span`), `star` (with `loc`
+  and `span`), `typeofType` (with `unqual`, `type`, `loc` and `span`),
+  `text` (with `owner`, `index`, `value`, `loc` and `span`), `boundSize`
+  (with `bound` and `size`), `boundAssign` (with `bound`, `written`,
+  each with `kind`, `paren`, `assign` or `var`, and `span`, `loc` and
+  `span`), `typeName` (with `type`, `loc` and `span`) or `initParens`
+  (with `spans`, not empty);
 - `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the
   AST's encodings; a type entry may name a composite or enumeration from
   2^32 on, the source-only one of that index less 2^32;
+- `replacedFunctions`, when not empty: the definitions with
+  `gnu_inline` that a later definition of the same function replaced
+  (GCC uses one only for inlining), as they were then, with their
+  bodies as written, in source order, in the encoding of `functions`;
+  they are not part of the program, and lowering never reads them
+  (#514);
 - `sections`, last, when not empty: the order of the positions, as the
   AST's (*Source positions*; lowering copies it).
 
@@ -7607,3 +7665,33 @@ encoding again gives the same text (`internal.typed-json-roundtrip`
 otherwise; a `Target` has no `BEq`, so the comparison is of the
 encodings). Typing with `--emit=typed-json` runs neither lowering nor
 the checker.
+
+### The coverage check
+
+`lean-cfront --emit=typed-coverage` (`TypedSource.Coverage.check`, a
+testing aid, #514) checks that the tree keeps every construct of the
+syntax tree as written, with its span: each expression of the syntax tree
+(in declarations, initialisers, statements, type names, attribute
+arguments the tree keeps) must have a node of the tree with exactly its
+span and of a kind it may be typed to (an identifier a `var`, an
+`enumConst`, a `folded` constexpr read; a parenthesis a `paren`; a cast
+a `conv` from a cast, not an implicit conversion; and so on), so that a
+node's span does not cover the constructs inside it. Each braced
+initialiser must have an `Init` list with its span, each `[*]` a `star`,
+each `typeof (type-name)` a `typeofType`, each `_Static_assert` message
+and string argument a `text`; each typedef name written in a type name
+inside an expression must be a written name of the types the node with
+the expression's span holds, and one written in a declaration a written
+name of some type of the tree (or of a declaration's spelling,
+`DeclLoc.spelling`). It prints each construct not kept
+(`FILE:LINE:COL: not kept: KIND (CONTEXT): SOURCE [tokens A-B; the tree
+has KINDS]`), then what it leaves out, by kind (the callee name of a
+builtin call, which the call's node implies; the arguments of `format`,
+`nonnull` and other attributes that are not expressions of the program;
+the arguments of statement attributes, which typing does not type; the
+typedef name of an `_Atomic` type, whose base `Ast.CType.atomic` holds
+without typedef names; the typedef name of a type a `mode` attribute
+replaces), then a count, and exits 1 when some construct is not kept.
+`tests/json/run.sh` runs it on each corpus file it types;
+`scripts/typed-coverage.sh` runs it with each file's own flags over the
+whole corpus (`tests/staged/run.sh`) or the real code (`--realcode`).

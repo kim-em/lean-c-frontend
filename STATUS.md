@@ -864,6 +864,40 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps every construct as written, and a check
+  says so** (#514, milestone 18; in place in typed source tree version 1,
+  from the commit that makes it; docs/AST.md, *The typed source tree*,
+  *The coverage check*). Three new expression kinds, which lowering,
+  `Expr.rawNode` and `Expr.node` see through to `e`: `calleeWrappers`
+  (`wrappers`, `e`), the parentheses, `&` or `*` around a builtin's (or
+  `alloca`'s) name in a call, `(__atomic_load_n) (p, 0)`, which were
+  dropped; `staticCompoundLit` (`e`), a file-scope compound literal, which
+  was only the `var` of its object; and `realImag` (`imag`, `e`),
+  `__real__` and `__imag__` of a real operand, which were only the
+  operand or zero. New `writtenParts` kinds: `star`, the `*` of `[*]`
+  (`void f(int a[*]);` has `int a[]`'s type); `typeofType`, the type name
+  of `typeof` and `typeof_unqual`, with its typedef names and qualifiers
+  (`typeof_unqual (I)` kept neither); `text`, the message of
+  `_Static_assert` and the string arguments of `section`, `alias`,
+  `visibility`, `tls_model`, `deprecated` and `nodiscard`, with their
+  spans; `boundSize`, the bound of a variably modified compound literal
+  GCC takes as its object's initialiser list, and a size that reads a
+  `__vla_bound` object; `boundAssign`, the `--emit=c` form of a bound's
+  assignment; `typeName`, `va_arg`'s type name with its typedef names
+  (the node's type is unqualified); `initParens`, the parentheses
+  around a compound literal GCC takes as its object's initialiser list. `foldedArgs` now also holds C23 `va_start`'s second
+  argument (now typed, its declarations discarded, as GCC does: an
+  undeclared name there is an error, which was accepted) and the
+  expected value of a file-scope `__sync` compare-and-swap; `folded` an
+  `asm` immediate (as written, with its value). `attrName`'s `span` is
+  now the identifier's, not the argument's (they differ only with
+  `wrappers`). The new optional program member `replacedFunctions` keeps
+  the `gnu_inline` definitions a later definition replaced, with their
+  bodies. `lean-cfront --emit=typed-coverage` checks that every
+  construct of the syntax tree has a node of its kind with its span (a
+  testing aid; `tests/json/run.sh` runs it on the corpus,
+  `scripts/typed-coverage.sh` on the whole corpus or the real code). The
+  AST, its JSON and every other output are unchanged.
 - **The typed source tree keeps the rest of what typing folded or
   dropped as written** (#508, milestone 18; in place in typed source tree
   version 1, from the commit that makes it; docs/AST.md, *The typed
@@ -900,7 +934,8 @@ requirement `hardwarefloat`).
   `_Static_assert`, kept as their strings only; the arguments of
   attributes typing ignores; type names, kept as types without spans;
   and the extra arguments of C23 `va_start`, which are not typed (as in
-  GCC).
+  GCC). (#514 keeps the strings and the C23 `va_start` argument, which
+  GCC does type.)
 - **The objects made in size expressions that are not evaluated are
   listed** (#509; the AST changes in place, decision 36; docs/AST.md,
   *Function bodies* and *What typing makes*). A compound literal, the

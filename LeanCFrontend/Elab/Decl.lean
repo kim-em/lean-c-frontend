@@ -304,6 +304,7 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
       typeofOperands := st.typeofOperands.filterMap id,
       constExprs := TypedSource.ConstExpr.sourceOrder st.constExprs,
       writtenParts := TypedSource.WrittenPart.sourceOrder st.writtenParts, usedExternals := st.usedExternals,
+      replacedFunctions := st.replacedFunctions,
       sections }
   (p, st.diags, { folds := st.folds, constants := st.constants })
 

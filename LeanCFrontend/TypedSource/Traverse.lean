@@ -29,7 +29,8 @@ def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e =>
+  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e
+  | .calleeWrappers _ e | .staticCompoundLit e | .realImag _ e =>
     Expr.namesLocal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
@@ -148,7 +149,8 @@ def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e =>
+  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e
+  | .calleeWrappers _ e | .staticCompoundLit e | .realImag _ e =>
     Expr.namesGlobal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
@@ -266,7 +268,8 @@ evaluated. `foldSrcE` is the source traversal. -/
   let r := foldE f g
   match e.node with
   | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .alignofExpr _ x | .unevaluatedBounds _ x | .folded _ x | .foldedArgs _ x | .extension x | .plus x =>
+  | .alignofExpr _ x | .unevaluatedBounds _ x | .folded _ x | .foldedArgs _ x | .extension x | .plus x
+  | .calleeWrappers _ x | .staticCompoundLit x | .realImag _ x =>
     r acc x
   -- (An atomic operation lowering expands: its operands, and a reference
   -- to each function it calls, as the expansion's calls have.)
@@ -386,7 +389,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   -- node is the call's, not the arguments' places in it: a reader that
   -- needs the source order sorts by span.)
   | .foldedArgs as x => let acc := r acc x; if kept then as.foldl r acc else acc
-  | .extension x | .plus x => r acc x
+  | .extension x | .plus x | .calleeWrappers _ x | .staticCompoundLit x | .realImag _ x => r acc x
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   -- An atomic builtin has its operands in the operation typing resolved
   -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
@@ -492,7 +495,7 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .unevaluatedBounds bs e => e.span != {} && bs.all (·.2.span != {})
   | .alignofExpr a b | .folded a b => a.span != {} && b.span != {}
   | .foldedArgs as x => x.span != {} && as.all (·.span != {})
-  | .extension x | .plus x => x.span != {}
+  | .extension x | .plus x | .calleeWrappers _ x | .staticCompoundLit x | .realImag _ x => x.span != {}
   | .atomicCompound _ l rhs a => a.operands.all (·.span != {}) && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
@@ -535,6 +538,9 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .foldedArgs as x => .foldedArgs (as.map (fillE sp)) (fillE sp x)
   | .extension x => .extension (fillE sp x)
   | .plus x => .plus (fillE sp x)
+  | .calleeWrappers ws x => .calleeWrappers ws (fillE sp x)
+  | .staticCompoundLit x => .staticCompoundLit (fillE sp x)
+  | .realImag i x => .realImag i (fillE sp x)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
     (match l with
@@ -641,6 +647,9 @@ partial def unfoldN : ExprNode → ExprNode
   | .foldedArgs as x => .foldedArgs (as.map unfoldE) (unfoldE x)
   | .extension x => .extension (unfoldE x)
   | .plus x => .plus (unfoldE x)
+  | .calleeWrappers ws x => .calleeWrappers ws (unfoldE x)
+  | .staticCompoundLit x => .staticCompoundLit (unfoldE x)
+  | .realImag i x => .realImag i (unfoldE x)
   | .generic c x ts os i => .generic (unfoldE c) (unfoldE x) ts (os.map unfoldE) i
   | .builtinCall n as un l => .builtinCall n (as.map unfoldE) (un.map unfoldE)
     (match l with

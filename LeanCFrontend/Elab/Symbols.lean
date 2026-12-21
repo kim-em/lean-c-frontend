@@ -156,6 +156,9 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .foldedArgs as x => .foldedArgs (as.map (expr f)) (expr f x)
   | .extension x => .extension (expr f x)
   | .plus x => .plus (expr f x)
+  | .calleeWrappers ws x => .calleeWrappers ws (expr f x)
+  | .staticCompoundLit x => .staticCompoundLit (expr f x)
+  | .realImag i x => .realImag i (expr f x)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
     (match l with

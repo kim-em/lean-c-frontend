@@ -295,7 +295,7 @@ partial def structMember : StructMember → String
           (if as.isEmpty then "" else " " ++ attrs as)
     declSpecs specs ++ " " ++ joinSep ", " d ++ "; "
   | .staticAssert _ c m =>
-    "_Static_assert(" ++ constExpr c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ "); "
+    "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ "); "
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
 
 partial def enumSpec : EnumSpec → String
@@ -349,7 +349,7 @@ partial def directDecl : DirectDecl → String
     let inner := (if st then "static " else "") ++ String.join (qs.toList.map fun q => qual q ++ " ")
     let sz := match size with
       | .none => ""
-      | .star => "*"
+      | .star _ => "*"
       | .expr e => operand e
     directDecl d ++ "[" ++ inner ++ sz ++ "]" ++ (if as.isEmpty then "" else attrs as)
   | .func _ d ps as => directDecl d ++ "(" ++ params ps ++ ")" ++ (if as.isEmpty then "" else attrs as)
@@ -381,7 +381,7 @@ partial def declaration : Declaration → String
   | .mk _ specs inits =>
     declSpecs specs ++ (if inits.isEmpty then "" else " " ++ joinSep ", " (inits.map initDeclarator)) ++ ";"
   | .staticAssert _ c m =>
-    "_Static_assert(" ++ constExpr c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ ");"
+    "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ ");"
 
 partial def asmStmt : AsmStmt → String
   | .mk _ quals tmpl ext outs ins clobs labels =>

@@ -416,6 +416,28 @@ inductive ExprNode where
   integer promotions, whose type, category and position the node has.
   Lowering, `Expr.node` and `Expr.rawNode` see `e` (#508). -/
   | plus (e : Expr)
+  /-- A call of a builtin, or of `alloca`, whose name is written inside
+  parentheses, or after `&` or `*` (`(__atomic_load_n) (p, 0)`, `(&alloca)
+  (n)`), as written: the operators around the name (`paren`, `addrOf` or
+  `deref`, each with its span, outermost first, as
+  `WrittenPart.attrName`'s), and `e`, the call typing made, whose type,
+  category and position the node has (a builtin's name has no node of its
+  own: the call's names it). Lowering, `Expr.node` and `Expr.rawNode` see
+  `e` (#514). -/
+  | calleeWrappers (wrappers : Array (String × Span)) (e : Expr)
+  /-- A compound literal outside a function (C11 6.5.2.5p5, static
+  storage) as written: `e`, the reference to the object typing made for
+  it (a `var` of a global of linkage none, whose initialiser is its entry
+  of `Program.globalInits`), whose type, category and position the node
+  has. Lowering, `Expr.node` and `Expr.rawNode` see `e` (#514). -/
+  | staticCompoundLit (e : Expr)
+  /-- GNU `__real__ x` or `__imag__ x` (`imag`) of an operand `x` of real
+  type as written (GCC manual, *Complex Numbers*): `e` is what typing
+  made, `x` itself for `__real__`, and for `__imag__` a zero of its type,
+  after `(void) x` when `x` has side effects, and otherwise a `folded`
+  node of `x` and the zero. The node has `e`'s type, category and
+  position. Lowering, `Expr.node` and `Expr.rawNode` see `e` (#514). -/
+  | realImag (imag : Bool) (e : Expr)
   /-- A generic selection (C11 6.5.1.1) as written: the controlling
   expression (typed, without lvalue conversion, not evaluated), the
   selected association's expression `selected`, whose type, category and
@@ -810,8 +832,11 @@ constant is the node of its value (`intConst`), as the elaborator reads it
 an expression and an expression with unevaluated bounds (`alignofExpr`,
 `unevaluatedBounds`) are the node of the expression typing made for them
 (#503), as are an expression as written that typing folded and a builtin
-call with folded arguments (`folded`, `foldedArgs`, #508): through any
-number of them. `ownNode` is the node itself. -/
+call with folded arguments (`folded`, `foldedArgs`, #508), and
+`__extension__`, unary `+`, the operators around a builtin's name, a
+compound literal outside a function and `__real__` and `__imag__` of a
+real operand (`extension`, `plus`, `calleeWrappers`, `staticCompoundLit`,
+`realImag`, #508, #514): through any number of them. `ownNode` is the node itself. -/
 def rawNode : Expr → ExprNode
   | .mk (.enumConst _ v) _ _ _ _ => .intConst v
   -- (The value of `__alignof__ e`, an expression with unevaluated bounds,
@@ -819,7 +844,9 @@ def rawNode : Expr → ExprNode
   -- elaborator made them before the tree kept them, #503, #508.)
   | .mk (.alignofExpr _ v) _ _ _ _ | .mk (.unevaluatedBounds _ v) _ _ _ _
   | .mk (.folded _ v) _ _ _ _ | .mk (.foldedArgs _ v) _ _ _ _
-  | .mk (.extension v) _ _ _ _ | .mk (.plus v) _ _ _ _ => v.rawNode
+  | .mk (.extension v) _ _ _ _ | .mk (.plus v) _ _ _ _
+  | .mk (.calleeWrappers _ v) _ _ _ _ | .mk (.staticCompoundLit v) _ _ _ _
+  | .mk (.realImag _ v) _ _ _ _ => v.rawNode
   | .mk n _ _ _ _ => n
 termination_by e => sizeOf e
 /-- The node itself, as typing made it: unlike `rawNode`, an enumeration
@@ -883,6 +910,9 @@ def unparen : Expr → Expr
   | .mk (.foldedArgs _ v) _ _ _ _ => v.unparen
   | .mk (.extension v) _ _ _ _ => v.unparen
   | .mk (.plus v) _ _ _ _ => v.unparen
+  | .mk (.calleeWrappers _ v) _ _ _ _ => v.unparen
+  | .mk (.staticCompoundLit v) _ _ _ _ => v.unparen
+  | .mk (.realImag _ v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
     if h : 0 < as.size then as[0].unparen else e
@@ -1127,25 +1157,78 @@ inductive WrittenPart where
   /-- The identifier argument `index` of the GNU attribute `attr`, as
   written (`SI`, `__SI__`), at `loc` with the span `span`: the machine mode
   of `mode`, and the function `malloc`'s first argument names (written
-  `f`, `(f)`, `&f` or `*f`, the span the argument's), with the operators
+  `f`, `(f)`, `&f` or `*f`, the span the identifier's, #514), with the operators
   written around the name, `wrappers`, outermost first (`paren`,
   `addrOf` or `deref`, each with its span: `(&f)` has a `paren` and an
   `addrOf`). -/
   | attrName (attr : String) (index : Nat) (name : String) (wrappers : Array (String × Span))
       (loc : SrcPos) (span : Span)
+  /-- The `*` of an array declarator of unspecified size, `[*]` (C11
+  6.7.6.2p4, only in a prototype), at `loc` with the span `span` (the `*`
+  token): the type has the array as `Ast.ArrayLen.unspecified`, but a
+  parameter's own array is adjusted to a pointer (6.7.6.3p7), so that
+  `void f(int a[*]);` and `void f(int a[]);` have the same type (#514). -/
+  | star (loc : SrcPos) (span : Span)
+  /-- The type specifier `typeof (type-name)` or `typeof_unqual
+  (type-name)` (C23 6.7.2.5; GCC's `__typeof__`), `unqual` for
+  `typeof_unqual`, at `loc` with the span `span` (the specifier, from the
+  keyword to the closing parenthesis): `type`, its operand as written,
+  with the typedef names written (`QualType.written`), which the
+  specifier's type does not keep when it removes the qualifiers
+  (`typeof_unqual (I)` is `int` for `typedef const int I;`, #514). -/
+  | typeofType (unqual : Bool) (type : QualType) (loc : SrcPos) (span : Span)
+  /-- A string literal that typing reads as text, not as an object, as
+  written, its text `value` (each code unit or code point a character),
+  at `loc` with the span `span` (the literal's tokens): the argument
+  `index` of the attribute `owner` (normalised: `section`, `alias`,
+  `visibility`, `tls_model`, `deprecated`, `nodiscard`), or the message
+  of `_Static_assert` (owner `_Static_assert`, index 1) (#514). -/
+  | text (owner : String) (index : Nat) (value : String) (loc : SrcPos) (span : Span)
+  /-- A size expression of a variable length array declarator, typed, that
+  the tree holds nowhere else, with the name of its bound (#514): one in
+  the type name of a compound literal that GCC takes as its object's
+  initialiser list (`int (*p)[n] = (int (*)[n++]){ a };`,
+  `Init.compound`), not evaluated (nothing evaluates it, as GCC does not),
+  its bound a hidden bound (an empty name for the operand of a `typeof` of
+  variably modified type, as `prototypeBound`'s); or one that reads a
+  bound (a `__vla_bound` object of the `--emit=c` output, or a hidden
+  bound), whose array has that bound (`Ast.ArrayLen.variable`). -/
+  | boundSize (bound : String) (size : Expr)
+  /-- The assignment as written that sets the hidden bound `bound` from a
+  `__vla_bound` object of the `--emit=c` output (`Stmt.vlaBound`, whose
+  size is the operand assigned): at `loc` with the span `span` (the whole
+  expression), the constructs written for it, outermost first, each with
+  its span: `paren` around the assignment, `assign`, then `paren` around
+  the object's name and the name, `var` (#514). -/
+  | boundAssign (bound : String) (written : Array (String × Span)) (loc : SrcPos) (span : Span)
+  /-- The type name as written (`type`, with its typedef names and
+  qualifiers) of the expression at `loc` with the span `span`, whose node
+  holds it otherwise: `va_arg`'s, whose node has the type unqualified, as
+  the AST has it (#514). -/
+  | typeName (type : QualType) (loc : SrcPos) (span : Span)
+  /-- The parentheses written around a compound literal that GCC takes as
+  its object's initialiser list (`Init.compound`, `T s = ((T){ 1 });`),
+  which only group it: the span of each pair, outermost first (#514). -/
+  | initParens (spans : Array Span)
   deriving Repr, Inhabited, BEq
 
 /-- The span of a written part (`WrittenPart`): its expression's, or its
 name's. -/
 def WrittenPart.span : WrittenPart → Span
-  | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp => sp
+  | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
+  | .boundSize _ (.mk _ _ _ _ sp)
+  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ sp => sp
+  | .initParens sps => sps[0]?.getD default
 
 /-- `f` applied to the expression of a written part (`WrittenPart`), and
 `t` to the types of a prototype bound's parameters. -/
 def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : WrittenPart → WrittenPart
   | .prototypeBound b x ps => .prototypeBound b (f x) (ps.map fun (n, q) => (n, t q))
   | .attrExpr a i e v => .attrExpr a i (f e) v
-  | p@(.attrName ..) => p
+  | .boundSize b x => .boundSize b (f x)
+  | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.initParens ..) => p
+  | .typeName q l sp => .typeName (t q) l sp
+  | .typeofType u q l sp => .typeofType u (t q) l sp
 
 /-- The written parts `ps` in source order, as `ConstExpr.sourceOrder`. -/
 def WrittenPart.sourceOrder (ps : Array WrittenPart) : Array WrittenPart :=
@@ -1289,6 +1372,11 @@ structure Program where
   function bodies that the AST does not hold (`WrittenPart`), in source
   order (as `FunctionBody.writtenParts`). -/
   writtenParts : Array WrittenPart := #[]
+  /-- The definitions with `gnu_inline` (GCC uses one only for inlining)
+  that a later definition of the same function replaced, as they were
+  when it did, with their bodies as written, in source order (#514). They
+  are not part of the program: lowering never reads them. -/
+  replacedFunctions : Array FunctionDecl := #[]
   /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
   which lowering copies. -/
   usedExternals : Array String := #[]

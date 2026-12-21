@@ -47,6 +47,7 @@ import LeanCFrontend.TypedSource.MapIds
 import LeanCFrontend.TypedSource.StaticData
 import LeanCFrontend.TypedSource.Lower
 import LeanCFrontend.TypedSource.Json
+import LeanCFrontend.TypedSource.Coverage
 import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import LeanCFrontend.Ast.ProgramEq

@@ -282,6 +282,13 @@
         "$ref": "#/$defs/writtenPart"
       },
       "description": "The parts of declarations and type names written outside function bodies that the AST does not hold, as written, in source order. Omitted when empty."
+    },
+    "replacedFunctions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/function"
+      },
+      "description": "The definitions with gnu_inline that a later definition of the same function replaced (GCC uses one only for inlining), with their bodies as written, in source order; not part of the program. Omitted when empty."
     }
   },
   "required": [
@@ -2500,6 +2507,134 @@
           ],
           "additionalProperties": false,
           "description": "ExprNode.plus: unary + as written, and its promoted operand, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "calleeWrappers"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "wrappers": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "paren",
+                      "addrOf",
+                      "deref"
+                    ]
+                  },
+                  "span": {
+                    "$ref": "#/$defs/span"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "span"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "wrappers",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.calleeWrappers: the parentheses, & and * written around the name of a builtin (or of alloca) that is called, outermost first, each with its span, and the call, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "staticCompoundLit"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.staticCompoundLit: a compound literal outside a function as written, and the reference to the object of static storage typing made for it, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "realImag"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "imag": {
+              "type": "boolean"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "imag",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.realImag: GNU __real__ or __imag__ (imag) of an operand of real type as written, and what typing made of it, which lowering gives."
         },
         {
           "type": "object",
@@ -10762,7 +10897,7 @@
       ]
     },
     "writtenPart": {
-      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span.",
+      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, or the message of _Static_assert, owner _Static_assert and index 1), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's); or the parentheses around a compound literal taken as its object's initialiser list.",
       "oneOf": [
         {
           "type": "object",
@@ -10892,6 +11027,198 @@
             "wrappers",
             "loc",
             "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "star"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "typeofType"
+            },
+            "unqual": {
+              "type": "boolean"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "unqual",
+            "type",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            },
+            "value": {
+              "type": "string"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "owner",
+            "index",
+            "value",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "boundSize"
+            },
+            "bound": {
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "bound",
+            "size"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "boundAssign"
+            },
+            "bound": {
+              "type": "string"
+            },
+            "written": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "paren",
+                      "assign",
+                      "var"
+                    ]
+                  },
+                  "span": {
+                    "$ref": "#/$defs/span"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "span"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "bound",
+            "written",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "typeName"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "initParens"
+            },
+            "spans": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/span"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "kind",
+            "spans"
           ],
           "additionalProperties": false
         }

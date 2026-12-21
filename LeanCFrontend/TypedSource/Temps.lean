@@ -60,7 +60,7 @@ termination_by e => sizeOf e
 def ExprNode.anyDecl (p : LocalDecl → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
   | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e
-  | .extension e | .plus e
+  | .extension e | .plus e | .calleeWrappers _ e | .staticCompoundLit e | .realImag _ e
   | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e
   | .atomicLoad e _ _ =>

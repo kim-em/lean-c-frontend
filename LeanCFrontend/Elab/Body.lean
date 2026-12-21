@@ -760,6 +760,27 @@ function `name`, whose definition has an empty `()`, with
 def emptyParamsCallMessage (name : String) (n : Nat) : String :=
   s!"too many arguments to function '{name}': expected 0, got {n} (its definition has an empty parameter list, which --empty-params-as-void takes as (void), as C23 does)"
 
+/-- The parentheses, `&` and `*` written around the callee `fn` of a call,
+outermost first, each with its span (`TypedSource.ExprNode.calleeWrappers`). -/
+def calleeWrapperSpans : Syntax.Expr → Array (String × TypedSource.Span)
+  | .paren l x => #[("paren", spanOf l)] ++ calleeWrapperSpans x
+  | .unary l .addrOf x => #[("addrOf", spanOf l)] ++ calleeWrapperSpans x
+  | .unary l .deref x => #[("deref", spanOf l)] ++ calleeWrapperSpans x
+  | _ => #[]
+
+/-- The call `r` typed from a call whose callee is `fn`, with the
+parentheses, `&` and `*` written around the callee kept
+(`TypedSource.ExprNode.calleeWrappers`, #514) when `r` does not have them:
+a call of a builtin or of `alloca`, whose name has no node. (Those of
+another call are in its callee, which is typed as written.) -/
+def calleeWrappersOf (fn : Syntax.Expr) (r : AExpr) : AExpr :=
+  let ws := calleeWrapperSpans fn
+  match ws[0]? with
+  | none => r
+  | some (_, sp) =>
+    if TypedSource.foldSrcE (fun acc x => acc || x.span == sp) (fun acc _ => acc) false r then r
+    else .mk (.calleeWrappers ws r) r.ty r.cat r.loc r.span
+
 /-- The identifier a callee is, through parentheses, `*` and `&`: GCC
 compiles `(&alloca)(n)` and `(*alloca)(n)` as `alloca(n)`. -/
 def calleeName? : Syntax.Expr → Option (Syntax.Loc × String)
@@ -819,6 +840,13 @@ partial def reservedBoundAssign? (e : Syntax.Expr) : ElabM (Option (String × AE
   -- The outermost bound of parameter K (`--emit=c`, `FnCtx.outerLinks`).
   if let some l := outerLinkName nm then
     modifyFn fun c => { c with outerLinks := c.outerLinks.push (l.1, l.2, u) }
+  -- The assignment as written (#514).
+  let sp (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
+  let rec parens (acc : Array (String × TypedSource.Span)) : Syntax.Expr → Array (String × TypedSource.Span)
+    | .paren l x => parens (acc.push ("paren", sp l)) x
+    | .assign l _ lhs _ => parens (acc.push ("assign", sp l)) lhs
+    | x => acc.push ("var", sp x.loc)
+  keepWritten (.boundAssign u (parens #[] e) (exprPos e) (sp e.loc))
   return some (u, ← promote r)
 
 partial def elabRValue (e : Syntax.Expr) : ElabM AExpr := do
@@ -891,7 +919,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "expr.subscript" "subscripted value is a pointer to function"
     let sum ← ptrAddE p n false l.pos
     return mkE (.deref sum true) pt .lvalue l.pos
-  | .call l fn args => call l.pos fn args
+  | .call l fn args => return calleeWrappersOf fn (← call l.pos fn args)
   | .member l obj field =>
     let o ← elabRaw obj
     if o.ty.ty.isAtomic then atomicMember l.pos
@@ -1038,6 +1066,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- And `may_alias` (`State.mayAliasRvals`).
     if t.quals.mayAlias then
       modify fun s => { s with mayAliasRvals := s.mayAliasRvals.insert l.pos }
+    -- (The type name as written, which the node's type is not, #514.)
+    keepWritten (.typeName t l.pos (spanOf l))
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -1102,15 +1132,17 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     if !t.isArithmetic then
       fail pos "expr.type" s!"wrong type argument to {if imag then "__imag__" else "__real__"}"
     -- On a real operand, `__real__ x` is `x`, and `__imag__ x` is a zero
-    -- of its type, with `x` still evaluated.
-    if !imag then return e
+    -- of its type, with `x` still evaluated; as written around it
+    -- (`TypedSource.ExprNode.realImag`, #514).
+    if !imag then return mkE (.realImag false e) e.ty e.cat e.loc
     requireLongDouble pos t
     let v ← lvalueConv e
     let tg ← target
     let zero := mkE (match t with | .float fk => .floatConst (.zero (tg.floatFormat fk)) | _ => .intConst 0)
       v.ty.unqual .rvalue pos
-    if !hasSideEffects v then return zero
-    return mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
+    let r := if !hasSideEffects v then mkE (.folded e zero) zero.ty zero.cat pos
+      else mkE (.comma (conv .toVoid v (.ofType .void)) zero) v.ty.unqual .rvalue pos
+    return mkE (.realImag true r) r.ty r.cat pos
 
 partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
   -- Every use of a deprecated entity, evaluated or not (GCC 14).
@@ -1507,7 +1539,10 @@ partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
     vaArgPackContext l.pos "__builtin_va_arg_pack"
     if !ft.prototyped || !ft.variadic || args.size - 1 < ft.params.length then
       fail l.pos "expr.va-arg-pack" "'__builtin_va_arg_pack()' must be passed in the variable arguments of a variadic function"
-    return (args.pop, some (mkE (.builtin .vaArgPack #[] "__builtin_va_arg_pack" false) (.ofType .void) .rvalue l.pos))
+    -- (With its span, and the parentheses written around it and around
+    -- its name, #514.)
+    let b := mkE (.builtin .vaArgPack #[] "__builtin_va_arg_pack" false) (.ofType .void) .rvalue l.pos (spanOf l)
+    return (args.pop, some (parensOf args.back! (calleeWrappersOf f b)))
   | _ => return (args, none)
 
 /-- The callee `n`, written alone, of a call where no declaration of `n`
@@ -2498,6 +2533,11 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       match last.node, c.lastParam with
       | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
       | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
+    -- In C23 GCC types the arguments after the first, and discards them
+    -- with their declarations (as `typedOnly` does): they are kept as
+    -- written (#514).
+    else
+      keepFoldedArg (← typedOnly (elabRaw args[1]!))
     return some (mk .vaStart #[ap] voidT)
   | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]! true] voidT)
   | "__builtin_va_copy" =>
@@ -3349,6 +3389,8 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- Outside a function, the node of a lock-free object without the
     -- literal, `*(T *)0` in its place (as `fileScopeObj`, #62).
     if !(← tempsAvailable pos) then
+      -- (`old`, which it drops, kept as written, #514.)
+      keepFoldedArg old
       let e := derefAs (← castTo pos (.ofType (.pointer vt)) (intConstE 0 .int pos)) vt
       let cas := mk (.atomicCompareExchange obj e new false .seqCst .seqCst false wb) boolT
       if n == "__sync_bool_compare_and_swap" then return some cas
@@ -3561,7 +3603,8 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
         readOnly := isReadOnlyObject (← get) t, loc := pos }
     addSymbol sym (.global (← get).globals.size)
     modify fun st => { st with typedInits := st.typedInits.insert st.globals.size oi, globals := st.globals.push g }
-    return mkE (.var (.global sym)) t .lvalue pos
+    -- (The literal as written, around the reference to its object, #514.)
+    return mkE (.staticCompoundLit (mkE (.var (.global sym)) t .lvalue pos)) t .lvalue pos
 
 /-- A GNU statement expression: its value is that of the last expression
 statement, labelled or not, if the body ends with one. -/
@@ -3916,6 +3959,12 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   let s1 ← get
   set (s0.withDigestsOf s1)
   let some ct := ct | return none
+  -- The bounds as written, which nothing evaluates, are kept with the
+  -- type name's written parts (`TypedSource.WrittenPart.boundSize`,
+  -- #514).
+  let bounds := (s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size).map
+    fun (b, x, _) => TypedSource.WrittenPart.boundSize b x
+  let s1 := { s1 with writtenParts := s1.writtenParts ++ bounds }
   -- The literal stands for a list when its type, completed by its own
   -- initialiser (6.7.9p22), is the object's but for qualifiers, those of
   -- elements included (GCC 14, black-box tests, #444): `(const int[]){7,
@@ -3974,13 +4023,14 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
         | none => s2)
       for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
         dropped x
-    -- The constant expressions and written parts of the type name are
-    -- kept: it is not typed again (#487, #508). The string literals and
+    -- The `typeof` operands, constant expressions and written parts of
+    -- the type name are kept: it is not typed again (#487, #508, #514). The string literals and
     -- objects they refer to are kept in the source-only storage
     -- (`State.keepSourceOnly`), with the names drawn for them (#508).
     else
-      let (_, so, _, consts, parts) := s0.keepSourceOnly s1 none
-      let s2 := { (s0.withErrorsOf s1) with constExprs := s0.constExprs ++ consts,
+      let (_, so, typeofs, consts, parts) := s0.keepSourceOnly s1 none
+      let s2 := { (s0.withErrorsOf s1) with typeofOperands := s0.typeofOperands ++ typeofs,
+                                             constExprs := s0.constExprs ++ consts,
                                              writtenParts := s0.writtenParts ++ parts }
       let o := s0.sourceOnly
       set (if so.strings.size == o.strings.size && so.globals.size == o.globals.size &&
@@ -4001,14 +4051,23 @@ partial def compoundListInit? (t : QualType) (e : Syntax.Expr) :
     ElabM (Option (ITree × TypedSource.Init)) := do
   let s ← get
   let some (ct, l, b, i, need) ← compoundAsList? t e | return none
+  -- The parentheses around the literal, as written (#514).
+  let rec parens (acc : Array TypedSource.Span) : Syntax.Expr → Array TypedSource.Span
+    | .paren pl x => parens (acc.push (spanOf pl)) x
+    | _ => acc
+  let keepParens : ElabM Unit := do
+    let ps := parens #[] e
+    if !ps.isEmpty then keepWritten (.initParens ps)
   let some k := need | do
     let (tree, w) ← elabInitializer t i
+    keepParens
     return some (tree, compoundWritten ct l b w)
   let errs := (← get).errors
   let r ← tryCatch (some <$> elabInitializer t i) fun _ => pure none
   match r with
   | some (tree, w) =>
     if tree.arrayLength == k && (← get).errors == errs then
+      keepParens
       return some (tree, compoundWritten ct l b w)
   | none => pure ()
   set (s.withDigestsOf (← get))
@@ -5748,6 +5807,18 @@ partial def asmThreadLocalAddr (s : State) (e : AExpr) : Bool :=
     ((idx.bind (s.globals[·]?)).map (·.threadLocal)).getD false
   | _ => false
 
+/-- The constant `v` of the operand `x` of an `asm` immediate, which is
+kept as written (`TypedSource.ExprNode.folded`, #514). -/
+partial def asmFolded (x : AExpr) (v : Int) : AExpr :=
+  let c := mkE (.intConst v) x.ty.unqual .rvalue x.loc x.span
+  mkE (.folded x c) c.ty c.cat c.loc x.span
+
+/-- The pointer constant `c` that the operand `x` of an `asm` immediate
+folds to (its conditions decided, `foldPtrConds`), with `x` kept as
+written when they differ (`TypedSource.ExprNode.folded`, #514). -/
+partial def asmFoldedPtr (x c : AExpr) : AExpr :=
+  if c == x then x else mkE (.folded x c) c.ty c.cat c.loc x.span
+
 /-- The operand `x` (an rvalue) of an immediate-only input `n`: an integer
 constant expression, folded; or, on a target with symbolic immediates
 (`AsmTarget.symbolicImm`) and when the constraint has `i` (`symbolic`; GCC
@@ -5765,7 +5836,7 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
       match ptrConst s x with
       | some (.label ..) =>
         fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a label"
-      | some _ => return foldPtrConds s x (keepConds := false)
+      | some _ => return asmFoldedPtr x (foldPtrConds s x (keepConds := false))
       | none =>
         if asmThreadLocalAddr s x then
           fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is the address of a thread-local object (which GCC accepts only without PIE or PIC)"
@@ -5774,14 +5845,15 @@ partial def asmImmediate (pos : SrcPos) (n : Nat) (symbolic : Bool) (x : AExpr) 
       if let .conv .pointerToInt a c _ _ := x.node then
         if (typeLayout s x.ty.ty).map (·.size) == some t.pointer.size then
           if (ptrConst s a).any (!· matches .label ..) then
-            return .mk (.conv .pointerToInt (foldPtrConds s a (keepConds := false)) c false []) x.ty x.cat x.loc x.span
+            return asmFoldedPtr x
+              (.mk (.conv .pointerToInt (foldPtrConds s a (keepConds := false)) c false []) x.ty x.cat x.loc x.span)
   if t.asm.symbolicImm && symbolic && x.ty.ty.isInteger && asmMentionsAddress x then
     if let .error (.notConstant ..) := (evalIntConstExpr s x.toAstConst).run false then
       fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, and is an integer computed from an address other than its conversion to an integer of pointer size"
   if !x.ty.ty.isInteger then
     fail pos "unsupported.asm-immediate" s!"asm operand {n} has an immediate-only constraint, but is not of integer type{if t.asm.symbolicImm then " or a pointer" else " (symbolic immediates are not supported on " ++ t.name ++ ")"}"
   let v ← constValue x s!"asm operand {n} (an immediate)"
-  return mkE (.intConst v) x.ty.unqual .rvalue x.loc
+  return asmFolded x v
 
 /-- A GNU `asm` statement (GCC manual, *Extended Asm*), with the constraints
 of the documented subset (`LeanCFrontend.Asm`). -/
@@ -5942,7 +6014,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
         if let some x := inEs[k - outs.size]? then
           if x.ty.ty.isInteger then
             if let .ok (v, _) := (evalIntConstExpr (← get) x.toAstConst).run false then
-              inEs := inEs.set! (k - outs.size) (mkE (.intConst v) x.ty.unqual .rvalue x.loc)
+              inEs := inEs.set! (k - outs.size) (asmFolded x v)
               continue
           -- So is one that may be an `i` immediate and is a symbolic one
           -- (`asmImmediate`) without pointer arithmetic, such as `&g`
@@ -5953,7 +6025,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
             if (ptrConst s x).isSome && !asmThreadLocalAddr s x then
               let x' := foldPtrConds s x (keepConds := false)
               if (x'.toAst (← get).lowerCtx).plainAddress then
-                inEs := inEs.set! (k - outs.size) x'
+                inEs := inEs.set! (k - outs.size) (asmFoldedPtr x x')
                 continue
       if c.places.all AsmPlace.isReg then
         fail pos "asm.clobber-conflict" s!"the clobbers take every register the constraint of asm operand {k} allows"
@@ -6249,7 +6321,13 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
     pure { r with typeofOperands := typeofs.filterMap id,
                   constExprs := TypedSource.ConstExpr.sourceOrder consts,
                   writtenParts := TypedSource.WrittenPart.sourceOrder parts }
-  modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
+  -- A `gnu_inline` definition this one replaces is kept as written (#514).
+  modify fun st =>
+    let replaced := match st.functions[idx]? with
+      | some old@{ body := some _, .. } => st.replacedFunctions.push old
+      | _ => st.replacedFunctions
+    { st with functions := st.functions.modify idx ({ · with body := some body }),
+              replacedFunctions := replaced }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :
     ElabM TypedSource.FunctionBody := do
