@@ -2878,8 +2878,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     *)&rp[1]` is 8). Where the frontend cannot tell GCC's type identity
     (the same typedef name in both, a typedef name at the top of `Y`'s
     type, which a parameter adjusted from an array type does not have in
-    GCC, or after a `typeof` of an expression, whose type drops the name at
-    the top that GCC keeps), or what is below the conversions is another
+    GCC, as a call of a function declared `LP f (void)`, or after a
+    `typeof` of an expression, whose type drops the name at the top that
+    GCC keeps), an assignment of a value the frontend cannot tell is an
+    address constant (`p = a + i - i`, which GCC folds to `a`), or what is below the conversions is another
     addition, which GCC merges (`*(char *)(long *)((char *)(p + i) + 1)`
     and `*((short *)(p + i) + 1)` are 8), the query is refused when the
     readings differ; for a statement
@@ -2958,8 +2960,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     the frontend follows for the value of an object or a call stepped
     without a conversion below (`*(char *)(p + (i, 1))` is 8) and for an
     address constant stepped by constants (1: `*(char *)(&x + (i, 0))` for
-    a static `x`, `*(char *)(a + (i, 1))` for a static array), and refuses
-    otherwise (`*(char *)(la + (i, 0))` is 8 for an automatic array; #462).
+    a static `x`, `*(char *)(a + (i, 1))` for a static array; the offset a
+    comma expression, converted or not, or one plus or minus a constant,
+    `(i, 0) + 1`, but not `1 + (i, 0)`, `(i, 1) * 2` or `-(i, 1)`, which
+    GCC leaves in the offset: 8 for `long x`), and refuses otherwise
+    (`*(char *)(la + (i, 0))` is 8 for an automatic array; #462).
     A run of additions with such an offset never cancels
     (`p + (i++, 0) + i - i` is 1). Other side effects of an offset (`p + i++`, `p + (i +=
     0)`, a call, `p + i++ * 0`) leave the addition as it is, and the

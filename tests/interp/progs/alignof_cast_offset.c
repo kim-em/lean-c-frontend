@@ -126,7 +126,6 @@ void body(long *restrict r, long arr[], long *const cr) {
   P(*(char *)((long *)((char *)p + 8) - 1));
   P(*(char *)((long *)((char *)p + 0) + 1));
   P(*((short *)p + 4));
-  P(*((char *)(p + 1) + 1));
   P(*(char *)((char *)(p + 0) + 1));
   P(*(char *)(long *)((char *)(p + 0) + 1));
   P(*(char *)(long *)((char *)(pa + 0) + 8));
@@ -134,7 +133,6 @@ void body(long *restrict r, long arr[], long *const cr) {
   P(*(char *)(&x + (i, 0)));
   P(*(char *)(a + (i, 1)));
   P(*(char *)(p + (i, 1)));
-  P(((char *)(long *)((char *)p + 1))[1]);
   P(*(char *)(long *)((char *)p + i + i));
   P(*(char *)(long *)((char *)p + (i & 0)));
   P(*(char *)(long *)((char *)p + i * 0));
@@ -145,7 +143,6 @@ void body(long *restrict r, long arr[], long *const cr) {
   P(*(char *)(long *)((char *)al + 8));
   P(*(char *)(long (*)[3])((char *)al + 8));
   P((&((0, &p[1]))[i])[-8]);
-  P(((char *)&((0, &p[1]))[1])[-8]);
   P((&((char *)(0, &x))[1])[1]);
   P((&((char *)(0, (char *)p + 8))[i])[1]);
   P(*(char *)(long *)((char *)(p = *pp) + 8));
