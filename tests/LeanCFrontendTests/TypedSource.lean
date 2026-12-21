@@ -2514,7 +2514,7 @@ def typeNameParens : TestCase := keptLowered "#514: va_arg's type name and a lis
      "long v(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n);\n" ++
      "  long r = __builtin_va_arg(ap, L); __builtin_va_end(ap); return r; }\n") fun j =>
   -- typedef0 long1 L2 ;3 struct4 P5 {6 int7 a8 ;9 }10 gp11 =12 (13 (14 struct15 P16 )17 {18 1 19 }20 )21 ;22
-  let parens := (ofKind' j "initParens").map fun fs => match field fs "spans" with
+  let parens := (ofKind' j "parens").map fun fs => match field fs "spans" with
     | some (.arr ss) => ss.filterMap fun sp => match sp with
       | .arr #[a, b] => do return (← a.int?, ← b.int?)
       | _ => none
@@ -2546,7 +2546,9 @@ def coverageGaps (cstSrc treeSrc : String) : Except String (Array String) := do
 
 /-- The check passes on a tree of its own source, and finds what a tree of
 another source of the same tokens' shape does not keep (#514): a
-parenthesis typed as a call, a unary `+` as a `-`, a cast as a call. -/
+parenthesis typed as a call, a unary `+` as a `-`, a cast as a call, and
+a typedef name written in a declaration or a type name that the tree's
+types do not record. -/
 def coverageSound : TestCase :=
   { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
       let own := "int f(int x) { return (x) + +x + (int)x; }\n"
@@ -2555,7 +2557,10 @@ def coverageSound : TestCase :=
       | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
       let cases := #[("int f(int x) { return (x); }\n", "int f(int x) { return f(x); }\n", "parentheses"),
                      ("int f(int x) { return +x; }\n", "int f(int x) { return -x; }\n", "unary +"),
-                     ("int f(int x) { return (int)x; }\n", "int f(int x) { return f  (x); }\n", "cast")]
+                     ("int f(int x) { return (int)x; }\n", "int f(int x) { return f  (x); }\n", "cast"),
+                     ("typedef int T; T   x;\n", "typedef int T; int x;\n", "typedef name 'T'"),
+                     ("typedef int T; int n = sizeof(int (*)(T));\n",
+                      "typedef int T; int n = sizeof(int (*)(int));\n", "typedef name 'T'")]
       for (a, b, k) in cases do
         match coverageGaps a b with
         | .error e => return some e

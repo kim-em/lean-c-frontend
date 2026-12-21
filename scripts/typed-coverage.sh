@@ -18,21 +18,25 @@
 #        scripts/typed-coverage.sh --realcode     the real code
 #        (any arguments are tests/staged/run.sh's)
 # Env: LEAN_CFRONT (default .lake/build/bin/lean-cfront); TYPED_COVERAGE_LOG,
-# a directory to keep the reports in (default: a temporary one, removed).
-# Exits 1 when some construct is not kept, or the oracle fails.
+# a directory to keep the reports in, each run's in a new directory of its
+# own there (default: a temporary one, removed).
+# Exits 1 when some construct is not kept, when the check fails to run (a
+# crash, or no report for a program the frontend accepts), or when the
+# oracle fails.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 REAL="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 REAL="$(realpath "$REAL")"
 tmp="$(mktemp -d)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
-logs="${TYPED_COVERAGE_LOG:-$tmp/logs}"
-mkdir -p "$logs" || exit 1
-logs="$(realpath "$logs")"
+base="${TYPED_COVERAGE_LOG:-$tmp}"
+mkdir -p "$base" || exit 1
+logs="$(mktemp -d "$(realpath "$base")/run.XXXXXXXX")" || exit 1
+[ -n "${TYPED_COVERAGE_LOG:-}" ] && echo "typed coverage reports: $logs"
 cat > "$tmp/lean-cfront" <<EOF
 #!/usr/bin/env bash
 # (The wrapper: the coverage report of each --emit=json run, in its own
-# file of $logs, then the run asked for.)
+# file of $logs, with its status, then the run asked for, and its status.)
 args=(); cov=
 for a in "\$@"; do
   case \$a in
@@ -41,12 +45,14 @@ for a in "\$@"; do
     *) args+=("\$a") ;;
   esac
 done
-if [ -n "\$cov" ]; then
-  f=\$(mktemp "$logs/r.XXXXXXXX")
-  { printf '### %s ' "\$PWD"; printf '%q ' "\$@"; echo
-    "$REAL" "\${args[@]}" 2>/dev/null; echo "### status \$?"; } > "\$f"
-fi
-exec "$REAL" "\$@"
+[ -n "\$cov" ] || exec "$REAL" "\$@"
+f=\$(mktemp "$logs/r.XXXXXXXX")
+{ printf '### %s ' "\$PWD"; printf '%q ' "\$@"; echo
+  "$REAL" "\${args[@]}" 2>/dev/null; echo "### status \$?"; } > "\$f"
+"$REAL" "\$@"
+st=\$?
+echo "### json status \$st" >> "\$f"
+exit \$st
 EOF
 chmod +x "$tmp/lean-cfront"
 LEAN_CFRONT="$tmp/lean-cfront" bash "$ROOT/tests/staged/run.sh" "$@" > "$tmp/oracle.log" 2>&1
@@ -60,14 +66,29 @@ gaps = defaultdict(list)
 left = defaultdict(int)
 runs = kept = rejected = 0
 checked = 0
+failed = []
 for name in sorted(os.listdir(d)):
+    if not name.startswith("r."):
+        continue
     with open(os.path.join(d, name), errors="replace") as f:
         lines = f.read().splitlines()
-    if not lines:
-        continue
     runs += 1
-    head = lines[0]
+    head = lines[0] if lines else "(empty report)"
+    def status(prefix):
+        for l in lines:
+            if l.startswith(prefix):
+                try:
+                    return int(l[len(prefix):])
+                except ValueError:
+                    return None
+        return None
+    st, jst = status("### status "), status("### json status ")
     summary = [l for l in lines if l.startswith("typed coverage: ")]
+    # The check exits 0 or 1 (with its report), or 1 when the frontend
+    # rejects the program (no report, and the run asked for fails too).
+    if st not in (0, 1) or (not summary and jst != 1) or (summary and jst not in (0, 1)):
+        failed.append(f"{head} (check status {st}, run status {jst})")
+        continue
     if not summary:
         rejected += 1
         continue
@@ -96,7 +117,11 @@ for k in sorted(gaps, key=lambda k: -len(gaps[k])):
         print(f"    {where} ({ctx}): {src}")
 for k in sorted(left, key=lambda k: -left[k]):
     print(f"left out {left[k]}: {k}")
-sys.exit(1 if gaps else 0)
+for h in failed[:20]:
+    print(f"FAIL the check did not run: {h}")
+if failed:
+    print(f"FAIL {len(failed)} runs of the check failed")
+sys.exit(1 if gaps or failed else 0)
 PY
 pst=$?
 [ $ost -eq 0 ] || echo "FAIL: tests/staged/run.sh failed (exit $ost)"

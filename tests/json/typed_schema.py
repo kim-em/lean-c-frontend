@@ -564,7 +564,8 @@ def derive(ast):
                         "one that reads a bound); or the assignment "
                         "as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type "
                         "name as written of an expression whose node does not hold it (va_arg's); or the parentheses "
-                        "around a compound literal taken as its object's initialiser list."),
+                        "around a compound literal taken as its object's initialiser list or an attribute's string "
+                        "argument."),
         "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex, params={
                       "type": "array", "items": {
                           "type": "object", "properties": {"name": {"type": "string"},
@@ -591,7 +592,7 @@ def derive(ast):
                           "required": ["kind", "span"], "additionalProperties": False}},
                       loc=pos, span=span),
                   obj("typeName", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
-                  obj("initParens", spans={"type": "array", "items": span, "minItems": 1})]}
+                  obj("parens", spans={"type": "array", "items": span, "minItems": 1})]}
     s["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
         "The parts of declarations and type names written outside function bodies that the AST does not "
         "hold, as written, in source order. Omitted when empty."))

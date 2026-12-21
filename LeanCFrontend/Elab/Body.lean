@@ -2535,9 +2535,14 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | _, _ => warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
     -- In C23 GCC types the arguments after the first, and discards them
     -- with their declarations (as `typedOnly` does): they are kept as
-    -- written (#514).
+    -- written (#514). Discarded, they use no external symbol and take no
+    -- address (`typedOnly` keeps those of code checked but not evaluated
+    -- that is part of the program).
     else
-      keepFoldedArg (← typedOnly (elabRaw args[1]!))
+      let s0 ← get
+      let x ← typedOnly (elabRaw args[1]!)
+      modify fun s => { s with extUses := s0.extUses, addrTaken := s0.addrTaken }
+      keepFoldedArg x
     return some (mk .vaStart #[ap] voidT)
   | "__builtin_va_end" => nargs 1; return some (mk .vaEnd #[← vaListPtr args[0]! true] voidT)
   | "__builtin_va_copy" =>
@@ -4052,12 +4057,9 @@ partial def compoundListInit? (t : QualType) (e : Syntax.Expr) :
   let s ← get
   let some (ct, l, b, i, need) ← compoundAsList? t e | return none
   -- The parentheses around the literal, as written (#514).
-  let rec parens (acc : Array TypedSource.Span) : Syntax.Expr → Array TypedSource.Span
-    | .paren pl x => parens (acc.push (spanOf pl)) x
-    | _ => acc
   let keepParens : ElabM Unit := do
-    let ps := parens #[] e
-    if !ps.isEmpty then keepWritten (.initParens ps)
+    let ps := parenSpans #[] e
+    if !ps.isEmpty then keepWritten (.parens ps)
   let some k := need | do
     let (tree, w) ← elabInitializer t i
     keepParens
@@ -5815,9 +5817,10 @@ partial def asmFolded (x : AExpr) (v : Int) : AExpr :=
 
 /-- The pointer constant `c` that the operand `x` of an `asm` immediate
 folds to (its conditions decided, `foldPtrConds`), with `x` kept as
-written when they differ (`TypedSource.ExprNode.folded`, #514). -/
+written (`TypedSource.ExprNode.folded`, #514): always, as comparing them
+would walk their types as trees (the Codex review). -/
 partial def asmFoldedPtr (x c : AExpr) : AExpr :=
-  if c == x then x else mkE (.folded x c) c.ty c.cat c.loc x.span
+  mkE (.folded x c) c.ty c.cat c.loc x.span
 
 /-- The operand `x` (an rvalue) of an immediate-only input `n`: an integer
 constant expression, folded; or, on a target with symbolic immediates
@@ -6264,6 +6267,12 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   let _ ← applyMayAlias (.ofType (.function ft)) (declMayAlias s.attrs d.attrs)
   if let some tp := a.transparentUnion then
     fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
+  -- A definition of the function already made (a `gnu_inline` one this
+  -- one replaces), as it is before this one is declared (#514).
+  let prior : Option (Nat × TypedSource.FunctionDecl) ← do
+    match ← lookupOrdinary name with
+    | some (.function i) => pure (((← get).functions[i]?.filter (·.body.isSome)).map (i, ·))
+    | _ => pure none
   let idx ← declareFunction name pos (declTokens f.decl) ft s a none true
   -- A definition is a use of a deprecated typedef name or tag in its
   -- specifiers, deprecated itself or not (GCC 14); it is deprecated from
@@ -6321,13 +6330,14 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
     pure { r with typeofOperands := typeofs.filterMap id,
                   constExprs := TypedSource.ConstExpr.sourceOrder consts,
                   writtenParts := TypedSource.WrittenPart.sourceOrder parts }
-  -- A `gnu_inline` definition this one replaces is kept as written (#514).
+  -- A `gnu_inline` definition this one replaces is kept as written, as
+  -- it was, by where its body starts (#514).
   modify fun st =>
-    let replaced := match st.functions[idx]? with
-      | some old@{ body := some _, .. } => st.replacedFunctions.push old
-      | _ => st.replacedFunctions
+    let replaced := match prior, st.definedAt[idx]? with
+      | some (i, old), some k => if i == idx then st.replacedFunctions.push (k, old) else st.replacedFunctions
+      | _, _ => st.replacedFunctions
     { st with functions := st.functions.modify idx ({ · with body := some body }),
-              replacedFunctions := replaced }
+              replacedFunctions := replaced, definedAt := st.definedAt.insert idx f.body.loc.first }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :
     ElabM TypedSource.FunctionBody := do

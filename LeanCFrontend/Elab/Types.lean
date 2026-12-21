@@ -50,7 +50,8 @@ partial def bitFieldValue? (s : State) (e : AExpr) : Option Member :=
   | .stmtExpr _ _ (some v) => bitFieldValue? s v
   | _ => none
 
-/-- Whether `e` is, through parentheses and generic selections, a statement
+/-- Whether `e` is, through parentheses, generic selections, `__extension__`
+and `__real__` of a real operand, a statement
 expression that is an lvalue (`Elab.stmtExprKeepsLvalue`): GCC takes its
 alignment (`__alignof__`) as its type's, not the alignment its object was
 declared with, and a bit-field there as the field's value (black-box
@@ -59,6 +60,9 @@ def throughStmtExpr : AExpr → Bool
   | .mk (.stmtExpr ..) _ c _ _ => c == .lvalue
   | .mk (.paren x _) _ _ _ _ | .mk (.generic _ x _ _ _) _ _ _ _ | .mk (.extension x) _ _ _ _ =>
     throughStmtExpr x
+  -- (`__real__` of a real operand is the operand, as written around it,
+  -- #514.)
+  | .mk (.realImag false x) _ _ _ _ => throughStmtExpr x
   | _ => false
 
 /-- Whether `e` is a bit-field lvalue other than through a statement
@@ -732,12 +736,20 @@ def strOfExpr? : Syntax.Expr → Option String
 
 def isPow2 (n : Nat) : Bool := n > 0 && n &&& (n - 1) == 0
 
+/-- The spans of the parentheses around `e`, outermost first, after `acc`. -/
+def parenSpans (acc : Array TypedSource.Span) : Syntax.Expr → Array TypedSource.Span
+  | .paren l x => parenSpans (acc.push (.ofPair l.first l.last)) x
+  | _ => acc
+
 /-- Keep the string literal argument `index` of the attribute `attr`, the
 argument `e`, whose text is `value`, as written
 (`TypedSource.WrittenPart.text`, #514). -/
-def keepAttrText (attr : String) (index : Nat) (e : Syntax.Expr) (value : String) : ElabM Unit :=
+def keepAttrText (attr : String) (index : Nat) (e : Syntax.Expr) (value : String) : ElabM Unit := do
   let l := (Syntax.Expr.initString? e).map (·.1) |>.getD e.loc
   keepWritten (.text attr index value l.pos (.ofPair l.first l.last))
+  -- And the parentheses around it (`section ((".s"))`, the Codex review).
+  let ps := parenSpans #[] e
+  if !ps.isEmpty then keepWritten (.parens ps)
 
 def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attribute) :
     ElabM AttrInfo := do
@@ -851,8 +863,10 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
     let (m, keep) ← match args with
       | .exprs #[e] =>
-        match e.unparen with
-        -- (The machine mode as written, with the argument, #508.)
+        -- (Not in parentheses, which GCC 14 takes as an expression: `QI`
+        -- undeclared, the Codex review of #514.)
+        match e with
+        -- (The machine mode as written, #508.)
         | .ident l m => pure (normAttrName m, keepAttrName n 0 m l)
         | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"

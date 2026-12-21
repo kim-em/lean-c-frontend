@@ -4736,7 +4736,9 @@ These attributes are honoured:
   declared type's signedness: `signed char`, `short`, `int`, `long` or
   `__int128`, or their unsigned versions (plain `char` has the target's
   signedness, so `char` with `mode(TI)` is `unsigned __int128` on AArch64).
-  glibc uses `mode(__word__)` in `<sys/types.h>`. `SF` and `DF` on a real
+  glibc uses `mode(__word__)` in `<sys/types.h>`. The argument is an
+  identifier: a parenthesized one, `mode((QI))`, is rejected
+  (`attr.bad-argument`), as GCC rejects it (#514). `SF` and `DF` on a real
   floating type (`float`, `double`, `long double`) select `float` and
   `double`, as libgcc-style code spells them (`typedef float SFtype
   __attribute__((mode(SF)))`); the qualifiers stay. On a parameter the mode
@@ -7102,9 +7104,11 @@ constructors, with the same fields and meaning, and in addition:
   `assign`, `var`, each with its span); `typeName type loc span`, the
   type name as written of an expression whose node does not hold it
   (`va_arg`'s, whose node has the type unqualified, as the AST has it);
-  and `initParens spans`, the parentheses around a compound literal that
-  GCC takes as its object's initialiser list (`Init.compound`), each
-  pair's span, outermost first. They are in the
+  and `parens spans`, the parentheses around a compound literal that
+  GCC takes as its object's initialiser list (`Init.compound`) or around
+  a string argument of an attribute (a `text`), each pair's span,
+  outermost first (those around `mode`'s argument are its `attrName`'s
+  `wrappers`). They are in the
   `writtenParts` of the function body they are written in, or of the
   program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
   An attribute typing ignores or refuses keeps nothing.
@@ -7642,7 +7646,7 @@ which `tests/json/run.sh` checks is up to date):
   `text` (with `owner`, `index`, `value`, `loc` and `span`), `boundSize`
   (with `bound` and `size`), `boundAssign` (with `bound`, `written`,
   each with `kind`, `paren`, `assign` or `var`, and `span`, `loc` and
-  `span`), `typeName` (with `type`, `loc` and `span`) or `initParens`
+  `span`), `typeName` (with `type`, `loc` and `span`) or `parens`
   (with `spans`, not empty);
 - `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
@@ -7682,16 +7686,27 @@ each `typeof (type-name)` a `typeofType`, each `_Static_assert` message
 and string argument a `text`; each typedef name written in a type name
 inside an expression must be a written name of the types the node with
 the expression's span holds, and one written in a declaration a written
-name of some type of the tree (or of a declaration's spelling,
-`DeclLoc.spelling`). It prints each construct not kept
+name of the type (or of the spelling, `DeclLoc.spelling`) of the entity
+the tree has at the position of that declarator's identifier (for a
+parameter of a prototype, the enclosing declarator's entity); a
+declarator with no entity at its position (a typedef's, a member's) is
+checked against all the tree's typedef names, and counted as left out.
+The callee of a builtin call must be the builtin's node (its parentheses
+`calleeWrappers`); an attribute's arguments are checked where typing
+keeps them (a standard `deprecated` or `nodiscard` message, a GNU
+attribute among those the tree keeps), with their parentheses
+(`parens`). It prints each construct not kept
 (`FILE:LINE:COL: not kept: KIND (CONTEXT): SOURCE [tokens A-B; the tree
 has KINDS]`), then what it leaves out, by kind (the callee name of a
 builtin call, which the call's node implies; the arguments of `format`,
-`nonnull` and other attributes that are not expressions of the program;
+`nonnull` and other attributes that are not expressions of the program,
+and of attributes where typing ignores them;
 the arguments of statement attributes, which typing does not type; the
 typedef name of an `_Atomic` type, whose base `Ast.CType.atomic` holds
 without typedef names; the typedef name of a type a `mode` attribute
-replaces), then a count, and exits 1 when some construct is not kept.
+replaces; the typedef names of declarators with no entity at their
+position), then a count, and exits 1 when some construct is not kept.
 `tests/json/run.sh` runs it on each corpus file it types;
 `scripts/typed-coverage.sh` runs it with each file's own flags over the
-whole corpus (`tests/staged/run.sh`) or the real code (`--realcode`).
+whole corpus (`tests/staged/run.sh`) or the real code (`--realcode`),
+and fails when the check fails to run on a program the frontend accepts.

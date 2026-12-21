@@ -409,7 +409,7 @@ each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
 with `owner`, `index`, `value`, `loc` and `span`, `boundSize`
 with `bound` and `size`, `boundAssign` with `bound`, `written`, each
 with `kind` and `span`, `loc` and `span`, `typeName` with `type`, `loc`
-and `span`, or `initParens` with `spans`). -/
+and `span`, or `parens` with `spans`). -/
 def wWrittenPart : WrittenPart → EncM Unit
   | .prototypeBound b x ps => do
     kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
@@ -431,8 +431,8 @@ def wWrittenPart : WrittenPart → EncM Unit
     kindObj "boundSize"; key "bound"; wStr b; key "size"; wExpr x; close
   | .typeName t l sp => do
     kindObj "typeName"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
-  | .initParens sps => do
-    kindObj "initParens"; key "spans"; wArr sps wSpan; close
+  | .parens sps => do
+    kindObj "parens"; key "spans"; wArr sps wSpan; close
   | .boundAssign b ws l sp => do
     kindObj "boundAssign"; key "bound"; wStr b
     key "written"; wArr ws fun (k, s) => do kindObj k; key "span"; wSpan s; close
@@ -1250,11 +1250,11 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   | "typeName" =>
     let fs ← fields j w #["kind", "type", "loc", "span"]
     return .typeName (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
-  | "initParens" =>
+  | "parens" =>
     let fs ← fields j w #["kind", "spans"]
     let sps ← fld fs "spans" (decArrayOf decSpan)
-    if sps.isEmpty then within ".spans" (fail "an initParens part without parentheses")
-    return .initParens sps
+    if sps.isEmpty then within ".spans" (fail "an parens part without parentheses")
+    return .parens sps
   | "boundAssign" =>
     let fs ← fields j w #["kind", "bound", "written", "loc", "span"]
     let part (j : Json) : DecM (String × Span) := do

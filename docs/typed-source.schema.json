@@ -10897,7 +10897,7 @@
       ]
     },
     "writtenPart": {
-      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, or the message of _Static_assert, owner _Static_assert and index 1), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's); or the parentheses around a compound literal taken as its object's initialiser list.",
+      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, or the message of _Static_assert, owner _Static_assert and index 1), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's); or the parentheses around a compound literal taken as its object's initialiser list or an attribute's string argument.",
       "oneOf": [
         {
           "type": "object",
@@ -11206,7 +11206,7 @@
           "type": "object",
           "properties": {
             "kind": {
-              "const": "initParens"
+              "const": "parens"
             },
             "spans": {
               "type": "array",

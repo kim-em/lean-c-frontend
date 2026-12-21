@@ -88,9 +88,11 @@ def tag : ExprNode → String
 
 /-- The kinds of node a builtin call may type to, whose callee the node
 implies (`builtinCall` names the builtin; the others are what typing made
-of one). -/
+of one). The nodes that only wrap one, `calleeWrappers` and `foldedArgs`,
+are not among them: the node they wrap, with the same span, must be (the
+Codex review). -/
 def builtinTags : List String :=
-  ["calleeWrappers", "builtinCall", "builtin", "foldedArgs", "atomicOp", "atomicLoad", "atomicStore", "atomicExchange",
+  ["builtinCall", "builtin", "atomicOp", "atomicLoad", "atomicStore", "atomicExchange",
    "atomicRMW", "atomicCompareExchange", "atomicFence", "atomicSignalFence", "vaArg", "vaListCopy"]
 
 /-- The kinds of node the syntax tree's expression `e` may be typed to
@@ -106,7 +108,7 @@ def accepts : Syntax.Expr → List String
   | .generic .. => ["generic"]
   | .stmtExpr .. => ["stmtExpr", "stmtExprValue", "folded"]
   | .index .. => ["deref", "vmTypeName"]
-  | .call .. => ["call", "calleeWrappers"] ++ builtinTags
+  | .call .. => ["call"] ++ builtinTags
   | .member .. | .arrow .. => ["member", "bitField", "complexPart"]
   | .postInc .. | .postDec .. => ["incDec", "ptrIncDec", "vmPtrIncDec", "atomicCompound"]
   | .compoundLit .. => ["compoundLit", "staticCompoundLit", "vmTypeName", "unevaluatedBounds"]
@@ -184,11 +186,20 @@ def nodeTypes (e : Expr) : Array QualType :=
   | _ => own
 
 /-- What the tree has: the kinds of node at each span (`Span.packed`), and
-the typedef names of the types each holds (`nodeTypes`), and every typedef
-name written anywhere in it (`names`). -/
+the typedef names of the types each holds (`nodeTypes`), the typedef
+names of the type of each entity declared at a position (`atPos`: an
+object, a function or a parameter, by the position of its identifier in
+each of its declarations, with the names that declaration was spelt with,
+`Ast.DeclLoc.spelling`), and every typedef name written anywhere in it
+(`names`). -/
 structure Index where
   tags : Std.HashMap Nat (Array String) := {}
   written : Std.HashMap Nat (Array String) := {}
+  atPos : Std.HashMap SrcPos (Array String) := {}
+  /-- The typedef names of the declared type of each block-scope static
+  object of variably modified type (`Stmt.vmStatic`), by its symbol: its
+  global has the type lowered. -/
+  vmStatics : Std.HashMap String (Array String) := {}
   names : Std.HashSet String := {}
 
 namespace Index
@@ -201,6 +212,16 @@ def addTag (ix : Index) (sp : Span) (t : String) : Index :=
 def addType (ix : Index) (q : QualType) : Index :=
   let ns := writtenNames #[] q
   if ns.isEmpty then ix else { ix with names := ns.foldl (·.insert ·) ix.names }
+
+/-- The typedef names `ns` of the entity declared at `pos` (`atPos`). -/
+def addAt (ix : Index) (pos : SrcPos) (ns : Array String) : Index :=
+  { ix with atPos := ix.atPos.alter pos fun
+      | some xs => some (xs ++ ns)
+      | none => some ns }
+
+/-- An entity of type `q` declared at `pos`. -/
+def addEntity (ix : Index) (pos : SrcPos) (q : QualType) : Index :=
+  (ix.addType q).addAt pos (writtenNames #[] q)
 
 def addNodeTypes (ix : Index) (sp : Span) (qs : Array QualType) : Index :=
   let ns := qs.foldl writtenNames #[]
@@ -234,8 +255,10 @@ def addExpr (ix : Index) (e : Expr) : Index :=
 def addStmt (ix : Index) (s : Stmt) : Index :=
   match s with
   | .initObject _ q init => (ix.addType q).addInit init
-  | .typedef _ q | .vmStatic _ q | .vlaObject _ q _ _ _ => ix.addType q
-  | .declare d => ix.addType d.var.type
+  | .vmStatic sym q =>
+    { ix.addType q with vmStatics := ix.vmStatics.insert sym (writtenNames #[] q) }
+  | .typedef _ q | .vlaObject _ q _ _ _ => ix.addType q
+  | .declare d => ix.addEntity d.var.loc d.var.type
   | _ => ix
 
 def expr (ix : Index) (e : Expr) : Index := foldSrcE addExpr addStmt ix e
@@ -252,24 +275,26 @@ def part (ix : Index) : WrittenPart → Index
   | .text _ _ _ _ sp => ix.addTag sp "text"
   | .boundAssign _ ws _ _ => ws.foldl (fun ix (k, s) => ix.addTag s k) ix
   | .typeName q _ sp => ix.addNodeTypes sp #[q]
-  | .initParens sps => sps.foldl (fun ix s => ix.addTag s "paren") ix
+  | .parens sps => sps.foldl (fun ix s => ix.addTag s "paren") ix
 
 def fnType (ix : Index) (f : Ast.FunType) : Index := ix.addType (.ofType (.function f))
 
-/-- The typedef names a declaration was spelt with (`Ast.DeclLoc.spelling`):
-a function's type has none of its own (`F f;`, `typedef int F (void)`). -/
-def spelling (ix : Index) (ls : Array Ast.DeclLoc) : Index :=
-  { ix with names := ls.foldl (init := ix.names) fun ns l =>
-      let sp := l.spelling
-      let ns := (sp.type.toList ++ sp.ret.toList).foldl (·.insert ·) ns
-      sp.params.foldl (fun ns p => match p with | some n => ns.insert n | none => ns) ns }
+/-- The entity of type `q` declared at each of `ls`, with the typedef
+names each declaration was spelt with (`Ast.DeclLoc.spelling`: a
+function's type has none of its own, `F f;` with `typedef int F (void)`). -/
+def declared (ix : Index) (q : QualType) (ls : Array Ast.DeclLoc) (more : Array String := #[]) : Index :=
+  let own := writtenNames more q
+  ls.foldl (init := ix.addType q) fun ix l =>
+    let sp := l.spelling
+    let ns := sp.type.toArray ++ sp.ret.toArray ++ sp.params.filterMap id
+    { (ix.addAt l.loc (own ++ ns)) with names := ns.foldl (·.insert ·) ix.names }
 
 def function (ix : Index) (d : FunctionDecl) : Index :=
-  let ix := (ix.fnType d.type).spelling d.declLocs
+  let ix := ix.declared (.ofType (.function d.type)) d.declLocs
   match d.body with
   | none => ix
   | some b =>
-    let ix := b.params.foldl (fun ix p => (ix.addType p.var.type).addType p.incoming) ix
+    let ix := b.params.foldl (fun ix p => (ix.addEntity p.var.loc p.var.type).addType p.incoming) ix
     let ix := ix.addType b.ret
     let ix := ix.stmt b.body
     let ix := b.typeofOperands.foldl expr ix
@@ -286,11 +311,14 @@ def ofProgram (t : Program) : Index := Id.run do
   for (_, q) in t.typedefs do ix := ix.addType q
   for c in t.composites ++ t.sourceOnly.composites do
     for m in c.members do ix := ix.addType m.type
-  for g in t.globals ++ t.sharedGlobals ++ t.sourceOnly.globals do ix := ix.addType g.type
   for i in t.globalInits ++ t.sharedGlobalInits ++ t.sourceOnly.globalInits do ix := ix.staticInit i
   for d in t.functions ++ t.sharedFunctions ++ t.sourceOnly.functions ++ t.replacedFunctions do
     ix := ix.function d
-  for v in t.sourceOnly.locals do ix := ix.addType v.type
+  -- (After the functions, whose `vmStatic` statements give the declared
+  -- types of their objects.)
+  for g in t.globals ++ t.sharedGlobals ++ t.sourceOnly.globals do
+    ix := ix.declared g.type g.declLocs ((ix.vmStatics[g.symbol]?).getD #[])
+  for v in t.sourceOnly.locals do ix := ix.addEntity v.loc v.type
   ix := t.typeofOperands.foldl expr ix
   ix := t.constExprs.foldl (fun ix c => ix.expr c.expr) ix
   ix := t.writtenParts.foldl part ix
@@ -334,10 +362,27 @@ def keptAttrs : List String :=
 def normAttr (n : String) : String :=
   if n.startsWith "__" && n.endsWith "__" && n.length > 4 then ((n.drop 2).dropEnd 2).toString else n
 
+/-- Whether typing keeps the arguments of the attribute `a` (on a pointer
+declarator when `pointer`), as `Elab.processAttr` takes it: a standard
+attribute (`[[...]]` without the `gnu` namespace) only when it is the
+standard `deprecated` (not on a pointer declarator) or `nodiscard`, any
+other being ignored; a GNU one when it is one of `keptAttrs` but
+`nodiscard`, which is only standard. -/
+def keepsArgs (a : Syntax.Attribute) (pointer : Bool) : Bool :=
+  let .mk _ ns name _ std := a
+  let n := normAttr name
+  if std && !(ns == some "gnu" || ns == some "__gnu__") then
+    ns.isNone && ((n == "deprecated" && !pointer) || n == "nodiscard")
+  else keptAttrs.contains n && n != "nodiscard"
+
 structure Ctx where
   ix : Index
   toks : Array Syntax.Token
   context : String
+  /-- The typedef names of the type of the entity, or of the type name in
+  an expression, whose declarator is being walked: those of its
+  parameters' declarations are among them. -/
+  inType : Option (Array String) := none
 
 abbrev M := ReaderT Ctx (StateM Report)
 
@@ -390,6 +435,16 @@ where
     | .abstract => #[]
     | .paren _ as d => as ++ declAttrs d
     | .array _ inner _ _ _ as | .func _ inner _ as => direct inner ++ as
+
+/-- The place of the identifier a declarator declares, if any. -/
+partial def declName? : Syntax.Declarator → Option Loc
+  | .mk _ dd => go dd
+where
+  go : Syntax.DirectDecl → Option Loc
+    | .name l _ _ => some l
+    | .paren _ _ d => declName? d
+    | .array _ inner _ _ _ _ | .func _ inner _ _ => go inner
+    | .abstract => none
 
 /-- `typedefs`' reason to leave out the typedef names of the specifiers
 `specs` of the declarators `ds`. -/
@@ -469,14 +524,25 @@ partial def typedefs (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarat
     (names : Option (Array String)) : M Unit := do
   let exempt := typedefExemption specs ds
   let ix := (← read).ix
+  let inType := (← read).inType
+  -- The typedef names of each declarator's entity, found at its
+  -- identifier's position, or those of the enclosing declarator's (for a
+  -- parameter of a prototype).
+  let ents := ds.map fun d => ((declName? d).bind fun l => ix.atPos[l.pos]?) <|> inType
   for (n, l) in typedefNamesOfSpecs specs do
     match exempt with
     | some why => exclude why
     | none =>
       modify fun r => { r with checked := r.checked + 1 }
-      match names with
+      match names <|> (if names.isNone && ds.isEmpty then inType else none) with
       | some ns => if !ns.contains n then gap s!"typedef name '{n}' in a type name" l
-      | none => if !ix.names.contains n then gap s!"typedef name '{n}'" l
+      | none =>
+        if !ds.isEmpty && ents.all (·.isSome) then
+          if ents.any fun e => !(e.getD #[]).contains n then gap s!"typedef name '{n}'" l
+        else
+          -- (A typedef's, a member's: no entity at a position.)
+          exclude "typedef name of a declarator with no entity at its position (checked against all the tree's typedef names)"
+          if !ix.names.contains n then gap s!"typedef name '{n}'" l
 
 /-- A type name in an expression, whose typedef names must be among
 `names`, those of the node's types. -/
@@ -484,7 +550,8 @@ partial def typeNameIn (tn : Syntax.TypeName) (names : Array String) : M Unit :=
   let .mk _ specs d := tn
   typedefs specs #[d] (some names)
   specsParts specs
-  declarator d
+  -- (Its parameters' typedef names are among the node's too.)
+  withReader (fun c => { c with inType := some names }) (declarator d)
 
 /-- The parts of declaration specifiers that are expressions or type names
 (`typeof`, `_Alignas`, `_Atomic (T)`, attributes, structure and
@@ -549,13 +616,15 @@ partial def typeName (tn : Syntax.TypeName) : M Unit := do
   specs' specs #[d]
   declarator d
 
-partial def attr (a : Syntax.Attribute) : M Unit := do
+partial def attr (a : Syntax.Attribute) (pointer : Bool := false) : M Unit := do
   let .mk _ _ name args _ := a
   let n := normAttr name
   match args with
   | .exprs xs =>
-    if keptAttrs.contains n then within s!"attribute '{n}'" do
+    if keepsArgs a pointer then within s!"attribute '{n}'" do
       for x in xs do expr x
+    else if keptAttrs.contains n then
+      for _ in xs do exclude s!"argument of attribute '{n}' where typing ignores it"
     else
       for _ in xs do exclude s!"argument of attribute '{n}' (not an expression of the program)"
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
@@ -571,11 +640,19 @@ partial def stmtAttr (a : Syntax.Attribute) : M Unit := do
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
   | .none => pure ()
 
+/-- The declarator `d` of an entity: those of its parameters are walked
+with the entity's typedef names (`Ctx.inType`), when it has a position. -/
+partial def entityDeclarator (d : Syntax.Declarator) : M Unit := do
+  let ix := (← read).ix
+  match (declName? d).bind fun l => ix.atPos[l.pos]? with
+  | some ns => withReader (fun c => { c with inType := some ns }) (declarator d)
+  | none => declarator d
+
 partial def declarator (d : Syntax.Declarator) : M Unit := do
   let .mk ptrs dd := d
   for p in ptrs do
     let .mk _ _ as := p
-    for a in as do attr a
+    for a in as do attr a (pointer := true)
   directDecl dd
 
 partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
@@ -637,7 +714,7 @@ partial def declaration (d : Syntax.Declaration) : M Unit := do
     for i in inits do
       let .mk _ lead decl _ as init := i
       for a in lead do attr a
-      declarator decl
+      entityDeclarator decl
       for a in as do attr a
       if let some init := init then initializer init
   | .staticAssert _ c msg => staticAssert c msg
@@ -689,7 +766,7 @@ def check (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (t : Program
       | .func f =>
         within "function definition" do
           specs' f.specs #[f.decl]
-          declarator f.decl
+          entityDeclarator f.decl
           for k in f.krDecls do declaration k
           stmt f.body
       | .asm .. | .pragma .. | .empty _ => pure ()

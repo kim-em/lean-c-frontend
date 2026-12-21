@@ -884,12 +884,15 @@ requirement `hardwarefloat`).
   GCC takes as its object's initialiser list, and a size that reads a
   `__vla_bound` object; `boundAssign`, the `--emit=c` form of a bound's
   assignment; `typeName`, `va_arg`'s type name with its typedef names
-  (the node's type is unqualified); `initParens`, the parentheses
-  around a compound literal GCC takes as its object's initialiser list. `foldedArgs` now also holds C23 `va_start`'s second
+  (the node's type is unqualified); `parens`, the parentheses
+  around a compound literal GCC takes as its object's initialiser list
+  and around an attribute's string argument. `foldedArgs` now also holds C23 `va_start`'s second
   argument (now typed, its declarations discarded, as GCC does: an
   undeclared name there is an error, which was accepted) and the
   expected value of a file-scope `__sync` compare-and-swap; `folded` an
-  `asm` immediate (as written, with its value). `attrName`'s `span` is
+  `asm` immediate (as written, with its value, even when they are the
+same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
+(`attr.bad-argument`), as GCC does; it was accepted. `attrName`'s `span` is
   now the identifier's, not the argument's (they differ only with
   `wrappers`). The new optional program member `replacedFunctions` keeps
   the `gnu_inline` definitions a later definition replaced, with their

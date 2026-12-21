@@ -1206,10 +1206,12 @@ inductive WrittenPart where
   holds it otherwise: `va_arg`'s, whose node has the type unqualified, as
   the AST has it (#514). -/
   | typeName (type : QualType) (loc : SrcPos) (span : Span)
-  /-- The parentheses written around a compound literal that GCC takes as
-  its object's initialiser list (`Init.compound`, `T s = ((T){ 1 });`),
-  which only group it: the span of each pair, outermost first (#514). -/
-  | initParens (spans : Array Span)
+  /-- The parentheses written around a construct the tree keeps without
+  them, which only group it: a compound literal that GCC takes as its
+  object's initialiser list (`Init.compound`, `T s = ((T){ 1 });`), and a
+  string argument of an attribute (`section ((".s"))`, `text`): the span
+  of each pair, outermost first (#514). -/
+  | parens (spans : Array Span)
   deriving Repr, Inhabited, BEq
 
 /-- The span of a written part (`WrittenPart`): its expression's, or its
@@ -1218,7 +1220,7 @@ def WrittenPart.span : WrittenPart → Span
   | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
   | .boundSize _ (.mk _ _ _ _ sp)
   | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ sp => sp
-  | .initParens sps => sps[0]?.getD default
+  | .parens sps => sps[0]?.getD default
 
 /-- `f` applied to the expression of a written part (`WrittenPart`), and
 `t` to the types of a prototype bound's parameters. -/
@@ -1226,7 +1228,7 @@ def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : 
   | .prototypeBound b x ps => .prototypeBound b (f x) (ps.map fun (n, q) => (n, t q))
   | .attrExpr a i e v => .attrExpr a i (f e) v
   | .boundSize b x => .boundSize b (f x)
-  | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.initParens ..) => p
+  | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p
   | .typeName q l sp => .typeName (t q) l sp
   | .typeofType u q l sp => .typeofType u (t q) l sp
 
