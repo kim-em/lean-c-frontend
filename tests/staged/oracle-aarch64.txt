@@ -87,6 +87,7 @@
 # #447 review (branch review-447-additions, binary of 4e6e859a on b431c5fc): erasedVM lvalue folds are kept as values (lvalue uses refused), GCC's side effects of comma operands in __alignof__, additions over pointer casts refused; the new files are the review's tests
 # #473 (branch werror-473, binary of b93d8502 on 04bd13ea): a GNU deprecated attribute is no longer ignored with attr.ignored (warn.deprecated at its uses instead)
 # #473 (branch werror-473, binary of b93d8502 on 04bd13ea): new tests of warn.deprecated
+# #473 (branch werror-473, binary of b5414db4 on 04bd13ea): tests/elab/fail/permissive-pointer-conditional.c moved to tests/elab/warn/ (-fpermissive now makes a conditional pointer mismatch a warning, as GCC 14), its entry under the old name removed
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1150,6 +1151,7 @@ tests/elab/warn/implicit-redeclared-in-scope.c 977b079814f9434b0f88188d2228eb6fc
 tests/elab/warn/init-override-literal-side-effects.c 70ec6c4aea3c22e665045fb0154bc77af3ad64e9ffbf5acf7a44db471225a406
 tests/elab/warn/init-override-side-effects.c 0539bb428625789ef6287a4af26fc2f9921c2656c83cb799df41f3de8341783a
 tests/elab/warn/multichar.c 1143f9cfe556d0e7889f434333c2823ab474949ac41d73473462eb8070c4330c
+tests/elab/warn/permissive-pointer-conditional.c be25a02372e8a2a3388309daf90850e68e811513a61a21ce3f7a6bbe36293765
 tests/elab/warn/plain-complex.c 4786c21568f1836cd3c4d9b3ffd3ed0013eb75df13deb20e40645a4c95f06149
 tests/elab/warn/pointer-to-int-permissive.c c8a095d636271ffa0487b74561e8d779558bacf210a8adfd4a06bf17e5fcd716
 tests/elab/warn/pragma-unknown.c 9c136b08f35d219e1b8331a618582e8109d15070819959e55596072a4685f8a6
