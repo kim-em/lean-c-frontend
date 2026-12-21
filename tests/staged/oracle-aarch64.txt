@@ -85,6 +85,8 @@
 # branch stmtexpr-attr-457: Codex review fixes and new cases (#457, #458)
 # #447 review (branch review-447-additions, binary of 4e6e859a on b431c5fc): erasedVM lvalue folds are kept as values (lvalue uses refused), GCC's side effects of comma operands in __alignof__, additions over pointer casts refused; the new files are the review's tests
 # #447 review (branch review-447-additions, binary of 4e6e859a on b431c5fc): erasedVM lvalue folds are kept as values (lvalue uses refused), GCC's side effects of comma operands in __alignof__, additions over pointer casts refused; the new files are the review's tests
+# #473 (branch werror-473, binary of b93d8502 on 04bd13ea): a GNU deprecated attribute is no longer ignored with attr.ignored (warn.deprecated at its uses instead)
+# #473 (branch werror-473, binary of b93d8502 on 04bd13ea): new tests of warn.deprecated
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1129,6 +1131,14 @@ tests/elab/warn/cpp-pragma-once-main.c ee112a5bf361b4d1546e1ab0cac1aae2c159d3013
 tests/elab/warn/cpp-pragma-system-header-main.c b8e11f5f0803504cb2151c21bac4e42811714b550443fab0795cfc4e0568361c
 tests/elab/warn/cpp-undef-builtin.c d8a65f7cf70021d3b9d2b090c3863651f51d5a3af58be7ce0cfdbb6730c9e465
 tests/elab/warn/decimal-unsigned.c cd0790f7e847c546b37116c921b620e4bccebb093d6fcca18c8eae04f3fd0f11
+tests/elab/warn/deprecated-c23.c de0256f21df5dc4cd3b26c8b5155b69f6ca161c94114be136b64cd981378a82e
+tests/elab/warn/deprecated-enumerator.c 72ad83648aee902ddfad2fa9e0fbc1f646a828c3b64dd2e808210665950d62dc
+tests/elab/warn/deprecated-function.c e7a7a66dbab2336b7034b4352ca823fcd9acef21dd97dfaa2df7f4ed8aa77249
+tests/elab/warn/deprecated-ignored.c f86606aee1be4ea8e27f8d914647f01a15eb74c41cf95fcc8d1e86e5afc6c429
+tests/elab/warn/deprecated-member.c cd37281a713a8f4d58ed6bcd8e30dc5da0bf52f27e1fd49b81df3ab9bd3d618a
+tests/elab/warn/deprecated-tag.c 1bc51784c0a486d85d1750bdc7a2b823573f9aba63a3f749e2f2f5821a5cbd75
+tests/elab/warn/deprecated-typedef.c 86b5e6a8a092a350ce8e81263fbaaf20b3fd96225f1746e9c0d6de7a0b2a19ab
+tests/elab/warn/deprecated-variable.c 4c9e8bef277ce3ddefbba699f1cd8a7898ac845d0cff04b08d9c542aec928856
 tests/elab/warn/does-not-declare.c 38ca2868341235036bacc7237f731ac2e3284f18ae43e409969793bd5d83a7f4
 tests/elab/warn/enum-range-gnu.c 625a219191b595c1048474412356941052ecd7563d406ce2790eead472e0a6b4
 tests/elab/warn/extern-initialized.c 73c6d7c0a5fd0faebccdd22fbe5f05ddb6e92cb0640b8439c66c2a3f728111ec
@@ -1999,7 +2009,7 @@ tests/parse/fail/u8-char-c17.c 78156e5c481bde12c812e8f153a4920ba27e1d603f5ee5da0
 tests/parse/fail/unterminated.c 04181942e6c7258258fb514ac574f1f2fb439d3316ce758741cc81851f6961e2
 tests/parse/fail/variadic-c17.c d40a288fe1f36ea80151dac661faca79904b88cbce2d5f3093aeeef9b983afa9
 tests/parse/ok/aggregates.c c4e13262ce96c0d01748d5c9fbe9dee6f491d8ef42197804a2b49d292156302e
-tests/parse/ok/c23-attributes.c eeb02f7cbed112d22fc0999f326283fa358b96e74b58eed656b5f57546586437
+tests/parse/ok/c23-attributes.c a108160586a9e7fa0db76473741d2a64b85279b7aa701724630b20ce2d27fc92
 tests/parse/ok/c23.c 2f5f89c38c815f483f703609fa0cd67020b03db58653e2859172ea1ee9ac8924
 tests/parse/ok/declarators.c 661424dcc3f5e1b33439c7069e05f877651cacba488d65dc04e4ce3618038528
 tests/parse/ok/expressions.c dc677b44083cae31f157f5299e9fb0b47cea8008a6342010bd55317649df1959
