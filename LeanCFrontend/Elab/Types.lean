@@ -1598,6 +1598,7 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- Any other operand is kept, not evaluated (`State.typeofOperands`).
     -- (Decided before the state is updated: a state read in the condition
     -- would be held while the arrays are pushed to, which would copy them.)
+    refuseUnsetBound x l.pos "typeof"
     let evaluated ← do
       if !(← isVMM x.ty.ty) || x.node matches .var _ then pure false
       else pure !VLA.nullDesignator (x.toAst (← get).lowerCtx)

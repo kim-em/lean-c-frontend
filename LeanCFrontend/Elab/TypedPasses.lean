@@ -86,6 +86,11 @@ partial def markE : Expr → Expr
     let as := as.map markE
     .mk (.builtinCall n as un (.arg (some (k, c, fe || as[0]?.any fun x => floatingConvOf k x.ty.ty ty.ty))))
       ty cat loc sp
+  | .mk (.builtinCall n as un (.sequencedArg (some (k, c, fe)))) ty cat loc sp =>
+    let as := as.map markE
+    .mk (.builtinCall n as un
+        (.sequencedArg (some (k, c, fe || as[0]?.any fun x => floatingConvOf k x.ty.ty ty.ty))))
+      ty cat loc sp
   | .mk n ty cat loc sp => .mk (flagNode ty (markN n)) ty cat loc sp
 
 partial def markN : ExprNode → ExprNode

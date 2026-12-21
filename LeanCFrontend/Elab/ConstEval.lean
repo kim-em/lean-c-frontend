@@ -340,4 +340,27 @@ def evalIntConstExpr (s : State) (e : Expr) : CEval Int := do
   | .ok () => evalIntConst s e
   | .error err => throw err
 
+/-- Refuse, at `pos`, an operand `x` of `sizeof` or `typeof` (`what`)
+whose type has a hidden bound that a size expression sets in an arm of a
+conditional that its constant condition does not select: `sizeof *(0 ?
+(int (*)[++n])0 : 0)`, `typeof (*(1 ? 0 : (int (*)[++n])0))`. Nothing sets
+the bound, which GCC computes there (14, as a black box: the size is `4 *
+(n + 1)`, and `n` is incremented; #400). -/
+def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String) : ElabM Unit := do
+  let bs := TypedSource.typeBounds x.ty.ty
+  if bs.isEmpty then return
+  let s ← get
+  -- The declarations in the arms that constant conditions do not select.
+  let dead := TypedSource.foldSrcE (fun acc e =>
+      match e.rawNode with
+      | .cond c a b =>
+        match (evalIntConst s c.toAstConst).run false with
+        | .ok (v, _) => acc ++ (if v == 0 then a else b).decls
+        | .error _ => acc
+      | _ => acc)
+    (fun acc _ => acc) #[] x
+  if dead.any (fun d => bs.contains d.var.name) then
+    fail pos "unsupported.vla-dead-arm"
+      s!"{what} of a variable length array type whose size expression is in the arm of a conditional that its constant condition does not select is not supported"
+
 end LeanCFrontend.Elab

@@ -1975,11 +1975,25 @@ would read nothing (a named object or a designator through null pointers,
 above). Such an operand can have a size expression only in the arm of a
 conditional that its constant condition does not select (`sizeof *(0 ?
 (int (*)[n++])0 : 0)`), which is dropped unmarked. The arm is not
-evaluated (6.5.15p4), but its type is the conditional's: a size that
-depends on that arm's bound reads a bound that is never set (an
-indeterminate read, which the interpreter reports), where GCC evaluates
-the size expression (`sizeof *(0 ? (int (*)[++n])0 : 0)` is `4 * (n + 1)`
-in GCC 14, which increments `n`); this divergence predates the marker.
+evaluated (6.5.15p4), but its type is the conditional's, and GCC
+evaluates the size expression for the `sizeof` (`sizeof *(0 ? (int
+(*)[++n])0 : 0)` is `4 * (n + 1)` in GCC 14, as a black box at `-O0` and
+`-O2`, and increments `n`; also through a `typeof` of such an operand,
+whose declaration GCC gives that size), where nothing in the AST would set
+the bound. So the operand of a `sizeof` of variable length array type, and
+of a `typeof`, whose type has a bound that a size expression sets in an
+arm that a constant condition (an integer constant the elaborator folds:
+`0`, `1 - 1`) does not select, anywhere in the operand, is refused
+(`unsupported.vla-dead-arm`, `Elab.refuseUnsetBound`; #400), whether or
+not the operand is evaluated (`sizeof *(0 ? (int (*)[++n])0 : 0 + 0)`
+evaluates the conditional). A condition that is not constant (`sizeof *(k
+? (int (*)[++n])0 : 0)` with `k` 0) leaves the bound unset at run time, an
+indeterminate read that the interpreter reports, where GCC reads an unset
+size (24 at `-O0` and 16 at `-O2`, as a black box); so do a pointer
+arithmetic and a subscript of such a conditional (`(0 ? (int
+(*)[++n])a : 0) + 1`), whose element size GCC 14 also reads unset. The
+size of a pointer to such an array (`sizeof (0 ? (int (*)[++n])0 : 0)`)
+and a conditional whose value is discarded need no bound, and are kept.
 
 Everywhere else that a size expression is dropped, no node is left to mark,
 and C specifies that it is not evaluated at run time, so no implementation
@@ -2006,11 +2020,11 @@ evaluates it there:
   treated as `*` (6.7.6.2p5); a bound outside the parameter list
   (`typedef int (*F (void))[n++];`) is evaluated as any other.
 
-One exception: the hint of `__builtin_expect` (its second argument) is
-dropped whole (`BuiltinLowering`), with any `sizeof` in it, although GCC
-evaluates it (`__builtin_expect (x, m++)` increments `m` in GCC 14): a
-hint with side effects is not as GCC compiles it, and a `sizeof` in the
-hint leaves no node, so no marker either.
+The hint of `__builtin_expect` (its second argument), when it has no side
+effects or GCC does not evaluate it (*Builtins*), is dropped whole
+(`BuiltinLowering`), with any `sizeof` in it, which leaves no node, so no
+marker either; a hint with side effects that GCC evaluates is kept and
+evaluated (`sequencedArg`).
 
 Each of these inside the operand of a `sizeofType` or `alignofType` node
 still marks that node. A compound literal of variably modified type sets
@@ -3977,7 +3991,39 @@ dialects, under `__extension__` and in system headers;
 `parse.variadic-without-named` otherwise, as GCC's `-pedantic-errors`;
 #389), whose arguments a GNU dialect reads after `__builtin_va_start(ap,
 0)` (above). `__builtin_expect(e, c)` is
-`e` converted to `long`. `__builtin_huge_val`, `__builtin_inf` (and their
+`e` converted to `long`, as GCC (14, as a black box, at `-O0` to `-O3`,
+on x86-64 and AArch64) computes it, keeping the evaluation of the hint `c`
+and the sequence points of a call where GCC has them (#400). GCC evaluates
+`c` first, then `e`, as the arguments of a call, unless it folds `e` to a
+constant, when it drops `c`, side effects and all (`__builtin_expect (1,
+k++)` leaves `k`, even at run time). So the call is:
+- `e` (converted), when neither `e` nor `c` has side effects, or `e` is an
+  integer constant expression (and has no `__builtin_constant_p`, whose
+  value GCC folds differently at different optimisation levels): `c` is
+  dropped, unevaluated;
+- `({ e; })` (`e` converted), a statement expression with no objects, when
+  `e` has side effects and `c` has none: the call's sequence points, so
+  that `x = __builtin_expect (x++, 1L)` is defined, as it is in GCC (which
+  gives `x` its old value), where `x = x++` would not be;
+- `({ (void) c; e; })` (`c` converted to `long` too), when `c` has side
+  effects and `e` is a value GCC does not fold (`Elab.expectOpaque`): the
+  read of an object whose type is not `const`, an assignment, an increment
+  or a decrement, a call with such arguments only of a function that is not
+  one of GCC's built-in functions (whose calls GCC may fold, `abs (-3)`)
+  or through such a read, or a conversion, `-`, `~`, `!` or comma of one;
+  `__builtin_expect (v (), (hint = 1, 1L))` sets `hint`, and
+  `__builtin_expect (j++, j++)` gives `j`'s value after one increment;
+- refused otherwise (`unsupported.builtin-expect`): a hint with side
+  effects of a value that GCC may fold to a constant without it being an
+  integer constant expression (`j * 0`, `0 && f ()`, a `const` object,
+  which GCC folds at `-O2` and not at `-O0`, `abs (-3)`, a nested
+  `__builtin_expect`, whose hints GCC evaluates once), whether GCC
+  evaluates the hint then depending on its folding.
+
+In a statement expression's lowering the hint is an `expr` statement of a
+`toVoid` conversion, and the value is the statement expression's value
+(*Sequencing*: its statements, then its value, a full expression).
+`__builtin_expect_with_probability` is not supported (`unsupported.builtin`). `__builtin_huge_val`, `__builtin_inf` (and their
 `f` variants) are the constant positive infinity, and `__builtin_nan("")`
 and `__builtin_nanf("")` the default quiet NaN, as glibc's `<math.h>` uses
 them for `HUGE_VAL`, `INFINITY` and `NAN`. Any other `__builtin_` name is rejected
@@ -6370,11 +6416,17 @@ constructors, with the same fields and meaning, and in addition:
   name, its typed evaluated arguments `args` (none for an atomic builtin,
   whose operands are in its operation), the arguments written after them
   that are typed and checked but not evaluated, `unevaluated` (the hint of
-  `__builtin_expect`, the operand of `__builtin_constant_p`, the payload
+  `__builtin_expect` that is dropped; one that is evaluated is its second
+  argument, converted to `long`, in `args`; the operand of
+  `__builtin_constant_p`, the payload
   string of `__builtin_nan` and its variants, as a generic selection's
   other associations), and `lowering`, what typing chose that it lowers
   to (`BuiltinLowering`): `arg`, the first argument, possibly converted
   (`conv`, with the conversion's kind and flags, `__builtin_expect`'s);
+  `sequencedArg`, the same as the value of a statement expression with no
+  objects whose statements evaluate the other arguments, `(void) b`, in
+  order (`__builtin_expect` with side effects, *Builtins*), the node that
+  `Expr.node` stops at;
   `intConst` and `floatConst`, a constant; `libCall`, the call of the
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
@@ -6996,7 +7048,8 @@ which `tests/json/run.sh` checks is up to date):
   `Expr.ofAst`, which lowering keeps in order);
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
-  `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
+  `fromCast` and `fenvAccess`), `sequencedArg`, `sequencedConv` (with
+  `convKind`, `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
   (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`)
   or `atomic` (with `value`, an atomic
   operation);

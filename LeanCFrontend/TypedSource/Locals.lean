@@ -142,7 +142,7 @@ def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode →
     Expr.collect cur (Expr.collect cur (Expr.collect cur c a) b) d
   | .builtinCall _ args _ l =>
     match l with
-    | .arg _ | .libCall .. => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c
+    | .arg _ | .sequencedArg _ | .libCall .. => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c
     | .atomic a => AtomicLowering.collect cur c a
     | _ => c
   | .atomicCompound _ _ _ a => AtomicLowering.collect cur c a

@@ -902,6 +902,23 @@ requirement `hardwarefloat`).
   result is a `void *`, as before). The CLI reports refused warning
   options before reading any input, `-E` included. The diagnostics of
   programs that use none of this are unchanged.
+- **`__builtin_expect` keeps GCC's evaluation of its hint and a call's
+  sequence points** (#400; `docs/AST.md`, *Builtins*). A call whose
+  operands have side effects is no longer its first argument: with a hint
+  that has none, it is `({ e; })`, a statement expression with no objects
+  whose value is the converted argument (so `x = __builtin_expect (x++,
+  1L)` is defined, as in GCC); with a hint that has side effects that GCC
+  evaluates, `({ (void) c; e; })`, the hint first, as GCC evaluates it.
+  The typed tree has these as a new `BuiltinLowering`, `sequencedArg`
+  (JSON kinds `sequencedArg` and `sequencedConv`), with the evaluated hint
+  among `args`. A hint with side effects of a value that GCC may fold to a
+  constant (and then not evaluate the hint) is refused,
+  `unsupported.builtin-expect`; one of an integer constant expression is
+  dropped, as GCC drops it. `sizeof` and `typeof` of an operand whose
+  type's bound is set in an arm a constant condition does not select
+  (`sizeof *(0 ? (int (*)[++n])0 : 0)`, which GCC 14 gives as `4 * (n +
+  1)`, incrementing `n`) are refused, `unsupported.vla-dead-arm`, instead
+  of an indeterminate read (and, for `typeof`, an internal error).
 - **The manifest in `include_c`'s value** (#463, for lvcc's
   `SystemFiles.intake`; no change to the manifest or the record, whose
   digests stay valid; the literal of every `include_c` and `inline_c`
