@@ -4884,6 +4884,9 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
         fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
     | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
+    -- The type as written (the name's type has the name as its spelling,
+    -- and a redefinition keeps the first's), with its typedef names (#514).
+    keepWritten (.typeName d.type pos (spanOf l))
     modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
     if d.type.quals.mayAlias then
       -- (Also when a redefinition keeps the name's first type: the name

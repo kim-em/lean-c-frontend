@@ -884,7 +884,9 @@ requirement `hardwarefloat`).
   GCC takes as its object's initialiser list, and a size that reads a
   `__vla_bound` object; `boundAssign`, the `--emit=c` form of a bound's
   assignment; `typeName`, `va_arg`'s type name with its typedef names
-  (the node's type is unqualified); `parens`, the parentheses
+  (the node's type is unqualified), and the type each typedef declaration
+  gives its name, as written (`typedef A B;` lost `A`: `typedefs` has
+  `B`'s type spelled `B`; a redefinition kept nothing); `parens`, the parentheses
   around a compound literal GCC takes as its object's initialiser list
   and around an attribute's string argument. `foldedArgs` now also holds C23 `va_start`'s second
   argument (now typed, its declarations discarded, as GCC does: an

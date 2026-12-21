@@ -1204,7 +1204,11 @@ inductive WrittenPart where
   /-- The type name as written (`type`, with its typedef names and
   qualifiers) of the expression at `loc` with the span `span`, whose node
   holds it otherwise: `va_arg`'s, whose node has the type unqualified, as
-  the AST has it (#514). -/
+  the AST has it; or the type a typedef declaration gives the name declared
+  at `loc` (its identifier's position; `span` is the init-declarator's),
+  as written, which the name's type in `Program.typedefs` has with the
+  name as its spelling (`typedef A B;` has `B`'s type spelled `B`, not
+  `A`), and which a redefinition does not change (#514). -/
   | typeName (type : QualType) (loc : SrcPos) (span : Span)
   /-- The parentheses written around a construct the tree keeps without
   them, which only group it: a compound literal that GCC takes as its

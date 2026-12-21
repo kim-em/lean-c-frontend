@@ -278,7 +278,9 @@ def part (ix : Index) : WrittenPart → Index
   | .typeofType _ q _ sp => (ix.addNodeTypes sp #[q]).addTag sp "typeofType"
   | .text _ _ _ _ sp => ix.addTag sp "text"
   | .boundAssign _ ws _ _ => ws.foldl (fun ix (k, s) => ix.addTag s k) ix
-  | .typeName q _ sp => ix.addNodeTypes sp #[q]
+  | .typeName q pos sp =>
+    -- (A typedef's is at its identifier's position.)
+    (ix.addNodeTypes sp #[q]).addAt pos (writtenNames #[] q)
   | .parens sps => sps.foldl (fun ix s => ix.addTag s "paren") ix
 
 def fnType (ix : Index) (f : Ast.FunType) : Index := ix.addType (.ofType (.function f))

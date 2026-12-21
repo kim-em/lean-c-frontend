@@ -2271,7 +2271,10 @@ def attrArgs : TestCase := keptLowered "#508: attribute arguments are kept"
   -- void0 *1 m2 (3 int4 )5 __attribute__6 (7 (8 alloc_size9 (10 1 11 )12 )13 )14 ;15 typedef16
   -- int17 Q18 __attribute__19 (20 (21 mode22 (23 QI24 )25 )26 )27 ;28 void29 fr30 (31 void32 *33 )34
   -- ;35 void36 *37 k38 (39 void40 )41 __attribute__42 (43 (44 malloc45 (46 fr47 ,48 1 49 )50 )51 )52 ;53
-  let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "attrName mode 0: QI (some (24, 24))",
+  -- (`Q`'s `typeName`, the type its typedef gives it as written, spans
+  -- its init-declarator.)
+  let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "typeName ? ?: ? (some (18, 27))",
+    "attrName mode 0: QI (some (24, 24))",
     "attrName malloc 0: fr (some (47, 47))", "attrExpr malloc 1: intConst (some (49, 49)) 1"]
   let got := writtenPartsOf j
   if got != want then some s!"kept {got}" else none
@@ -2521,7 +2524,7 @@ def typeNameParens : TestCase := keptLowered "#514: va_arg's type name and a lis
     | _ => #[]
   let written := match j with
     | .obj top => match field top "types" with
-      | some (.arr ts) => (ofKind' j "typeName").all fun fs => match (field fs "type").bind Json.int? with
+      | some (.arr ts) => (ofKind' j "typeName").any fun fs => match (field fs "type").bind Json.int? with
         | some n => match ts[n.toNat]? with
           | some (.obj t) => field t "written" == some (.str "L")
           | _ => false
@@ -2529,7 +2532,8 @@ def typeNameParens : TestCase := keptLowered "#514: va_arg's type name and a lis
       | _ => false
     | _ => false
   if parens != #[#[(13, 21)]] then some s!"parentheses {parens}"
-  else if (ofKind' j "typeName").size != 1 || !written then some "va_arg's type name is not kept as L"
+  -- (And `L`'s typedef's.)
+  else if (ofKind' j "typeName").size != 2 || !written then some "va_arg's type name is not kept as L"
   else none
 
 /-- The coverage check (`TypedSource.Coverage.check`) of the tree of
@@ -2547,14 +2551,15 @@ def coverageGaps (cstSrc treeSrc : String) : Except String (Array String) := do
 /-- The check passes on a tree of its own source, and finds what a tree of
 another source of the same tokens' shape does not keep (#514): a
 parenthesis typed as a call, a unary `+` as a `-`, a cast as a call, and
-a typedef name written in a declaration, a member declaration or a type
-name that the tree's types do not record. -/
+a typedef name written in a declaration, a member declaration, a typedef
+declaration or a type name that the tree's types do not record. -/
 def coverageSound : TestCase :=
   { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
       -- (The second: a parameter's prototype, checked against the
       -- parameter's type, not the function's composite, from sqlite3.c.)
       let replaced := "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(B)) { }\n"
-      for own in #["int f(int x) { return (x) + +x + (int)x; }\n", replaced] do
+      for own in #["int f(int x) { return (x) + +x + (int)x; }\n", replaced,
+                   "typedef int A; typedef A B, *C; typedef A B; void f(void) { typedef B L; }\n"] do
         match coverageGaps own own with
         | .error e => return some e
         | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
@@ -2567,7 +2572,8 @@ def coverageSound : TestCase :=
                      (replaced, "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(A)) { }\n",
                       "typedef name 'B'"),
                      ("typedef int A; typedef A B; struct s { B m; };\n",
-                      "typedef int A; typedef A B; struct s { A m; };\n", "typedef name 'B'")]
+                      "typedef int A; typedef A B; struct s { A m; };\n", "typedef name 'B'"),
+                     ("typedef int A; typedef A   B;\n", "typedef int A; typedef int B;\n", "typedef name 'A'")]
       for (a, b, k) in cases do
         match coverageGaps a b with
         | .error e => return some e

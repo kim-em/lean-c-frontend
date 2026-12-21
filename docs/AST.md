@@ -7103,12 +7103,15 @@ constructors, with the same fields and meaning, and in addition:
   `vlaBound` statement, with the constructs written for it (`paren`,
   `assign`, `var`, each with its span); `typeName type loc span`, the
   type name as written of an expression whose node does not hold it
-  (`va_arg`'s, whose node has the type unqualified, as the AST has it);
+  (`va_arg`'s, whose node has the type unqualified, as the AST has it),
+  or the type a typedef declaration gives a name, as written, at the
+  identifier's position, with the init-declarator's span (the name's
+  type in `typedefs` has the name itself as its spelling, so `typedef A
+  B;` has no `A` there, and a redefinition keeps the first's);
   and `parens spans`, the parentheses around a compound literal that
   GCC takes as its object's initialiser list (`Init.compound`) or around
   a string argument of an attribute (a `text`), each pair's span,
-  outermost first (those around `mode`'s argument are its `attrName`'s
-  `wrappers`). They are in the
+  outermost first. They are in the
   `writtenParts` of the function body they are written in, or of the
   program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
   An attribute typing ignores or refuses keeps nothing.
@@ -7690,9 +7693,10 @@ name of the type (or of the spelling, `DeclLoc.spelling`) of the entity
 the tree has at the position of that declarator's identifier (for a
 parameter of a prototype, the enclosing declarator's entity), and one
 written in a member declaration a written name of the types of the
-members it declares (found by `Member.declRange`); a declarator with no
-entity at its position (a typedef's) is checked against all the tree's
-typedef names, and counted as left out.
+members it declares (found by `Member.declRange`), one in a typedef
+declaration a written name of its `typeName`; a declarator with no
+entity at its position is checked against all the tree's typedef names,
+and counted as left out.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing
 keeps them (a standard `deprecated` or `nodiscard` message, a GNU
