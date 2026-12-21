@@ -2087,6 +2087,9 @@ meaning, and `WellTyped` accepts the node with it or without it.
 `alignofType` is marked the same way (`_Alignof (int (*)[++n])`,
 `__alignof__ ((int (*)[++n])0 == 0)`), although the operand of `_Alignof`
 is never evaluated (6.5.3.4p3), so nothing there is unspecified.
+The typed source tree keeps the size expressions of the operand's own
+type name as written (`unevaluatedBounds`, *The typed source tree*;
+those in an expression in the operand are in its `sizeofExpr`'s operand).
 `vlaSizeof` has no marker: the bounds of its own type name are evaluated
 (`vlaBoundExpr`), and so is its operand expression, except one that
 would read nothing (a named object or a designator through null pointers,
@@ -6677,6 +6680,25 @@ constructors, with the same fields and meaning, and in addition:
   expression, typed, not evaluated; an empty name for a variably modified
   `typeof` operand), and `value`, the `int` constant 1 or 0, whose
   type, category and position the node has;
+- `alignofExpr (operand value)`: GNU `__alignof__` of an expression as
+  written, the operand typed and not evaluated, and `value`, the
+  alignment typing gave it (an `alignofType` node, or a `size_t`
+  constant), whose type, category and position the node has (#503);
+- `unevaluatedBounds (bounds e)`: the size expressions of a type name's
+  variable length array declarators that are not evaluated (*Size
+  expressions the AST does not keep*), as written: each hidden bound's
+  name and its size expression, typed, not evaluated (an empty name for a
+  variably modified `typeof` operand, as `typesCompatible`'s), around `e`,
+  the expression they are written in, whose type, category and position
+  the node has: the `sizeofType` of `sizeof (int (*)[++n])` (a type name
+  that is not a variable length array), the `alignofType` of `_Alignof
+  (int (*)[n])`, and the conversion of a cast to a variably modified type
+  in a static initialiser, `(int (*)[n])0`, whose bounds are not
+  evaluated either (#503). Those of a parameter's declarator in a
+  prototype in the type name, `sizeof (void (*)(int, int[n++]))`, are not
+  kept. `Expr.node`, and `Expr.rawNode`, which the elaborator matches,
+  see `e`, as they see `alignofExpr`'s `value` and `enumConst`'s
+  `intConst`; `Expr.ownNode` is the node itself;
 - `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
   variable length array type, with the operand as written (typed), the
   size expression (as `vlaSizeof`'s) and whether the operand is evaluated
@@ -6860,7 +6882,10 @@ constructors, with the same fields and meaning, and in addition:
   from the temporary `temp`, an automatic object of the function: at the
   first piece of the range in layout order that later designators leave,
   the other pieces reading `temp`, so that `e` is stored once), `string
-  units key`, `list items loc span` (a braced list, or a scalar's or
+  e units key` (a character array from a string literal: the literal as
+  written, `e`, with any parentheses around it and its span,
+  `char s[] = (("abc"));`, typed and not evaluated, its string in
+  `sourceOnly`, and the code units, which lowering stores; #503), `list items loc span` (a braced list, or a scalar's or
   string literal's braces, with the position and span of its braces),
   `compound type loc span init` (a compound literal of the object's type
   as its initialiser, `T s = (T){ .x = 1 };`, which GCC takes as the
@@ -7075,8 +7100,8 @@ writes them as the AST's does (*JSON*, `declLoc`).
 `lower` is total and structural (`TypedSource.Expr.toAst` and the
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
-`paren` node becomes its operand, a `sizeofExpr`, `offsetof` or
-`typesCompatible` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
+`paren` node becomes its operand, a `sizeofExpr`, `alignofExpr`, `offsetof` or
+`typesCompatible` node its `value`, an `unevaluatedBounds` node its `e`, a `generic` node its selected expression, a `builtinCall` what its
 `lowering` gives, an `atomicCompound` and an `atomicOp` the expansion of
 their atomic operation (`AtomicLowering.toAst`, below), and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
@@ -7387,8 +7412,8 @@ which `tests/json/run.sh` checks is up to date):
   `scalar` with `e`, `value` (an AST expression), `pointer` (omitted when
   absent: `kind` `int` with `value`, `addr` with `symbol` and `offset`,
   or `labelAddr` with `function` and `label`, as the data items) and
-  `key`; `rangeValue` with `temp`, `e` and `key`; `string` with `units`
-  and `key`; `list` with `loc`, `span` and `items`, not empty, each with `designators`
+  `key`; `rangeValue` with `temp`, `e` and `key`; `string` with `e`,
+  `units` and `key`; `list` with `loc`, `span` and `items`, not empty, each with `designators`
   (each `kind` `member` with `name` and `loc`, `index` with `e` and
   `value`, or `range` with `lo`, `hi`, `loValue` and `hiValue`, not
   below `loValue`), `path` (each step with `lo` and `hi`, not below
@@ -7429,7 +7454,10 @@ which `tests/json/run.sh` checks is up to date):
   (each `kind` `member` with `name` and `path`, of `composite` and
   `index`, or `kind` `index` with `value`), `indices` and `value`, and
   the kind `typesCompatible`, with members `a`, `b`, `aBounds` and
-  `bBounds` (each an array of `bound` and `size`) and `value`;
+  `bBounds` (each an array of `bound` and `size`) and `value`, the kind
+  `alignofExpr`, with members `operand` and `value`, and the kind
+  `unevaluatedBounds`, with members `bounds` (an array of `bound` and
+  `size`, as `typesCompatible`'s) and `e`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`, an atomic operation, and the kind
   `atomicOp`, with the member `value`, an atomic operation;

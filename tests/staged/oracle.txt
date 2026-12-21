@@ -109,6 +109,7 @@
 # #498: tests/elab/ok/enum-const-paren.c and tests/json/const_exprs.c, new in #498, added with main's binary at 194d8913 (which includes #498)
 # #491 (Codex review): tests/elementwise/progs/lean_h.c re-recorded with main's binary at 194d8913, the Lean toolchain's headers now given through a link of one length (the code units of __FILE__ in mimalloc.h's asserts named the toolchain's path); its output is still a7f1831's with the same flags but for the changes the #491 note lists
 # #502: tests/embed/fixture/c/src/main.c and chains.c re-recorded with main's binary at 194d8913, now run as tests/embed/run.sh elaborates them, in their manifest's pinned environment (the manifest rule of STAGED_FLAG_TABLE: in tests/embed/fixture/c, as src/NAME.c, in gnu17, with -Iinc2 -Iinc), so main.c finds its headers (it was cpp.include-not-found) and both have their logical names (src/main.c, inc/a.h). Each output equals a7f1831's with the same flags but for #386 (capabilities), #420 (the align of the va_list composite's members), #402 (positions, sections) and decision 77d's renaming (tests/staged/bijection.py): 0 unexplained
+# #503: tests/json/as_written.c, new in #503, added with main's binary at 4bc7ef66 (the branch's gives the same output)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -2055,6 +2056,7 @@ tests/interp/unsupported/quick_exit_unflushed.c df0deb0c95f4c1787bede93e37fb4739
 tests/interp/unsupported/undefined_fn.c cd68100c05424d12d3e878ba00398335e60b3fa193b99949c99d10fca43e8e91
 tests/interp/unsupported/vla_large.c 027f2c204a3765da6cf3fe5781fbd8040acfa723e757ff9c08efba3f480503d8 host
 tests/json/align.c b26d8d109288424e8248303b74c7349dea18789449a4921b6b46d2b9478a7dbb
+tests/json/as_written.c 2de986c3e9ef894a9d6b2b9c25f1144b47e1d15162ebed5a69dbe910d0915496
 tests/json/atomics.c 1b321fce066bca1f28c504f64c0f0192a82c26df0f7b65d14861eb2fc02c6ba8 host
 tests/json/bits_enum.c b157c404bfef9f69122a630e797e75375a72c941fae6fef85e6c1b06fe47d5be
 tests/json/char_pointer_sign.c 468e49dc41d1734a7c083589e5385c494ed4a18b261641bb6440427d0ee63411 host

@@ -510,7 +510,7 @@ written: empty braces, a folded scalar or a string literal. -/
 def Init.staticLeaf? : Init → Option StaticInit
   | .none | .empty .. => some .zero
   | .scalar e v p _ => some (.scalar e v p)
-  | .string us _ => some (.string us)
+  | .string _ us _ => some (.string us)
   | _ => Option.none
 
 /-- The typed form a list starts from for an object of type `t`

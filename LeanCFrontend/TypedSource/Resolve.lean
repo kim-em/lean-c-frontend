@@ -208,7 +208,7 @@ literal that a designator splits is the integer constant of its value in
 the element type, as typing folds it (`Elab.staticScalar`). -/
 def Init.staticOps : LeafOps Init where
   isEmpty := fun | .empty .. => true | _ => false
-  string? := fun | .string us k => some (us, k) | _ => Option.none
+  string? := fun | .string _ us k => some (us, k) | _ => Option.none
   unit := fun et v k =>
     .scalar (.mk (.intConst v) et.unqual .rvalue default {})
       (.mk (.intConst v) et.unqualNonAtomic .rvalue default) Option.none k
@@ -270,7 +270,7 @@ typing did not fold. -/
 def Resolved.toStatic : Resolved Init → Except String StaticInit
   | .none | .leaf (.empty ..) => pure .zero
   | .leaf (.scalar e v p _) => pure (.scalar e v p)
-  | .leaf (.string us _) => pure (.string us)
+  | .leaf (.string _ us _) => pure (.string us)
   | .leaf _ => throw "a part of the object is initialised by an expression typing did not fold"
   | .arr es => return .array (← es.attach.mapM fun ⟨(lo, hi, x), h⟩ => do
       have : sizeOf x < sizeOf es := by
@@ -292,7 +292,7 @@ marks the items of an initialiser it has resolved, with the keys of the
 initialisers in the result. -/
 partial def Init.markOverridden (live : Nat → Bool) : Init → Init × Bool
   | i@(.none) => (i, false)
-  | i@(.empty k ..) | i@(.expr _ k) | i@(.scalar _ _ _ k) | i@(.rangeValue _ _ k) | i@(.string _ k) => (i, live k)
+  | i@(.empty k ..) | i@(.expr _ k) | i@(.scalar _ _ _ k) | i@(.rangeValue _ _ k) | i@(.string _ _ k) => (i, live k)
   | i@(.steps _) => (i, true)
   | .list items loc span => Id.run do
     let mut out := Array.mkEmpty items.size
@@ -322,7 +322,7 @@ partial def Expr.constantOnly : Expr → Bool
 
 /-- The key of the first explicit initialiser of `i`, in list order. -/
 def Init.firstKey? : Init → Option Nat
-  | .empty k .. | .expr _ k | .scalar _ _ _ k | .rangeValue _ _ k | .string _ k => some k
+  | .empty k .. | .expr _ k | .scalar _ _ _ k | .rangeValue _ _ k | .string _ _ k => some k
   | .compound _ _ _ i => i.firstKey?
   | .list items _ _ =>
     if h : 0 < items.size then

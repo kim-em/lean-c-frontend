@@ -1963,6 +1963,151 @@ def bitsBuiltins : List TestCase :=
         else if bad.any (Ast.BuiltinType.parse? · |>.isSome) then some "a bad spelling reads"
         else none } ]
 
+/-! ### Unevaluated bounds and string initialisers as written (#503) -/
+
+/-- The kind and span of the expression `k` of the object `fs`. -/
+def kindSpan (fs : Array (String × Json)) (k : String) : Option (String × Option (Int × Int)) :=
+  match field fs k with
+  | some (.obj o) => some (match field o "kind" with | some (.str s) => s | _ => "?", spanOf o)
+  | _ => none
+
+/-- The `unevaluatedBounds` nodes of the tree: each one's span, the kind
+and span of each bound's size expression, and the kind and span of the
+expression they are written in. -/
+def unevaluatedBoundsIn (j : Json) :
+    Array (Option (Int × Int) × Array (Option (String × Option (Int × Int))) × Option (String × Option (Int × Int))) :=
+  (ofKind j "unevaluatedBounds").map fun fs =>
+    let bs := match field fs "bounds" with
+      | some (.arr bs) => bs.map fun b => match b with | .obj o => kindSpan o "size" | _ => none
+      | _ => #[]
+    (spanOf fs, bs, kindSpan fs "e")
+
+/-- The issue's repro (#503): the bound of a type name that is not a
+variable length array, `sizeof (int (*)[++n])`, is kept as written, not
+evaluated, with its span, around the `sizeof`; so in `_Alignof`, and a
+`typeof` operand of variably modified type. -/
+def unevaluatedBoundsRepro : TestCase := keptLowered "#503: the bounds of a type name that sizeof does not evaluate are kept"
+    ("int f(int n) { return sizeof(int (*)[++n]) + _Alignof(int (*)[n--]); }\n" ++
+     "int g(int n) { int a[n]; return sizeof(__typeof__(*&a) *); }\n") fun j =>
+  -- int0 f1 (2 int3 n4 )5 {6 return7 sizeof8 (9 int10 (11 *12 )13 [14 ++15 n16 ]17 )18 +19
+  -- _Alignof20 (21 int22 (23 *24 )25 [26 n27 --28 ]29 )30 ;31 }32
+  -- int33 g34 (35 int36 n37 )38 {39 int40 a41 [42 n43 ]44 ;45 return46 sizeof47 (48 __typeof__49
+  -- (50 *51 &52 a53 )54 *55 )56 ;57 }58
+  let want := #[(some (8, 18), #[some ("incDec", some (15, 16))], some ("sizeofType", some (8, 18))),
+    (some (20, 30), #[some ("incDec", some (27, 28))], some ("alignofType", some (20, 30))),
+    (some (47, 56), #[some ("deref", some (51, 53))], some ("sizeofType", some (47, 56)))]
+  let got := unevaluatedBoundsIn j
+  let names := (ofKind j "unevaluatedBounds").map fun fs => match field fs "bounds" with
+    | some (.arr bs) => bs.map fun b => match b with
+      | .obj o => match field o "bound" with | some (.str n) => n.isEmpty | _ => false
+      | _ => false
+    | _ => #[]
+  if got != want then some s!"kept {got}"
+  -- (A hidden bound has its name; a `typeof` operand an empty one.)
+  else if names != #[#[false], #[false], #[true]] then some s!"bound names {names}"
+  else none
+
+/-- A cast to a variably modified type in a static initialiser keeps its
+bounds, which are not evaluated, around the cast; GNU `__alignof__` of an
+expression keeps its operand (`alignofExpr`). -/
+def unevaluatedBoundsCast : TestCase := keptLowered "#503: a static cast's bounds and __alignof__'s operand are kept"
+    "int f(int n) { static int (*q)[4] = (int (*)[n])0; return __alignof__(n + 1) + (q != 0); }\n" fun j =>
+  -- int0 f1 (2 int3 n4 )5 {6 static7 int8 (9 *10 q11 )12 [13 4 14 ]15 =16 (17 int18 (19 *20 )21
+  -- [22 n23 ]24 )25 0 26 ;27 return28 __alignof__29 (30 n31 +32 1 33 )34
+  let want := #[(some (17, 26), #[some ("conv", some (23, 23))], some ("conv", some (17, 26)))]
+  let got := unevaluatedBoundsIn j
+  let al := (ofKind j "alignofExpr").map fun fs => (spanOf fs, kindSpan fs "operand", kindSpan fs "value")
+  if got != want then some s!"kept {got}"
+  else if al != #[(some (29, 34), some ("paren", some (30, 34)), some ("alignofType", some (29, 34)))] then
+    some s!"__alignof__ {al}"
+  else none
+
+/-- The paren nodes, outermost first, then the string literal, of a
+string initialiser's `e`: each one's kind and span. -/
+partial def parenChain (fs : Array (String × Json)) : Array (String × Option (Int × Int)) :=
+  let here := (match field fs "kind" with | some (.str s) => s | _ => "?", spanOf fs)
+  match field fs "e" with
+  | some (.obj o) => #[here] ++ parenChain o
+  | _ => #[here]
+
+/-- The string literal of a character array's initialiser is kept as
+written, with its parentheses and spans (#503), in a declaration, in
+braces and after a designator, for automatic and static objects; its
+string is source-only, and the program's strings are as without it. -/
+def stringInitsWritten : TestCase := keptLowered "#503: a string initialiser is kept as written, with its parentheses"
+    ("struct S { char a[3]; };\n" ++
+     "int f(void) { char s[] = ((\"abc\")); struct S u = { .a = (\"xy\") }; return s[0] + u.a[0]; }\n" ++
+     "char t[] = { __extension__ \"q\" };\n") fun j =>
+  -- struct0 S1 {2 char3 a4 [5 3 6 ]7 ;8 }9 ;10
+  -- int11 f12 (13 void14 )15 {16 char17 s18 [19 ]20 =21 (22 (23 "abc"24 )25 )26 ;27
+  -- struct28 S29 u30 =31 {32 .33 a34 =35 (36 "xy"37 )38 }39 ;40 return41 ... ;
+  -- char t [ ] = { __extension__ "q" } ;
+  let inits := (kindObjs j "string").filterMap fun fs => match field fs "e" with
+    | some (.obj o) => some (parenChain o)
+    | _ => none
+  let strs := (ofKind j "stringLit").filterMap fun fs => match field fs "symbol" with
+    | some (.str s) => some s | _ => none
+  let soStrings := match j with
+    | .obj top => match field top "sourceOnly" with
+      | some (.obj so) => match field so "strings" with
+        | some (.arr xs) => xs.filterMap fun (x : Json) => match x with
+          | .obj o => match field o "symbol" with | some (.str s) => some s | _ => none
+          | _ => none
+        | _ => #[]
+      | _ => #[]
+    | _ => #[]
+  let progStrings := match j with
+    | .obj top => match field top "strings" with | some (.arr xs) => xs.size | _ => 99
+    | _ => 99
+  let want := #[#[("paren", some (22, 26)), ("paren", some (23, 25)), ("stringLit", some (24, 24))],
+    #[("paren", some (36, 38)), ("stringLit", some (37, 37))]]
+  if inits.extract 0 2 != want then some s!"the string initialisers {inits}"
+  else if inits.size != 3 || ((inits[2]?.map (·.map (·.1))) != some #["stringLit"]) then
+    some s!"the braced static one {inits}"
+  else if strs.size != 3 || !strs.all soStrings.contains then some s!"strings {strs}, source-only {soStrings}"
+  else if progStrings != 0 then some s!"{progStrings} program strings"
+  else none
+
+/-- What the tree keeps only for its readers (#503) changes none of the
+elaborator's decisions (the Codex review of #503): a `__builtin_constant_p`
+in `__alignof__`'s operand or in an unevaluated bound does not make
+`__builtin_expect`'s hint unsupported, and a `may_alias` typedef there
+does not make the `sizeof` or `__alignof__` around it may-alias. -/
+def keptNotDecisive : TestCase := keptLowered "#503: what typing keeps for readers decides nothing"
+    ("typedef int __attribute__((may_alias)) A;\n" ++
+     "long f(int n, A m) {\n" ++
+     "  long r = __builtin_expect(__alignof__(__builtin_constant_p(n)), n++);\n" ++
+     "  long s = __builtin_expect(sizeof(int (*)[__builtin_constant_p(n) + n]), n++);\n" ++
+     "  __auto_type a = sizeof(sizeof(int (*)[m]));\n" ++
+     "  __auto_type b = sizeof(__alignof__(m));\n" ++
+     "  return r + s + a + b;\n}\n") fun j =>
+  if (ofKind j "alignofExpr").size != 2 || (ofKind j "unevaluatedBounds").size != 2 then
+    some "the operands and bounds are not kept"
+  else none
+
+/-- The source traversal (`foldSrcE`) visits the string literal of a
+string initialiser, with its parentheses; the elaborator's (`kept :=
+false`) and the evaluation traversal do not. -/
+def stringInitTraversal : TestCase :=
+  { name := "#503: the source traversal visits a string initialiser's literal", run := pure <|
+      match typeSource env "int f(void) { char s[] = ((\"ab\")); return s[0]; }\n" with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t =>
+        let body := (t.program.functions.filterMap (·.body)).map (·.body)
+        let kinds (kept : Bool) := body.foldl (init := #[]) fun acc st =>
+          TypedSource.foldSrcS (fun acc e => match e.ownNode with
+              | .stringLit _ => acc.push ("stringLit", e.span.first, e.span.last)
+              | .paren .. => acc.push ("paren", e.span.first, e.span.last)
+              | _ => acc) (fun acc _ => acc) acc st kept
+        let evals := body.foldl (init := 0) fun n st =>
+          TypedSource.foldS (fun n e => if e.node matches .stringLit _ then n + 1 else n) (fun n _ => n) n st
+        -- int0 f1 (2 void3 )4 {5 char6 s7 [8 ]9 =10 (11 (12 "ab"13 )14 )15 ;16
+        let want : Array (String × Nat × Nat) := #[("paren", 11, 15), ("stringLit", 13, 13)]
+        if kinds true != want then some s!"the source traversal saw {kinds true}"
+        else if kinds false != #[] then some s!"the elaborator's traversal saw {kinds false}"
+        else if evals != 0 then some s!"the evaluation traversal saw {evals} string literals"
+        else none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -1974,6 +2119,7 @@ def suites : List (String × List TestCase) :=
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
-      constExprRepro, constExprSites, constExprRefs, constexprSpan] ++ bitsBuiltins)]
+      constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
+      unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

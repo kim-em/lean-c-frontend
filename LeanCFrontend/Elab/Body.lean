@@ -192,7 +192,7 @@ where
 at one optimisation level and not at another. -/
 def hasConstantP (e : AExpr) : Bool :=
   TypedSource.foldSrcE (fun acc x => acc || x.rawNode matches .builtinCall "__builtin_constant_p" ..)
-    (fun acc _ => acc) false e
+    (fun acc _ => acc) false e (kept := false)
 
 /-- A builtin `n` that is a call, with the arguments `xs`, of the library
 function `name` with the prototype `ft` (`externFunction`), at `pos`. -/
@@ -216,6 +216,13 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
     modify fun s => { s with pendingBounds := saved }
     throw e
 
+
+/-- `e` with the bounds `bs` (`withBounds`) of a type name written in it
+that are not evaluated, as written (`TypedSource.ExprNode.unevaluatedBounds`,
+#503): lowering drops them, as before. -/
+def keepBounds (bs : Array (String × AExpr × SrcPos)) (e : AExpr) : AExpr :=
+  if bs.isEmpty then e else
+  .mk (.unevaluatedBounds (bs.map fun (n, x, _) => (n, x)) e) e.ty e.cat e.loc e.span
 
 /-- The span of the tokens of `l`. -/
 def spanOf (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
@@ -924,17 +931,19 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
       return afterBounds (← boundStmts bs l.pos) (mkE (.vlaSizeof t sz) sz.ty .rvalue l.pos) l.pos
     let erased := (← get).vmSizeExprs != n0
     let n ← sizeOfType t l.pos "sizeof"
-    return ← sizeConstE (.sizeofType · · erased) t n l.pos
+    -- (The size expressions are kept as written, not evaluated, #503.)
+    return keepBounds bs (← sizeConstE (.sizeofType · · erased) t n l.pos)
   | .alignofType l _ tn =>
     -- The result is an integer constant: nothing in the type name is a
     -- use (C11 6.9p5).
     exemptUses (exempt := fun _ => return true) do
     let n0 := (← get).vmSizeExprs
-    let (t, _) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
+    let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- Nothing in the type name is evaluated (6.5.3.4p3): the node is marked
-    -- as `sizeof`'s is.
+    -- as `sizeof`'s is, and the size expressions are kept as written
+    -- (#503).
     let erased := (← get).vmSizeExprs != n0
-    return ← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos
+    return keepBounds bs (← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos)
   | .alignofExpr l x =>
     -- GNU `__alignof__` of an expression: an integer constant too.
     exemptUses (exempt := fun _ => return true) do
@@ -973,13 +982,15 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- its alignment (#447), and the operand is refused otherwise (a
     -- smaller alignment, a packed member's, a function's, or that of an
     -- incomplete type, a flexible array member's).
-    if typeAlignOf? (← get) xt == some a then return ← sizeConstE (.alignofType · · erased) xt a l.pos
+    -- (With the operand as written, `alignofExpr`, #503.)
+    let withOperand (r : AExpr) : AExpr := mkE (.alignofExpr x r) r.ty r.cat r.loc
+    if typeAlignOf? (← get) xt == some a then return withOperand (← sizeConstE (.alignofType · · erased) xt a l.pos)
     if erased then
       let xa := xt.withAlign a
-      if typeAlignOf? (← get) xa == some a then return ← sizeConstE (.alignofType · · erased) xa a l.pos
+      if typeAlignOf? (← get) xa == some a then return withOperand (← sizeConstE (.alignofType · · erased) xa a l.pos)
       fail l.pos "unsupported.alignof-erased-vm"
         s!"__alignof__ of an expression with a size expression that is not kept, whose value ({a}) is less than the alignment of its type, a function's or that of an incomplete type (the result could not record the dropped size expression)"
-    return intConstE a (← target).sizeT l.pos
+    return withOperand (intConstE a (← target).sizeT l.pos)
   | .cast l tn x => cast l.pos tn x
   | .binary l op a b => binary l.pos op a b
   | .cond l c a b => conditional l.pos c a b
@@ -1876,15 +1887,20 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   let noteMA (r : AExpr) : ElabM AExpr := do
     if t.quals.mayAlias then modify fun s => { s with mayAliasRvals := s.mayAliasRvals.insert r.loc }
     return r
+  -- The cast's conversion, inside a node for its bounds, has the cast's
+  -- span (`elabRaw` gives it the outermost node's, which fills the spans
+  -- left empty), not the operand's, which `castTo` gives it (#503).
+  let inside (r : AExpr) : AExpr := if bs.isEmpty then r else r.withSpan {}
+  -- (The bounds, not evaluated, are kept as written, #503.)
   if (← isVMM t.ty) && inStatic then
     match staticVMType? t.ty with
-    | some t' => return ← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)
+    | some t' => return keepBounds bs (inside (← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)))
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
-    | none => return ← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)
+    | none => return keepBounds bs (inside (← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)))
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if (← isVMM t.ty) then boundStmts bs pos else pure #[]
-  return afterBounds pre (← noteMA (← castTo pos t (← elabRValue x) true)) pos
+  return afterBounds pre ((if pre.isEmpty then id else inside) (← noteMA (← castTo pos t (← elabRValue x) true))) pos
 
 /-- Convert an rvalue as a cast to `t` does (C11 6.5.4). With `explicit`
 (a cast expression), the conversion is one node, marked `fromCast`, and a
@@ -3784,6 +3800,33 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
       return some (units.extract 0 n)
   return some units
 
+/-- The string literal `e` initialising a character array
+(`stringInitFor?`), as written (`TypedSource.Init.string`, #503): typed
+with the parentheses around it, and not evaluated: its string is kept in
+the source-only storage (`TypedSource.SourceOnly.strings`), under a
+generated name of typing's own (`freshOwned` in the source role), as
+`typedOnly` keeps one, so that the program's strings and names are as
+without it. Its code units are `stringUnits`', without the diagnostic
+that `stringInitFor?` gave already. -/
+partial def stringWritten (e : Syntax.Expr) : ElabM AExpr := do
+  match e with
+  | .paren l x =>
+    let (x, inner) := parenRun x 0
+    let x ← stringWritten x
+    return .mk (.paren x inner) x.ty x.cat x.loc (spanOf l)
+  | .extension _ x => stringWritten x
+  | .string l lit =>
+    let t ← target
+    let ek := elemKind t (← isC23) lit.pfx
+    let limit := 2 ^ t.intWidth ek
+    let units := (encodeElems lit.pfx lit.elems).map (· % limit) |>.push 0
+    modify fun s => { s with sourceDepth := s.sourceDepth + 1 }
+    let sym ← freshOwned ".str"
+    modify fun s => { s with sourceDepth := s.sourceDepth - 1,
+                             sourceOnly.strings := s.sourceOnly.strings.push { symbol := sym, elem := ek, units } }
+    return .mk (.stringLit sym) (.ofType (.array (intType ek) (.fixed units.size))) .lvalue l.pos (spanOf l)
+  | _ => fail (exprPos e) "internal.init-string" "internal error: a string initialiser that is not a string literal"
+
 /-- The initialisation of a flexible array member other than that of a
 declared object with static or thread storage (`elabStaticInit`): an error
 for an automatic object, as in GCC ("non-static initialization of a
@@ -3928,7 +3971,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
   | .expr e =>
     if let some units ← stringInitFor? t e then
       let k ← nextInitKey
-      return (.string units k, .string units k)
+      return (.string units k, .string (← stringWritten e) units k)
     match aggKind (← get) t with
     | some (.array ..) => fail (exprPos e) "init.array" "array initialized from a non-string expression"
     | some _ =>
@@ -3957,7 +4000,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       if let .mk #[] (.expr e) := items[0] then
         if let some units ← stringInitFor? t e then
           let k ← nextInitKey
-          return (.string units k, .list #[.mk #[] #[] (.string units k) .live] l.pos (spanOf l))
+          return (.string units k, .list #[.mk #[] #[] (.string (← stringWritten e) units k) .live] l.pos (spanOf l))
     match aggKind (← get) t with
     | some _ => initList t l items
     | none =>
@@ -4380,7 +4423,7 @@ partial def placeItem (t : QualType) (tree : ITree) (p : List (Nat × Nat)) (ini
       if let .array _ .incomplete := st.ty then flexibleInitError pos
       if let some units ← stringInitFor? st e then
         let k ← nextInitKey
-        return ← set tree path.toList (.string units k, .string units k)
+        return ← set tree path.toList (.string units k, .string (← stringWritten e) units k)
       if let some (v, w) ← compoundListInit? st e then
         return ← set tree path.toList (v, w)
       let s ← get

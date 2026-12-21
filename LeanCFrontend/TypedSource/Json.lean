@@ -55,7 +55,7 @@ def decSpan (j : Json) : DecM Span := do
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
   | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .offsetof .. => "offsetof"
-  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .enumConst .. => "enumConst" | .floatConst .. => "floatConst"
+  | .typesCompatible .. => "typesCompatible" | .alignofExpr .. => "alignofExpr" | .unevaluatedBounds .. => "unevaluatedBounds" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .enumConst .. => "enumConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -130,6 +130,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     let bounds (k : String) (bs : Array (String × Expr)) : EncM Unit := do
       key k; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x; close
     key "a"; typeRef a; key "b"; typeRef b; bounds "aBounds" ab; bounds "bBounds" bb; e "value" v
+  | .alignofExpr o v => do e "operand" o; e "value" v
+  | .unevaluatedBounds bs x => do
+    key "bounds"; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x; close
+    e "e" x
   | .generic c x ts os i => do
     e "control" c
     -- Each association in order, the selected one at `i`.
@@ -288,7 +292,7 @@ partial def wInit : Init → EncM Unit
     key "key"; wNat k; close
   | .rangeValue t e k => do kindObj "rangeValue"; key "temp"; wDecl t; key "e"; wExpr e; key "key"; wNat k; close
   | .steps ss => do kindObj "steps"; key "steps"; wArr ss wInitStep; close
-  | .string us k => do kindObj "string"; key "units"; wUnits us; key "key"; wNat k; close
+  | .string e us k => do kindObj "string"; key "e"; wExpr e; key "units"; wUnits us; key "key"; wNat k; close
   | .list items l sp => do
     kindObj "list"; key "loc"; wPos l; key "span"; wSpan sp; key "items"
     wArr items fun (.mk ds p x o) => do
@@ -541,6 +545,8 @@ partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
     | "sizeofExpr" => fields j "an expression" (ks #["operand", "value"])
     | "offsetof" => fields j "an expression" (ks #["operand", "designators", "indices", "value"])
     | "typesCompatible" => fields j "an expression" (ks #["a", "b", "aBounds", "bBounds", "value"])
+    | "alignofExpr" => fields j "an expression" (ks #["operand", "value"])
+    | "unevaluatedBounds" => fields j "an expression" (ks #["bounds", "e"])
     | "vlaSizeofExpr" => fields j "an expression" (ks #["operand", "size", "evaluate"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
@@ -651,6 +657,12 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
       return (← fld fs "bound" decStr, ← fld fs "size" decExpr)
     return .typesCompatible (← fld fs "a" decTypeRef) (← fld fs "b" decTypeRef)
       (← fld fs "aBounds" (decArrayOf bound)) (← fld fs "bBounds" (decArrayOf bound)) (← e "value")
+  | "alignofExpr" => return .alignofExpr (← e "operand") (← e "value")
+  | "unevaluatedBounds" =>
+    let bound (j : Json) : DecM (String × Expr) := do
+      let fs ← fields j "a hidden bound" #["bound", "size"]
+      return (← fld fs "bound" decStr, ← fld fs "size" decExpr)
+    return .unevaluatedBounds (← fld fs "bounds" (decArrayOf bound)) (← e "e")
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
@@ -930,8 +942,8 @@ partial def decInit (j : Json) : DecM Init := do
     let fs ← fields j w #["kind", "steps"]
     return .steps (← fld fs "steps" (decArrayOf decInitStep))
   | "string" =>
-    let fs ← fields j w #["kind", "units", "key"]
-    return .string (← fld fs "units" (decArrayOf decNat)) (← fld fs "key" decNat)
+    let fs ← fields j w #["kind", "e", "units", "key"]
+    return .string (← fld fs "e" decExpr) (← fld fs "units" (decArrayOf decNat)) (← fld fs "key" decNat)
   | "list" =>
     let fs ← fields j w #["kind", "loc", "span", "items"]
     let desig (j : Json) : DecM Designator := do
