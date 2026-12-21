@@ -68,7 +68,9 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`, `-fcommon` (GCC's: external
 tentative definitions are common symbols; `docs/INTERFACE.md`, *Tentative definitions*),
 `--empty-params-as-void` (a call with arguments of a function defined with `()` is refused, as C23's
-`(void)` would; `docs/INTERFACE.md`, *Empty parameter lists*), `--capabilities`,
+`(void)` would; `docs/INTERFACE.md`, *Empty parameter lists*), `-Werror=NAME`, `-Wno-error=NAME`,
+`-WNAME` and `-Wno-NAME` (GCC's, for the names `--warning-names` lists; `docs/INTERFACE.md`,
+*Warning options*), `--warning-names`, `--capabilities`,
 `--no-check`, `-w`, `--reject=CLASS,...` (an elaboration profile:
 `docs/INTERFACE.md`, *Elaboration profiles*) and `--elementwise-builtins`
 (Clang's `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`

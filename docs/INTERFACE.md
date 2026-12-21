@@ -75,7 +75,10 @@ encoding*).
   first, `empty-ident-list-as-void` (#430), is the option
   `--empty-params-as-void` (*Empty parameter lists* below), which since
   #460 only refuses programs (the calls with arguments of a function
-  defined with `()`), and no longer gives the definition a prototype.
+  defined with `()`), and no longer gives the definition a prototype. The
+  second, `warning-options` (#473), is the options `-Werror=NAME`,
+  `-Wno-error=NAME`, `-WNAME` and `-Wno-NAME` with the warning names
+  `lean-cfront --warning-names` lists (*Warning options* below).
 
 ## The Lean API
 
@@ -1683,6 +1686,142 @@ changes nothing.
 libc string and memory builtins (`docs/AST.md`, *Builtins*) are ordinary
 calls of the libc functions `memset`, `strlen`, ..., declared with GCC's
 prototypes, so the core links them as any other external call.
+
+## Warning options
+
+**Options** (#473; `Options.warnings`, `Env.warnings`, the CLI's
+`-Werror=NAME`, `-Wno-error=NAME`, `-WNAME` and `-Wno-NAME`, and a
+manifest's or record's `"warnings"`, an array of the options as written,
+in order, present only when there are some; advertised by the frontend
+capability `warning-options`, *How the core consumes the frontend* above).
+They are processed in order, as GCC 14 processes them (black-box tests of
+`gcc14-gcc`): each warning name has a state, whether it is enabled and
+whether `-Werror=NAME` or `-Wno-error=NAME` came last. `-WNAME` enables
+it; `-Wno-NAME` disables it, and keeps the classification
+(`-Werror=NAME -Wno-NAME -WNAME` is an error); `-Werror=NAME` enables it
+and makes it an error; `-Wno-error=NAME` makes it a warning, and does not
+enable it. Either classification overrides `-fpermissive`, in any order.
+Without one, a default error (below) is an error unless `-fpermissive` is
+given, and a warning is a warning. `-w`, and a system header, suppress a
+diagnostic unless it is an error both without the options and with them:
+`-w -Werror=pointer-sign` and `-w -Werror=deprecated-declarations` report
+nothing, `-w -Werror=int-conversion` is an error, and `-w -fpermissive
+-Werror=int-conversion` reports nothing, as with GCC 14.
+`-Werror-implicit-function-declaration` is `-Werror=implicit-function-declaration`.
+
+**Supported names**, listed with the diagnostics each controls by
+`lean-cfront --warning-names` (one per line, the name first;
+`LeanCFrontend.warningNamesText`):
+
+| name | diagnostics | which ones |
+|---|---|---|
+| `implicit-function-declaration` | `decl.implicit-function` | the implicit declaration of a called function (an error by default) |
+| `implicit-int` | `decl.implicit-int` | a declaration without a type specifier, and a K&R parameter without a declaration (an error by default) |
+| `int-conversion` | `conv.int-to-pointer`, `conv.pointer-to-int` | assignment, initialisation, argument passing and `return` between a pointer and an integer of a type other than `_Bool` or an enumerated type, a conditional with a pointer operand and an integer one, and `+=`-style compound assignment of a pointer to such an integer (an error by default) |
+| `incompatible-pointer-types` | `conv.incompatible-pointer` | assignment-like conversions and conditionals between incompatible pointer types, but between `void *` and a pointer to a function in ISO C, which GCC diagnoses under `-Wpedantic` and the frontend rejects whatever the options (an error by default) |
+| `pointer-sign` | `conv.char-pointer-sign`, `conv.incompatible-pointer` | conversions between pointers to character types of different signedness (a warning by default), and between pointers to other integer types that differ only in signedness (`int *` to `unsigned *`), the latter also controlled by `incompatible-pointer-types` (an error if either makes it one) |
+| `deprecated-declarations` | `warn.deprecated` | the uses of deprecated entities (below; a warning by default) |
+
+The four default errors behave as GCC 14's, with and without
+`-fpermissive`, on the cases tested (a black-box comparison over every
+ordering of up to three of `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME`,
+`-Wno-NAME`, `-fpermissive` and `-w`). Known differences, all where the
+frontend rejects what GCC 14 accepts: it warns about `pointer-sign`
+conversions of character pointers by default, which GCC 14 diagnoses only
+with `-Wpointer-sign`, `-Wall` or `-Wpedantic`; it rejects a conversion
+between pointers to integer types that differ only in signedness, which
+GCC 14 accepts silently; it rejects some implicit declarations GCC accepts
+(an unknown `__builtin_*` name, `unsupported.builtin`). `#pragma GCC
+diagnostic` does not change the frontend's diagnostics; `#pragma GCC
+diagnostic error "-WNAME"` for a supported name is refused
+(`unsupported.pragma`), since it would make GCC reject what the frontend
+accepts. GCC's umbrella options do not change these names in the
+frontend, as they do not in GCC (`-Wall` and `-Wpedantic` only enable
+`pointer-sign`, a warning), except `-Wno-all` and `-Wno-implicit`, which
+are refused (below).
+
+**deprecated-declarations** (`warn.deprecated`, "'NAME' is deprecated",
+or "'NAME' is deprecated: MESSAGE", with the note "declared here" but for a
+typedef name; "type is deprecated" for a structure, union or enumeration
+without a tag). An entity is deprecated by GNU `__attribute__((deprecated))`
+or `deprecated(MESSAGE)` (also `[[gnu::deprecated]]`), or C23
+`[[deprecated]]` or `[[deprecated(MESSAGE)]]`, on its declaration, from
+there on: a declaration that makes it deprecated, or declares it again,
+keeps it deprecated, the message being the last given; the declarations of
+an entity with linkage share it, in any scope. As GCC 14, the frontend
+warns about each use of a deprecated object, function, parameter or
+enumeration constant, evaluated or not (`sizeof`, `typeof`, an unselected
+`_Generic` association, a case label), also inside the deprecated
+function's own body; about each use of a deprecated member (`.`, `->`,
+`offsetof`), not in a designated initialiser; and about each declarator
+whose specifiers name a deprecated typedef name, or a structure, union or
+enumeration deprecated by its definition (with the attribute before the
+tag or after the closing brace), once per declarator, parameter, member and
+type name. A typedef name for a deprecated tag is not a use of the tag. A
+declaration (not a definition, a member or a parameter) that is deprecated
+itself, by an attribute among the specifiers, before the declarator or
+after it, does not warn about its specifiers; a C23 `[[deprecated]]` after
+the identifier does not prevent the warning. The attributes GCC 14 ignores
+are ignored, with its warning "'deprecated' attribute ignored"
+(`attr.ignored`) where it gives one: a C23 `[[deprecated]]` after the type
+specifiers, after a closing brace, or on a pointer, array or function
+declarator, and a forward declaration's (`struct
+__attribute__((deprecated)) S;`). A GNU `deprecated` on a pointer
+declarator (`int * __attribute__((deprecated)) p;`), which makes GCC 14
+deprecate the pointer type, is not modelled: it is ignored with
+`attr.ignored`, and refused (`unsupported.attribute`) with
+`-Werror=deprecated-declarations`, where a use of the type would be an
+error. `#pragma GCC diagnostic ignored "-Wdeprecated-declarations"` is not
+honoured (the frontend warns where GCC does not).
+
+**Refusals.** GCC's other warning options are refused
+(`option.unsupported-warning`) or accepted and ignored, as follows, so
+that the options never make the frontend accept a program GCC 14 rejects
+with them. GCC's names are those of `gcc14-gcc -Q --help=warnings`,
+recorded in `LeanCFrontend/GccWarningNames.lean` by
+`scripts/gcc-warning-names.sh` (names and the forms of their values only;
+the names marked as for other languages are not C's).
+
+- `-Werror=NAME` for a C warning name not listed above, with or without a
+  value (`-Werror=format`, `-Werror=format=2`), is refused: the frontend
+  does not give that warning. For a name GCC knows only for other
+  languages (`-Werror=abi-tag`), GCC accepts it and it does nothing in C:
+  accepted. A name GCC does not know is an error, as in GCC
+  (`option.unknown-warning`, "'-Werror=foo': no option '-Wfoo'"); so is a
+  Clang-only name (`-Werror=unknown-warning-option`), and `-Werror=` alone.
+- Bare `-Werror` is refused: it makes every warning an error, and the
+  frontend gives only some of GCC's warnings. `-Wno-error` is accepted (it
+  changes nothing). `-pedantic-errors` is refused: it makes every pedantic
+  warning an error, and the frontend does not give GCC's pedantic warnings
+  (it rejects some of the programs, and accepts others silently).
+- `-Wno-error=NAME` and `-Wno-NAME` for another name GCC knows only make
+  GCC 14 accept more, or warn less, and are accepted and ignored, but for
+  those that make GCC accept what the frontend always rejects:
+  `-Wno-return-mismatch`, `-Wno-declaration-missing-parameter-type` and
+  their `-Wno-error=` forms (GCC 14 errors by default that the frontend
+  gives whatever the options, `stmt.return-value` and
+  `decl.identifier-list`), and `-Wno-all` and `-Wno-implicit`, which
+  disable `implicit-function-declaration` and `implicit-int` where no
+  option names them. These are refused. `-Wno-NAME` for a name GCC does
+  not know is accepted silently, as GCC accepts it; the forms GCC rejects
+  (`-Wno-format=2`, `-Wno-larger-than-`,
+  `-Wno-error-implicit-function-declaration`) are errors
+  (`option.unknown-warning`), and so is `-Wno-error=NAME` for a name GCC
+  does not know.
+- `-WNAME` for another name only adds warnings in GCC (and the umbrella
+  options, `-Wall`, `-Wextra`, `-W`, change only `pointer-sign`, a
+  warning): accepted and ignored. A value is checked as GCC checks it
+  (`-Wformat=2` is accepted, `-Wformat=9` is an error); a value the
+  frontend cannot check is refused (`-Wbidi-chars=any`, a size with a
+  unit, `-Wlarger-than=1kB`). `-Wsystem-headers` is refused: it reports
+  warnings in system headers, and so their `-Werror=NAME` errors, where
+  the frontend reports none. `-Wfoo` for a name GCC does not know is an
+  error (`option.unknown-warning`).
+
+The refusals are errors before anything is elaborated (the translation
+unit is preprocessed first), and the options are given the same way
+through the CLI, `Options` and `Env`. `-Wa,`, `-Wl,` and `-Wp,` are not
+warning options (the CLI rejects them as unknown options).
 
 ## Integration fixture
 

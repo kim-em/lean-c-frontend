@@ -40,6 +40,9 @@ directly or not, itself included. -/
 def allowed : List Name := [
   light, `LeanCFrontend.Target, `LeanCFrontend.Asm, `LeanCFrontend.Dialect,
   `LeanCFrontend.Profile, `LeanCFrontend.MacroOption,
+  -- The warning options of a manifest (#473), and GCC's warning names
+  -- they are checked against: data only.
+  `LeanCFrontend.Warnings, `LeanCFrontend.GccWarningNames,
   `LeanCFrontend.Util.Json, `LeanCFrontend.Util.Sha256]
 
 /-- The roots of the other modules the light module may import. -/

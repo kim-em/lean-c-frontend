@@ -1030,8 +1030,20 @@ bug.
 - **Warnings.** Keep to a small, useful set: ignored attributes,
   overridden initialisers with side effects, enum values outside `int` in
   GNU modes, jumps past an initialisation, conversions that overflow
-  in constant expressions, and conversions between pointers to character
-  types of different signedness (`conv.char-pointer-sign`, above).
+  in constant expressions, conversions between pointers to character
+  types of different signedness (`conv.char-pointer-sign`, above), and
+  uses of entities declared `deprecated`, as GCC 14's
+  -Wdeprecated-declarations (`warn.deprecated`, #473; decision 85a).
+- **Warning options.** `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME` and
+  `-Wno-NAME`, processed in order as GCC 14 processes them, for the GCC
+  warning names whose diagnostics the frontend gives faithfully: the four
+  default errors above (`implicit-function-declaration`, `implicit-int`,
+  `int-conversion`, `incompatible-pointer-types`), `pointer-sign` and
+  `deprecated-declarations` (`lean-cfront --warning-names`). GCC's other
+  names are refused where they could make GCC reject what the frontend
+  accepts, and accepted and ignored otherwise; bare `-Werror` and
+  `-pedantic-errors` are refused (#473; docs/INTERFACE.md, *Warning
+  options*).
 - **Undefined behaviour.** The frontend does not diagnose runtime undefined
   behaviour. It must never miscompile code whose behaviour is defined.
 - **Machine-readable output.** `--diagnostics=json` emits each diagnostic
