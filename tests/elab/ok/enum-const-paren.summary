@@ -1,0 +1,8 @@
+translation unit enum-const-paren.c: 4 external declarations
+enum #0 <anonymous>: compatible type unsigned int
+  X = 2
+  Y = 3
+object a: const unsigned char [2], external linkage, definition, align 1, read-only
+  data: int1 2 int1 3
+object b: int [2], internal linkage, tentative definition, align 4
+function f: int (int), external linkage, external definition

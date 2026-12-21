@@ -752,8 +752,12 @@ def Stmt.isVlaBound : Stmt → Bool
 
 namespace Expr
 
-/-- The node, as written: a `paren` node is its own. -/
-def rawNode : Expr → ExprNode | .mk n _ _ _ _ => n
+/-- The node, as written: a `paren` node is its own. An enumeration
+constant is the node of its value (`intConst`), as the elaborator reads it
+(its name is only for the readers of the tree, #487). -/
+def rawNode : Expr → ExprNode
+  | .mk (.enumConst _ v) _ _ _ _ => .intConst v
+  | .mk n _ _ _ _ => n
 def ty : Expr → QualType | .mk _ t _ _ _ => t
 def cat : Expr → ValueCat | .mk _ _ c _ _ => c
 def loc : Expr → SrcPos | .mk _ _ _ l _ => l
@@ -825,7 +829,6 @@ lvalue, a function designator and a null pointer constant). -/
   match e.rawNode with
   | .paren .. | .sizeofExpr .. | .offsetof .. | .typesCompatible .. | .generic .. | .builtinCall ..
   | .atomicCompound .. | .stmtExpr .. => e.unparen.rawNode
-  | .enumConst _ v => .intConst v
   | n => n
 
 /-- `e` with the span `s`. -/
