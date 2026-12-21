@@ -608,6 +608,13 @@ structure State where
   or statement, which the typed tree may not show (`({ static int s; 0;
   })`), would give it some (`Elab/Alignof.lean`, `gccEffects`). -/
   aloneStmtExprs : Std.HashSet SrcPos := {}
+  /-- Whether a `typeof` of an expression has been typed: its type has no
+  typedef name (`QualType.written`) at the top, where GCC's type keeps the
+  one the operand's type has, so that GCC's type identity, which tells
+  typedef names apart, may differ from what the names recorded show
+  (`Elab/Alignof.lean`, `gccSameType?`). Kept through rollbacks
+  (`withDiagnosticsOf`). -/
+  typeofExprSeen : Bool := false
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
@@ -1094,7 +1101,8 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
                      argCalls := s1.argCalls, emptyParamDefs := s1.emptyParamDefs,
                      -- And the addresses taken (`State.addrTaken`).
                      addrTaken := s0.survivingAddrs s1, protoParams := s1.protoParams,
-                     declScopes := { s0.declScopes with digests := s1.declScopes.digests } }
+                     declScopes := { s0.declScopes with digests := s1.declScopes.digests },
+                     typeofExprSeen := s0.typeofExprSeen || s1.typeofExprSeen }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- code that is checked but not part of the program still declares the entity.

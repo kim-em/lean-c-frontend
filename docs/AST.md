@@ -2835,7 +2835,8 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     (`P + 1 - 1`, `(P + 1)[-1]`; not to a pointer to a variable length
     array: `(&a)[0]` is not `a`), constant additions on either side of a
     conversion that add up to 0 (`(char *)(p + 1) - 8` is `p` converted,
-    for `long *p`, in GCC 14; GCC 15 does not merge them), `&*` (`&*Q` is
+    for `long *p`, in GCC 14; GCC 15 does not merge them; an addition of
+    0 is gone before, `*(char *)((char *)(p + 0) + 1)` is 1), `&*` (`&*Q` is
     `Q`; an array `*Q` that decays is `Q` converted), and
     `__builtin_expect` of an address constant (`(long) &x`). If what
     remains is the address of an lvalue `X` (`&X`, or the array or
@@ -2847,10 +2848,41 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     pointer object or of a call, or such a pointer stepped (`p + 1`,
     `p++`), the alignment of the type it points to (1 for `void` and an
     incomplete structure or union): `*(char *)p` is 8 for `long *p`, and
-    `*(char *)((char *)p + 1)` is 1, but an addition to a pointer
-    converted to another pointer type is refused, below (`(short *)p +
-    4`, `&((short *)p)[4]`: GCC 14 gives 1 for these, but 8 for `(short
-    *)(p + i) + 1`, by folding rules not modelled; #447); for a statement
+    `*(char *)((char *)p + 1)` is 1. GCC 14 moves the conversions over
+    an addition (or the address of a subscript of a pointer, `&q[i]`,
+    which is `q + i`) to a pointer that is itself converted into the
+    addition, onto the pointer `Y` the conversions below convert, until
+    one converts to `Y`'s type, where the addition becomes one to `Y`,
+    with the alignment of what `Y` points to: `*(char *)(long *)((char
+    *)p + 8)` is 8 for `long *p`, whatever the offset (`+ 1`, `- 8`, `+
+    i`), through other conversions too (`*(char *)(short *)(long *)((char
+    *)p + 8)`, `*(char *)(long *)(void *)((char *)p + 8)`, `(long
+    *)(long)`), and `*(char *)(int *)&((char *)p)[0]` is 8 (an offset of 0
+    is `Y`); otherwise the addition has the type of the topmost conversion
+    (`*(char *)(int *)((char *)p + 8)` is 1, `*(char *)((short *)p +
+    4)` 1, `*((short *)p + 4)` 2; #462). The type must be `Y`'s for GCC:
+    with no qualifier or typedef name at the top, and the same typedef
+    names below (`(LP)` is `long *` for `typedef long *LP`, `(L *)` is not
+    for `typedef long L`, nor is `(long *)` for `L *p`, `LP p` or `long
+    *restrict p`). An array `a` decayed is `&a` converted (`*(char *)(long
+    (*)[4])((char *)a + 8)` is 8 for `long a[4]`, `*(char *)(long *)((char
+    *)a + 8)` 1), an assignment, a compound assignment or an increment of
+    an unqualified object is `Y` with the object's type (`*(char *)(long
+    *)((char *)(p = q) + 8)` is 8; one of a constant is refused, `*(char
+    *)(long *)((char *)(p = a) + 8)` is 1 and `*(char *)((long *)(p = &x) -
+    4)` 8, as is an addition to it merged with one across a conversion that
+    cancels it, `*(char *)((char *)((p = &x) + 1) - 8)` is 8 where `*(char
+    *)((p = &x) + 1 - 1)` is 1), the decay of an array `*Q` is `Q` converted, and GCC
+    converts the value of a qualified pointer object to the unqualified
+    type (`*(char *)(rp + 1)` is 1 for `long *restrict rp`, but `*(char
+    *)&rp[1]` is 8). Where the frontend cannot tell GCC's type identity
+    (the same typedef name in both, a typedef name at the top of `Y`'s
+    type, which a parameter adjusted from an array type does not have in
+    GCC, or after a `typeof` of an expression, whose type drops the name at
+    the top that GCC keeps), or what is below the conversions is another
+    addition, which GCC merges (`*(char *)(long *)((char *)(p + i) + 1)`
+    and `*((short *)(p + i) + 1)` are 8), the query is refused when the
+    readings differ; for a statement
     expression that is not an lvalue, the alignment of the type its value
     points to (`*(char *)({ (short *)p; })` is 2, `*(char *)({ &x; })`
     8); for the address of an object or an
@@ -2878,7 +2910,17 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     0; }), p)` are 1, `*(short *)(f (), p)` is 2; GCC 14 and 15, at
     `-O0` and `-O2`, #447) or its right operand is an address constant
     (`(0, &x)`, `(0, a)`, `(0, &x + 1)`, but `*(char *)(0, &a[i] + 1)` is
-    8). A call of a function whose first attribute conflicting with
+    8); GCC moves conversions above a comma expression whose left operand
+    has no side effects onto its right operand, as if the comma were not
+    there (`*(char *)(long *)(0, (char *)p + 8)` and `*(char *)(long
+    *)(0, (char *)p)` are 8, `*(char *)(0, &p[1])` is 8 and `*(char *)(0,
+    &((char *)p)[8])` 1), but a conversion to the comma's own type is none
+    and leaves the comma on top (`*(char *)(0, (char *)(p + 1) + 1)` is
+    1), and a comma expression in the right operand is not looked through
+    so (`*(short *)(0, (0, p))` is 2: refused; #462). An addition to the
+    address of a subscript of such a converted comma expression whose right
+    operand is an addition or an address that is not an address constant
+    is refused (`*(&((char *)(0, p + 1))[0] + 1)` is 8). A call of a function whose first attribute conflicting with
     `noreturn` is `pure` or `const` has no side effects of its own
     (`(abs (i), p)` is 8). A left operand that GCC may take either way is
     refused when the value depends on it; a statement expression that is
@@ -2911,7 +2953,14 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     plus the index (`*(char *)&(0, a)[0]` is 1, `*(char *)&q[(i++, 0)]`
     1); the address of another element of a pointer (`&(p++)[i]` is 8)
     and of an element of an array (`*(char *)&a[(i++, 0)]` is 8) is the
-    element's. A run of additions with such an offset never cancels
+    element's. An offset that is a comma expression without side effects
+    GCC moves out of the addition too (`p + (i, 0)` is `(i, p + 0)`), which
+    the frontend follows for the value of an object or a call stepped
+    without a conversion below (`*(char *)(p + (i, 1))` is 8) and for an
+    address constant stepped by constants (1: `*(char *)(&x + (i, 0))` for
+    a static `x`, `*(char *)(a + (i, 1))` for a static array), and refuses
+    otherwise (`*(char *)(la + (i, 0))` is 8 for an automatic array; #462).
+    A run of additions with such an offset never cancels
     (`p + (i++, 0) + i - i` is 1). Other side effects of an offset (`p + i++`, `p + (i +=
     0)`, a call, `p + i++ * 0`) leave the addition as it is, and the
     addition keeps `*P` from being `X` (`*(&g + (i++, 0))` and `*(&g + (i,
@@ -2946,7 +2995,10 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   __attribute__((aligned(16)))`), when an offset is not an integer
   constant expression and is not the value of an object (GCC folds `i &
   0` and `i ? 1 : 1` to constants, not `0 * i`) or two such offsets may
-  cancel (`+ i - i`), or when the remaining pointer is one the rule above
+  cancel (`+ i - i`), when constant additions merged across a conversion
+  cancel part of the way (GCC merges them from the bottom up, and what is
+  left above the conversion stays there: `*(char *)((const long *)(p - 1)
+  + 1 - 8)` is 1 for `long *p`; #462), or when the remaining pointer is one the rule above
   does not cover (a conditional expression: `*(char *)(c ? p : 0)` is 1,
   `*(char *)(c ? p : p)` 8), or is an assignment of a value the frontend
   cannot tell GCC folds to a constant or not (`p = &x + i - i` and `p =
