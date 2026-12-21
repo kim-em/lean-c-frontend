@@ -63,6 +63,7 @@ def main():
         sys.exit(1)
     binary, gcc = os.environ["BIN"], os.environ["GCC"]
     work = env_path("STAGED_WORK")
+    dump = env_path("STAGED_DUMP")
     # (`${XDG_CACHE_HOME:-${HOME:-}/.cache}`: an empty XDG_CACHE_HOME is unset.)
     hc = (os.fsencode(os.environ.get("XDG_CACHE_HOME", ""))
           or os.fsencode(os.environ.get("HOME", "")) + b"/.cache").rstrip(b"\n")
@@ -124,17 +125,29 @@ def main():
             # they end its last line when that has no newline.
             o.seek(0)
             h = hashlib.sha256()
-            for line in o:
-                if failed_line(line):
-                    return fail(name, st, o)
-                if not line.endswith(b"\n"):
-                    line += b"exit %d\n" % st
-                    st = None
-                for pat, rep in subs:
-                    line = pat.sub(rep, line)
-                h.update(line)
-            if st is not None:
-                h.update(b"exit %d\n" % st)
+            # (With STAGED_DUMP, a directory, the bytes hashed are kept there
+            # too, named by the entry with each `/` a `%`, for
+            # tests/staged/bijection.sh.)
+            keep = open(os.path.join(dump, name.replace(b"/", b"%")), "wb") if dump else None
+            try:
+                for line in o:
+                    if failed_line(line):
+                        return fail(name, st, o)
+                    if not line.endswith(b"\n"):
+                        line += b"exit %d\n" % st
+                        st = None
+                    for pat, rep in subs:
+                        line = pat.sub(rep, line)
+                    h.update(line)
+                    if keep:
+                        keep.write(line)
+                if st is not None:
+                    h.update(b"exit %d\n" % st)
+                    if keep:
+                        keep.write(b"exit %d\n" % st)
+            finally:
+                if keep:
+                    keep.close()
         say(sys.stdout, name + b" " + h.hexdigest().encode() + b"\n")
         return True
 

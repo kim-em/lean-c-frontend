@@ -17,10 +17,13 @@ A `Program` (`Ast/Program.lean`) has:
 - `composites`: the composite table (structures and unions);
 - `enums`: the enum table;
 - `globals`: every object with static storage duration: those with
-  linkage, block-scope `static` objects (lifted, with a fresh symbol
-  `name.N`, and linkage `none`), and file-scope compound literals (symbol
-  `__compound_literal.N`, linkage `none`). Fresh symbols contain a `.`, so they never
-  collide with a C identifier;
+  linkage, block-scope `static` objects (lifted, with a generated symbol
+  `name.f.N`, qualified by the function `f` they are in, and linkage
+  `none`), and file-scope compound literals (symbol
+  `__compound_literal.p.N`, qualified by the declarator `p` they are in,
+  linkage `none`). Generated symbols contain a `.`, so they never collide
+  with a C identifier, and are opaque (*What typing makes*, the generated
+  names);
 - `functions`: every function declared or defined;
 - `strings`: the anonymous read-only arrays that hold string literals;
 - `typedefs`: the file-scope typedef names with their types, sorted by
@@ -1566,7 +1569,8 @@ A defined function's `FunctionBody` has:
   (`__typeof__ (int[n]) a, b;`): a bound is one parameter's;
 - `locals`: every other automatic object of the function, each with a name
   unique within the function (shadowing is resolved: a second `x` is
-  `x.N`), its type and alignment, `explicitAlign` (optional), the
+  `x.N`, numbered within the function, an opaque key, *What typing
+  makes*), its type and alignment, `explicitAlign` (optional), the
   alignment its declaration gives it explicitly, as for objects with
   static storage (*Objects*; none for a parameter), for a GCC explicit
   register variable its register (`asmRegister`, *Explicit register
@@ -4945,11 +4949,12 @@ names*, below).
   attributes (`ownAttrs` when present), so that elaborating the output
   gives the symbol's attributes again (*Objects*).
 - Generated names contain a `.`, which no C identifier contains: string
-  literals `.str.N`, lifted block-scope statics `x.N`, compound literals
-  `__compound_literal.N`, and locals renamed to resolve shadowing, `x.N`. They are
+  literals `.str.f.N`, lifted block-scope statics `x.f.N`, compound literals
+  `__compound_literal.N` (`__compound_literal.p.N` at file scope), and
+  locals renamed to resolve shadowing, `x.N`. They are
   mangled: every character that cannot appear in an identifier becomes
-  `_`, and a leading `.` gives `__` (`.str.4` is `__str_4`, `x.3` is
-  `x_3`). If the result is already the name or symbol of something in the output,
+  `_`, and a leading `.` gives `__` (`.str.f.4` is `__str_f_4`, `x.3` is
+  `x_3`); a lifted static is named after its source name (`x`). If the result is already the name or symbol of something in the output,
   `_1`, `_2`, ... is appended, so the mangling never collides. Names are
   allocated in a fixed order (strings, lifted objects, enumerators, then
   each function's locals), which makes the result deterministic.
@@ -5784,7 +5789,9 @@ It lists every object and function with its linkage, definition, type,
 alignment and attributes (for a function, `inline` too), the composite and enum tables, the flattened
 static data, and every function body, under the normalisation above:
 
-- objects and functions by name, with generated names mangled; composites
+- objects and functions by name, with generated names mangled (a lifted
+  block-scope static or a file-scope compound literal by its base, `x` for
+  `x.f.3`, as the output names it); composites
   and enums numbered in the order the listing reaches them, the bodies
   last (those that nothing reaches sorted by their contents, and those with
   the same contents in their order in the table), without tags or enumerator names; string literals and the generated objects not listed,
@@ -6475,8 +6482,9 @@ entries that exist: their composites and enumerations, whose ids are
 `sourceIdBase` (2^32) and up (renumbered by `TypedSource.IdMap` when the
 expression is typed), string literals, objects with static storage (with
 their typed initialisers), functions and automatic objects. Their
-generated names are typing's own (`base.sN`, `Elab.freshName`), so none
-names a part of the program, whose generated names are as without them.
+generated names are typing's own (`base.sN`, numbered apart,
+`Elab.freshName`, `freshOwned`), so none names a part of the program,
+whose generated names are as without them.
 `TypedSource.Expr`, `ExprNode`, `InitStep` and `Stmt` have the AST's
 constructors, with the same fields and meaning, and in addition:
 
@@ -6618,8 +6626,8 @@ constructors, with the same fields and meaning, and in addition:
   objects they make are the program's (lowering drops the expressions,
   and declares their automatic objects as it does those of code typing
   drops, below), with generated names of typing's own (`base.sN`,
-  `Elab.freshName`), so the program's other generated names are as
-  without them. Their string literals and objects with static storage
+  numbered apart, `Elab.freshName`, `freshOwned`), so the program's other
+  generated names are as without them. Their string literals and objects with static storage
   (with their initialisers), to which nothing the program keeps refers,
   are kept in the source-only storage (`Program.sourceOnly`, below;
   `Elab.State.discarding`). A `default` before an association with a type
@@ -7051,12 +7059,32 @@ Choices typing resolves, which lowering reads and does not remake:
 - `FunctionBody.ret`, the return type the definition of `main` declares,
   which decides its `return 0`.
 
-The generated names. Typing numbers what it makes from the translation
-unit's one counter (`Elab.freshName`, `.N`), which numbers in order the
-string literals (`.str.N`), compound literals, renamed block-scope
-objects (`x.N`) and block-scope static objects as well as the
-temporaries below, so that each name drawn depends on how many were
-drawn before: in
+The generated names (issue #405). Each is numbered within its owner and
+its role, so that it depends only on what was made before it with the
+same owner and role, never on the rest of the unit:
+
+- the automatic objects and temporaries of a function definition (from
+  its declarator on) are numbered within the definition and the role, the
+  name's base, from 0: a renamed block-scope object `x.N`,
+  a compound literal `__compound_literal.N` and the temporaries below,
+  `__vla_bound.N` and the others (`Elab.freshName`, `freshLocalSlot`); an
+  object the source names and a temporary of the same base (a local named
+  `__vla_bound`, renamed) share the numbering, so they never coincide;
+- the symbols of string literals (`.str`), of lifted block-scope static
+  objects (their names) and of file-scope compound literals
+  (`__compound_literal`) are qualified by the source declaration or
+  definition that owns them, the function definition they are in or else
+  the file-scope declarator (`char *p = "c";`), and numbered within it and
+  the role: `.str.g.0`, `y.g.0`, `__compound_literal.p.0`
+  (`Elab.freshOwned`; `base.N` for one in a declaration without a
+  declarator). Neither the base nor the owner has a `.`, so two of these
+  differ; one that a symbol of the program has all the same (an `asm`
+  label) gets a suffix of its own at the end of the unit, the first `.K`
+  no symbol has (`Elab/Symbols.lean`);
+- in code checked but not evaluated, the numbers are `sN`, of their own
+  (`typedOnly`, `discarded`, below).
+
+In
 
 ```c
 int g(int n) {
@@ -7068,9 +7096,14 @@ int g(int n) {
 }
 ```
 
-the names are `.str.0`, `__vla_bound.1`, `__vla_bound.2`, `x.3` and
-`__vla_bound.4`, and with the bounds named later the inner `x` would not
-be `x.3`. Typing names the objects the source has (literals, renamed and
+the names are `.str.g.0`, `__vla_bound.0`, `__vla_bound.1`, `x.0` and
+`__vla_bound.2`, whatever the functions before `g` make. The generated
+keys are opaque within their namespace (the symbols of the unit, and the
+automatic objects of each function): a consumer may rely on each being
+unique there and on its having a `.` (so no C identifier is one), and on
+nothing else; their spelling is not part of the interface, and may change
+(it did with issue #405, a renaming that keeps every reference bound to
+its definition, which `tests/staged/bijection.py` checks). Typing names the objects the source has (literals, renamed and
 static objects). The temporaries that only lowering's expansions need,
 lowering makes and names:
 
@@ -7089,23 +7122,26 @@ lowering makes and names:
 - the temporaries `__atomic_tmp.N` and `__atomic_val.N` of an atomic
   operation, which lowering's expansion uses.
 
-Typing reserves each one's place in the counter (`Elab.freshTemp`) where
-it would draw the name, and the tree has, wherever the AST has the
+Typing draws each one's number in its function and role
+(`Elab.freshTemp`), and the tree has, wherever the AST has the
 temporary's name (its `LocalDecl`, each reference to it, and for a
 hidden bound every type that holds it, `array q (variable b)`, and the
 `vlaBound` statement that sets it), an opaque id of the temporary
 (`TypedSource.TempId`): `%`, a letter for the kind (`b`, `e`, `l`, `r`,
-`t`, `v`, in the order above, the two of an atomic operation last), and
-the place, `N` (`sN` in an expression checked but not evaluated,
-`Elab.typedOnly`), as `%b1`. No C identifier and no other generated name
+`t`, `v`, in the order above, the two of an atomic operation last), the
+number, `N` (`sN` in an expression checked but not evaluated,
+`Elab.typedOnly`; `fN` in a prototype scope outside every function
+definition, numbered for the unit, which the AST does not keep), `@`, and
+the place of the function definition among the unit's (from 1; 0 outside
+one), as `%b1@3`, so that an id is one temporary of the unit. No C identifier and no other generated name
 has a `%`. Typing compares, lays out and checks the types with the ids,
 as it did with the names: an id is one object wherever it is, as the name
 was. Lowering lowers a function with the ids, and then names each
 temporary in its AST, `__vla_bound.N` and the others (the kind's name and
-the place; `TypedSource.nameTemps`, `TypedSource/Temps.lean`): in the
+the number; `TypedSource.nameTemps`, `TypedSource/Temps.lean`): in the
 declarations, the lists of objects, the references, the statements and the
-types, so that the AST is the same as when typing drew the names. A
-function whose tree declares no temporary is left as it is. The types are
+types (two functions' temporaries can have one name, each in its own
+function). A function whose tree declares no temporary is left as it is. The types are
 renamed by a walk that keeps the sharing of the tree's types
 (`Ast.RenameBoundsMemo`, as `Ast.EraseEnumsMemo` erases enumerations): a
 type holding no id is the same node, and a node met again, the same node
@@ -7115,16 +7151,15 @@ to rename (one that the stores of a range share) is kept as it is. In a
 program with a hidden bound, the types of the static initialisers are
 renamed too (`TypedSource.nameStaticTemps`): the folded initialiser of a
 `static` object declared in such a function can keep one (`static _Bool q
-= 1 ? 0 : p;`, with `p` a pointer to a variable length array). (Issue #405 numbers the temporaries in
-lowering instead, and so changes the names.) The `index` of each
+= 1 ? 0 : p;`, with `p` a pointer to a variable length array). The `index` of each
 temporary's `LocalDecl` is typing's order, as the AST's lists have it.
 
 What is typing's own and not in the tree: the scope markers
 `__vm_typedef.N` of variably modified typedefs that set no bound, where
 their scope begins, which typing's check of
 jumps into the scope of a variably modified declaration
-(`stmt.jump-into-vm-scope`) reads, and which take a number from the
-counter.
+(`stmt.jump-into-vm-scope`) reads, numbered in the function as the
+automatic objects are.
 
 Two traversals read the tree (`TypedSource/Traverse.lean`): the
 *evaluation traversal*, `foldE`, `foldI` and `foldS`, visits what

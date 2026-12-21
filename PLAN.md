@@ -269,14 +269,22 @@ between them.
   `va_list`, a GNU range's value and an atomic operation's temporaries.
   The typed source tree refers to each by an opaque id, its types to a
   hidden bound by the bound's id, and lowering renames those types
-  keeping their shared structure (docs/AST.md, *What typing makes*). Every error and warning that
+  keeping their shared structure (docs/AST.md, *What typing makes*).
+  Every generated name (`.str`, renamed locals `x.N`, compound literals,
+  lifted block-scope statics and these temporaries) is numbered within its
+  owner and role, not from one counter for the unit: the automatic
+  objects within their function definition, and the symbols within the
+  source declaration or definition that owns them, which qualifies them
+  (decision 77d, issue #405). Generated keys are opaque within their
+  namespace. Every error and warning that
   elaboration reports about the program comes from typing; lowering
   reports none. Diagnostics from preprocessing, parsing and the checker
   are unchanged, and a checker failure on lowered output is still a
   frontend bug.
 
 The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
-the split, but for decision 56's change (milestone 18's exit criteria). The typed source tree is a public Lean data type
+the split, but for decision 56's change and decision 77d's renaming of
+the generated names (milestone 18's exit criteria). The typed source tree is a public Lean data type
 (`TypedSource.Program`, with its `paren` nodes kept). It carries the
 target and the layout facts lowering needs (sizes, alignments and the
 lock-free sizes), and typing records each resolved choice, such as native
@@ -1720,12 +1728,17 @@ work in other repositories, so they take priority within its plan.
     gives byte-identical AST JSON before and after the split (but for
     decision 56's deliberate change: no `__initv` temporaries, each
     initialiser value at its own step, and the later temporaries and
-    objects numbered without them), and every
+    objects numbered without them; and decision 77d's, the only other
+    exception: the generated names numbered within their owner and role,
+    issue #405, a renaming that `tests/staged/bijection.py` checks keeps
+    every reference bound to its definition, inside types too, with
+    everything else, declaration order, positions, diagnostics and exit
+    status, equal, on every oracle entry re-recorded for it), and every
     rejected or warning fixture gives the same diagnostic IDs, severities
     and locations; lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
     constructs as written, with the temporaries above (*Staged
-    elaboration*) made by lowering, which names them as typing did;
+    elaboration*) made and named by lowering;
     `TypedSource.Program` and `lower` are public
     Lean API, and a theorem states, for every elaboration entry point,
     that a successful result's program `p` satisfies `lower t = .ok p`

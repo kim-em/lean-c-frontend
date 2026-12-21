@@ -290,9 +290,9 @@ def unitA : Program := inFile "a.c" <|
     (usedExternals := #["add", "counter", "greeting", "half", "hits", "puts", "third", "ticks"])
 
 /-- The string literal `"hello from b.c"`, as the anonymous read-only array
-`.str.0` (a name no C identifier can have). -/
+`.str.greeting.0`, owned by `greeting` (a name no C identifier can have). -/
 def greetingText : StringData :=
-  { symbol := ".str.0", elem := .char, units := "hello from b.c".toList.toArray.map (·.toNat) |>.push 0 }
+  { symbol := ".str.greeting.0", elem := .char, units := "hello from b.c".toList.toArray.map (·.toNat) |>.push 0 }
 
 def strArrayT : QualType := q (.array charT (.fixed 15))
 
@@ -307,8 +307,8 @@ def unitB : Program := inFile "b.c" <|
       asDefined (externObj "hits" atomicLongT 8 (b 3 14 60)) .tentative,
       defn (externObj "greeting" (ptrT constCharT) 8 (b 4 13 78))
         (.scalar (conv .pointerToPointer (ptrT constCharT)
-          (conv .arrayDecay (ptrT charT) (lv (.stringLit ".str.0") strArrayT (b 4 24 89)))))
-        #[.addr ".str.0" 0],
+          (conv .arrayDecay (ptrT charT) (lv (.stringLit ".str.greeting.0") strArrayT (b 4 24 89)))))
+        #[.addr ".str.greeting.0" 0],
       { defn (externObj "table" (q (.array intT (.fixed 3))) 4 (b 5 12 118))
           (.array #[.scalar (int 1 (b 5 24 130)), .scalar (int 2 (b 5 27 133)), .scalar (int 3 (b 5 30 136))])
           #[.int 4 1, .int 4 2, .int 4 3] with

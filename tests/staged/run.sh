@@ -342,6 +342,14 @@ one() {
   run1 "$@"
   frontend_ok "$st" "$o.raw" || { failed; return 0; }
   h=$(sha256sum < "$o" | cut -c1-64)
+  # (With STAGED_DUMP, a directory, the output hashed is kept there too,
+  # named by the entry's path with each `/` a `%`, after `aarch64-linux%`
+  # for the second target, for tests/staged/bijection.sh.)
+  if [ -n "${STAGED_DUMP:-}" ]; then
+    local key=${f#"$CROOT"/}
+    case " $* " in *" --target=aarch64-linux "*) key="aarch64-linux/$key" ;; esac
+    cp "$o" "$STAGED_DUMP/${key//\//%}" || { st="? (cannot keep the output in STAGED_DUMP)"; failed; return 0; }
+  fi
   # When recording (STAGED_FLAGCHECK), the evidence that the entry depends
   # on a header of the host: its preprocessed text names one, by its
   # absolute path, in a line marker (the frontend's own are <cfrontend-include>/NAME).

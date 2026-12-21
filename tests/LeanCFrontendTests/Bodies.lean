@@ -1314,7 +1314,7 @@ def declPointTests : List TestCase :=
        | _ => false),
    check "declaration points: the checker accepts them" ((Check.checkWellTyped Target.x86_64_linux p).isOk),
    check "declaration points: --emit=c declares x where it was, and the output is a fixed point"
-     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_1 = n;" && o1.contains "for (int i;;)" &&
+     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_0 = n;" && o1.contains "for (int i;;)" &&
        emit (elabC o1).1 == o1) o1]
 
 /-- The `--emit=decls` listing keeps the place of a declaration without an

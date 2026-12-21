@@ -154,9 +154,9 @@ if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/bad.typed.json" > /dev/n
 
 # The temporaries lowering makes and names (tests/json/temps.c, docs/AST.md,
 # What typing makes): the typed tree has each by its id (`%`, the kind's
-# letter and its place in the counter of generated names) and none of
-# their names, and the AST has the names, the ids' kinds and numbers
-# (`__vla_bound.N` for `%bN`); on AArch64 (with the cross compiler, as
+# letter, its number in its function and role, `@` and its definition's
+# place) and none of their names, and the AST has the names, the ids'
+# kinds and numbers (`__vla_bound.N` for `%bN@D`); on AArch64 (with the cross compiler, as
 # tests/elab/run.sh) a va_list copy too, which validates against the
 # typed schema.
 temps_check() {  # temps_check TYPED AST KINDS
@@ -165,8 +165,8 @@ import json, re, sys
 t, a = open(sys.argv[1]).read(), open(sys.argv[2]).read()
 base = {"b": "__vla_bound", "e": "__stmt_expr_value", "l": "__va_list", "r": "__range",
         "t": "__atomic_tmp", "v": "__atomic_val"}
-names = re.compile(r"(%s)\.[0-9]+" % "|".join(base.values()))
-ids = set(re.findall(r"\"%([a-z])([0-9]+)\"", t))
+names = re.compile(r"(%s)\.s?f?[0-9]+" % "|".join(base.values()))
+ids = set(re.findall(r"\"%([a-z])(s?f?[0-9]+)@[0-9]+\"", t))
 want = {base[k] + "." + n for k, n in ids}
 have = {m.group(0) for m in names.finditer(a)}
 ok = {k for k, _ in ids} == set(sys.argv[3]) and want == have and not names.search(t)

@@ -521,7 +521,31 @@ structure State where
   looks here only when the typedef in scope does not decide (issue
   #234). -/
   adjustedNames : Std.HashMap String (Array CType) := {}
-  fresh : Nat := 0
+  /-- The generated names (issue #405): for each role (the base of the
+  name, `x`, `__compound_literal`, `__vla_bound`, and whether it is in
+  code checked but not evaluated, `sourceDepth`), the next number of the
+  automatic objects and temporaries of the function definition being
+  elaborated, from its declarator on (`State.definition`); outside one,
+  `fileLocalNames`'s (`freshLocalSlot`). -/
+  localNames : Std.HashMap String Nat := {}
+  /-- `localNames` outside every function definition: of the prototype
+  scopes of declarations, which the AST does not keep. -/
+  fileLocalNames : Std.HashMap String Nat := {}
+  /-- The function definition being elaborated, from its declarator on:
+  its name, which owns the strings, lifted objects and compound literals
+  made in it (`freshOwned`), and its place among the unit's definitions
+  (from 1; `freshTemp`). -/
+  definition : Option (String × Nat) := none
+  /-- The number of function definitions begun. -/
+  definitions : Nat := 0
+  /-- Outside a function definition, the file-scope declarator being
+  elaborated (`declOne`), or else the first of its declaration, which owns
+  the strings and compound literals made there (`freshOwned`). -/
+  declOwner : Option String := none
+  /-- For each owner (`definition`, `declOwner`, or none) and role (the
+  base, and whether in code checked but not evaluated), the next number of
+  the generated symbols it owns (`freshOwned`). -/
+  ownedNames : Std.HashMap String Nat := {}
   /-- How many times an entry of the composite or enum table has been
   replaced (`setComposite`, `setEnum`), or the qualifiers of a function
   merged (`FunctionDecl.typeQuals`): a tag defined or completed, or a function
@@ -529,16 +553,14 @@ structure State where
   it declared anything (`compoundAsList?`). -/
   tableEdits : Nat := 0
   /-- How many expressions checked but not evaluated (`typedOnly`) are
-  being typed: inside one, generated names are typing's own
-  (`sourceFresh`), and what it makes goes to `sourceOnly`. -/
+  being typed: inside one, generated names are typing's own (numbered
+  `sN`, `freshLocalSlot`, `freshOwned`), and what it makes goes to
+  `sourceOnly`. -/
   sourceDepth : Nat := 0
   /-- Whether the statement expression about to be elaborated is an `asm`
   output or memory operand (through parentheses), whose lvalue GCC takes
   as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
   asmStmtExprOperand : Bool := false
-  /-- The counter of the generated names inside `typedOnly`, which a
-  rollback keeps. -/
-  sourceFresh : Nat := 0
   /-- What `typedOnly` kept of the expressions it typed
   (`TypedSource.Program.sourceOnly`). -/
   sourceOnly : TypedSource.SourceOnly := {}
@@ -1213,6 +1235,13 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
         m.localVar (if s1.addrTaken.contains v.name then { v with notRegisterable := true } else v) }
   (m.expr r, so, typeofs.map (·.map m.expr))
 
+/-- `s0` with the numbers of the generated names of the later state `s1`
+(`State.localNames`, `fileLocalNames`, `ownedNames`): those that typing
+code checked but not evaluated drew (`typedOnly`), in roles of their own
+(`sN`), which a rollback keeps, so that each is drawn once. -/
+def State.withNamesOf (s0 s1 : State) : State :=
+  { s0 with localNames := s1.localNames, fileLocalNames := s1.fileLocalNames, ownedNames := s1.ownedNames }
+
 /-- `x`'s result, an expression typed and checked, but not evaluated,
 whose objects are not part of the program (and what else `x` gives), with the state then restored
 as `checkOnly` restores it (but for the diagnostics). What typing made for
@@ -1233,12 +1262,12 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
     let s1 ← get
     let (r, so, typeofs) := s.keepSourceOnly s1 r
     -- The `typeof` operands in `r` are kept, as `r` is.
-    set { s.withDiagnosticsOf s1 with sourceFresh := s1.sourceFresh, sourceOnly := so,
-                                      typeofOperands := s.typeofOperands ++ typeofs }
+    let s2 := (s.withDiagnosticsOf s1).withNamesOf s1
+    set { s2 with sourceOnly := so, typeofOperands := s.typeofOperands ++ typeofs }
     return (r, b)
   catch e =>
     let s1 ← get
-    set { s.withDiagnosticsOf s1 with sourceFresh := s1.sourceFresh }
+    set ((s.withDiagnosticsOf s1).withNamesOf s1)
     throw e
 
 /-- `typedOnlyWith` of an expression alone. -/
@@ -1491,31 +1520,83 @@ typing lowers itself (`TypedSource.Expr.toAst`): the composite table. -/
 def State.lowerCtx (s : State) : TypedSource.LowerCtx :=
   { composites := s.composites, target := s.target, enums := s.enums }
 
-/-- A fresh place in the translation unit's one counter of generated names:
-its number, `N`, or inside an expression checked but not evaluated, `sN`,
-a number of typing's own, which the rollback of `fresh` does not give
-again (`typedOnly`). -/
-def freshSlot : ElabM String := do
-  let s ← get
-  if s.sourceDepth > 0 then
-    set { s with sourceFresh := s.sourceFresh + 1 }
-    return s!"s{s.sourceFresh}"
-  set { s with fresh := s.fresh + 1 }
-  return toString s.fresh
+/-- The key of a role among the generated names (`State.localNames`,
+`State.ownedNames`): its base, and whether it is in code checked but not
+evaluated (`sourceDepth`), numbered apart (`sN`). -/
+def nameRole (source : Bool) (base : String) : String :=
+  if source then base ++ "\x00s" else base
 
-/-- A fresh name containing a `.`, which no C identifier contains:
-`base.N` (`freshSlot`). -/
+/-- The next number of the role `key` in the counters `m`, and `m` with
+it drawn. -/
+def drawName (m : Std.HashMap String Nat) (key : String) : Nat × Std.HashMap String Nat :=
+  let n := m.getD key 0
+  (n, m.insert key (n + 1))
+
+/-- A fresh number for an automatic object or a temporary of the role
+`base` (its name's base), numbered within the function definition being
+elaborated (`State.definition`) and the role (issue #405): `N`, or `sN`
+inside an expression checked but not evaluated (`typedOnly`, whose
+rollback keeps the numbers drawn, `State.withNamesOf`). Outside every
+definition (a prototype scope), `fN` (`sfN`), numbered for the unit. So
+an object's name depends only on the objects of its role before it in its
+function. -/
+def freshLocalSlot (base : String) : ElabM String := do
+  let s ← get
+  let src := s.sourceDepth > 0
+  let pre := if src then "s" else ""
+  match s.definition with
+  | some _ =>
+    let (n, m) := drawName s.localNames (nameRole src base)
+    set { s with localNames := m }
+    return s!"{pre}{n}"
+  | none =>
+    let (n, m) := drawName s.fileLocalNames (nameRole src base)
+    set { s with fileLocalNames := m }
+    return s!"{pre}f{n}"
+
+/-- A fresh name containing a `.`, which no C identifier contains, for an
+automatic object of the role `base`: `base.N` (`freshLocalSlot`). -/
 def freshName (base : String) : ElabM String := do
-  return s!"{base}.{← freshSlot}"
+  return s!"{base}.{← freshLocalSlot base}"
+
+/-- The owner of the generated symbols made here (`freshOwned`): the
+function definition being elaborated, or else the file-scope declarator. -/
+def nameOwner : ElabM (Option String) := do
+  let s ← get
+  return ((s.definition.map (·.1)).filter (!·.isEmpty)).orElse fun _ => s.declOwner
+
+/-- A fresh symbol, containing a `.`, for a string literal (`.str`), a
+lifted block-scope static object (its name) or a file-scope compound
+literal (`__compound_literal`), the role `base`: qualified by its owner
+(`nameOwner`), the function definition or the file-scope declaration it
+is made in, and numbered within the owner and the role (issue #405),
+`base.owner.N` (`base.owner.sN` inside an expression checked but not
+evaluated, `typedOnly`), or `base.N` without an owner. Neither part has a
+`.`, so two of these differ, and no C identifier has one; a symbol of the
+program that has the name all the same (an `asm` label) is resolved at
+the end of the unit (`Symbols`). -/
+def freshOwned (base : String) : ElabM String := do
+  let owner ← nameOwner
+  let s ← get
+  let src := s.sourceDepth > 0
+  let key := (owner.getD "") ++ "\x00" ++ nameRole src base
+  let (n, m) := drawName s.ownedNames key
+  set { s with ownedNames := m }
+  let num := if src then s!"s{n}" else toString n
+  return match owner with
+    | some o => s!"{base}.{o}.{num}"
+    | none => s!"{base}.{num}"
 
 /-- The id of a fresh temporary of kind `k` that lowering makes and names
-(`TypedSource.TempId`): typing reserves its place in the counter of
-generated names (`freshSlot`), where it drew the temporary's name before
-lowering made these temporaries, so that every name typing draws after it,
-and the name lowering gives it, are as they were (issue #404; #405 numbers
-them otherwise). -/
+(`TypedSource.TempId`): its number in the role of its name
+(`freshLocalSlot` of the kind's base, which the objects the source names
+so share, `uniqueLocal`), which lowering names it with, and the place of
+its function definition among the unit's (0 outside one), which makes the
+id one temporary of the unit. -/
 def freshTemp (k : TypedSource.TempKind) : ElabM String := do
-  return TypedSource.TempId.key k (← freshSlot)
+  let slot ← freshLocalSlot k.base
+  let d := ((← get).definition.map (·.2)).getD 0
+  return TypedSource.TempId.key k slot d
 
 /-- `s`, about to change the entry of `sym` in `symbols`: inside an operand
 that `discarded` discards, with whether `symbols` had it before the
@@ -1549,7 +1630,8 @@ def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
   modify fun s => { s with fn := s.fn.map f }
 
 /-- A unique name, within the current function, for an object declared as
-`base`: `base` itself if unused, else `base.N`. -/
+`base`: `base` itself if unused, else `base.N` (`freshName`, numbered in
+the function and the role `base`). -/
 def uniqueLocal (base : String) : ElabM String := do
   let some c ← getFn | freshName base
   let mut n := if base.isEmpty then "__obj" else base

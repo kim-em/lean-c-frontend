@@ -23,6 +23,9 @@
 #  - A Clang host compiler is told apart by its version.
 #  - The real code's hashing (tests/realcode/lib.sh) fails on a failed run,
 #    hashes the other units, and hashes the bytes the shell pipeline did.
+#  - With STAGED_DUMP, both keep the bytes they hash (for
+#    tests/staged/bijection.sh), and the bijection checker
+#    (tests/staged/bijection.py) passes its self-test.
 # Usage: selftest.sh
 set -uo pipefail
 export LC_ALL=C
@@ -291,6 +294,28 @@ else bad "a Clang host compiler is fingerprinted by its version" "$(cat "$T/out"
 r=$?
 if [ $r = 0 ]; then ok "the real code's hashing fails on a failed run, and hashes the others"
 else bad "the real code's hashing fails on a failed run, and hashes the others" "case $r"; fi
+
+# STAGED_DUMP (tests/staged/bijection.sh): the check keeps each output it
+# hashes, by entry, and the kept bytes are those hashed; so does the real
+# code's hashing.
+mkdir -p "$T/dump"
+STAGED_DUMP="$T/dump" LEAN_CFRONT="$T/bin/cf" run
+k=$(ls "$T/dump" | tr '\n' ' ')
+h=$(sha256sum < "$T/dump/tests%sub%d.c" | cut -c1-64)
+if [ "$k" = "tests%B.c tests%a.c tests%sub%_u.c tests%sub%d.c " ] && grep -q "^tests/sub/d.c $h\$" "$T/good"; then
+  ok "STAGED_DUMP keeps the outputs the check hashes"
+else bad "STAGED_DUMP keeps the outputs the check hashes" "kept: $k" "$(cat "$T/out")"; fi
+mkdir -p "$T/dumprc"
+l=$(cd "$T" && export BIN="$T/bin/cf" GCC=/nonexistent/gcc STAGED_WORK="$T" STAGED_DUMP="$T/dumprc" &&
+  printf 'a.c\0' | python3 -I "$HERE/../realcode/staged_hash.py" L "$T/corpus/tests" gnu17 1)
+if [ -n "$l" ] && [ "$l" = "L/a.c $(sha256sum < "$T/dumprc/L%a.c" | cut -c1-64)" ]; then
+  ok "STAGED_DUMP keeps the bytes the real code's hashing hashes"
+else bad "STAGED_DUMP keeps the bytes the real code's hashing hashes" "$l" "$(ls "$T/dumprc")"; fi
+# The bijection checker (issue #405) accepts a renaming of generated keys
+# and rejects each corruption of it (tests/staged/bijection.py).
+if python3 -I "$HERE/bijection.py" --self-test > "$T/bij" 2>&1 && ! grep -q '^FAIL' "$T/bij"; then
+  ok "the bijection checker accepts a renaming and rejects its corruptions"
+else bad "the bijection checker accepts a renaming and rejects its corruptions" "$(grep -v '^ok' "$T/bij" | head -5)"; fi
 
 echo "staged self-test: $pass passed, $failed failed"
 [ $failed = 0 ]

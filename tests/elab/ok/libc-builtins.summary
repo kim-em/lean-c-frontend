@@ -7,14 +7,14 @@ string .str.1: 1 units of char
 string .str.2: 1 units of char
 string .str.3: 1 units of char
 string .str.4: 1 units of char
-string .str.5: 3 units of char
-string .str.6: 3 units of char
-string .str.7: 2 units of char
-string .str.8: 2 units of char
-string .str.9: 2 units of char
-string .str.10: 2 units of char
-string .str.11: 2 units of char
-string .str.12: 2 units of char
+string .str.lengths.0: 3 units of char
+string .str.lengths.1: 3 units of char
+string .str.lengths.2: 2 units of char
+string .str.lengths.3: 2 units of char
+string .str.lengths.4: 2 units of char
+string .str.lengths.5: 2 units of char
+string .str.lengths.6: 2 units of char
+string .str.lengths.7: 2 units of char
 function memset: void *(void *, int, size_t), external linkage, no definition
 function strlen: size_t (const char *), external linkage, no definition
 function strchr: char *(const char *, int), external linkage, no definition

@@ -480,27 +480,26 @@ def resolveSymbols : ElabM Unit := do
   let mut taken := user
   for g in globals do taken := taken.insert g.symbol
   for s in strings do taken := taken.insert s.symbol
-  -- Generated symbols that collide get a fresh suffix.
-  let mut fresh := st.fresh
+  -- Generated symbols that collide get a suffix of their own, the first
+  -- `.K` that no symbol has (numbered for the symbol, not the unit, so
+  -- that it depends on no other generated name; issue #405).
   let mut renamed : Std.HashMap String String := {}
-  let rename (sym : String) (fresh : Nat) (taken : Std.HashSet String) : String × Nat := Id.run do
-    let mut k := fresh
+  let rename (sym : String) (taken : Std.HashSet String) : String := Id.run do
+    let mut k := 0
     while taken.contains s!"{sym}.{k}" do k := k + 1
-    return (s!"{sym}.{k}", k + 1)
+    return s!"{sym}.{k}"
   let mut strings := strings
   for i in [0:strings.size] do
     let s := strings[i]!
     if user.contains s.symbol then
-      let (n, k) := rename s.symbol fresh taken
-      fresh := k
+      let n := rename s.symbol taken
       taken := taken.insert n
       renamed := renamed.insert s.symbol n
       strings := strings.set! i { s with symbol := n }
   for i in [0:globals.size] do
     let g := globals[i]!
     if g.linkage == .none && user.contains g.symbol then
-      let (n, k) := rename g.symbol fresh taken
-      fresh := k
+      let n := rename g.symbol taken
       taken := taken.insert n
       renamed := renamed.insert g.symbol n
       globals := globals.set! i { g with symbol := n }
@@ -584,7 +583,7 @@ def resolveSymbols : ElabM Unit := do
     sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
   let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
-  set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions,
+  set { (← get) with globals, functions, strings, folds, constants, sharedGlobals, sharedFunctions,
                      typedInits := keptTypedInits, sharedTypedInits, typeofOperands, usedExternals }
 
 end LeanCFrontend.Elab

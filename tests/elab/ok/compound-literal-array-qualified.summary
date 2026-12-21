@@ -30,6 +30,6 @@ object scoped: int [2], internal linkage, definition, align 4
   data: zeros 4 int4 7
 object nest: int [1][1][1], internal linkage, definition, align 4
   data: int4 7
-object st: struct S, none linkage, definition, align 4, symbol st.0
+object st: struct S, none linkage, definition, align 4, symbol st.f.0
   data: int4 3 int4 4
 function f: int *(void), external linkage, external definition

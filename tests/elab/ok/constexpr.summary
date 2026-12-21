@@ -49,7 +49,7 @@ object copy: long, external linkage, definition, align 8
   data: int8 1099511627776
 object addr: const int *, external linkage, definition, align 8
   data: addr n+0
-object slocal: const int, none linkage, definition, align 4, symbol slocal.0, read-only
+object slocal: const int, none linkage, definition, align 4, symbol slocal.f.0, read-only
   data: int4 11
 object np: int *const, internal linkage, definition, align 8, read-only
   data: zeros 8
