@@ -414,7 +414,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             | some .zero => some 0
             | _ => none
           if let some v := v? then
-            return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
+            return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc e.span
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
         -- A constant whose folding had a free floating result: its
@@ -441,7 +441,9 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
           -- members, `s.m`).
           if e.ty.quals.align > 0 && e.node matches .var _ then
             modify fun s => { s with valueAligns := s.valueAligns.insert e.loc e.ty.quals.align }
-          return mkE n vt .rvalue e.loc
+          -- (With the read's span: the constant is where the object is
+          -- named.)
+          return mkE n vt .rvalue e.loc e.span
       return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
     else return e
 

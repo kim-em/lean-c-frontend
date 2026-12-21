@@ -4,7 +4,7 @@
 (docs/typed-source.schema.json, `--emit=typed-json`) from the AST's
 (docs/ast.schema.json): the encodings differ only as docs/AST.md, *The
 typed source tree*, says (the format name, a `span` member on every
-expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
+expression, the `paren`, `sizeofExpr`, `vlaSizeofExpr` and `enumConst` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`, and
 no `vlaFree`, `vlaExit` and `vmDecl` statements, which lowering makes), the
@@ -127,6 +127,20 @@ def derive(ast):
     alts.insert(0, vla)
     alts.insert(0, sizeof)
     alts.insert(0, paren)
+    # An enumeration constant as written (`ExprNode.enumConst`): an
+    # intConst with the constant's name.
+    ic_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "intConst")
+    enum_const = copy.deepcopy(alts[ic_at])
+    enum_const["description"] = ("An enumeration constant as written: its name and value, which lowering "
+                                 "gives as an intConst.")
+    props = list(enum_const["properties"].items())
+    vi = [k for k, _ in props].index("value")
+    props.insert(vi, ("name", {"type": "string"}))
+    enum_const["properties"] = dict(props)
+    enum_const["properties"]["kind"] = {"const": "enumConst"}
+    req = enum_const["required"]
+    req.insert(req.index("value"), "name")
+    alts.insert(ic_at + 1, enum_const)
     nat = {"$ref": "#/$defs/nat"}
     ex = {"$ref": "#/$defs/expr"}
     ini = {"$ref": "#/$defs/init"}

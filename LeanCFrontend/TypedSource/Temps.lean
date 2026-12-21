@@ -78,7 +78,7 @@ def ExprNode.anyDecl (p : LocalDecl → Bool) : ExprNode → Bool
     | .atomic a => AtomicLowering.anyDecl p a
     | _ => false
   | .atomicCompound _ _ _ a | .atomicOp a => AtomicLowering.anyDecl p a
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => false
   | .call f args _ _ => Expr.anyDecl p f || args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
   | .builtin _ args _ _ => args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x

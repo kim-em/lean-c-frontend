@@ -2611,6 +2611,43 @@
           "type": "object",
           "properties": {
             "kind": {
+              "const": "enumConst"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "name",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "An enumeration constant as written: its name and value, which lowering gives as an intConst."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
               "const": "floatConst"
             },
             "type": {

@@ -164,7 +164,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | .labelAddr fn l => .labelAddr (f.sym fn) l
-  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e c fa rp => .conv k (expr f e) c fa rp
   | .vlaSizeof t e => .vlaSizeof t (expr f e)

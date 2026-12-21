@@ -6639,6 +6639,11 @@ constructors, with the same fields and meaning, and in addition:
   size, an `asm` immediate) has the span of the source expression, or
   failing that the statement or declaration, it comes from (the
   `return 0` that ends `main` is lowering's, not the tree's: *Lowering*);
+- `enumConst (name value)`: an enumeration constant as written, its name
+  and its value, which lowering gives as `intConst value` (and which
+  `Expr.node` sees as that node; #487). The read of a C23 `constexpr`
+  object of arithmetic type is its constant, as in the AST, with the
+  read's span;
 - `paren (e inner)`: parentheses as written, with the span from `(` to `)`.
   Its type, category and position are `e`'s. Directly nested pairs
   (`((e))`, each pair's first and last token right inside the next's) are
@@ -6951,7 +6956,13 @@ constructors, with the same fields and meaning, and in addition:
   token of the span, an expression before those inside it, so that
   `int a[sizeof (int[2])]` has the bound `sizeof (int[2])` and then
   `2`); those of an expression checked but not evaluated whose objects
-  typing does not keep are kept with it, renumbered as it is. Each is
+  typing does not keep are kept with it, renumbered as it is, and those
+  of a type name typing does not type again (a compound literal it
+  rewrites as its list, `int a[2] = (int[1 + 1]){3, 4};`) are kept too. An
+  object with static storage that code checked but not evaluated declares
+  (a generic selection's other association, `({ static int m; m; })`)
+  is in the source-only storage, and what the tree keeps of that code
+  refers to it by its symbol there. Each is
   where its value was folded once: a typedef's bound is kept at the
   typedef, not at each use. A constant expression elsewhere is already
   in the tree as written: an array designator's index (`index e value`),
@@ -7369,7 +7380,8 @@ which `tests/json/run.sh` checks is up to date):
   (indices below 2^32);
 - the kinds `paren` (member `e`; a run of directly nested pairs is
   written as one `paren` per pair, and read back as one node), `sizeofExpr` (members `operand` and
-  `value`) and `vlaSizeofExpr` (members `operand`, `size` and `evaluate`);
+  `value`), `vlaSizeofExpr` (members `operand`, `size` and `evaluate`)
+  and `enumConst` (members `name` and `value`);
 - the initialisers as written: `compoundLit`'s `init` is an initialiser
   object (`kind` `none`; `empty` with `key`; `expr` with `e` and `key`;
   `scalar` with `e`, `value` (an AST expression), `pointer` (omitted when

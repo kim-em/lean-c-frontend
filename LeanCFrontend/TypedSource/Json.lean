@@ -55,7 +55,7 @@ def decSpan (j : Json) : DecM Span := do
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
   | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .offsetof .. => "offsetof"
-  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .floatConst .. => "floatConst"
+  | .typesCompatible .. => "typesCompatible" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .enumConst .. => "enumConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -157,6 +157,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
+  | .enumConst n v => do key "name"; wStr n; key "value"; wInt v
   | .floatConst b => do key "bits"; wFloatBits b
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
@@ -543,6 +544,7 @@ partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
     | "vlaSizeofExpr" => fields j "an expression" (ks #["operand", "size", "evaluate"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
+    | "enumConst" => fields j "an expression" (ks #["name", "value"])
     | "floatConst" => fields j "an expression" (ks #["bits"])
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
@@ -652,6 +654,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
+  | "enumConst" => return .enumConst (← fld fs "name" decStr) (← fld fs "value" decInt)
   | "floatConst" => return .floatConst (← fld fs "bits" (decFloatBits ty))
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")

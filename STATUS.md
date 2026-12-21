@@ -880,7 +880,14 @@ requirement `hardwarefloat`).
   body and of the program, after `typeofOperands`, each with `kind`, the
   site's fields, `e` and `value`). Lowering uses the folded values and
   drops the expressions: the AST, its JSON and every other output are
-  unchanged. Also, the type of an embedder builtin's signature that is
+  unchanged. An enumeration constant is now the typed node `enumConst`
+  (`name`, `value`; lowered to `intConst`), and the read of a C23
+  `constexpr` object folded into its constant has the read's span (it had
+  none). What the tree keeps of code checked but not evaluated (a generic
+  selection's other association, the operand of `__builtin_constant_p`)
+  that declares an object with static storage now refers to the object by
+  its symbol in `sourceOnly` (before, by an index a later object of the
+  program could take, so the reference could name that one). Also, the type of an embedder builtin's signature that is
   GCC's integer type of a width (`IntKind.bits`, which a Lean embedder can
   write) was spelled `?` in every JSON encoding, which no decoder read
   back: it is now spelled as GCC names it, `<unnamed-signed:40>` or

@@ -147,7 +147,7 @@ def ExprNode.collect (cur : Nat) (ty : Ast.CType) (c : Collected) : ExprNode →
     | _ => c
   | .atomicCompound _ _ _ a => AtomicLowering.collect cur c a
   | .atomicOp a => AtomicLowering.collect cur c a
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => c
   | .call f args _ _ => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) (Expr.collect cur c f)
   | .builtin _ args _ _ => args.attach.foldl (fun c ⟨x, _⟩ => Expr.collect cur c x) c

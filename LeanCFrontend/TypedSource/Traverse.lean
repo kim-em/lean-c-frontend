@@ -38,7 +38,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .builtinCall _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesLocal P x) || Expr.namesLocal P sz
   | .var (.local n) => P n
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
@@ -158,7 +158,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .builtinCall _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .vlaSizeofExpr x sz ev => (ev && Expr.namesGlobal P x) || Expr.namesGlobal P sz
   | .var (.global n _) => P n
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => false
   | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
@@ -271,7 +271,7 @@ evaluated. `foldSrcE` is the source traversal. -/
       (a.operands.foldl r acc)
   | .builtinCall _ as _ _ => as.foldl r acc
   | .vlaSizeofExpr x sz ev => r (if ev then r acc x else acc) sz
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
@@ -365,7 +365,7 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
     | some x => r (r acc l) x
     | none => r acc l
   | .atomicOp a => a.operands.foldl r acc
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => acc
   | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
@@ -461,7 +461,7 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .atomicCompareExchange a b c .. => a.span != {} && b.span != {} && c.span != {}
   | .call fn args _ _ => fn.span != {} && args.all (·.span != {})
   | .builtin _ args _ _ => args.all (·.span != {})
-  | .var _ | .stringLit _ | .intConst _ | .floatConst _ | .complexConst .. | .sizeofType ..
+  | .var _ | .stringLit _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .sizeofType ..
   | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => true
   | .stmtExprValue e _ after => e.span != {} && after.isEmpty
   | .vaListCopy e _ => e.span != {}
@@ -492,7 +492,7 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
   | .atomicCompound o l r a => .atomicCompound o (fillE sp l) (r.map (fillE sp)) (a.map (fillE sp))
   | .atomicOp a => .atomicOp (a.map (fillE sp))
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (fillE sp o) (fillE sp sz) ev
-  | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) | n@(.labelAddr ..) => n
   | .conv k e c fa rp => .conv k (fillE sp e) c fa rp
   | .vlaSizeof t e => .vlaSizeof t (fillE sp e)

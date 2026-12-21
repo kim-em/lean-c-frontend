@@ -1865,6 +1865,54 @@ def constExprSites : TestCase := keptLowered "integer constant expressions are k
   else if sizeofsIn j != sizeofs then some s!"the sizeof nodes {sizeofsIn j}"
   else none
 
+def constRefsSrc : String :=
+  "enum E { A = 5, B = A + 1 };\n" ++
+  "int a[2] = (int[1 + 1]){3, 4};\n" ++
+  "int f(void) { return _Generic(1, int: 0, default: ({ static int m; int b[sizeof(m)]; m + b[0]; })); }\n" ++
+  "int g2;\n"
+
+/-- What a kept constant expression names is kept: an enumeration constant
+as `enumConst` with its name; the bound of a compound literal's type that
+typing rewrites as its list; and, in a generic selection's other
+association, the object it declares, by its symbol in the source-only
+storage (not by a key a later object reuses). -/
+def constExprRefs : TestCase := keptLowered "kept constant expressions keep the names they read"
+    constRefsSrc fun j =>
+  let got := constExprsOf j
+  -- enum0 E1 {2 A3 =4 5 5 ,6 B7 =8 A9 +10 1 11 }12 ;13
+  -- int14 a15 [16 2 17 ]18 =19 (20 int21 [22 1 23 +24 1 25 ]26 )27 ...
+  let want := #[("enumerator", "intConst", some (5, 5), some 5), ("enumerator", "arith", some (9, 11), some 6),
+    ("arrayBound", "intConst", some (17, 17), some 2), ("arrayBound", "arith", some (23, 25), some 2)]
+  let enumRef := (kindObjs j "enumConst").any fun fs =>
+    field fs "name" == some (.str "A") && field fs "value" == some (.num 5) && spanOf fs == some (9, 9)
+  let refs := (objects j).filterMap fun fs =>
+    if field fs "kind" == some (.str "global") then field fs "symbol" else none
+  let soGlobal := match j with
+    | .obj top => match field top "sourceOnly" with
+      | some (.obj so) => match field so "globals" with
+        | some (.arr #[.obj g]) => field g "symbol"
+        | _ => none
+      | _ => none
+    | _ => none
+  if (got.extract 0 4) != want then some s!"kept {got}"
+  else if !enumRef then some "no enumConst A"
+  else if soGlobal.isNone then some "no source-only global"
+  else if (refs.filter (· == soGlobal.get!)).size != 2 then
+    some s!"the references to m are not by its symbol {(soGlobal.map (·.render)).getD ""}: {refs.map (·.render)}"
+  else none
+
+/-- The read of a `constexpr` object folded into a constant has the read's
+span (C23 6.7.1), so a bound that names one is in source order. -/
+def constexprSpan : TestCase :=
+  { name := "a folded constexpr read keeps its span", run := pure <|
+      let src := "int a[1]; constexpr int N = 2; int b[N];\n"
+      match typeSource { env with dialect := ⟨.c23, false⟩ } src with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t =>
+        let spans := t.program.constExprs.map fun c => match c.expr with
+          | .mk _ _ _ _ sp => (sp.first, sp.last)
+        if spans == #[(3, 3), (15, 15)] then none else some s!"spans {spans}" }
+
 /-- A builtin whose signature has GCC's type of a width (`IntKind.bits`)
 has GCC's name for it in the JSON encodings, which read it back (#487); one
 of a width no bit-field type has is refused, not written as a type the
@@ -1926,6 +1974,6 @@ def suites : List (String × List TestCase) :=
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
-      constExprRepro, constExprSites] ++ bitsBuiltins)]
+      constExprRepro, constExprSites, constExprRefs, constexprSpan] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

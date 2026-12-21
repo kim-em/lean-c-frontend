@@ -408,6 +408,9 @@ inductive ExprNode where
   | vlaSizeofExpr (operand size : Expr) (evaluate : Bool)
   | var (v : VarRef)
   | intConst (value : Int)
+  /-- An enumeration constant as written: its name and its value, which
+  lowering gives as `intConst value` (`Expr.node` sees that node). -/
+  | enumConst (name : String) (value : Int)
   | floatConst (v : FloatBits)
   | complexConst (re im : FloatBits)
   | stringLit (symbol : String)
@@ -822,6 +825,7 @@ lvalue, a function designator and a null pointer constant). -/
   match e.rawNode with
   | .paren .. | .sizeofExpr .. | .offsetof .. | .typesCompatible .. | .generic .. | .builtinCall ..
   | .atomicCompound .. | .stmtExpr .. => e.unparen.rawNode
+  | .enumConst _ v => .intConst v
   | n => n
 
 /-- `e` with the span `s`. -/

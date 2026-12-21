@@ -1095,7 +1095,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
   -- Every use of a deprecated entity, evaluated or not (GCC 14).
   checkDeprecatedUse n pos
   match ← lookupOrdinary n with
-  | some (.enumConst v ty) => return mkE (.intConst v) ty .rvalue pos
+  | some (.enumConst v ty) => return mkE (.enumConst n v) ty .rvalue pos
   | some (.local name ty) => return mkE (.var (.local name)) ty .lvalue pos
   | some (.global idx) =>
     noteUse false idx
@@ -3870,11 +3870,18 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
       s1.functions.size != s0.functions.size || s1.tableEdits != s0.tableEdits ||
       labels s1 != labels s0
     if declares then
-      set { State.discarding s0.discardBase s1 with pendingBounds := s0.pendingBounds,
-                                                    extUses := s0.usesSince s1 (keepFunctions := true) }
+      let s2 : State := State.discarding s0.discardBase s1
+      let s2 := { s2 with pendingBounds := s0.pendingBounds, extUses := s0.usesSince s1 (keepFunctions := true) }
+      -- (What the type name kept refers to the objects it declared by
+      -- their symbols, `State.movedGlobals`.)
+      set (match State.movedGlobals s0.globals.size s1 with
+        | some m => s2.mapKeptSince m s0.typeofOperands.size s0.constExprs.size
+        | none => s2)
       for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
         dropped x
-    else set (s0.withErrorsOf s1)
+    -- The constant expressions of the type name are kept: it is not typed
+    -- again (#487).
+    else set { (s0.withErrorsOf s1) with constExprs := s1.constExprs }
   -- (The literal's type as written: what it declares is kept, and when it
   -- declares nothing, the tables it names are as before.)
   return if same then some (ct, l, b, .list l items, need) else none
