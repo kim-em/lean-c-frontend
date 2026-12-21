@@ -92,6 +92,7 @@
 # alignof-cast-offset: GNU __alignof__ of a cast over a converted pointer addition follows GCC 14 or is refused (#462)
 # alignof-cast-offset: GNU __alignof__ of a cast over a converted pointer addition follows GCC 14 or is refused (#462)
 # lean-cfront at 4a8a96d9 (#477): new tests
+# lean-cfront at 3d0b0750 (#477): tests for the Codex review
 tests/asm/aarch64-linux/basics.c cffddf2cc8f643fc5e22dbe4dcbd1b984e26dcec4a5aa3c585259a175c0f8ad5 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -455,6 +456,7 @@ tests/elab/fail/builtin-expect-nested.c 11f1e2655d1cbafc6be0f01b6662c07426242a86
 tests/elab/fail/builtin-expect-struct.c 3d2f15feec6fce7856d1d57709b2c2f2ea3cfe35d110cec529d4a764da9c717c
 tests/elab/fail/builtin-keyword-declarator.c cc353dfb96f535a9ef5ae863dfba45429bf06cc06f88e22c15a57a84eea9bc07
 tests/elab/fail/builtin-keyword-enumerator.c 4807c6215718d5fc11b63d3b423cacf7e0d8b8ac2d4a716b78ed1b6b04983cab
+tests/elab/fail/builtin-keyword-identifier-list.c 442fb2ea678d833bde776947fbd72eae45d440648f29151fd18389d69564770a
 tests/elab/fail/builtin-libc-arg-type.c 9d4d02a3a9df08ecfac60c80ed41a6c1f4699c023349ca03a928309c459c61bc
 tests/elab/fail/builtin-libc-args.c 07cfa1d8ca9001ae47c57058dc4ed3b9a3cd0244a9f209591e125899915138af
 tests/elab/fail/builtin-libc-conflicting-after.c e931079f43b45e25942a744ee4e1c1ef4fe9e183e3e56ae4f952049645528bdc
@@ -476,6 +478,7 @@ tests/elab/fail/builtin-old-style-later-conflict.c c63836fc0d553a91c77814d7384ca
 tests/elab/fail/builtin-old-style-not-builtin.c f3407293bd3c11d0a60fee5506766afaecc976ed102ac3d521061ac9fcc04f24
 tests/elab/fail/builtin-overflow-bool.c b6228e3c95097ca3cb6904192f7c7b85caeaf8eb5dc7ee46e6c52424fd2c20b3
 tests/elab/fail/builtin-redeclaration-address.c b5f532f117649ac5d721a40f207cb7dfbe07a326ba5b899f402946aee7981585
+tests/elab/fail/builtin-redeclaration-alias.c df24380bc967381cff68812186beb0a1241756b685779fccaf762fa44e934329
 tests/elab/fail/builtin-redeclaration-block.c fe1e2623a2a1ab4793d854b9d53e17c2da556e0ea33ef45792b281166b9644e4
 tests/elab/fail/builtin-redeclaration-definition.c a9a07b39df16fbd9b383780768580533bb417b8dc9aec281168c5654dcd32dea
 tests/elab/fail/builtin-redeclaration-prototype.c fddd98113f75331e00f591cbd241b962ce150b66228a628295c70563d831d23e
@@ -1323,8 +1326,10 @@ tests/emitc/progs/bitfield_width_types.c c843e32cdb26ea7012fe7d7d8d998026c0c62d0
 tests/emitc/progs/bitfields.c 57429ee85960078bde512af3b53a0c9f62891758909e68702da370100a66ef62 host
 tests/emitc/progs/block_statics.c 7060b244483954373563ee15630b1bd09f9178b1f8f8817cd73ca9044769cd13 host
 tests/emitc/progs/builtin_expect_sequenced.c e7c783f90374cf4f4d623d801a1a8878de10ab222d8324e89679683a6577a65a host
+tests/emitc/progs/builtin_spelt_collide.c 2f6604127cd17a17998a1a73818364dbbd60f393abfd99c10adf2e4b7d8dad29 host
 tests/emitc/progs/builtin_spelt_extern_after.c d0266f728bdbb9a9306b69252ada3457d66b10b9a415150c21bb7de71f0c8179
 tests/emitc/progs/builtin_spelt_names.c 930f5b67cc085ac21ae4b26c39e995e8df4ce7885570f05cb6013e7320cea78e host
+tests/emitc/progs/builtin_spelt_shared.c 3d89b6fbe314ab20643429436a8461c23b66efdfb7444958501cfc08471a2a60 host
 tests/emitc/progs/builtins.c fa64f231ec10c5ec4c5a31add128aeeed47fb9ef56d2d282418ef5b341387ad3 host
 tests/emitc/progs/c23_constexpr_ptr.c 49caeab2c68a218f2f356a93f38d80ed49c69708c678704d872d829a59acba8d host
 tests/emitc/progs/c23_features.c 1e13aef893964c5a61fb527dcf07d83ce3c003c6c3f8b355e231ad8d5e4055fb host
