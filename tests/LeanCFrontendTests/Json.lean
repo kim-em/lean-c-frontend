@@ -607,7 +607,7 @@ def ast : List TestCase :=
    check "a default before the matching association makes no string of the program (#344)"
      (let q := elabC "const char *f(void) { return _Generic(0, default: \"dead\", int: \"live\"); }\nconst char *g(void) { return \"after\"; }"
       q.strings.toList.map (fun d => (d.symbol, d.units.toList)) ==
-        [(".str.0", [108, 105, 118, 101, 0]), (".str.1", [97, 102, 116, 101, 114, 0])]),
+        [(".str.f.0", [108, 105, 118, 101, 0]), (".str.g.0", [97, 102, 116, 101, 114, 0])]),
    check "an extern declared in an unselected association keeps its strings out of the program (#344)"
      (let q := elabC "int f(void) { return sizeof(_Generic(0, int: 0, long: ({ extern int external; \"only in unselected\"; }))); }"
       q.strings.isEmpty && !q.globals.any (·.name == "external")),

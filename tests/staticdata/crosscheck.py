@@ -258,8 +258,8 @@ def section_bytes(path, name, cache, secinfo):
 
 
 def base_name(sym):
-    """GCC names a block-scope static `x.N`; so does the frontend, with a
-    different N. Compare them by `x`."""
+    """GCC names a block-scope static `x.N`; the frontend `x.f.N`, qualified
+    by its function `f` (issue #405). Compare them by `x`."""
     return sym.split(".")[0] if "." in sym and not sym.startswith(".") else sym
 
 

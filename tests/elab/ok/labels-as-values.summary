@@ -1,6 +1,6 @@
-object tab: const void *const [3], none linkage, definition, align 16, symbol tab.0, read-only
+object tab: const void *const [3], none linkage, definition, align 16, symbol tab.dispatch.0, read-only
   data: label dispatch:&&inc label dispatch:&&dbl label dispatch:&&halt
-object offset: long, none linkage, definition, align 8, symbol offset.1
+object offset: long, none linkage, definition, align 8, symbol offset.dispatch.0
   data: label dispatch:&&halt
 function dispatch: int (const unsigned char *), external linkage, external definition
 function other: int (int *, int (*)(void), const volatile char *), external linkage, external definition

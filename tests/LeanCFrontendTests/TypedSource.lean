@@ -819,16 +819,100 @@ def stmtExprValuePlace : TestCase :=
           some "a stmtExprValue in parentheses is decoded"
         else none }
 
-/-- A temporary's id (`TempId.key`) is `%`, its kind's letter and a place of
-the counter (`N` or `sN`); no other name is one. -/
+/-- A temporary's id (`TempId.key`) is `%`, its kind's letter, its number
+in its function and role (`N`, `sN`, `fN`, `sfN`), `@` and its
+definition's place; no other name is one. -/
 def tempIds : TestCase :=
-  { name := "a temporary's id is its kind's letter and a place of the counter",
+  { name := "a temporary's id is its kind's letter, its number and its definition's place",
     run := pure <|
-      if TypedSource.TempId.name? "%b3" != some "__vla_bound.3" then some "%b3"
-      else if TypedSource.TempId.name? "%es12" != some "__stmt_expr_value.s12" then some "%es12"
-      else if ["%buffer", "%b", "%bs", "%b3x", "b3", "%x3"].any (TypedSource.TempId.kind? · |>.isSome) then
+      if TypedSource.TempId.key .vlaBound "3" 2 != "%b3@2" then some "the key of %b3@2"
+      else if TypedSource.TempId.name? "%b3@2" != some "__vla_bound.3" then some "%b3@2"
+      else if TypedSource.TempId.name? "%es12@1" != some "__stmt_expr_value.s12" then some "%es12@1"
+      else if TypedSource.TempId.name? "%bf0@0" != some "__vla_bound.f0" then some "%bf0@0"
+      else if ["%buffer", "%b", "%bs", "%b3", "%b3@", "%b3@x", "%b3x@1", "b3@1", "%x3@1", "%b3@1@2"].any
+          (TypedSource.TempId.kind? · |>.isSome) then
         some "a name that is not an id is one"
       else none }
+
+/-- The generated names of `src`'s AST that a definition or declaration
+`owner` owns: the names of its function's parameters and automatic
+objects, and the symbols of the strings, lifted objects and compound
+literals qualified by it (`Elab.freshOwned`), in order. -/
+def ownedNames (src owner : String) : Except String (Array String) :=
+  match typeSource env src with
+  | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+  | .ok t => match TypedSource.lower t.program with
+    | .error _ => .error "does not lower"
+    | .ok p =>
+      let q := s!".{owner}."
+      let owned (sym : String) : Bool := (sym.splitOn q).length > 1
+      let fn := (p.functions.find? (·.name == owner)).bind (·.body)
+      let locals := (fn.map fun b => b.params.map (·.var.name) ++ b.locals.map (·.name)).getD #[]
+      .ok (locals ++ (p.strings.map (·.symbol)).filter owned ++ (p.globals.map (·.symbol)).filter owned)
+
+/-- Issue #405: generated names are numbered within their owner and role,
+so adding a variable length array, a string literal, a shadowing object,
+a block-scope static and a compound literal to one function leaves the
+generated names of the other functions and declarations as they were
+(with one counter for the unit, every later name moved). -/
+def namesPerOwner : TestCase :=
+  { name := "a function's generated names do not depend on another function's",
+    run := pure <|
+      let g := "int g(int n) { char *s = \"b\"; int a[n]; int x = 1;\n" ++
+        "  { int x = 2; static int y; int b[x]; int *q = (int[]){x};\n" ++
+        "    return s[0] + (int)sizeof a + (int)sizeof b + y + *q + ({ int a[x]; (int)sizeof a; }); } }\n" ++
+        "char *p = \"c\", *r = (char[]){\"d\"};\n"
+      let f0 := "int f(int n) { char *s = \"a\"; return s[0] + n; }\n"
+      let f1 := "int f(int n) { char *s = \"a\"; int a[n]; int c[n + 1]; char *t = \"e\";\n" ++
+        "  { int n = 3; static int y; int *q = (int[]){n}; return s[0] + (int)sizeof a + (int)sizeof c + t[0] + y + *q; } }\n"
+      match ownedNames (f0 ++ g) "g", ownedNames (f1 ++ g) "g", ownedNames (f0 ++ g) "f", ownedNames (f1 ++ g) "f",
+          ownedNames (f0 ++ g) "p", ownedNames (f1 ++ g) "p", ownedNames (f0 ++ g) "r", ownedNames (f1 ++ g) "r" with
+      | .ok g0, .ok g1, .ok h0, .ok h1, .ok p0, .ok p1, .ok r0, .ok r1 =>
+        let want := #["n", "s", "__vla_bound.0", "a", "x", "x.0", "__vla_bound.1", "b", "q",
+          "__compound_literal.0", "__vla_bound.2", "a.0", "__stmt_expr_value.0", ".str.g.0", "y.g.0"]
+        if g0 != want then some s!"g's names: {g0}"
+        else if g1 != g0 then some s!"g's names changed with f's: {g1}"
+        else if h1.size ≤ h0.size + 6 then some s!"f's names did not grow: {h0} then {h1}"
+        else if p0 != #[".str.p.0"] || p1 != p0 then some s!"p's names: {p0}, {p1}"
+        else if r0 != #["__compound_literal.r.0"] || r1 != r0 then some s!"r's names: {r0}, {r1}"
+        else none
+      | _, _, _, _, _, _, _, _ => some "does not elaborate" }
+
+/-- The symbols of `src`'s strings owned by exactly `owner` (`.str.owner.N`;
+`Elab.State.owner`), in order. -/
+def ownerStrings (src owner : String) : Except String (Array String) :=
+  match typeSource env src with
+  | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+  | .ok t => match TypedSource.lower t.program with
+    | .error _ => .error "does not lower"
+    | .ok p =>
+      let pre := s!".str.{owner}."
+      .ok ((p.strings.map (·.symbol)).filter fun sym =>
+        sym.startsWith pre && !((sym.drop pre.length).toString.contains '.'))
+
+/-- Issue #405 (Codex review): each definition and each declaration of a
+name is an owner of its own (`Elab.State.owner`), so adding a string to
+a `gnu_inline` definition leaves the function's later definition's
+strings as they were, and a string in a prototype leaves the definition's
+(with the owner the name alone, both moved). -/
+def namesPerOwnerOccurrence : TestCase :=
+  { name := "each definition and declaration of a name owns its own generated names",
+    run := pure <|
+      let rest := "int f(void) { return \"b\"[0] + \"c\"[0]; }\n" ++
+        "int g(char (*q)[sizeof \"xy\"]) { return sizeof \"zz\" + (*q)[0]; }\n"
+      let src0 := "extern inline __attribute__((gnu_inline)) int f(void) { return \"a\"[0]; }\n" ++
+        "int g(char (*q)[sizeof \"xy\"]);\n" ++ rest
+      let src1 := "extern inline __attribute__((gnu_inline)) int f(void) { return \"x\"[0] + \"a\"[0]; }\n" ++
+        "int g(char (*q)[sizeof \"xy\" + sizeof \"\" - 1]);\n" ++ rest
+      match ownerStrings src0 "f.def1", ownerStrings src1 "f.def1", ownerStrings src0 "g", ownerStrings src1 "g",
+          ownerStrings src0 "f", ownerStrings src1 "f" with
+      | .ok d0, .ok d1, .ok g0, .ok g1, .ok f0, .ok f1 =>
+        if d0 != #[".str.f.def1.0", ".str.f.def1.1"] || d1 != d0 then some s!"f's second definition's strings: {d0}, {d1}"
+        else if g0 != #[".str.g.0", ".str.g.1"] || g1 != g0 then some s!"g's definition's strings: {g0}, {g1}"
+        else if f0 != #[".str.f.0"] || f1 != #[".str.f.0", ".str.f.1"] then some s!"f's first definition's strings: {f0}, {f1}"
+        else none
+      | a, b, c, d, e, f =>
+        some s!"does not elaborate: {[a, b, c, d, e, f].filterMap fun | .error m => some m | .ok _ => none}" }
 
 /-- Lowering names the hidden bounds in the types of a static
 initialiser too: the folded initialiser of a `static` object keeps the
@@ -1694,7 +1778,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
+      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker])]

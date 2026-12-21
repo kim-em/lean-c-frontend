@@ -1140,7 +1140,7 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
         let sym ← match c.funcName with
           | some sym => pure sym
           | none =>
-            let sym ← freshName ".str"
+            let sym ← freshOwned ".str"
             modify fun s => { s with strings := s.strings.push { symbol := sym, elem := .char, units, func := true } }
             addSymbol sym .string
             modifyFn fun c => { c with funcName := some sym }
@@ -3482,7 +3482,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     let some lay ← qualLayoutOf? t
       | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
     let oi := { oi with init := oi.init.atBraces braces.pos (spanOf braces) }
-    let sym ← freshName "__compound_literal"
+    let sym ← freshOwned "__compound_literal"
     let g : Ast.GlobalVar :=
       { name := sym, symbol := sym, type := t, linkage := .none, status := .definition,
         threadLocal := false, align := lay.align,
@@ -4558,6 +4558,14 @@ define the anonymous structure or union they denote. -/
 partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
   let .mk l lead decl asmLabel attrs0 init := idecl
+  -- Outside a function definition, the declarator owns the symbols
+  -- generated in it (`State.declOwner`, `State.owner`; the first of its
+  -- declaration is already the owner, `elabExternal`).
+  if (← get).definition.isNone then
+    if let some n := declaratorName decl then
+      modify fun st =>
+        if st.declOwnerFirst then { st with declOwnerFirst := false }
+        else let (o, st) := st.owner n init.isSome; { st with declOwner := some o }
   -- Attributes before the declarator apply to the declared entity, as
   -- those after it do (GCC manual, "Attribute Syntax"). Each is processed
   -- in source order, as what it declares is visible to what follows.
@@ -4831,7 +4839,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let align ← objectAlign t s a pos incompleteAt
   if s.storage == some .static then
     -- A block-scope static object is lifted to a global with a fresh name.
-    let sym ← freshName name
+    let sym ← freshOwned name
     let dl ← declaredAt (declTokens decl) <| withAlignSpecs
       { loc := pos, scope := .block, status := .definition, storage := .static, spelling := .ofObject t } s a
     let idx := (← get).globals.size
@@ -4896,7 +4904,7 @@ partial def staticVMObject (s : Specs) (a : AttrInfo) (name : String) (pos : Src
   let gq : QualType := .mk gt t.quals none
   let some lay ← layoutOf? gt | fail pos "internal.vla" "no layout for a static pointer"
   let align ← objectAlign gq s a pos
-  let sym ← freshName name
+  let sym ← freshOwned name
   let dl ← declaredAt dt <| withAlignSpecs
     { loc := pos, scope := .block, status := .definition, storage := .static, spelling := .ofObject t } s a
   let idx := (← get).globals.size
@@ -5018,7 +5026,7 @@ partial def constexprObject (s : Specs) (t0 : QualType) (a : AttrInfo) (name : S
   let si := ti.dense st.staticCtx t
   let file ← atFileScope
   if file || s.storage == some .static then
-    let sym ← if file then pure name else freshName name
+    let sym ← if file then pure name else freshOwned name
     let dl ← declaredAt dt <| withAlignSpecs
       { loc := pos, scope := if file then .file else .block, status := .definition,
         storage := declStorage s, spelling := .ofObject t } s a
@@ -5934,6 +5942,19 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
 
 /-- A function definition (C11 6.9.1). -/
 partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
+  -- The definition's generated names are its own, from its declarator on
+  -- (`State.definition`, `freshLocalSlot`, `freshOwned`; issue #405).
+  let enter (st : State) : State :=
+    let (o, st) := match declaratorName f.decl with
+      | some n => st.owner n true
+      | none => ("", st)
+    { st with definitions := st.definitions + 1, localNames := {},
+              definition := some (o, st.definitions + 1) }
+  let leave (st : State) : State := { st with definition := none, localNames := {} }
+  whileDefining enter leave (functionDefinition f)
+
+/-- `elabFunctionDef`, with the definition's names begun. -/
+partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   let H := hooks ()
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"

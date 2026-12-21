@@ -13,6 +13,6 @@ object w: wchar_t [5], external linkage, definition, align 16
   data: int4 119 int4 105 int4 100 int4 101 zeros 4
 object s: struct S, external linkage, definition, align 4
   data: int1 109 int1 109 zeros 2 int4 3
-object ls: char [3], none linkage, definition, align 1, symbol ls.0
+object ls: char [3], none linkage, definition, align 1, symbol ls.f.0
   data: int1 115 int1 116 zeros 1
 function f: int (void), external linkage, external definition

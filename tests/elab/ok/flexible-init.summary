@@ -22,6 +22,6 @@ object use: const void *[2], external linkage, definition, align 16
   data: addr hello+0 addr bytes+0
 object none: const sarray_object, external linkage, definition, align 8, read-only
   data: zeros 4 int4 248 zeros 16
-object local: sarray_object, none linkage, definition, align 8, symbol local.0, flexible array member of 4 elements, extent 28
+object local: sarray_object, none linkage, definition, align 8, symbol local.f.0, flexible array member of 4 elements, extent 28
   data: zeros 27 int1 7
 function f: void (void), external linkage, external definition

@@ -10,7 +10,7 @@ object c: int *, external linkage, definition, align 8
   data: addr arr+0
 object d: int (*)(int), external linkage, definition, align 8
   data: addr fn+0
-string .str.0: 4 units of char
+string .str.f.0: 4 units of char
 function fn: int (int), external linkage, no definition
 function f: int (void), external linkage, external definition
   atomic operations: load seq_cst

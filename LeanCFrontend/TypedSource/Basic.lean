@@ -123,35 +123,45 @@ has where the AST has the temporary's name: in the temporary's declaration
 (`LocalDecl`), in each reference to it (`Ast.VarRef.local`) and, for the
 hidden bound of a variable length array, in every type that has the bound
 (`Ast.ArrayLen.variable`), in the statement that sets it (`Stmt.vlaBound`)
-and in a parameter's `Ast.OuterBound`. It is opaque: `%`, the kind's letter
-and the place typing reserved for the temporary in the translation unit's
-one counter of generated names (`Elab.freshSlot`), where it would have
-drawn its name, so that lowering names it as typing did (`TempId.name?`,
-`TypedSource.Temps`). No C identifier and no other generated name has a
+and in a parameter's `Ast.OuterBound`. It is opaque: `%`, the kind's
+letter, the temporary's number in its function and role (`Elab.freshTemp`:
+`N`, `sN` in code checked but not evaluated, `fN` outside a function
+definition), which lowering names it with (`TempId.name?`,
+`TypedSource.Temps`), `@` and the place of its function definition among
+the unit's (`%b3@2`). No C identifier and no other generated name has a
 `%`. One id is one temporary of the unit, and the same object wherever it
 is: a bound shared by the types of several declarations
 (`typedef int A[n++]; A a; A b;`) is one id. -/
-def TempId.key (k : TempKind) (slot : String) : String := "%" ++ k.code.toString ++ slot
+def TempId.key (k : TempKind) (slot : String) (definition : Nat) : String :=
+  "%" ++ k.code.toString ++ slot ++ "@" ++ toString definition
 
-/-- Whether `s` is a place of the counter (`Elab.freshSlot`): a number,
-`N`, or `sN`. -/
+/-- Whether `s` is a number of a temporary in its role (`Elab.freshTemp`):
+`N`, `sN`, `fN` or `sfN`. -/
 def TempId.isSlot (s : String) : Bool :=
   let ds := if s.startsWith "s" then (s.drop 1).toString else s
+  let ds := if ds.startsWith "f" then (ds.drop 1).toString else ds
   !ds.isEmpty && ds.all Char.isDigit
+
+/-- The number and the definition's place of the id `s` (`TempId.key`)
+after its kind's letter, if they are an id's. -/
+def TempId.parts? (s : String) : Option (String × String) :=
+  match (s.drop 2).toString.splitOn "@" with
+  | [slot, d] => if TempId.isSlot slot && !d.isEmpty && d.all Char.isDigit then some (slot, d) else none
+  | _ => none
 
 /-- The kind of the temporary whose id is `s` (`TempId.key`), if `s` is
 one. -/
 def TempId.kind? (s : String) : Option TempKind :=
-  if s.startsWith "%" && TempId.isSlot (s.drop 2).toString then TempKind.ofCode? ((s.drop 1).toString.front)
+  if s.startsWith "%" && (TempId.parts? s).isSome then TempKind.ofCode? ((s.drop 1).toString.front)
   else none
 
 /-- The name lowering gives the temporary whose id is `s` (`TempId.key`):
-its kind's name and its number, `__vla_bound.3`, as typing named it before
-lowering made these temporaries; `none` if `s` is not an id. -/
+its kind's name and its number, `__vla_bound.3`, numbered in its function
+and role (issue #405); `none` if `s` is not an id. -/
 def TempId.name? (s : String) : Option String :=
-  match TempId.kind? s with
-  | some k => some (k.base ++ "." ++ (s.drop 2).toString)
-  | none => none
+  match TempId.kind? s, TempId.parts? s with
+  | some k, some (slot, _) => some (k.base ++ "." ++ slot)
+  | _, _ => none
 
 /-- The declaration of an automatic object of a function (`Ast.LocalVar`),
 where typing made it: a `Stmt.declare` statement, or a field of the node

@@ -29,7 +29,20 @@ open LeanCFrontend.TypedSource (FunctionDecl)
 
 def elabExternal (x : ExternalDecl) : ElabM Unit := do
   match x with
-  | .decl d => recovering (do let _ ← elabDeclaration d) (pure ())
+  | .decl d =>
+    -- The declaration owns the symbols generated in it (`freshOwned`):
+    -- each declarator those of its own (`declOne`), the first those of the
+    -- specifiers too (`State.owner`, counted once).
+    let first : Option (String × Bool) := match d with
+      | .mk _ _ inits => inits[0]?.bind fun | .mk _ _ decl _ _ init => (declaratorName decl).map (·, init.isSome)
+      | .staticAssert .. => none
+    let enter (st : State) : State := match first with
+      | some (n, isDef) =>
+        let (o, st) := st.owner n isDef
+        { st with declOwner := some o, declOwnerFirst := true }
+      | none => { st with declOwner := none, declOwnerFirst := false }
+    whileDefining enter (fun st => { st with declOwner := none, declOwnerFirst := false })
+      (recovering (do let _ ← elabDeclaration d) (pure ()))
   | .func f => recovering (elabFunctionDef f) (pure ())
   | .asm l tmpl =>
     recovering (do

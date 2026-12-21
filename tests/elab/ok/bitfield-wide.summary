@@ -10,6 +10,6 @@ composite #1 struct w: size 56, align 8
   u: unsigned long : 48 at byte 48 (unit 48+8, bit 0)
   f: unsigned int : 5 at byte 54 (unit 52+4, bit 16)
 object s: struct w, external linkage, declaration, align 8
-string .str.0: 17 units of char
+string .str.main.0: 17 units of char
 function printf: int (const char *, ...), external linkage, no definition
 function main: int (void), external linkage, external definition

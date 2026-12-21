@@ -864,6 +864,48 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Generated names are numbered within their owner and role** (#405,
+  decision 77d; in place in AST version 1, from the commit that makes it;
+  docs/AST.md, *What typing makes*, the generated names). The translation
+  unit's one counter of generated names is gone, so a name no longer
+  depends on how many names the rest of the unit drew: adding a variable
+  length array or a string literal to one function leaves every other
+  function's generated names, and the symbols other declarations own, as
+  they were. The automatic objects of a function definition are
+  numbered within it and their role, the name's base, from 0: a renamed
+  `x` is `x.0`, `x.1`, ...; compound literals `__compound_literal.N`;
+  the temporaries `__vla_bound.N`, `__stmt_expr_value.N`, `__va_list.N`,
+  `__range.N`, `__atomic_tmp.N`, `__atomic_val.N`. Two functions can now
+  have objects of the same generated name (each is its own function's).
+  The symbols of string literals, lifted block-scope statics and
+  file-scope compound literals are qualified by the declaration or
+  definition that owns them, the function definition they are in or else
+  the file-scope declarator, and numbered within it: `.str.main.0`,
+  `count.f.0` (a `static int count;` in `f`), `__compound_literal.p.0`
+  (in `int *p = (int[]){1};`); `base.N` in a declaration without a
+  declarator. Each definition and declaration of a name owns its own:
+  a function's later definition (after a `gnu_inline` one) is `f.def1`
+  (`.str.f.def1.0`), a declaration that is not a definition `f.decl0`
+  (a string in a prototype's array size). In code checked but not evaluated the numbers are `sN`.
+  A generated symbol that an `asm` label of the program has gets the
+  first suffix `.K` that no symbol has (the unit's counter before). Every
+  generated key is opaque within its namespace (the symbols, or one
+  function's automatic objects): rely on its being unique there and having
+  a `.`, and on nothing else about its spelling. Every AST that has a
+  generated name changes; the renaming keeps every reference bound to its
+  definition, inside types too, and changes nothing else (declaration
+  order, positions, diagnostics, exit status), which
+  `tests/staged/bijection.py` checks on the whole corpus, both targets,
+  and the real code (`tests/staged/bijection.sh OLD NEW DIR`; the oracle
+  entries that changed are re-recorded). With interned types, two
+  functions' variable length array types can now share an entry of the
+  JSON `types` table, so the table can be shorter and its indices differ.
+  In the typed source tree a temporary's id (`TypedSource.TempId`) is
+  `%`, the kind's letter, its number, `@` and its function definition's
+  place in the unit (`%b0@2`). `--emit=c` prints the new names mangled
+  as before (`.str.f.0` is `__str_f_0`, a lifted `count.f.0` is `count`);
+  the `__vla_bound_paramK` names it shares with typing are unchanged at
+  both ends.
 - **Declarations of a builtin's name hide the builtin, as in GCC 14, or
   are refused** (#477; docs/AST.md, *Builtins*). A call `name(args)` was a
   builtin whatever declaration of `name` was in scope; now an object
@@ -2585,8 +2627,9 @@ requirement `hardwarefloat`).
   #404): the tree refers to each by an opaque id (`TypedSource.TempId`,
   in its declaration, its references and, for a hidden bound, the types
   that hold it, which lowering renames keeping their sharing), and typing
-  reserves its place in the counter of generated names, so that the AST
-  is unchanged. A statement expression's value temporary and a `va_list`
+  reserved its place in the counter of generated names, so that the AST
+  was unchanged (#405 has since numbered every generated name within its
+  owner and role, *Notes for consumers*). A statement expression's value temporary and a `va_list`
   copy are the nodes `stmtExprValue` and `vaListCopy`. Inside
   the library, `Elab.elaborateFull` is now `Elab.typeFull` then
   `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the

@@ -25,7 +25,7 @@ The normalisation:
 - objects and functions are listed in the order of their names: the symbol
   of an external one, and otherwise its symbol mangled as `--emit=c`
   mangles generated names (`x.3` is `x_3`), for an object without numeric
-  suffixes and numbered among those with the same name (`listedNames`). An object of no linkage (a
+  suffixes (a generated symbol by its base, `x.f.3` is `x`; an `asm` label whole) and numbered among those with the same name (`listedNames`). An object of no linkage (a
   lifted block-scope static, a file-scope compound literal) is listed as
   internal; a tentative definition as a definition, and static data that
   is all zeros (without union selections) as no static data, which is what
@@ -344,9 +344,9 @@ def unBuiltinSafe (n : String) : String :=
 
 /-- The names objects and functions are listed by: an external one's
 symbol; an internal function's symbol, mangled; and for an object of
-internal or no linkage, its symbol mangled without numeric suffixes (`x.3`,
-`x_3` and the `x_3_1` that elaborating the output's `x_3` again in a block
-gives are all `x`), numbered among the objects with that name in the order
+internal or no linkage, its symbol mangled without numeric suffixes, and
+a generated one (of no linkage) by its base (`x.f.3`, `x_3` and the `x_3_1` that
+elaborating the output's `x_3` again in a block gives are all `x`), numbered among the objects with that name in the order
 of the program (`x#0`, `x#1`); lifted statics of variably modified type are
 numbered separately (`x#v0`). -/
 def listedNames (p : Program) : Std.HashMap String String := Id.run do
@@ -360,7 +360,17 @@ def listedNames (p : Program) : Std.HashMap String String := Id.run do
       -- A lifted block-scope static of variably modified type is declared
       -- in its function by the output (`vmStatic`), so it comes after the
       -- others there: such objects are numbered among themselves (`x#v0`).
-      let b := unBuiltinSafe (stripSuffixes (mangle g.symbol))
+      -- A generated symbol by its base, as `--emit=c` names it (a lifted
+      -- `x.f.3` is `x`, qualified by its owner, `docs/AST.md`, *What typing
+      -- makes*; the output's file-scope `x` is `x`): an object of no
+      -- linkage, which has no `asm` label (refused on a block-scope
+      -- object, `unsupported.asm-label`), not one of internal linkage,
+      -- whose label is kept whole (`lab.first` is `lab_first`).
+      let generated := g.linkage == .none
+      let base := match g.symbol.splitOn "." with
+        | b :: _ :: _ => if b.isEmpty || !generated then g.symbol else b
+        | _ => g.symbol
+      let b := unBuiltinSafe (stripSuffixes (mangle base))
       let b := if g.type.ty.isVM then b ++ "#v" else b
       let k := count.getD b 0
       count := count.insert b (k + 1)

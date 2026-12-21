@@ -7,7 +7,7 @@ composite #2 struct T: size 3, align 1
 object g: int, external linkage, tentative definition, align 4
 object ga: int [4], external linkage, tentative definition, align 16
 object gs: struct S, external linkage, tentative definition, align 8
-string .str.0: 4 units of char
+string .str.f.0: 4 units of char
 function fn: void (void), internal linkage, internal definition
 function f: void (struct S *, struct T *, int *), external linkage, external definition
   asm "# %0 %1"; outputs =rm =rm; inputs none; clobbers none

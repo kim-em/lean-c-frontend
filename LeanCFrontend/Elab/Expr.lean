@@ -979,7 +979,7 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit
-  let sym ← freshName ".str"
+  let sym ← freshOwned ".str"
   modify fun s => { s with strings := s.strings.push { symbol := sym, elem := ek, units } }
   addSymbol sym .string
   let elemTy := intType ek

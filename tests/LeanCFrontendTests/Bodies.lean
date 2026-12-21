@@ -1314,7 +1314,7 @@ def declPointTests : List TestCase :=
        | _ => false),
    check "declaration points: the checker accepts them" ((Check.checkWellTyped Target.x86_64_linux p).isOk),
    check "declaration points: --emit=c declares x where it was, and the output is a fixed point"
-     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_1 = n;" && o1.contains "for (int i;;)" &&
+     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_0 = n;" && o1.contains "for (int i;;)" &&
        emit (elabC o1).1 == o1) o1]
 
 /-- The `--emit=decls` listing keeps the place of a declaration without an
@@ -1342,7 +1342,14 @@ def declListingTests : List TestCase :=
       "__ATOMIC_SEQ_CST" "5"
     let out := (elabC txt).1
     check "declaration listing: an _Atomic float store and compare-exchange, printed as generic builtins, list as the original"
-      (decls out == decls p) s!"{decls p}\n{decls out}")]
+      (decls out == decls p) s!"{decls p}\n{decls out}"),
+   -- Issue #405 (Codex review): a lifted static `y.f.0` is listed by its
+   -- base, `y`, but an internal object's dotted `asm` label whole.
+   (let d := decls (elabC ("static int a __asm__(\"lab.first\") = 1; static int b __asm__(\"lab.second\") = 2;\n" ++
+      "int f(void) { static int y = 3; return a + b + y; }")).1
+    check "declaration listing: a generated object by its base, an asm label whole"
+      ((d.splitOn "object lab_first#0 ").length == 2 && (d.splitOn "object lab_second#0 ").length == 2 &&
+       (d.splitOn "object y#0 ").length == 2) d)]
 
 /-- `sizeof *p` of a pointer `p` to a variable length array reads `p`
 (#141, and for a pointer that is not volatile, decision 55, #219), and the
