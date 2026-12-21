@@ -1016,6 +1016,13 @@ printf 'struct __attribute__((may_alias)) S { long a; };\nlong get2(void *p) { r
 printf 'struct S;\nstruct S *none(void) { return 0; }\n' > tu_inc.c
 expect run-link-may-alias 1 "'may_alias' in one unit and not in another" - -- --run tu_plain.c tu_ma.c
 expect run-link-may-alias-incomplete 0 "" "observation 1: exit 0" -- --run tu_ma2.c tu_inc.c
+# With a forward declaration in a third unit (#474): equal definitions with
+# and without the attribute are still one entry, refused; different ones
+# are two types, and the forward declaration's entry (linkedForward) is
+# compatible with each without the attribute of either.
+printf 'struct __attribute__((may_alias)) S { int a, b; };\nstruct S *none(void);\nint main(void) { double d = 0; return ((struct S *)&d)->a + (none() != 0); }\n' > tu_ma3.c
+expect run-link-may-alias-forward 1 "'may_alias' in one unit and not in another" - -- --run tu_plain.c tu_inc.c tu_ma.c
+expect run-link-may-alias-forward-two 0 "" "observation 1: exit 0" -- --run tu_plain.c tu_inc.c tu_ma3.c
 # A use (C11 6.9p5) of an undefined external that folding drops from the
 # AST is an undefined reference, alone and linked, in every dialect (GCC
 # links it; docs/AST.md, *Used external identifiers*); with a definition,
