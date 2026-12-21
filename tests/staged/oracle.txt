@@ -101,6 +101,7 @@
 # #405 (branch names-405, binary of 673ea09b on 650ee909): generated names numbered per owner and role (decision 77d); each re-recorded output equals 650ee909's up to a renaming of generated keys (tests/staged/bijection.py)
 # #405 (branch names-405, binary of 673ea09b on 650ee909): generated names numbered per owner and role (decision 77d): new test (an asm label takes an owned string's symbol)
 # #488: the 29 entries of tests/elab/fail and tests/elab/warn whose expect: line declares -fpermissive re-recorded with it (run.sh passes it now, as tests/elab/run.sh does), with main's binary at 531bac29. The 12 that predate the split give a7f1831's output with the flag but for the changes documented since (#281's generated libatomic calls, #386's and #335's capabilities and usedExternals, #420's va_list member alignment, #402's position format), checked with those removed: 0 different; the 17 newer ones give the diagnostic and exit status their expect: line names
+# may_alias tests of #480, recorded with the #480 branch binary (no earlier entry changes: no corpus file used may_alias)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -782,6 +783,16 @@ tests/elab/fail/local-redefinition.c 8dd68506addb5569d489c79bba5c964fb753270f242
 tests/elab/fail/local-void.c d9977545324fb5353e09b49722a2610c355831bb3b095dd63aaf6ab62bfc2d26
 tests/elab/fail/math-builtin-arity.c 207b7efaa9b5449bbad6f7a9c32fdf64e58c8735238eaed03d2d2499237d8792
 tests/elab/fail/math-builtin-pointer.c 3b9c580a733397499bbf2c5fd1788e5d7188d1fc570b482475c64ec48b389289
+tests/elab/fail/may-alias-array-object.c b3c494fd2ccc67f154c1f5edc447ee58710343f1b731aeb1c910a29e3744eeda
+tests/elab/fail/may-alias-array.c 7816e55b2ba4dafa3dbd2d5cbbf5bd662f9afd8e40540c7ec532d936db625151
+tests/elab/fail/may-alias-auto-type-call.c c1e333bf23c1554bd11f77bcad634bf5be6cadcdd9461a54cac0bba8678daae7
+tests/elab/fail/may-alias-enum-trailing.c 9bd0f353db7fdb7c2572cd77404e4183a745148eb302eda095d6a35f316cd62d
+tests/elab/fail/may-alias-enum.c 87e675694b14bf1c8b389650609fd3c1028763c84da2cd5d0e0d1213228a5835
+tests/elab/fail/may-alias-redeclaration-pointee.c d070f3c67bbecad03adacd357083c81884c647bfe086dbeed6c33e9c3e5934de
+tests/elab/fail/may-alias-redeclaration-result.c 52817fc778e1f3ea1eea590df365a677f5be5d8d8bdd8ebc78ef26cfe73599d3
+tests/elab/fail/may-alias-redeclaration.c dbbb043d7e6a8301111409c2521c2cce92a76c108ccc5dcfdfb49f64146c5efe
+tests/elab/fail/may-alias-typeof-cast.c 930b413977539b03ffc95939dd4ba45b3d06396706b4b34508f4047409623043
+tests/elab/fail/may-alias-typeof-rvalue.c 29036feea717ad0a08bf3c21a8e8df632d996fd72ce6d9dbcdda94d8022574ee
 tests/elab/fail/member-function-specifier.c e15366aa212904351b843645e340e648374dd091daa306c1f2e67a66811318a3
 tests/elab/fail/member-of-incomplete.c e5c57df83ff4a1b33194bfa7ddb025f23016b4121089bac1be209b0e11518293
 tests/elab/fail/multiple-storage.c c41ceff371c79105ff0be641b2465893d9a60eb5522ceb65f38b38e3928d0f84
@@ -1100,6 +1111,7 @@ tests/elab/ok/libc-builtins.c 3c1dd9bf1841d4d93656dfa77e108ad99270e67345a85e615f
 tests/elab/ok/linkage.c f40da1d1096a25c896ec31eb88a6e33c0a8043759449b8c19c2551a78416b5e0
 tests/elab/ok/long-double-sizeof-value.c 532a029d9fddb86342021d3dceebb0b861bc7827a8851e5a4c7d50b2e4b8bb1f
 tests/elab/ok/math-builtins.c 2dbf5234958baf7ff04839c52134df2e41ec7481e31fe585b8508cbe7ee5eae6
+tests/elab/ok/may-alias.c bdfc85a187de814f5f6882e70aa75801bf80f3dafafe19851bc333d01d584a47
 tests/elab/ok/memcpy-folded-size.c 2d6a517a3e8eb3e6ed0022c2d056da439a38b911d767b4ca201322822f7f7250
 tests/elab/ok/non-utf8-comments.c ed6eb9eb19787d611cdc49a5342a0403241b5a4c80b9583daad862a28cd35c94
 tests/elab/ok/non-utf8-not-output.c 2fd5f06f11d0093a7d4e7e73eabb654b086f1229b89c835d4347d7f70366d365
@@ -1202,6 +1214,7 @@ tests/elab/warn/implicit-function-permissive.c 028dd9ce6a91ace46ae59e58c47d7cb82
 tests/elab/warn/implicit-redeclared-in-scope.c fb2a919b206bbd3abd7157f50013f2fb16a8f9d04579aaa69c53e9945d5d90ed
 tests/elab/warn/init-override-literal-side-effects.c ef3b84f53da5a775818653dc70a6be09679e7db4638907ced5560de6abc17d4c
 tests/elab/warn/init-override-side-effects.c 2ed1c9894794baad605f3530137087d79bc62ce4b93b823d9503ed4e76fe1f82
+tests/elab/warn/may-alias-struct-typedef.c ab0ece50e3cb0c58cbf79bc2a2dc3eb3ad526fad3b97e60f25611d77fb2c91c0
 tests/elab/warn/multichar.c 9ba760987b10a0eaad5a96c128d261a762cf9d1839abdfe7666e3088a481e835
 tests/elab/warn/permissive-pointer-conditional.c f57e5b96817d9579489e9ca2576ccda335b89b82dc7757a214703d54b186adf3
 tests/elab/warn/plain-complex.c a614de27469c3fc3511e26db2ea496520ffc0b354623d9de4522160214d4832c
@@ -1659,6 +1672,7 @@ tests/interp/progs/math_builtins.c 55abf281efcd3f5ca53c63cf32a8513167ab57a0d2c11
 tests/interp/progs/math_builtins_fenv.c db7597234ccf6aca1a0915f1a104b6f3f3f11b58757deb4329871e70c4854972 host
 tests/interp/progs/math_builtins_fenv_order.c cbdce4fb38a5c2126eed4cf80cb1846b9fa5111ca26980a505981de4ec9993ce host
 tests/interp/progs/matrix.c 4fcceca901ce5d6c7d3f93f4991cf68de1779afb9bbcb567a0347a5ec26a3a0d host
+tests/interp/progs/may_alias.c 210da57a6a5ddb482526d572290ea8600be6d9930865082fa14412f0baf8cad5 host
 tests/interp/progs/minimal_math.c 3f1e13e0cc69d9ffd6e374587904bc416d1fddb34dbf1334eb054632b6d43377 host
 tests/interp/progs/mode_atomic.c 69778597acf5a89b34178c47ba648efa11bea9eab984f4259bf5e7917f44a0ff host
 tests/interp/progs/mode_param.c ead1e41a31a22d1394d78551be4e9b4fbb0b20040b4f35904d6561c6a35eafd4 host
@@ -1861,6 +1875,7 @@ tests/interp/ub/efftype_complex_array.c a671136bf3ba5bae2dbd03083758c9f601c19f56
 tests/interp/ub/efftype_decl.c f3b33367d394c70447c534bc2b20e97fad658043a74858c2b75ff7e571472fe5 host
 tests/interp/ub/efftype_heap.c 345abe5bfe1d6e9b1f6e684834d1f47ea6183a7bf66bdac7173db4cd67c553d3 host
 tests/interp/ub/efftype_heap_struct.c cf8e7915628047e0015ab94d7559fd31a7b7b917b5030ead297cbdf1a8707d8e host
+tests/interp/ub/efftype_no_may_alias.c 574b62e0fc27096f60d242e754cbf98adc506f78ad09258513f3a0942b14daf7
 tests/interp/ub/efftype_pointer.c f31675c6a8ef39f3526bc6de9fc982244eb7ae3ed5d6999f115bd998974c23b6
 tests/interp/ub/exit_underscore_double_arg.c 86f8fae7dea897df3fa6a4623c254cd552bfe5826a43cea4404386da08b78bb3
 tests/interp/ub/fenv_off_mode.c 54aee70e65d8d990a896930aa590b14045023c314b7061e7056ce88b2bb44b08 host
@@ -2000,6 +2015,7 @@ tests/json/atomics.c 1b321fce066bca1f28c504f64c0f0192a82c26df0f7b65d14861eb2fc02
 tests/json/bits_enum.c b157c404bfef9f69122a630e797e75375a72c941fae6fef85e6c1b06fe47d5be
 tests/json/char_pointer_sign.c 468e49dc41d1734a7c083589e5385c494ed4a18b261641bb6440427d0ee63411 host
 tests/json/init_order.c 28bdf2b41520e6fb07321d644d154ecb10f2e067aba6bb192ed86508bbf82da8
+tests/json/may_alias.c dea37bd29e048b4b0d790c4cb1b0285a6fed89fe373b797591f8ba36b7b196dd
 tests/json/permissive/implicit_after_block.c 6d3aafb8595f73f08f88b55faa62ae03c6b927c09639ac85a1de248f6adedfc4
 tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0435a818524d4fe92124b
 tests/json/regvars.c 4a971e00d480e6c62c00863708071cd5286dc4309ee0b42a92fe0ad15abb03d3
