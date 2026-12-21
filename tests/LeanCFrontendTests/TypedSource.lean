@@ -2091,7 +2091,8 @@ def stringInitsWritten : TestCase := keptLowered "#503: a string initialiser is 
   let want := #[#[("paren", some (22, 26)), ("paren", some (23, 25)), ("stringLit", some (24, 24))],
     #[("paren", some (36, 38)), ("stringLit", some (37, 37))]]
   if inits.extract 0 2 != want then some s!"the string initialisers {inits}"
-  else if inits.size != 3 || ((inits[2]?.map (·.map (·.1))) != some #["stringLit"]) then
+  -- (`__extension__` is kept, #508.)
+  else if inits.size != 3 || ((inits[2]?.map (·.map (·.1))) != some #["extension", "stringLit"]) then
     some s!"the braced static one {inits}"
   else if strs.size != 3 || !strs.all soStrings.contains then some s!"strings {strs}, source-only {soStrings}"
   else if progStrings != 0 then some s!"{progStrings} program strings"
@@ -2137,6 +2138,274 @@ def stringInitTraversal : TestCase :=
         else if evals != 0 then some s!"the evaluation traversal saw {evals} string literals"
         else none }
 
+/-! ### The rest of the source as written (#508) -/
+
+/-- The objects of kind `k`, expressions or not. -/
+def ofKind' (j : Json) (k : String) : Array (Array (String × Json)) := kindObjs j k
+
+/-- The kept parts that are in no expression (`writtenParts`), of each
+function body, then of the program: each one's kind, its bound or
+attribute and index, and the kind and span of its expression or name. -/
+def writtenPartsOf (j : Json) : Array String :=
+  let entries (v : Option Json) : Array (Array (String × Json)) := match v with
+    | some (.arr xs) => xs.filterMap fun (x : Json) => match x with | .obj o => some o | _ => none
+    | _ => #[]
+  let top := match j with | .obj fs => fs | _ => #[]
+  let bodies := (match field top "functions" with
+    | some (.arr fs) => fs
+    | _ => #[]).filterMap fun (f : Json) => match f with
+      | .obj o => match field o "body" with
+        | some (.obj b) => some (field b "writtenParts")
+        | _ => none
+      | _ => none
+  let str (v : Option Json) := match v with
+    | some (.str k) => k | some (.num n) => toString n | some .null => "null" | _ => "?"
+  (bodies.push (field top "writtenParts")).flatMap entries |>.map fun w =>
+    let inner := match kindSpan w "size", kindSpan w "e" with
+      | some k, _ | none, some k => s!"{k.1} {k.2}"
+      | none, none => s!"{str (field w "name")} {spanOf w}"
+    match str (field w "kind") with
+    | "prototypeBound" => s!"prototypeBound: {inner}"
+    | "attrExpr" => s!"attrExpr {str (field w "attribute")} {str (field w "index")}: {inner} {str (field w "value")}"
+    | k => s!"{k} {str (field w "attribute")} {str (field w "index")}: {inner}"
+
+/-- The issue's first item (#508): the bounds of the parameters of a
+prototype that is not a definition's are kept, with their spans, in the
+program's or the function body's `writtenParts`; a definition's own are
+in its parameters, not there. -/
+def prototypeBounds : TestCase := keptLowered "#508: a prototype's parameter bounds are kept"
+    ("void g(int n, int a[n++]); int f(int m) { return sizeof(void (*)(int, int[m++])); }\n" ++
+     "int h(int k, int b[k++]) { return b[0]; }\n") fun j =>
+  -- void0 g1 (2 int3 n4 ,5 int6 a7 [8 n9 ++10 ]11 )12 ;13 int14 f15 (16 int17 m18 )19 {20
+  -- return21 sizeof22 (23 void24 (25 *26 )27 (28 int29 ,30 int31 [32 m33 ++34 ]35 )36 )37 ;38 }39
+  let want := #["prototypeBound: incDec (some (33, 34))", "prototypeBound: incDec (some (9, 10))"]
+  let got := writtenPartsOf j
+  if got != want then some s!"kept {got}" else none
+
+/-- The type name of `_Alignas (type)` is kept, as an `alignofType` with
+the type name's span and the alignment, in `constExprs` (#508). -/
+def alignasTypes : TestCase := keptLowered "#508: the type name of _Alignas (type) is kept"
+    "_Alignas(long) char c; int f(void) { _Alignas(short) char d = 0; return d; }\n" fun j =>
+  -- _Alignas0 (1 long2 )3 char4 c5 ;6 int7 f8 (9 void10 )11 {12 _Alignas13 (14 short15 )16
+  let got := (constExprsOf j).filter (·.1 == "alignasType")
+  let want := #[("alignasType", "alignofType", some (2, 2), some 8), ("alignasType", "alignofType", some (15, 15), some 2)]
+  if got != want then some s!"kept {got}" else none
+
+/-- The `foldedArgs` nodes of the tree: each one's span, the kinds and
+spans of its arguments, and the kind of the expression lowered. -/
+def foldedArgsIn (j : Json) : Array (Option (Int × Int) × Array (Option (String × Option (Int × Int))) × Option String) :=
+  (ofKind j "foldedArgs").map fun fs =>
+    let as := match field fs "args" with
+      | some (.arr as) => as.map fun a => match a with
+        | .obj o => some (match field o "kind" with | some (.str s) => s | _ => "?", spanOf o)
+        | _ => none
+      | _ => #[]
+    (spanOf fs, as, (kindSpan fs "e").map (·.1))
+
+/-- The arguments typing folds into a builtin's call are kept (#508): a
+constant memory order, both operands of `__atomic_always_lock_free`, the
+type selector of `__builtin_object_size` and the alignment of
+`__builtin_alloca_with_align`. -/
+def foldedBuiltinArgs : TestCase := keptLowered "#508: the arguments folded into a builtin call are kept"
+    ("int x; int f(int *p, int n) { int v = __atomic_load_n(&x, 2 + 3); return v + " ++
+     "__builtin_object_size(p, 1 + 0) + __atomic_always_lock_free(sizeof(int), 0) + " ++
+     "*(int *)__builtin_alloca_with_align(n, 8 * 8); }\n") fun j =>
+  -- int0 x1 ;2 int3 f4 (5 int6 *7 p8 ,9 int10 n11 )12 {13 int14 v15 =16 __atomic_load_n17 (18
+  -- &19 x20 ,21 2 22 +23 3 24 )25 ;26 return27 v28 +29 __builtin_object_size30 (31 p32 ,33 1 34
+  -- +35 0 36 )37 +38 __atomic_always_lock_free39 (40 sizeof41 (42 int43 )44 ,45 0 46 )47 +48
+  -- *49 (50 int51 *52 )53 __builtin_alloca_with_align54 (55 n56 ,57 8 58 *59 8 60 )61 ;62 }63
+  let want := #[(some (17, 25), #[some ("conv", some (22, 24))], some "builtinCall"),
+    (some (30, 37), #[some ("arith", some (34, 36))], some "builtin"),
+    (some (39, 47), #[some ("sizeofType", some (41, 44)), some ("intConst", some (46, 46))], some "builtinCall"),
+    (some (54, 61), #[some ("arith", some (58, 60))], some "builtin")]
+  let got := foldedArgsIn j
+  if got != want then some s!"kept {got}" else none
+
+/-- The `folded` nodes of the tree: each one's span and the kinds of what
+is written and of the value lowered. -/
+def foldedIn (j : Json) : Array (Option (Int × Int) × Option (String × Option (Int × Int)) × Option String) :=
+  (ofKind j "folded").map fun fs => (spanOf fs, kindSpan fs "written", (kindSpan fs "value").map (·.1))
+
+/-- A statement expression's value that GCC folds to an lvalue keeps what
+is written (#508), as `__builtin_complex` of constants folded does; one
+that is the lvalue itself is not wrapped. -/
+def foldedValues : TestCase := keptLowered "#508: a statement expression's value folded to an lvalue is kept"
+    ("int f(int n) { int y = n; return ({ (0, y); }) + ({ 1 ? y : y; }) + ({ y; }); }\n" ++
+     "_Complex double z(void) { return __builtin_complex(1.0, 2.0); }\n") fun j =>
+  -- int0 f1 (2 int3 n4 )5 {6 int7 y8 =9 n10 ;11 return12 (13 {14 (15 0 16 ,17 y18 )19 ;20 }21 )22
+  -- +23 (24 {25 1 26 ?27 y28 :29 y30 ;31 }32 )33 +34 (35 {36 y37 ;38 }39 )40 ;41 }42
+  -- _Complex43 double44 z45 (46 void47 )48 {49 return50 __builtin_complex51 (52 1.0 53 ,54 2.0 55 )56
+  let want := #[(some (15, 19), some ("paren", some (15, 19)), some "var"),
+    (some (26, 30), some ("cond", some (26, 30)), some "var"),
+    (some (51, 56), some ("builtin", some (51, 56)), some "complexConst")]
+  let got := foldedIn j
+  if got != want then some s!"kept {got}" else none
+
+/-- A folded `constexpr` read keeps the name read (#508). -/
+def constexprRead : TestCase :=
+  { name := "#508: a folded constexpr read keeps the name read", run := pure <|
+      match typeSource { env with dialect := ⟨.c23, false⟩ } "constexpr int K = 3; int f(void) { return K; }\n" with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t => match Json.parse (TypedSource.JsonCodec.encodeString t.program) with
+        | .error e => some e
+        | .ok j =>
+          -- constexpr0 int1 K2 =3 3 4 ;5 int6 f7 (8 void9 )10 {11 return12 K13 ;14 }15
+          let got := foldedIn j
+          if got != #[(some (13, 13), some ("var", some (13, 13)), some "intConst")] then some s!"kept {got}"
+          else none }
+
+/-- Unary `+` and GNU `__extension__` are kept, with their spans (#508). -/
+def plusExtension : TestCase := keptLowered "#508: unary + and __extension__ are kept"
+    "int f(int n) { int a = +n; int b = __extension__ (n + 1); return a + b; }\n" fun j =>
+  -- int0 f1 (2 int3 n4 )5 {6 int7 a8 =9 +10 n11 ;12 int13 b14 =15 __extension__16 (17 n18 +19 1 20 )21
+  let got := ((ofKind j "plus") ++ (ofKind j "extension")).map fun fs => (spanOf fs, kindSpan fs "e")
+  if got != #[(some (10, 11), some ("conv", some (11, 11))), (some (16, 21), some ("paren", some (17, 21)))] then
+    some s!"kept {got}"
+  else none
+
+/-- The arguments of `alloc_size`, `mode` and `malloc` are kept as written
+(#508), in the program's `writtenParts`. -/
+def attrArgs : TestCase := keptLowered "#508: attribute arguments are kept"
+    ("void *m(int) __attribute__((alloc_size(1))); typedef int Q __attribute__((mode(QI)));\n" ++
+     "void fr(void *); void *k(void) __attribute__((malloc(fr, 1)));\n") fun j =>
+  -- void0 *1 m2 (3 int4 )5 __attribute__6 (7 (8 alloc_size9 (10 1 11 )12 )13 )14 ;15 typedef16
+  -- int17 Q18 __attribute__19 (20 (21 mode22 (23 QI24 )25 )26 )27 ;28 void29 fr30 (31 void32 *33 )34
+  -- ;35 void36 *37 k38 (39 void40 )41 __attribute__42 (43 (44 malloc45 (46 fr47 ,48 1 49 )50 )51 )52 ;53
+  let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "attrName mode 0: QI (some (24, 24))",
+    "attrName malloc 0: fr (some (47, 47))", "attrExpr malloc 1: intConst (some (49, 49)) 1"]
+  let got := writtenPartsOf j
+  if got != want then some s!"kept {got}" else none
+
+/-- The arguments kept in a `foldedArgs` decide nothing (#508): a
+`__builtin_constant_p` in `__atomic_always_lock_free`'s size does not
+make `__builtin_expect`'s hint unsupported. -/
+def foldedArgsNotDecisive : TestCase := keptLowered "#508: the arguments folded into a call decide nothing"
+    ("long f(int n) {\n" ++
+     "  long t = __builtin_expect(__atomic_always_lock_free(sizeof(int) + __builtin_constant_p(n), 0), n++);\n" ++
+     "  return t;\n}\n") fun j =>
+  if (ofKind j "foldedArgs").size != 1 then some "the arguments are not kept" else none
+
+/-- The source traversal (`foldSrcE`) visits what a `folded` or a
+`foldedArgs` keeps; the elaborator's (`kept := false`) and the
+evaluation traversal do not. -/
+def foldedTraversal : TestCase :=
+  { name := "#508: the source traversal visits the folded parts", run := pure <|
+      match typeSource env "int x; int f(void) { return __atomic_load_n(&x, 2 + 3) + ({ (0, x); }); }\n" with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t =>
+        let body := (t.program.functions.filterMap (·.body)).map (·.body)
+        let kinds (kept : Bool) := body.foldl (init := #[]) fun acc st =>
+          TypedSource.foldSrcS (fun acc e => match e.ownNode with
+              | .arith .. => acc.push ("arith", e.span.first, e.span.last)
+              | .comma .. => acc.push ("comma", e.span.first, e.span.last)
+              | _ => acc) (fun acc _ => acc) acc st kept
+        let evals := body.foldl (init := 0) fun n st =>
+          TypedSource.foldS (fun n e => if e.node matches .arith .. | .comma .. then n + 1 else n) (fun n _ => n) n st
+        -- int0 x1 ;2 int3 f4 (5 void6 )7 {8 return9 __atomic_load_n10 (11 &12 x13 ,14 2 15 +16 3 17 )18
+        -- +19 (20 {21 (22 0 23 ,24 x25 )26 ;27 }28 )29
+        let want : Array (String × Nat × Nat) := #[("arith", 15, 17), ("comma", 23, 25)]
+        if !want.all (kinds true).contains then some s!"the source traversal saw {kinds true}"
+        else if (kinds false).any (fun k => want.contains k) then some s!"the elaborator's traversal saw {kinds false}"
+        -- (The evaluation traversal sees the `+` of the two only.)
+        else if evals != 1 then some s!"the evaluation traversal saw {evals}"
+        else none }
+
+/-- Each prototype bound's parameters in scope, by name (#508, the Codex
+review): its prototype's earlier ones, then those of the prototypes
+around it; a block-scope prototype's own `n`, not the function's. -/
+def prototypeParams : TestCase := keptLowered "#508: a prototype bound has the parameters in scope"
+    ("void h(int n, void (*f)(int m, int b[n + m]));\n" ++
+     "int k(int n) { void q(int n, int c[n]); return n; }\n") fun j =>
+  let names := (ofKind' j "prototypeBound").map fun fs => match field fs "params" with
+    | some (.arr ps) => ps.filterMap fun p => match p with
+      | .obj o => match field o "name" with | some (.str n) => some n | _ => none
+      | _ => none
+    | _ => #[]
+  if names != #[#["n"], #["m", "n"]] then some s!"parameters {names}" else none
+
+/-- The operators around a `malloc` deallocator's name are kept (#508,
+the Codex review). -/
+def mallocWrappers : TestCase := keptLowered "#508: the operators around a malloc deallocator are kept"
+    ("void fr(void *);\nvoid *k1(void) __attribute__((malloc((&fr), 1)));\n" ++
+     "void *k2(void) __attribute__((malloc(*fr)));\n") fun j =>
+  -- void0 fr1 (2 void3 *4 )5 ;6 void7 *8 k1 9 (10 void11 )12 __attribute__13 (14 (15 malloc16 (17
+  -- (18 &19 fr20 )21 ,22 1 23 )24 )25 )26 ;27 void28 *29 k2 30 (31 void32 )33 __attribute__34 (35 (36
+  -- malloc37 (38 *39 fr40 )41 )42 )43 ;44
+  let ws := (ofKind' j "attrName").map fun fs => match field fs "wrappers" with
+    | some (.arr ws) => ws.filterMap fun w => match w with
+      | .obj o => some (match field o "kind" with | some (.str k) => k | _ => "?", spanOf o)
+      | _ => none
+    | _ => #[]
+  if ws != #[#[("paren", some (18, 21)), ("addrOf", some (19, 20))], #[("deref", some (39, 40))]] then
+    some s!"wrappers {ws}"
+  else none
+
+/-- Nested statement expressions folded to an lvalue hold what is folded
+once (#508, the Codex review): one `folded` node at each level. -/
+def nestedFoldedOnce : TestCase := keptLowered "#508: nested folded statement expressions are kept once each"
+    ("int w(int n) { int y = n; return ({ (0, ({ (0, ({ (0, ({ (0, ({ (0, ({ (0, ({ (0, y); })); })); }));" ++
+     " })); })); })); }); }\n") fun j =>
+  let n := (ofKind j "folded").size
+  if n != 7 then some s!"{n} folded nodes" else none
+
+/-- A string literal in the type name of a compound literal typing takes
+as its list is kept, in the source-only storage, with the attribute
+argument that reads it (#508, the Codex review). -/
+def compoundTypeNameStrings : TestCase := keptLowered "#508: a compound literal's type name keeps its strings"
+    ("struct S { int a; };\n" ++
+     "int u(void) { struct S s = (struct S __attribute__((alloc_size(\"x\"[0])))){ 1 }; return s.a; }\n") fun j =>
+  let refs := (ofKind j "stringLit").filterMap fun fs => match field fs "symbol" with
+    | some (.str s) => some s | _ => none
+  let so := match j with
+    | .obj top => match field top "sourceOnly" with
+      | some (.obj so) => match field so "strings" with
+        | some (.arr xs) => xs.filterMap fun (x : Json) => match x with
+          | .obj o => match field o "symbol" with | some (.str s) => some s | _ => none
+          | _ => none
+        | _ => #[]
+      | _ => #[]
+    | _ => #[]
+  if refs.size != 1 || !refs.all so.contains then some s!"strings {refs}, source-only {so}" else none
+
+/-- The `weak` argument that the generic compare-exchange drops (an
+object of a size with no sized operation; GCC does not evaluate it) is
+kept, with the constant orders (#508, the Codex review). -/
+def droppedWeakKept : TestCase := keptLowered "#508: a generic compare-exchange's dropped weak argument is kept"
+    ("struct T { char c[3]; };
+struct T t, e, d;
+" ++
+     "int f(int n) { return __atomic_compare_exchange(&t, &e, &d, n++, 5, 5); }
+") fun j =>
+  -- struct0 T1 {2 char3 c4 [5 3 6 ]7 ;8 }9 ;10 struct11 T12 t13 ,14 e15 ,16 d17 ;18 int19 f20 (21
+  -- int22 n23 )24 {25 return26 __atomic_compare_exchange27 (28 &29 t30 ,31 &32 e33 ,34 &35 d36 ,37
+  -- n38 ++39 ,40 5 41 ,42 5 43 )44 ;45 }46
+  let got := foldedArgsIn j
+  if got != #[(some (27, 44), #[some ("incDec", some (38, 39)), some ("conv", some (41, 41)),
+      some ("conv", some (43, 43))], some "builtinCall")] then some s!"kept {got}"
+  else none
+
+/-- `j` with the arguments of each `foldedArgs` node emptied. -/
+partial def emptyFoldedArgs : Json → Json
+  | .obj fs =>
+    let foldedArgs := fs.any fun (k, v) => k == "kind" && v == .str "foldedArgs"
+    .obj (fs.map fun (k, v) => (k, if foldedArgs && k == "args" then .arr #[] else emptyFoldedArgs v))
+  | .arr xs => .arr (xs.map emptyFoldedArgs)
+  | j => j
+
+/-- The decoder refuses a `foldedArgs` node without arguments, as the
+schema does (#508, the Codex review). -/
+def foldedArgsNonEmpty : TestCase :=
+  { name := "#508: the decoder refuses a foldedArgs without arguments", run := pure <|
+      match typedJson "int x; int f(void) { return __atomic_load_n(&x, 2 + 3); }\n" with
+      | .error e => some e
+      | .ok j =>
+        let bad := emptyFoldedArgs j
+        if bad == j then some "no foldedArgs node"
+        else if (TypedSource.JsonCodec.decodeString j.render).toOption.isNone then some "the encoding does not decode"
+        else if (TypedSource.JsonCodec.decodeString bad.render).toOption.isSome then
+          some "a foldedArgs without arguments decodes"
+        else none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -2149,6 +2418,9 @@ def suites : List (String × List TestCase) :=
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
-      unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal] ++ bitsBuiltins)]
+      unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,
+      prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
+      foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
+      compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -2093,7 +2093,8 @@ meaning, and `WellTyped` accepts the node with it or without it.
 is never evaluated (6.5.3.4p3), so nothing there is unspecified.
 The typed source tree keeps the size expressions of the operand's own
 type name as written (`unevaluatedBounds`, *The typed source tree*;
-those in an expression in the operand are in its `sizeofExpr`'s operand).
+those in an expression in the operand are in its `sizeofExpr`'s operand,
+and those of a prototype's parameters in `writtenParts`, #508).
 `vlaSizeof` has no marker: the bounds of its own type name are evaluated
 (`vlaBoundExpr`), and so is its operand expression, except one that
 would read nothing (a named object or a designator through null pointers,
@@ -6699,10 +6700,40 @@ constructors, with the same fields and meaning, and in addition:
   (int (*)[n])`, and the conversion of a cast to a variably modified type
   in a static initialiser, `(int (*)[n])0`, whose bounds are not
   evaluated either (#503). Those of a parameter's declarator in a
-  prototype in the type name, `sizeof (void (*)(int, int[n++]))`, are not
-  kept. `Expr.node`, and `Expr.rawNode`, which the elaborator matches,
+  prototype in the type name, `sizeof (void (*)(int, int[n++]))`, are in
+  `writtenParts` (below, #508). `Expr.node`, and `Expr.rawNode`, which the elaborator matches,
   see `e`, as they see `alignofExpr`'s `value` and `enumConst`'s
   `intConst`; `Expr.ownNode` is the node itself;
+- `folded (written value)`: an expression as written, `written`, typed
+  and not evaluated, that typing folded to `value`, whose type, category
+  and position the node has, and which lowering gives (#508): the read of
+  a `constexpr` object folded to its value (C23 6.7.1; `written` is the
+  `var`), `__builtin_complex` of constants and the complex `*` and `/` of
+  constants folded to a `complexConst`, and a statement expression's
+  value that GCC folds to an lvalue, `({ (0, y); })` (`written` the comma,
+  `value` the `var` of `y`; one that is the lvalue itself is not wrapped).
+  `value` is typing's (the `var` read, or a constant); for a statement
+  expression, whose `written` holds the lvalue too, `value` is that
+  lvalue with each `folded` node in it replaced by its `value`
+  (`unfoldE`), so that what is folded is held once, in `written`, and
+  nested ones do not double at each level;
+- `foldedArgs (args e)`: the arguments as written that typing folded into
+  a builtin's call `e`, typed, not evaluated, in source order (#508): a
+  constant memory order (`__atomic_load_n (p, 2 + 3)`) and a constant weak
+  flag of the `__atomic` builtins, the weak flag that the generic
+  `__atomic_compare_exchange` of an object of a size with no sized
+  operation drops (GCC does not evaluate it), the size and the pointer of
+  `__atomic_always_lock_free` and `__atomic_is_lock_free` when they fold
+  to a constant (and those `__c11_atomic_is_lock_free` folds), the type
+  selector of `__builtin_object_size` and
+  `__builtin_dynamic_object_size`, the alignment (and the maximum) of
+  `__builtin_alloca_with_align` (`_and_max`), and the named parameter of
+  `va_start` before C23. `e` (a `builtinCall`, the `builtin` call itself,
+  or the constant it folds to) has the type, category and position;
+- `extension e`: GNU `__extension__ e` as written, with the span of the
+  keyword and `e` (#508);
+- `plus e`: unary `+` as written, with its span, around `e`, its operand
+  promoted (#508);
 - `vlaSizeofExpr (operand size evaluate)`: `sizeof` of an expression of
   variable length array type, with the operand as written (typed), the
   size expression (as `vlaSizeof`'s) and whether the operand is evaluated
@@ -6987,6 +7018,9 @@ constructors, with the same fields and meaning, and in addition:
   unnamed one); `alignas`, the operand of `_Alignas`; `aligned`, the
   argument of `__attribute__ ((aligned (e)))`; `staticAssert`, the
   condition of `_Static_assert`, which the AST does not keep at all; and
+  `alignasType`, the type name of `_Alignas (type)`, as an
+  `alignofType` with the type name's span (in an `unevaluatedBounds` when
+  it has bounds), its value the alignment (#508);
   `caseLabel`, `caseLow` and `caseHigh`, the value of a `case` label and
   the ends of a GNU case range (the `case` statement's `lo` and `hi` are
   the values converted to the promoted type of the controlling
@@ -7010,6 +7044,27 @@ constructors, with the same fields and meaning, and in addition:
   in the tree as written: an array designator's index (`index e value`),
   an offsetof index, an `asm` immediate, or a static initialiser's
   scalar (`scalar e value`).
+- the **parts of declarations as written** that the AST does not hold
+  (`WrittenPart`, #508): `prototypeBound bound size`, the size expression
+  of a variable length array declarator of a parameter of a prototype
+  that is not a definition's (`void g(int n, int a[n++]);`, the
+  parameter types of a function pointer's, in a declarator or a type
+  name, `sizeof (void (*)(int, int[n++]))`), typed and not evaluated, with
+  its hidden bound's name and `params`, the parameters in scope there,
+  which its `local` references name (those before it in its prototype,
+  then those of each prototype around it, innermost first, each by name
+  and adjusted type: in `int k(int n) { void q(int n, int c[n]); }`,
+  `q`'s `n`; a definition's own parameters' bounds are in its
+  parameters); `attrExpr attr index e value`, an expression argument
+  of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`),
+  typed, not evaluated, with its value when it is an integer constant;
+  and `attrName attr index name wrappers loc span`, an identifier
+  argument (the machine mode of `mode`, the deallocator of `malloc`), with
+  the operators written around it, outermost first (`paren`, `addrOf`,
+  `deref`, each with its span: `malloc ((&f), 1)`). They are in the
+  `writtenParts` of the function body they are written in, or of the
+  program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
+  An attribute typing ignores or refuses keeps nothing.
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser as written (the
@@ -7118,7 +7173,7 @@ writes them as the AST's does (*JSON*, `declLoc`).
 functions beside it, which read the program's composite table,
 `LowerCtx`): each node becomes the AST node of the same name; a
 `paren` node becomes its operand, a `sizeofExpr`, `alignofExpr`, `offsetof` or
-`typesCompatible` node its `value`, an `unevaluatedBounds` node its `e`, a `generic` node its selected expression, a `builtinCall` what its
+`typesCompatible` node its `value`, an `unevaluatedBounds`, `foldedArgs`, `extension` or `plus` node its `e`, a `folded` node its `value`, a `generic` node its selected expression, a `builtinCall` what its
 `lowering` gives, an `atomicCompound` and an `atomicOp` the expansion of
 their atomic operation (`AtomicLowering.toAst`, below), and a
 `vlaSizeofExpr` node `vlaSizeof` of its size, after a comma that
@@ -7475,6 +7530,9 @@ which `tests/json/run.sh` checks is up to date):
   `alignofExpr`, with members `operand` and `value`, and the kind
   `unevaluatedBounds`, with members `bounds` (an array of `bound` and
   `size`, as `typesCompatible`'s) and `e`;
+- the kind `folded`, with members `written` and `value`, the kind
+  `foldedArgs`, with members `args` (not empty) and `e`, and the kinds
+  `extension` and `plus`, with the member `e`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`, an atomic operation, and the kind
   `atomicOp`, with the member `value`, an atomic operation;
@@ -7525,9 +7583,15 @@ which `tests/json/run.sh` checks is up to date):
 - `constExprs`, after `typeofOperands`, when not empty: an array of
   objects, each with `kind`, its site's (`enumerator`, with `enum` and
   `name`; `bitWidth`, with `member`, `null` for an unnamed bit-field;
-  `arrayBound`, `alignas`, `aligned`, `staticAssert`, `caseLabel`,
+  `arrayBound`, `alignas`, `alignasType`, `aligned`, `staticAssert`, `caseLabel`,
   `caseLow` or `caseHigh`), then `e`, the expression, and `value`, an
   integer; the decoder refuses an `enum` that names no enumeration;
+- `writtenParts`, after `constExprs`, when not empty: an array of
+  objects, each with `kind` `prototypeBound` (with `bound`, `size` and
+  `params`, each with `name` and `type`), `attrExpr` (with `attribute`,
+  `index`, `e` and `value`, an integer or `null`) or `attrName` (with
+  `attribute`, `index`, `name`, `wrappers`, each with `kind`, `paren`,
+  `addrOf` or `deref`, and `span`, `loc` and `span`);
 - `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the

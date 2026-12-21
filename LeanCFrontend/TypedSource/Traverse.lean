@@ -29,7 +29,7 @@ def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e =>
+  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e =>
     Expr.namesLocal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
@@ -148,7 +148,7 @@ def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e =>
+  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e =>
     Expr.namesGlobal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
@@ -266,7 +266,8 @@ evaluated. `foldSrcE` is the source traversal. -/
   let r := foldE f g
   match e.node with
   | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .alignofExpr _ x | .unevaluatedBounds _ x => r acc x
+  | .alignofExpr _ x | .unevaluatedBounds _ x | .folded _ x | .foldedArgs _ x | .extension x | .plus x =>
+    r acc x
   -- (An atomic operation lowering expands: its operands, and a reference
   -- to each function it calls, as the expansion's calls have.)
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
@@ -351,11 +352,15 @@ and of `__alignof__` (`alignofExpr`), but not the value or size that
 typing computed for it; and a type name's bounds that are not evaluated
 (`unevaluatedBounds`), which `Expr.rawNode` looks through, so the node
 itself is matched (`Expr.ownNode`); and the string literal of a string
-initialiser (`Init.string`). With `kept := false`, the elaborator's
-traversal, those three (what typing keeps only for the readers of the
-tree, #503) are not visited: the elaborator's queries (`hasConstantP`,
-`rvalueMayAlias`, `refuseUnsetBound`) see what they saw before the tree
-kept them. `foldE` is the evaluation traversal. -/
+initialiser (`Init.string`); and an expression as written that typing
+folded (`folded`: `written`, not the value), and the arguments of a
+builtin call that typing folded into it (`foldedArgs`, after the call).
+With `kept :=
+false`, the elaborator's traversal, those (what typing keeps only for the
+readers of the tree, #503, #508) are not visited, and a folded
+expression's value is, in place of its written form: the elaborator's
+queries (`hasConstantP`, `rvalueMayAlias`, `refuseUnsetBound`) see what
+they saw before the tree kept them. `foldE` is the evaluation traversal. -/
 partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr)
     (kept : Bool := true) : σ :=
   let acc := f acc e
@@ -369,6 +374,19 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   -- `sizeof` or `_Alignof`, a leaf, or the cast, whose operand follows
   -- its type name.)
   | .unevaluatedBounds bs x => r (if kept then bs.foldl (fun acc (_, y) => r acc y) acc else acc) x
+  -- (The expression as written, not the value typing folded it to; for
+  -- the elaborator, the value, as before the tree kept it, #508.)
+  | .folded w v => if kept then r acc w else r acc v
+  -- (The call as typing made it, then the arguments it folded, in
+  -- source order, which follow its operands as written in the cases
+  -- typing folds (the orders, the `weak` flag, the type of
+  -- `__builtin_object_size`), but for the size of a lock-free query that
+  -- is a library call, `__atomic_is_lock_free (2 + 2, p)`, which comes
+  -- after `p`, and the constant made for it (with the call's span). The
+  -- node is the call's, not the arguments' places in it: a reader that
+  -- needs the source order sorts by span.)
+  | .foldedArgs as x => let acc := r acc x; if kept then as.foldl r acc else acc
+  | .extension x | .plus x => r acc x
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   -- An atomic builtin has its operands in the operation typing resolved
   -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
@@ -472,7 +490,9 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .offsetof _ _ xs v => v.span != {} && xs.all (·.span != {})
   | .typesCompatible _ _ ab bb v => v.span != {} && ab.all (·.2.span != {}) && bb.all (·.2.span != {})
   | .unevaluatedBounds bs e => e.span != {} && bs.all (·.2.span != {})
-  | .alignofExpr a b => a.span != {} && b.span != {}
+  | .alignofExpr a b | .folded a b => a.span != {} && b.span != {}
+  | .foldedArgs as x => x.span != {} && as.all (·.span != {})
+  | .extension x | .plus x => x.span != {}
   | .atomicCompound _ l rhs a => a.operands.all (·.span != {}) && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
@@ -511,6 +531,10 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
     .typesCompatible a b (ab.map fun (n, x) => (n, fillE sp x)) (bb.map fun (n, x) => (n, fillE sp x)) (fillE sp v)
   | .alignofExpr o v => .alignofExpr (fillE sp o) (fillE sp v)
   | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, fillE sp y)) (fillE sp x)
+  | .folded w v => .folded (fillE sp w) (fillE sp v)
+  | .foldedArgs as x => .foldedArgs (as.map (fillE sp)) (fillE sp x)
+  | .extension x => .extension (fillE sp x)
+  | .plus x => .plus (fillE sp x)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
     (match l with
@@ -591,6 +615,112 @@ partial def fillS (sp : Span) : Stmt → Stmt
   | .typeofOperand o v => .typeofOperand (fillE sp o) (fillE sp v)
   | .vlaAlloc n e al => .vlaAlloc n (fillE sp e) al
   | .asm a outs ins => .asm a (outs.map (fillE sp)) (ins.map (fillE sp))
+  | s => s
+end
+
+mutual
+/-- `e` with each `folded` node in it replaced by its `value` (through
+its statements and initialisers): the value of a `folded` node of a
+statement expression (`({ (0, x); })`, #508), which its `written` holds
+too, holds what is folded in it once, in `written`, so that nested ones
+do not double at each level. It lowers as `e` does. -/
+partial def unfoldE (e : Expr) : Expr :=
+  match e with
+  | .mk (.folded _ v) .. => unfoldE v
+  | .mk n t c l sp => .mk (unfoldN n) t c l sp
+
+partial def unfoldN : ExprNode → ExprNode
+  | .paren e ls => .paren (unfoldE e) ls
+  | .sizeofExpr o v => .sizeofExpr (unfoldE o) (unfoldE v)
+  | .offsetof t ds xs v => .offsetof t ds (xs.map unfoldE) (unfoldE v)
+  | .typesCompatible a b ab bb v =>
+    .typesCompatible a b (ab.map fun (n, x) => (n, unfoldE x)) (bb.map fun (n, x) => (n, unfoldE x)) (unfoldE v)
+  | .alignofExpr o v => .alignofExpr (unfoldE o) (unfoldE v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, unfoldE y)) (unfoldE x)
+  | .folded w v => .folded w (unfoldE v)
+  | .foldedArgs as x => .foldedArgs (as.map unfoldE) (unfoldE x)
+  | .extension x => .extension (unfoldE x)
+  | .plus x => .plus (unfoldE x)
+  | .generic c x ts os i => .generic (unfoldE c) (unfoldE x) ts (os.map unfoldE) i
+  | .builtinCall n as un l => .builtinCall n (as.map unfoldE) (un.map unfoldE)
+    (match l with
+      | .atomic a => .atomic (a.map unfoldE)
+      | l => l)
+  | .atomicCompound o l r a => .atomicCompound o (unfoldE l) (r.map unfoldE) (a.map unfoldE)
+  | .atomicOp a => .atomicOp (a.map unfoldE)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (unfoldE o) (unfoldE sz) ev
+  | n@(.var _) | n@(.stringLit _) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.sizeofType ..) | n@(.alignofType ..) | n@(.labelAddr ..) => n
+  | .conv k e c fa rp => .conv k (unfoldE e) c fa rp
+  | .vlaSizeof t e => .vlaSizeof t (unfoldE e)
+  | .unary op k e => .unary op k (unfoldE e)
+  | .logNot e => .logNot (unfoldE e)
+  | .arith op k a b fa => .arith op k (unfoldE a) (unfoldE b) fa
+  | .cmp op k a b fa => .cmp op k (unfoldE a) (unfoldE b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (unfoldE p) (unfoldE i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (unfoldE a) (unfoldE b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (unfoldE p) (unfoldE i) (unfoldE sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (unfoldE a) (unfoldE b) (unfoldE sz)
+  | .logAnd a b => .logAnd (unfoldE a) (unfoldE b)
+  | .logOr a b => .logOr (unfoldE a) (unfoldE b)
+  | .cond c a b => .cond (unfoldE c) (unfoldE a) (unfoldE b)
+  | .comma a b => .comma (unfoldE a) (unfoldE b)
+  | .deref e sb => .deref (unfoldE e) sb
+  | .addrOf e => .addrOf (unfoldE e)
+  | .member e c i => .member (unfoldE e) c i
+  | .bitField e c i => .bitField (unfoldE e) c i
+  | .complexPart im e => .complexPart im (unfoldE e)
+  | .assign a b => .assign (unfoldE a) (unfoldE b)
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (unfoldE a) (unfoldE b) ct ck bk fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (unfoldE a) (unfoldE i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (unfoldE a) (unfoldE p) sz fc
+  | .incDec pre inc e k ct fa => .incDec pre inc (unfoldE e) k ct fa
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (unfoldE e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (unfoldE a) (unfoldE i) (unfoldE sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (unfoldE e) (unfoldE sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (unfoldE x) (unfoldE r)
+  | .call fn args ft g => .call (unfoldE fn) (args.map unfoldE) ft g
+  | .builtin b args n fa => .builtin b (args.map unfoldE) n fa
+  | .vaArg e => .vaArg (unfoldE e)
+  | .compoundLit n init d => .compoundLit n (unfoldInit init) d
+  | .stmtExpr sc body v => .stmtExpr sc (body.map unfoldS) (v.map unfoldE)
+  | .stmtExprValue e d after => .stmtExprValue (unfoldE e) d (after.map unfoldS)
+  | .vaListCopy e d => .vaListCopy (unfoldE e) d
+  | .vmTypeName pre x => .vmTypeName (pre.map unfoldS) (unfoldE x)
+  | .atomicLoad o m bf => .atomicLoad (unfoldE o) m bf
+  | .atomicStore o v m bf => .atomicStore (unfoldE o) (unfoldE v) m bf
+  | .atomicExchange o v m bf => .atomicExchange (unfoldE o) (unfoldE v) m bf
+  | .atomicRMW op o v old m => .atomicRMW op (unfoldE o) (unfoldE v) old m
+  | .atomicCompareExchange o e d w s fl bf wb =>
+    .atomicCompareExchange (unfoldE o) (unfoldE e) (unfoldE d) w s fl bf wb
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def unfoldI : InitStep → InitStep
+  | .store p v => .store p (unfoldE v)
+  | s => s
+
+partial def unfoldInit (i : Init) : Init := i.map unfoldE unfoldI
+
+partial def unfoldS : Stmt → Stmt
+  | .expr e => .expr (unfoldE e)
+  | .init n steps => .init n (steps.map unfoldI)
+  | .initObject n t init => .initObject n t (unfoldInit init)
+  | .block sc body => .block sc (body.map unfoldS)
+  | .seq body => .seq (body.map unfoldS)
+  | .ite c t e => .ite (unfoldE c) (unfoldS t) (unfoldS e)
+  | .while c b => .while (unfoldE c) (unfoldS b)
+  | .doWhile b c => .doWhile (unfoldS b) (unfoldE c)
+  | .for c s b i => .for (c.map unfoldE) (s.map unfoldE) (unfoldS b) i
+  | .switch e b => .switch (unfoldE e) (unfoldS b)
+  | .case lo hi s => .case lo hi (unfoldS s)
+  | .default s => .default (unfoldS s)
+  | .label n s => .label n (unfoldS s)
+  | .ret e => .ret (e.map unfoldE)
+  | .computedGoto e => .computedGoto (unfoldE e)
+  | .vlaBound b e d => .vlaBound b (unfoldE e) d
+  | .typeofOperand o v => .typeofOperand (unfoldE o) (unfoldE v)
+  | .vlaAlloc n e al => .vlaAlloc n (unfoldE e) al
+  | .asm a outs ins => .asm a (outs.map unfoldE) (ins.map unfoldE)
   | s => s
 end
 

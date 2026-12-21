@@ -275,6 +275,13 @@
         "$ref": "#/$defs/constExpr"
       },
       "description": "The integer constant expressions written outside function bodies whose values the AST holds folded, as written, in source order. Omitted when empty."
+    },
+    "writtenParts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/writtenPart"
+      },
+      "description": "The parts of declarations and type names written outside function bodies that the AST does not hold, as written, in source order. Omitted when empty."
     }
   },
   "required": [
@@ -2349,6 +2356,150 @@
           ],
           "additionalProperties": false,
           "description": "ExprNode.unevaluatedBounds: the hidden bounds of a type name that are not evaluated (name and size expression), in sizeof, _Alignof or a cast in a static initialiser, and the expression they are written in, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "folded"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "written": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "written",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.folded: an expression as written that typing folded to value (a constexpr object's read, __builtin_complex of constants, a statement expression's value GCC folds to an lvalue), which lowering gives; the written one is not evaluated."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "foldedArgs"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expr"
+              },
+              "minItems": 1
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "args",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.foldedArgs: the arguments as written that typing folded into a builtin's call or dropped (constant memory orders and weak flags, the weak flag of a generic compare-exchange, the lock-free queries' operands, __builtin_object_size's type, __builtin_alloca_with_align's alignment, va_start's parameter), in source order, not evaluated, and the call, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "extension"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.extension: GNU __extension__ as written, and its operand, which lowering gives."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "plus"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "e"
+          ],
+          "additionalProperties": false,
+          "description": "ExprNode.plus: unary + as written, and its promoted operand, which lowering gives."
         },
         {
           "type": "object",
@@ -5904,6 +6055,13 @@
             "$ref": "#/$defs/constExpr"
           },
           "description": "The integer constant expressions written in the body whose values the AST holds folded, as written, in source order. Omitted when empty."
+        },
+        "writtenParts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/writtenPart"
+          },
+          "description": "The parts of declarations and type names written in the body that the AST does not hold, as written, in source order. Omitted when empty."
         }
       },
       "required": [
@@ -10380,7 +10538,7 @@
       "description": "ExprNode.stmtExprValue: the value of a statement expression that lowering copies into the temporary temp at the end of its body, before the statements after, and reads."
     },
     "constExpr": {
-      "description": "TypedSource.ConstExpr: an integer constant expression as written, typed and not evaluated, with its span, beside the value typing folded it to (value, before any conversion its place makes), which the AST holds and lowering uses; lowering drops the expression. kind is its place: the value of the enumerator name of the enum enum, the length of an array declarator of fixed length, the width of the bit-field member (null for an unnamed one), the operand of _Alignas or of the aligned attribute, the condition of _Static_assert, or a case label's value or a GNU case range's low or high end.",
+      "description": "TypedSource.ConstExpr: an integer constant expression as written, typed and not evaluated, with its span, beside the value typing folded it to (value, before any conversion its place makes), which the AST holds and lowering uses; lowering drops the expression. kind is its place: the value of the enumerator name of the enum enum, the length of an array declarator of fixed length, the width of the bit-field member (null for an unnamed one), the operand of _Alignas or of the aligned attribute, the type name of _Alignas (an alignofType, its value the alignment; in an unevaluatedBounds when it has bounds), the condition of _Static_assert, or a case label's value or a GNU case range's low or high end.",
       "oneOf": [
         {
           "type": "object",
@@ -10466,6 +10624,26 @@
           "properties": {
             "kind": {
               "const": "alignas"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "alignasType"
             },
             "e": {
               "$ref": "#/$defs/expr"
@@ -10578,6 +10756,142 @@
             "kind",
             "e",
             "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "writtenPart": {
+      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "prototypeBound"
+            },
+            "bound": {
+              "type": "string"
+            },
+            "size": {
+              "$ref": "#/$defs/expr"
+            },
+            "params": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "$ref": "#/$defs/typeRef"
+                  }
+                },
+                "required": [
+                  "name",
+                  "type"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "bound",
+            "size",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "attrExpr"
+            },
+            "attribute": {
+              "type": "string"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/int"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "attribute",
+            "index",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "attrName"
+            },
+            "attribute": {
+              "type": "string"
+            },
+            "index": {
+              "$ref": "#/$defs/nat"
+            },
+            "name": {
+              "type": "string"
+            },
+            "wrappers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "paren",
+                      "addrOf",
+                      "deref"
+                    ]
+                  },
+                  "span": {
+                    "$ref": "#/$defs/span"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "span"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "attribute",
+            "index",
+            "name",
+            "wrappers",
+            "loc",
+            "span"
           ],
           "additionalProperties": false
         }

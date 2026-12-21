@@ -106,6 +106,7 @@
 # #503: tests/json/as_written.c, new in #503, added with main's binary at 4bc7ef66 (the branch's gives the same output), in the lcf-aarch64 container
 # #509: tests/interp/progs/unevaluated_bound_objects.c, new in #509, added with the branch's binary (on b93fd1e9; main's lists none of the objects of its unevaluated size expressions, which is #509), in the lcf-aarch64 container
 # #509 (#510 item 1): tests/json/sizeof_erased_vm.c re-recorded with the branch's binary (on b93fd1e9): the compound literal of variably modified type in the operand of literal_m1's sizeof, (int (*)[++n]){0}, which typing drops, is now in the function's locals only (inBlock false), no longer in its block's list; the output equals main's otherwise, in the lcf-aarch64 container
+# #508: tests/json/as_written_more.c and as_written_c23.c, new in #508, added with main's binary at 5dc9320b (the branch's gives the same output)
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -2054,6 +2055,8 @@ tests/interp/unsupported/undefined_fn.c c21edde48a48055d16279b5c7f7d567edd490964
 tests/interp/unsupported/vla_large.c 61f92dffe9a493437b574d13975907af8eed778c1a900b1e6596b0be023fdb2b host
 tests/json/align.c 834bbb09863812086b5b9ff6f3fa10c3b2423d1f719c6c5866778fe5888f3606
 tests/json/as_written.c 98bf06f9d685e1dd47bc77350ec632c016ca94a49dc7f02261e677da7802df75
+tests/json/as_written_c23.c d0c87a4cc66ad4121f2391bc8b3aaf030cf4e772fd767d5d45b40d9cee3de414
+tests/json/as_written_more.c f7d7937bf680695bc879eed1e1b73b6ad4f1905098d7bebed10feeec7e7421c2
 tests/json/atomics.c 51d0efc87b1e52ebdd404a94d1da478d7a9d2b108940bb3b9ae55a84f2b4564e host
 tests/json/bits_enum.c 776ba22c4dec26a21d86a7f94fa107cf10cc53245109bd425b70b26726572460
 tests/json/char_pointer_sign.c b5656566a6098640817ec7fc0ce71b84e22d4534cd554ba1cf9d8d1181f43654 host
