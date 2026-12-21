@@ -814,12 +814,18 @@ done
 # and repeated slashes, which GCC escapes and may normalize. (Positions count bytes of their own
 # file's text, #402, so the length of a header's path moves none.) Each
 # run must succeed with output, and the diagnostics of a unit with an
-# error in one of the frontend's headers name it as presumed.
+# error in one of the frontend's headers name it as presumed. The error is
+# on a line of the frontend's <math.h> that every host reaches, whatever
+# its compiler's headers declare (#486): a redeclaration of one of the
+# header's own functions, at the function's name, before any macro on the
+# line, so that both preprocessors give the same column. (C23's nullptr_t
+# in <stddef.h> would not do: GCC 13 and later declare it in their own
+# <stddef.h>, and the frontend's declaration is then skipped.)
 mkdir -p cache-a "cache-dir-of-another-length" home-a "home-of-another-length" 'cache-q"x\y'
 printf '#include <float.h>\n#include <stdarg.h>\n#include <stddef.h>\n#include <math.h>\n' > cachepath.c
 printf 'float m = FLT_MAX;\nint f(int n, ...) { va_list ap; va_start(ap, n); int r = va_arg(ap, int);\n' >> cachepath.c
 printf '  va_end(ap); return r + (int)sizeof(max_align_t) + isnan(1.0); }\n' >> cachepath.c
-printf '#define nullptr_t int\n#include <stddef.h>\n' > cachediag.c
+printf 'int __lean_cfront_fpclassifyf;\n#include <math.h>\n' > cachediag.c
 for cpp in internal external; do
   for mode in --emit=json --emit=typed-json -E --emit=c diag diag-json; do
     k=0; codes=""
@@ -844,8 +850,8 @@ for cpp in internal external; do
       --emit=typed-json) needle='"format":"cfrontend/typed-source"' ;;
       -E) needle="# 1 \"$vown/math.h\"" ;;
       --emit=c) needle='int f(int n, ...)' ;;
-      diag) needle="$vown/stddef.h:29:1: error: two or more data types in declaration specifiers [decl.invalid-type-spec]" ;;
-      diag-json) needle="\"file\":\"$vown/stddef.h\",\"line\":29,\"col\":1" ;;
+      diag) needle="$vown/math.h:52:19: error: '__lean_cfront_fpclassifyf' redeclared as a different kind of symbol [decl.redeclared]" ;;
+      diag-json) needle="\"file\":\"$vown/math.h\",\"line\":52,\"col\":19" ;;
     esac
     if [ "$codes" = "$want$want$want$want$want" ] && [ -s cp-0.txt ] &&
         cmp -s cp-0.txt cp-1.txt && cmp -s cp-0.txt cp-2.txt && cmp -s cp-0.txt cp-3.txt &&
