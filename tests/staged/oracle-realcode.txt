@@ -14,6 +14,7 @@
 # #405 (branch names-405, binary of 673ea09b on 650ee909): generated names numbered per owner and role (decision 77d); each re-recorded output equals 650ee909's up to a renaming of generated keys (tests/staged/bijection.py)
 # 13 entries re-recorded with the #480 branch binary at 3c30cdda: GCC's may_alias kept on types (musl's __may_alias__ word types: Quals.mayAlias in the AST, and no attr.ignored warning): musl-generic/src/string/memcpy.c musl-generic/src/string/memmove.c musl-generic/src/string/memset.c musl/src/malloc/calloc.c musl/src/malloc/libc_calloc.c musl/src/multibyte/mbsrtowcs.c musl/src/string/memccpy.c musl/src/string/memchr.c musl/src/string/stpcpy.c musl/src/string/stpncpy.c musl/src/string/strchrnul.c musl/src/string/strlcpy.c musl/src/string/strlen.c
 # #494 (branch npc-cast-cast, binary of f72beb89 on 30eb0bdd): an object pointer compared with a void * now converts to void * (6.5.9p5), not the void * to the object pointer type (the Codex review of #494; such as musl's s == (void *)-1 and MAP_FAILED comparisons)
+# #502: c-testsuite's excluded files 00144.c, 00210.c and 00216.c (c-testsuite-excluded, as tests/realcode/run.sh now hashes them) added with main's binary at 194d8913. 00144.c and 00210.c give a7f1831's output byte for byte; 00216.c's equals a7f1831's but for the changes documented above (#285 notRegisterable, #331 declRange, #386 capabilities, #420 the va_list members' align, #402 positions), decision 77d's renaming (tests/staged/bijection.py) and, in foo's GNU ranges [6 ... 10] = elt and [4 ... 7] = elt+1, each value that reads an object held in its __range temporary and read from it (decision 56, step 4's review, as for tests/interp/progs/init_range_read_once.c in oracle.txt): 0 unexplained
 Lua/lapi.c 5b9aa561cdc9531aa0592ca11eafca217f754bac7e32c0c030139ab84d858d50
 Lua/lauxlib.c c500adab2ed3c604c768f42014ec5dc113f7bead19fb562e90a5d5ac3a890758
 Lua/lbaselib.c 9f157b7579396eeb31f4952d1deed061321feeaac2f0092b1a310ed602f2be87
@@ -50,6 +51,9 @@ Lua/lvm.c b60e3b2391c91054a7b6bc57599a0c35ecf553a099fc4b5503234c0442e9a506
 Lua/lzio.c ad45d1148006b4878c39ffdfb1ed18c5eaf0447e9866110389ec6e4313d14f5b
 SQLite/shell.c a72307a8e2876797694f738569cb95e9fc2c37d87615c6ceb91449604e5a075b
 SQLite/sqlite3.c a803096ded8710611793b8936c2ffb1f00e00cbe472c5fc7742b75cea7459dd4
+c-testsuite-excluded/00144.c 6694f6c311e71de97e095bbd517e0923537caf7fc5a2cb77af9ef7a49627f97c
+c-testsuite-excluded/00210.c 4181ee72f38d78d36fc8f0c30f7ac9b1dfd5ee1384fd9220490e1e0554001a03
+c-testsuite-excluded/00216.c c41b4e347f577dca1fff8c7e3e73b3542cd0178174e78bf17a71ff3c7657f3f8
 c-testsuite/00001.c 1e5b3665714d99053e747a9a05081ef187ad7fe301ffcedc0804408c71019d67
 c-testsuite/00002.c 3a1a98518653b080c03a4c4e9032e2e8e9e9d0beb02c021674a677683a8db5b8
 c-testsuite/00003.c d7201b07dd1fd61a03da48f13b6dc97c4a0e3dfa7bf3390dbb1d26ad6b1fee90

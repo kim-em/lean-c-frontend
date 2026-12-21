@@ -198,13 +198,19 @@ else fail=1; fi
 #   00210  the `stdcall` attribute changes the ABI (rejected by PLAN.md);
 #   00216  initialises a flexible array member, a GNU extension not
 #          supported.
+# The staged oracle hashes them too, as c-testsuite-excluded (#502).
 CTS=5c7275656d751de0e68b2d340a95b5681858ed07
-if staged_skipped c-testsuite; then :
+cts_excluded=(00144.c 00210.c 00216.c)
+if staged_skipped c-testsuite && staged_skipped c-testsuite-excluded; then :
 elif fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
     010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7; then
   src=$(unpack "$CACHE/c-testsuite-$CTS.tar.gz") || { echo "FAIL extracting c-testsuite"; fail=1; }
   d="$src/c-testsuite-$CTS/tests/single-exec"
-  units c-testsuite "$d" "$work/cts" gnu17 prog -- $(cd "$d" 2>/dev/null && ls *.c | grep -v -E '^(00144|00210|00216)\.c$')
+  units c-testsuite "$d" "$work/cts" gnu17 prog -- $(cd "$d" 2>/dev/null && ls *.c | grep -v -x -F -f <(printf '%s\n' "${cts_excluded[@]}"))
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    for f in "${cts_excluded[@]}"; do [ -f "$d/$f" ] || { echo "FAIL c-testsuite: excluded file $f is not a test"; fail=1; }; done
+    staged_hash_excluded c-testsuite-excluded "$d" gnu17 -- "${cts_excluded[@]}"
+  fi
   [ $units_ok = 1 ] && echo "ok c-testsuite: every program prints its expected output and exits with 0, built from --emit=c and from the original"
 else fail=1; fi
 

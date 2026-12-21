@@ -102,6 +102,7 @@
 # #494 (branch npc-cast-cast rebased on e08fb0ca, in the lcf-aarch64 container): an object pointer compared with a void * now converts to void * (6.5.9p5), not the void * to the object pointer type (the Codex review of #494): vla_emit_forms.c's two such comparisons
 # #491: 14 entries re-recorded with main's binary at 194d8913 (in the lcf-aarch64 container), now run with the dialect and flags their own suites give them (STAGED_FLAG_TABLE in run.sh): --elementwise-builtins for tests/elementwise/progs (lean_h.c unchanged: the Lean toolchain's headers are given on the default target only), -fpermissive for tests/json/permissive, --minimal-math for minimal_math.c and minimal_math_nan.c, -fcommon for tests/staticdata/fcommon.c, and the dialect of the dialects: line for tests/layout/anonymous_member_attrs_c23.c (gnu23) and enums_c23.c (c23) (tests/profile/ok's --reject=all is for the default target only). The 10 that predate the split give a7f1831's output with the same flags but for the changes documented since (#281, #386, #335, #420, #402) and decision 77d's renaming of generated names (tests/staged/bijection.py): 0 unexplained. The other 4 (newer than a7f1831, or flags it lacks) give the result their suites expect
 # #498: tests/elab/ok/enum-const-paren.c and tests/json/const_exprs.c, new in #498, added with main's binary at 194d8913 (which includes #498), in the lcf-aarch64 container
+# #502: tests/embed/fixture/c/src/main.c and chains.c re-recorded with main's binary at 194d8913 (in the lcf-aarch64 container), now run as tests/embed/run.sh elaborates them, in their manifest's pinned environment (the manifest rule of STAGED_FLAG_TABLE: in tests/embed/fixture/c, as src/NAME.c, in gnu17, with -Iinc2 -Iinc), so main.c finds its headers (it was cpp.include-not-found) and both have their logical names (src/main.c, inc/a.h). Each output equals a7f1831's with the same flags but for #386 (capabilities), #420 (the align of the va_list composite's members), #402 (positions, sections) and decision 77d's renaming (tests/staged/bijection.py): 0 unexplained
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1238,8 +1239,8 @@ tests/elementwise/progs/nans.c e2168e62f6bb148b7667ba3e9907643793809b6623485c218
 tests/elementwise/progs/numbers.c 4e31e6b27f8f1acbe4827e3fe26ec7cc0d8e81185ff90fbc0e58094c5c3f950d host
 tests/elementwise/progs/order.c e3b1d8f73506c6f01ed3200f18226658d0716c836e1e1e64c1f15b7beba7e3da host
 tests/elementwise/progs/shared.c aaa2fc6aab0f7297e61b25939593b889b943711bc632e2807ec9d9daa637d8dc host
-tests/embed/fixture/c/src/chains.c 0e55eb05e62f736515b27cccef9a91cb6e67662b4602a17276b2fd2474dfcd9a
-tests/embed/fixture/c/src/main.c d6c3e1878800c2a6795c655df8689519de01a4fe317eed9699b1d32ba5a790d9
+tests/embed/fixture/c/src/chains.c c5eafa438a1cbffc763b2548b72458205660d2d8cf0d82fcf94ace1a03f5b408
+tests/embed/fixture/c/src/main.c 18840d837af223991cd9ac6dbae3dc420d5fda0b6867d8d5ed87db3e19363e01
 tests/emitc/multi/anon_typedefs/a.c 8f5212b6506abe43a0dd680165d1a1969aafff9ab91e9a3aabc162ffb3641578 host
 tests/emitc/multi/anon_typedefs/b.c 35daab7726e63fcf095811444a78b9b79f464b8780babfcb6a545f4b6397e2da
 tests/emitc/multi/asm_shared/main.c ebc1e3fc23f19b1ba0bb28bc162770f06d47c3416057a0cf911ec5f82f5b3a41 host

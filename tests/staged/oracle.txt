@@ -108,6 +108,7 @@
 # #491: 18 entries re-recorded with main's binary at 194d8913, now run with the dialect and flags their own suites give them (STAGED_FLAG_TABLE in run.sh): --elementwise-builtins for tests/elementwise/progs (and, for lean_h.c, -I of the Lean toolchain's headers, named @LEANINC@), -fpermissive for tests/json/permissive, --minimal-math for minimal_math.c and minimal_math_nan.c, -fcommon for tests/staticdata/fcommon.c, --reject=all for tests/profile/ok (alloca.c, headers.c and math-classify.c change), and the dialect of the dialects: line for tests/layout/anonymous_member_attrs_c23.c (gnu23) and enums_c23.c (c23). The 13 that predate the split give a7f1831's output with the same flags but for the changes documented since (#281, #386, #335, #420, #402; for lean_h.c also #327's nullToPointer and #400's __builtin_expect) and decision 77d's renaming of generated names (tests/staged/bijection.py): 0 unexplained. The other 5 (newer than a7f1831, or flags it lacks) give the result their suites expect
 # #498: tests/elab/ok/enum-const-paren.c and tests/json/const_exprs.c, new in #498, added with main's binary at 194d8913 (which includes #498)
 # #491 (Codex review): tests/elementwise/progs/lean_h.c re-recorded with main's binary at 194d8913, the Lean toolchain's headers now given through a link of one length (the code units of __FILE__ in mimalloc.h's asserts named the toolchain's path); its output is still a7f1831's with the same flags but for the changes the #491 note lists
+# #502: tests/embed/fixture/c/src/main.c and chains.c re-recorded with main's binary at 194d8913, now run as tests/embed/run.sh elaborates them, in their manifest's pinned environment (the manifest rule of STAGED_FLAG_TABLE: in tests/embed/fixture/c, as src/NAME.c, in gnu17, with -Iinc2 -Iinc), so main.c finds its headers (it was cpp.include-not-found) and both have their logical names (src/main.c, inc/a.h). Each output equals a7f1831's with the same flags but for #386 (capabilities), #420 (the align of the va_list composite's members), #402 (positions, sections) and decision 77d's renaming (tests/staged/bijection.py): 0 unexplained
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -1244,8 +1245,8 @@ tests/elementwise/progs/nans.c 19c8b42dfb60ee7014c8fc6183243bb0729401b24c7d7cc8b
 tests/elementwise/progs/numbers.c 5c60f80ccb440df0ee913d36590edf238ea1eeb537f417d1f1e9482b331f6777 host
 tests/elementwise/progs/order.c d06e889eb39384d21b8634720ab2750173b4c8fdb64cb0d0f61981a17df80845 host
 tests/elementwise/progs/shared.c b6322cc9d708af776f40b1c4788b6de9753b12b441912213eb58fa12f0680508 host
-tests/embed/fixture/c/src/chains.c 4c7c9e281f3a015aafef3308bd8a68f6961b9ea6f310be690e8245f54d77df6a
-tests/embed/fixture/c/src/main.c d6c3e1878800c2a6795c655df8689519de01a4fe317eed9699b1d32ba5a790d9
+tests/embed/fixture/c/src/chains.c 6bea6faadbef7ef1a0d9a907fa1489790c01a3059caa89336a22a9f03a7928af
+tests/embed/fixture/c/src/main.c dc7002b98818b79f69f91279e4cf6be5f5521f93c03deaa3285f76d9527fc076
 tests/emitc/multi/anon_typedefs/a.c ba21ba66c152b7988115e8ce9090eed6f28e986c664b0d80d1a73625c098446d host
 tests/emitc/multi/anon_typedefs/b.c aca5974f23751bab20cf0f1e4cfbd812ffb1206a128f80e68e4335a446261827
 tests/emitc/multi/asm_shared/main.c ec065d049c6e8e60f67baa36eefa694816fc7b022605debdf76ef9b04573fe1a host

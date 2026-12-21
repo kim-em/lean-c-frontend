@@ -29,9 +29,18 @@
 #    each rule of STAGED_FLAG_TABLE (always, native, line1, lines2, the Lean
 #    toolchain's include directory on the default target only, named
 #    @LEANINC@ in what is hashed, and a failed run without one) and the
-#    `dialects:` line.
+#    `dialects:` line; and (#502) the `manifest` rule: a primary file of a
+#    pinned environment is run in its manifest's directory, by its path
+#    from there, in the manifest's dialect, with an -I for each package
+#    root of its search list in order, and a manifest the rule cannot give
+#    as flags fails the run (tests/staged/manifest_flags.py, which also
+#    takes tests/embed/fixture's manifest).
 #  - The real code's hashing (tests/realcode/lib.sh) fails on a failed run,
 #    hashes the other units, and hashes the bytes the shell pipeline did.
+#  - --record-new adds real-code units (#502: c-testsuite's excluded
+#    files), of a project already recorded or a new one, keeping every
+#    other line, and refuses, changing nothing, a unit already recorded,
+#    one its runner does not hash, the second target, and another host.
 #  - With STAGED_DUMP, both keep the bytes they hash (for
 #    tests/staged/bijection.sh), and the bijection checker
 #    (tests/staged/bijection.py) passes its self-test.
@@ -330,7 +339,8 @@ echo '/* expect: e.x gcc=-fpermissive */' > "$F/elab/fail/g.c"
 echo '/* expect: parse.x -fpermissive */' > "$F/parse/fail/p.c"
 # (#491) The flags the suites give outside `expect:` lines.
 mkdir -p "$F/json/permissive" "$F/staticdata" "$F/interp/progs" "$F/emitc/progs" "$F/profile/ok" \
-  "$F/profile/fail" "$F/elementwise/progs" "$F/layout" "$T/lean1/lean" "$T/lean22/lean"
+  "$F/profile/fail" "$F/elementwise/progs" "$F/layout" "$T/lean1/lean" "$T/lean22/lean" \
+  "$F/embed/fixture/c/src"
 echo 'int j;' > "$F/json/permissive/j.c"
 echo '/* -fcommon */' > "$F/staticdata/c.c"
 echo '/* -fno-common */' > "$F/staticdata/n.c"
@@ -345,6 +355,17 @@ echo '#include <lean/lean.h>' > "$F/elementwise/progs/l.c"
 printf '/* x */\n/* dialects: c23 gnu23 */\n' > "$F/layout/c23.c"
 printf '/* x */\n/* dialects: gnu11 gnu17 */\n' > "$F/layout/g.c"
 : > "$T/lean1/lean/lean.h"; : > "$T/lean22/lean/lean.h"
+# (#502) A primary file of a pinned environment, whose manifest's dialect
+# is not the default (with MEMBERS and ROOTS added: `manifest MEMBERS ROOTS`).
+manifest() {
+  printf '{"format":"cfrontend/manifest","version":1,"target":"x86_64-linux","dialect":"gnu11",%s
+ "roots":[{"name":"src","package":"src","search":false},{"name":"inc2","package":"inc2"},
+          {"name":"inc","package":"inc"},{"name":"frontend"},%s
+          {"name":"lean","system":true,"toolchain":"include"}],
+ "source":"src"}\n' "${1:-}" "${2:-}" > "$F/embed/fixture/c/embed.json"
+}
+manifest
+echo 'int m;' > "$F/embed/fixture/c/src/m.c"
 export STAGED_LEAN_INCLUDE="$T/lean1"
 fl() {
   STAGED_CORPUS_ROOT="$T/fcorpus" STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
@@ -389,13 +410,21 @@ flagok() {
       exactly emitc/progs/m.c "-std=gnu17 --minimal-math$a" $t && exactly emitc/progs/m2.c "-std=gnu17$a" $t &&
       exactly profile/fail/v.c "-std=gnu17$a" $t &&
       exactly elementwise/progs/e.c "-std=gnu17 --elementwise-builtins$a" $t &&
-      exactly layout/c23.c "-std=c23$a" $t && exactly layout/g.c "-std=gnu17$a" $t || return 1
+      exactly layout/c23.c "-std=c23$a" $t && exactly layout/g.c "-std=gnu17$a" $t &&
+      inmanifest "$a" $t || return 1
   done
   exactly profile/ok/o.c "-std=gnu17 --reject=all" && exactly profile/ok/o.c "-std=gnu17 --target=aarch64-linux --cc=$T/bin/xcc" aarch64 &&
     runs elementwise/progs/l.c | grep -v -e ' -E ' |
       grep -q -x -E -e '-std=gnu17 --elementwise-builtins -I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}/include --cpp=internal --emit=json --diagnostics=json l\.c' &&
     ! runs elementwise/progs/l.c | grep -v -E -e ' -I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}/include ' | grep -q . &&
     exactly elementwise/progs/l.c "-std=gnu17 --elementwise-builtins --target=aarch64-linux --cc=$T/bin/xcc" aarch64
+}
+# inmanifest A [TARGET]: every run of the pinned environment's file was in
+# its manifest's directory (the stub names the file by $PWD), on its path
+# from there, in the manifest's dialect, with its package roots' -I flags.
+inmanifest() {
+  local l; l=$(runs embed/fixture/c/src/m.c "${2:-}" | grep -v -e ' -E ')
+  [ -n "$l" ] && ! grep -v -x -F -e "-std=gnu11 -Iinc2 -Iinc$1 --cpp=internal --emit=json --diagnostics=json src/m.c" <<< "$l" | grep -q .
 }
 # recflagok: in a recording, the -E run and the run with the second header
 # directory had the flags too, on both targets.
@@ -415,7 +444,7 @@ if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && recflagok; then
 else bad "a recording runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 : > "$T/args"
 LEAN_CFRONT="$T/bin/cf" fl
-if [ $rc = 0 ] && has "18 files compared, 0 different" && flagok; then
+if [ $rc = 0 ] && has "19 files compared, 0 different" && flagok; then
   ok "the check runs each file with the flags its first line declares"
 else bad "the check runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 # The Lean toolchain's include directory is given through a link of one
@@ -428,7 +457,7 @@ cp "$T/fo/oracle.txt" "$T/fo.plain"
 STUB_ECHO_ARGS=1 fl --update "$T/bin/cf" 0000000; r1=$rc; cp "$T/fo/oracle.txt" "$T/fo.echo"
 STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
 ldirs=$(awk -F '\t' '{ print $3 }' "$T/args" | grep -o -E -e '-I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}' | sed 's/^-I//' | sort -u)
-if [ $r1 = 0 ] && [ $rc = 0 ] && has "18 files compared, 0 different" && [ -n "$ldirs" ] &&
+if [ $r1 = 0 ] && [ $rc = 0 ] && has "19 files compared, 0 different" && [ -n "$ldirs" ] &&
    ! for l in $ldirs; do [ -e "$l" ] && echo "$l"; done | grep -q . &&
    [ -n "$(lhash "$T/fo.echo")" ] && [ "$(lhash "$T/fo.echo")" != "$(lhash "$T/fo.plain")" ]; then
   ok "the Lean toolchain's include directory is not in the hash"
@@ -437,6 +466,63 @@ STAGED_LEAN_INCLUDE="$T/nolean" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc f
 if [ $rc != 0 ] && has "tests/elementwise/progs/l.c FAILED exit ? (no Lean toolchain"; then
   ok "without the Lean toolchain's headers, the run of a file that includes them fails"
 else bad "without the Lean toolchain's headers, the run of a file that includes them fails" "$(cat "$T/out")"; fi
+
+# The `manifest` rule refuses a manifest it cannot give as flags (#502):
+# a member with flags of its own, a machine root, a file that names a
+# header of a toolchain root; each fails the run, naming why.
+mrefused() {
+  LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
+  [ $rc != 0 ] && has "tests/embed/fixture/c/src/m.c FAILED exit ? (the manifest tests/embed/fixture/c/embed.json, for tests/embed/run.sh: manifest_flags.py: $1"
+}
+r1=0
+manifest '"reject":["vla"],'; mrefused "$F/embed/fixture/c/embed.json has members this rule does not give as flags: reject" || r1=1
+manifest "" '{"name":"usr","system":true},'; mrefused "the root usr of $F/embed/fixture/c/embed.json is a machine root" || r1=1
+manifest; echo '#include <lean/lean.h>' > "$F/embed/fixture/c/src/m.c"
+mrefused "src/m.c names a header of the toolchain root lean" || r1=1
+echo 'int m;' > "$F/embed/fixture/c/src/m.c"
+if [ $r1 = 0 ]; then ok "the manifest rule refuses a manifest it cannot give as flags"
+else bad "the manifest rule refuses a manifest it cannot give as flags" "$(cat "$T/out")"; fi
+# tests/embed/fixture's own manifest gives its search list's package roots.
+fx="$HERE/../embed/fixture/c"
+if [ "$(cd "$fx" && python3 -I "$HERE/manifest_flags.py" "$fx/embed.json" src/main.c | paste -sd ' ' -)" = "gnu17 src/main.c -Iinc2 -Iinc" ]; then
+  ok "tests/embed/fixture's manifest gives its package roots as -I flags"
+else bad "tests/embed/fixture's manifest gives its package roots as -I flags"; fi
+
+# --record-new of real-code units (#502), in a scratch tree whose runners
+# are stubs: each hashes the units it is given (a project's, when
+# STAGED_PROJECTS names it), as tests/realcode/lib.sh does, and says so.
+R2="$T/rctree/tests/staged/run.sh"; mkdir -p "$T/rctree/tests/staged" "$T/rctree/tests/realcode"
+cp "$RUN" "$R2"
+cat > "$T/rctree/tests/realcode/stub.sh" <<'STUB'
+for e; do
+  [ -z "${STAGED_PROJECTS:-}" ] || [[ " $STAGED_PROJECTS " == *" ${e%%/*} "* ]] || continue
+  echo "$e $(printf '%s' "$e" | sha256sum | cut -c1-64)" >> "$STAGED_HASHES"
+done
+echo "$STUB_NAME" >> "$STAGED_HASHES.done"
+STUB
+echo 'STUB_NAME=run.sh . "$(dirname "$0")/stub.sh" P/a.c P/b.c Q/x.c' > "$T/rctree/tests/realcode/run.sh"
+echo 'STUB_NAME=musl.sh . "$(dirname "$0")/stub.sh" M/m.c' > "$T/rctree/tests/realcode/musl.sh"
+echo 'STUB_NAME=valkey.sh . "$(dirname "$0")/stub.sh"' > "$T/rctree/tests/realcode/valkey.sh"
+RCO="$T/rco/oracle-realcode.txt"; mkdir -p "$T/rco"
+rc2() { STAGED_ORACLERC="$RCO" GCC="${RC_GCC:-$T/bin/xcc}" LEAN_CFRONT="$T/bin/cf" bash "$R2" "$@" > "$T/out" 2>&1; rc=$?; }
+rc2 --update-realcode "$T/bin/cf" 0000000
+grep -v -e '^P/b\.c ' -e '^Q/' "$RCO" > "$T/rco.o" && cp "$T/rco.o" "$RCO" && cp "$RCO" "$T/rco.before"
+rc2 --record-new "the note" P/b.c Q/x.c; r1=$rc
+want=$( { head -1 "$T/rco.before"; echo "# the note"
+          { tail -n +2 "$T/rco.before"; for e in P/b.c Q/x.c; do echo "$e $(printf '%s' "$e" | sha256sum | cut -c1-64)"; done; } | sort; } )
+if [ $r1 = 0 ] && [ "$(cat "$RCO")" = "$want" ] && rc2 --realcode && [ $rc = 0 ] && has "4 files compared, 0 different, 0 newer"; then
+  ok "--record-new adds real-code units, of a recorded project and of a new one, keeping the other lines"
+else bad "--record-new adds real-code units, of a recorded project and of a new one, keeping the other lines" "$(cat "$T/out")" "$(cat "$RCO")"; fi
+# Its refusals change nothing.
+r1=0; cp "$RCO" "$T/rco.before"
+for c in "P/a.c:is already recorded" "P/zz.c:no unit P/zz.c" "aarch64:P/c.c:is not a corpus file" "host:P/c.c:recorded on another host"; do
+  w=${c##*:}; e=${c%:*}; opt=--record-new; g=
+  case $e in aarch64:*) opt=--record-new-aarch64; e=${e#*:} ;; host:*) g=/nonexistent/gcc; e=${e#*:} ;; esac
+  RC_GCC=$g rc2 $opt n "$e"
+  { [ $rc != 0 ] && has "$w" && cmp -s "$RCO" "$T/rco.before"; } || { r1=1; echo "  $c: $(cat "$T/out")"; }
+done
+if [ $r1 = 0 ]; then ok "--record-new refuses a recorded unit, one not hashed, the second target and another host, changing nothing"
+else bad "--record-new refuses a recorded unit, one not hashed, the second target and another host, changing nothing"; fi
 
 # STAGED_DUMP (tests/staged/bijection.sh): the check keeps each output it
 # hashes, by entry (`/` as `%2F`, `%` as `%25`), and the kept bytes are
