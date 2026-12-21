@@ -839,8 +839,33 @@ partial def hasConstMember (id : CompositeId) : ElabM Bool := do
       if e.quals.const then return true
   return false
 
+/-- Whether `e` is, through parentheses, generic selections, members and
+`__real__` or `__imag__`, a statement expression that GCC folds to an
+lvalue past a `sizeof` or `_Alignof` marked `erasedVM`, which the frontend
+keeps as a value (`State.erasedVMLvalues`), or a statement expression that
+is the lvalue of one. -/
+partial def erasedVMLvalue (s : State) (e : AExpr) : Bool :=
+  match e.rawNode with
+  | .paren x _ | .generic _ x _ _ _ | .complexPart _ x | .member x _ _ | .bitField x _ _ =>
+    erasedVMLvalue s x
+  | .stmtExpr _ _ v =>
+    if e.cat == .lvalue then (v.map (erasedVMLvalue s)).getD false
+    else s.erasedVMLvalues.contains e.loc
+  | _ => false
+
+/-- Refuse, where an lvalue is required (`what`), one that GCC makes and
+the frontend does not (`erasedVMLvalue`): `({ (sizeof (int (*)[++n]), x);
+}) = 1` (#447). -/
+def erasedVMLvalueUse (e : AExpr) (what : String) : ElabM Unit := do
+  if erasedVMLvalue (← get) e then
+    fail e.loc "unsupported.stmt-expr-lvalue-erased-vm"
+      (s!"a statement expression that GCC folds to an lvalue past a 'sizeof' or '_Alignof' of a " ++
+       s!"variably modified type that is not evaluated, as {what}, is not supported (its value " ++
+       "keeps the dropped size expression's marker, and is not an lvalue)")
+
 /-- Check that an expression is a modifiable lvalue. -/
 def checkModifiable (e : AExpr) (what : String) : ElabM Unit := do
+  erasedVMLvalueUse e what
   if e.cat != .lvalue || e.ty.ty.isFunction then
     fail e.loc "expr.not-lvalue" s!"lvalue required as {what}"
   if e.ty.ty.isArray then fail e.loc "expr.not-modifiable" s!"{what} of an array"

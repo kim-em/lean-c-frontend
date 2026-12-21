@@ -42,10 +42,11 @@ int alignof_vm_cast_m1(int n) { return __alignof__(*(char *)(long (*)[n])plain_p
 /* A statement expression whose value is followed by a declaration that
    makes no statement (#447). */
 int stmt_expr_trail_m1(void) { int n = 0; (void)sizeof(({ int (*q)[++n] = 0; q; typedef int T; })); return n; }
-/* A statement expression whose value folds to an lvalue past a marked
-   size expression, which the value keeps (`*(({ (void) m; }), &x)`, #447). */
+/* A statement expression that GCC folds to an lvalue past a marked size
+   expression: a value, which keeps the marked node (#447), once, also
+   when nested in another one. */
 int stmt_expr_fold_m1(int x) { int n = 0; (void)({ (sizeof(int (*)[++n]), x); }); return 1 / (n + 1); }
-int stmt_expr_fold_lvalue_m1(int x) { int n = 0; ({ (_Alignof(int (*)[++n]), x); }) = 2; return x + n; }
+int stmt_expr_fold_nested_m2(int x) { int n = 0; return ({ (sizeof(int (*)[++n]), ({ (_Alignof(int (*)[++n]), x); })); }) + n; }
 /* A size expression without side effects is marked too. */
 int pure_m1(int n) { (void)sizeof(int (*)[n]); return 0; }
 /* In an expression the AST keeps. */

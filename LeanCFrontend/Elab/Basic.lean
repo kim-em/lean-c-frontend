@@ -557,6 +557,19 @@ structure State where
   named constant (C23 `constexpr`) declared with one, which is its value
   (`Elab/Alignof.lean`). -/
   valueAligns : Std.HashMap SrcPos Nat := {}
+  /-- The positions of the statement expressions that GCC folds to an
+  lvalue past a `sizeof` or `_Alignof` marked as having dropped a size
+  expression (`erasedVM`), which the frontend keeps as values, so that the
+  marked node stays in the document (`Elab/Body.lean`, `stmtExprBody`): a
+  use of one that needs the lvalue is refused
+  (`unsupported.stmt-expr-lvalue-erased-vm`, `erasedVMLvalueUse`). -/
+  erasedVMLvalues : Std.HashSet SrcPos := {}
+  /-- The positions of the statement expressions whose items are all null
+  statements without attributes but one (`({ 0; })`, `({ ; i++; })`),
+  whose side effects GCC takes as that item's, where another declaration
+  or statement, which the typed tree may not show (`({ static int s; 0;
+  })`), would give it some (`Elab/Alignof.lean`, `gccEffects`). -/
+  aloneStmtExprs : Std.HashSet SrcPos := {}
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
