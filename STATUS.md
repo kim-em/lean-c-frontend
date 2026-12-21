@@ -864,6 +864,29 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Declarations of a builtin's name hide the builtin, as in GCC 14, or
+  are refused** (#477; docs/AST.md, *Builtins*). A call `name(args)` was a
+  builtin whatever declaration of `name` was in scope; now an object
+  (function pointers included), parameter, enumeration constant, typedef
+  name or `static` function of the name in scope, at any scope and in a
+  system header as elsewhere, hides the builtin, also in the operands of
+  `sizeof`, `typeof` and `_Generic` (calling an object that is not a
+  function is `expr.call`), until its scope ends. A use or a definition of
+  a function with external linkage named like a builtin (`__builtin_`,
+  `__sync_`, `__atomic_`, `__c11_atomic_`) is refused,
+  `unsupported.builtin-redeclaration` (new): GCC 14 calls the builtin or
+  the function depending on the declaration's type, the arguments and the
+  optimisation level. A declarator or enumerator naming a builtin that GCC
+  parses as a keyword (`__builtin_complex`, `__builtin_choose_expr`, ...)
+  is `parse.expected`. A libc builtin's call (`__builtin_strlen`) where
+  the C name is a `static` function in scope, or a function with internal
+  linkage has the symbol, is `unsupported.builtin` (#372: GCC calls the
+  C library's function or that one depending on the optimisation level
+  and on an `__asm__` label). `--emit=c` names a local, enumerator or
+  lifted object named like a builtin `__lcf<name>`, and an object with
+  linkage or a function so too, with an `__asm__` label that
+  keeps its symbol, so that the output's builtin calls stay builtins.
+  Embedders' builtins are unchanged: no declaration hides them.
 - **Warning options, and the warning `warn.deprecated` (#473; new; on by
   default; the capability `warning-options`; docs/INTERFACE.md, *Warning
   options*).** The CLI takes `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME`

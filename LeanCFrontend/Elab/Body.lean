@@ -1111,6 +1111,15 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
     if (← get).krBuiltinProto.contains idx then
       fail pos "unsupported.builtin"
         s!"a use of '{n}' after its old-style definition, which GCC 14 types with its built-in function's prototype, is not supported"
+    -- A function with external linkage spelt as a builtin (#477): GCC 14
+    -- calls the builtin, or the function, depending on the declaration's
+    -- type, the arguments and the optimisation level, and a reference to
+    -- it may be one to the C library's function (`&__builtin_strlen` is
+    -- `strlen`).
+    let st ← get
+    if builtinSpelling st.opts n && (st.functions[idx]?.map (·.linkage)) == some .external then
+      fail pos "unsupported.builtin-redeclaration"
+        s!"a use of '{n}', declared as a function with external linkage, is not supported (GCC 14 calls the built-in function '{n}' or the declared one, depending on the declaration and the optimisation level)"
     noteUse true idx
     if n == "alloca" then
       if (← allocaFunction? idx).isSome then
@@ -1252,10 +1261,19 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
       -- (A use of `alloca` as `identifier`'s are, if it is declared.)
       checkDeprecatedUse "alloca" l.pos
       return r
-  -- Builtins with special typing.
+  -- Builtins with special typing. A declaration of the builtin's name in
+  -- scope (an object, a parameter, an enumeration constant, a typedef name
+  -- or a function) hides the builtin, as in GCC 14, which looks the name
+  -- up first (#477): the call is an ordinary call of what it denotes (an
+  -- error for an object that is not a function or a pointer to one, and
+  -- `unsupported.builtin-redeclaration` for a function with external
+  -- linkage, `identifier`). A declaration whose scope has ended, or one
+  -- with linkage in another block, does not.
   if let .ident _ n := fn then
     if let some d := (← get).opts.builtins.find? (·.name == n) then
       return ← embedderCall pos d args
+    if n.startsWith "__" && (← lookupOrdinary n).isSome then
+      return ← callWith pos (← elabRValue written) args
     match n with
     | "__builtin_expect" =>
       if h : args.size = 2 then
@@ -1457,6 +1475,8 @@ partial def vaArgPackArg (args : Array Syntax.Expr) (ft : FunType) :
   | some (.call l f xs) =>
     if !isPack f then return (args, none)
     if (← get).opts.builtins.any (·.name == "__builtin_va_arg_pack") then return (args, none)
+    -- As is a declaration of the name in scope (#477, `call`).
+    if (← lookupOrdinary "__builtin_va_arg_pack").isSome then return (args, none)
     if !xs.isEmpty then fail l.pos "expr.builtin-args" "__builtin_va_arg_pack takes 0 arguments"
     vaArgPackContext l.pos "__builtin_va_arg_pack"
     if !ft.prototyped || !ft.variadic || args.size - 1 < ft.params.length then
@@ -5989,6 +6009,14 @@ partial def elabFunctionDef (f : Syntax.FunctionDef) : ElabM Unit := do
   if name == "alloca" && (← allocaFunction? idx).isSome then
     fail pos "unsupported.builtin"
       "a definition of 'alloca' with external linkage, of a type GCC takes as its builtin's, in a GNU dialect (GCC compiles its calls as the builtin or as calls of the definition, depending on the optimisation level)"
+  -- Likewise a definition with external linkage of a function spelt as a
+  -- builtin (`builtinSpelling`, #477), whatever its type, which GCC 14
+  -- calls in place of the builtin for some calls, earlier ones included,
+  -- and not for others (`__builtin_popcount (v)` of a `volatile` operand
+  -- calls the builtin at `-O0` and the definition at `-O2`).
+  if builtinSpelling (← get).opts name && ((← get).functions[idx]?.map (·.linkage)) == some .external then
+    fail pos "unsupported.builtin-redeclaration"
+      s!"a definition of '{name}' with external linkage is not supported (GCC 14 calls the built-in function '{name}' or this definition, depending on the call and the optimisation level)"
   -- An inline definition that may be one only: `gnu_inline` with `extern`,
   -- or C99's, depending on the other declarations (`finish`).
   let inlineDef := s.isInline && ((← get).functions[idx]?.map (·.linkage)) == some .external &&

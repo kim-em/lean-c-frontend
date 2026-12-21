@@ -210,7 +210,9 @@ select builtin `__builtin_sel(c, a, b)`, whose value is that of `c ? a :
 b` but which evaluates all three operands, is `{ name := "__builtin_sel",
 params := #[.scalar, .common, .common], result := .common }`. A call
 `name(args)` of a declared name is a `builtin .embedder args name` node
-(`docs/AST.md`, *Builtins*), whatever else the name denotes, and the
+(`docs/AST.md`, *Builtins*), whatever else the name denotes (a
+declaration of the name in scope does not hide an embedder's builtin, as
+one hides GCC's builtins, #477), and the
 program records the declarations (`Program.builtins`); the checker checks
 the call against the declaration. A `variadic` builtin takes any number
 of further arguments after its parameters, each given the default

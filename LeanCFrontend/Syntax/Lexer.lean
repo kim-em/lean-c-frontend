@@ -5,6 +5,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 import LeanCFrontend.Syntax.Token
 import LeanCFrontend.Dialect
 import Std.Data.HashMap
+import Std.Data.HashSet
 
 /-!
 # The lexer
@@ -79,6 +80,22 @@ def keywordTable (d : Dialect) : HashMap String Keyword := Id.run do
     m := m.insert "asm" .asm
     if d.std != .c23 then m := m.insert "typeof" .typeof
   return m
+
+/-- The builtins that GCC 14 parses as keywords, which the frontend lexes
+as identifiers (#477): no declarator or enumerator can declare them (GCC:
+"expected identifier or '('"). The frontend supports `__builtin_complex`
+alone among them, as a call. -/
+def gccBuiltinKeywords : Std.HashSet String := Std.HashSet.ofList
+  ["__builtin_complex", "__builtin_choose_expr", "__builtin_shuffle", "__builtin_shufflevector",
+   "__builtin_convertvector", "__builtin_tgmath", "__builtin_has_attribute",
+   "__builtin_assoc_barrier", "__builtin_call_with_static_chain",
+   "__builtin_stdc_bit_ceil", "__builtin_stdc_bit_floor", "__builtin_stdc_bit_width",
+   "__builtin_stdc_count_ones", "__builtin_stdc_count_zeros",
+   "__builtin_stdc_first_leading_one", "__builtin_stdc_first_leading_zero",
+   "__builtin_stdc_first_trailing_one", "__builtin_stdc_first_trailing_zero",
+   "__builtin_stdc_has_single_bit", "__builtin_stdc_leading_ones",
+   "__builtin_stdc_leading_zeros", "__builtin_stdc_trailing_ones",
+   "__builtin_stdc_trailing_zeros"]
 
 /-- The keywords that C11 added (C11 6.4.1). -/
 def c11Keywords : List String :=

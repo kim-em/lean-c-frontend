@@ -4504,6 +4504,22 @@ def enumDefs (c : Ctx) : Array String := Id.run do
 
 /-! ## Names -/
 
+/-- Whether the output may print a builtin, or a call of one, under the
+name `n` (`builtin`, and the atomic operations): a name in the namespaces
+of GCC's builtins (#477). A declaration the output prints under such a
+name would hide the builtin where the original did not (a local declared
+after the builtin's use in its block, or one named like a builtin the
+output prints on its own, such as the `__builtin_memcpy` of an
+initialisation), so the output names it otherwise (`builtinSafe`), and an
+object or function with linkage keeps its symbol by an `__asm__` label
+(`renameBuiltinSpelt`). -/
+def builtinSpelt (n : String) : Bool :=
+  n.startsWith "__builtin_" || n.startsWith "__sync_" || n.startsWith "__atomic_" ||
+    n.startsWith "__c11_atomic_"
+
+/-- The name the output gives a declaration named `n` (`builtinSpelt`). -/
+def builtinSafe (n : String) : String := if builtinSpelt n then "__lcf" ++ n else n
+
 def computeNames (t : Target) (p : Program) : Names := Id.run do
   let mut file : Std.HashSet String := {}
   for g in p.globals do
@@ -4547,14 +4563,14 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
       let base := match g.symbol.splitOn "." with
         | b :: _ :: _ => if b.isEmpty then mangle g.symbol else b
         | _ => mangle g.symbol
-      let n := pick [all] (stripNumSuffixes (mangle base))
+      let n := pick [all] (stripNumSuffixes (mangle (builtinSafe base)))
       all := all.insert n; file := file.insert n
       sym := sym.insert g.symbol n
   let mut enumerators : Array (Array String) := #[]
   for e in p.enums do
     let mut ns := #[]
     for (n, _) in e.enumerators do
-      let m := if !file.contains n then n else pick [all] n
+      let m := if !file.contains n && !builtinSpelt n then n else pick [all] (builtinSafe n)
       file := file.insert m; all := all.insert m
       ns := ns.push m
     enumerators := enumerators.push ns
@@ -4643,8 +4659,8 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
       let mut taken : Std.HashSet String := {}
       let vars := b.params.map (·.var) ++ b.locals
       for v in vars do
-        let n := if isIdent v.name && !file.contains v.name then v.name
-          else pick [file, orig, taken] (mangle v.name)
+        let n := if isIdent v.name && !file.contains v.name && !builtinSpelt v.name then v.name
+          else pick [file, orig, taken] (mangle (builtinSafe v.name))
         taken := taken.insert n
         m := m.insert v.name n
       for q in b.params do
@@ -4782,6 +4798,21 @@ def renameLibatomic (p : Program) : Program :=
       if f.name == f.symbol && libatomicNames.contains f.name && f.definition matches .none then
         { f with name := "__lcf" ++ f.name }
       else f }
+
+/-- The program's objects with linkage and its functions named like a
+builtin (`builtinSpelt`, #477) are printed under another name
+(`builtinSafe`), with an `__asm__` label that keeps their symbol: also a
+declaration with external linkage that follows a call of the builtin
+(`void f(unsigned v) { __builtin_popcount(v); } long
+__builtin_popcount(unsigned);`), which the output declares before it, and
+which would make GCC call the symbol `__builtin_popcount` there (the
+generic `libatomic` functions are already renamed, `renameLibatomic`). -/
+def renameBuiltinSpelt (p : Program) : Program :=
+  { p with
+    functions := p.functions.map fun f =>
+      if builtinSpelt f.name then { f with name := builtinSafe f.name } else f
+    globals := p.globals.map fun g =>
+      if g.linkage != .none && builtinSpelt g.name then { g with name := builtinSafe g.name } else g }
 
 /-- The file-scope declarations and definitions of a program with
 file-scope `asm`, after the function declarations. `objects` are the
@@ -5100,7 +5131,7 @@ def noprotoDefs (w tag : String) : Array String :=
 def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
   -- (A program elaborated from the output: its helpers' calls as the
   -- builtins, `Elementwise.raise`.)
-  let p := renameLibatomic (Elementwise.raise p)
+  let p := renameBuiltinSpelt (renameLibatomic (Elementwise.raise p))
   -- The order of the unit's positions (`Program.sections`).
   let ord := p.sectionIndex
   -- The other names of the symbols are declared after the entries, each

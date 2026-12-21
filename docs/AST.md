@@ -3717,6 +3717,46 @@ the program's own (*Idempotence*).
 | `vaArgPackLen` | `__builtin_va_arg_pack_len()` | | `int` |
 | `embedder` | an embedder's builtin, `name(args)` | as declared | as declared |
 
+**Declarations of a builtin's name** (#477). As in GCC 14, which looks a
+callee's name up before it takes it as a builtin, a call `name(args)` is
+a builtin only where no declaration of `name` is in scope; an embedder's
+builtin is the exception (docs/INTERFACE.md, *Embedder builtins*). A
+declaration in scope (an object, a function pointer among them, at file
+scope, at block scope or as a parameter; an enumeration constant; a
+typedef name; a function with internal linkage; in a system header as
+elsewhere) hides the builtin, so the call is an ordinary call of what the
+name denotes: through a pointer, a call of the `static` function, and an
+error for an object that is not a function or a pointer to one
+(`expr.call`, "called object is not a function"). This holds in the
+operands of `sizeof`, `typeof` and `_Generic` as anywhere, and for the
+builtins that the frontend's own headers' macros expand to (`va_end(ap)`
+under a local `__builtin_va_end` calls the local). Where the scope of the
+declaration ends, the name is the builtin's again; a declaration after a
+call (a `static` definition later in the unit, a local later in the
+block) does not change the call, which GCC compiles as the builtin at
+`-O0` and `-O2`, and a declaration with linkage in another block
+(`extern void (*__builtin_trap)(void);` there) does not hide the builtin
+either. A function with external linkage spelt as a builtin (a name in
+GCC's namespaces `__builtin_`, `__sync_` and `__atomic_`, or one of
+Clang's builtins the frontend accepts: `__c11_atomic_`, and the
+elementwise ones with `--elementwise-builtins`; `Elab.builtinSpelling`)
+is not supported: a use of it, as a call or otherwise, and a definition
+of it, before or after the builtin's calls, are
+`unsupported.builtin-redeclaration`. GCC 14 calls the builtin or the
+declared function depending on the declaration's type (`int
+__builtin_strlen (const char *)` calls the function, `long` the builtin),
+on the arguments (a definition is called for an argument it cannot fold)
+and on the optimisation level (`__builtin_popcount (v)` of a `volatile`
+operand calls the builtin at `-O0` and an external definition at `-O2`),
+and `&__builtin_strlen` is the C library's `strlen` (black-box tests). A
+declaration alone, never used, is accepted (its attributes are checked as
+for any built-in function, *Attributes*). The builtins that GCC parses as
+keywords (`__builtin_complex`, `__builtin_choose_expr`,
+`__builtin_shuffle`, `__builtin_tgmath`, `__builtin_has_attribute`, the
+`__builtin_stdc_` bit functions and others, `Syntax.gccBuiltinKeywords`)
+cannot be declared at all: a declarator or enumerator of one is
+`parse.expected`, as in GCC.
+
 **The libc string and memory builtins** are not `Builtin` nodes:
 `__builtin_F(args)` is a `call` of the external function `F`, as GCC emits
 when it does not expand the builtin inline, with GCC's prototype for `F`
@@ -3735,7 +3775,11 @@ __builtin_strlen(p); } size_t strlen(const char *);` has one function
 `strlen`, and a later `__asm__` label renames its symbol, which the call
 then calls (as GCC does, at `-O0` and `-O2`). A later `static` declaration
 of `F` is not supported (`unsupported.builtin`: GCC calls the `static`
-function at `-O0` and the external one at `-O2`), nor is a later
+function at `-O0` and the external one at `-O2`), nor is an earlier one in
+scope at the call, or a function with internal linkage whose symbol is `F`
+(`unsupported.builtin`: GCC calls it at `-O0` and the C library's `F` at
+`-O2`, and the library's at both when the `static` declaration of `F` has
+an `__asm__` label; #372), nor is a later
 old-style definition (which GCC accepts whatever its parameters). Every declaration of `F`, before the call or after it, must give
 it a type compatible with the prototype (`decl.conflicting-types`; GCC
 only warns), and an object named `F` with linkage, before or after, is an
@@ -4915,6 +4959,20 @@ names*, below).
 - An enumerator whose name another file-scope name (or another
   enumerator) already has is renamed. Enumeration constants are always
   printed as their values, so the names are only for readability.
+- A declaration named like a builtin (`__builtin_`, `__sync_`, `__atomic_`
+  or `__c11_atomic_`; `Emit.builtinSpelt`) would hide the builtins that
+  the output prints by those names where the original's declaration does
+  not (a `static` function defined after the builtin's calls, whose
+  declaration the output prints first; a local declared after a call in its
+  block; a lifted block-scope static; one named like a builtin the output
+  prints on its own, such as the `__builtin_memcpy` of an initialisation;
+  #477; a declaration with external linkage after a call of the builtin,
+  printed before the call, would make GCC call the symbol). So a local,
+  an enumerator or a lifted object of such a name `n` is named `__lcfn`
+  (with a suffix if that is taken), and an object with linkage or a
+  function is declared as `__lcfn` with an `__asm__` label that keeps its
+  symbol (`static int __lcf__builtin_ctzl(unsigned long)
+  __asm__("__builtin_ctzl");`).
 - Tags: the first composite or enum with a given tag keeps it; later ones
   (block-scope tags that shadow) and untagged block-scope ones get
   `__lcf_anon` with a suffix. An untagged file-scope one gets
@@ -5739,7 +5797,9 @@ static data, and every function body, under the normalisation above:
   `shared NAME` and listed as an entry is (its symbol, own attributes and
   type), the body of one that is an inline definition among the bodies;
   a reference through one of them as `@SYMBOL/NAME`; such a name without
-  `--emit=c`'s `__lcf_kw_` prefix (a name like a GNU keyword in strict C); an entry's
+  `--emit=c`'s `__lcf_kw_` prefix (a name like a GNU keyword in strict C),
+  and an object of internal or no linkage without its `__lcf` prefix before
+  a builtin's spelling (`__lcf__builtin_x` is `__builtin_x`, *Names*); an entry's
   `ownAttrs` are not listed (its `attrs`, the symbol's, are);
 - types structurally, as in *Generated type names*: a large type by its
   name `Tk`, numbered in the order the listing reaches the classes,

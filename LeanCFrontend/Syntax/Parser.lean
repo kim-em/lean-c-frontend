@@ -1320,6 +1320,8 @@ partial def enumSpec (kw : Loc) : P EnumSpec := nest do
       let mut es := #[]
       repeat
         let (l, n) ← expectIdent "in enumerator list"
+        if gccBuiltinKeywords.contains n then
+          fail "parse.expected" s!"expected an enumerator, found '{n}', a keyword in GCC"
         let a ← attributes
         let v ← if (← tryPunct .assign) then some <$> constExpr else pure none
         declareName n false
@@ -1558,6 +1560,9 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
   let ((d0, scope0), h0) ← measured do
     match ← peek with
     | .ident n =>
+      -- (A builtin that GCC parses as a keyword, #477.)
+      if gccBuiltinKeywords.contains n then
+        fail "parse.expected" s!"expected a declarator, found '{n}', a keyword in GCC"
       advance
       let as ← stdAttrSeq
       pure (DirectDecl.name (← fin l) n as, none)
