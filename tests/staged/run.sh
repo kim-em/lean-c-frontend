@@ -21,8 +21,11 @@
 #    (with another cross compiler, the entries without `host`);
 #  - with --realcode, on every translation unit of the real code
 #    (tests/realcode/run.sh, musl.sh and valkey.sh, each unit with its
-#    project's flags, and the projects' excluded files), as recorded in
-#    tests/staged/oracle-realcode.txt. The real code includes the host's
+#    project's flags, and the projects' excluded files: c-testsuite's
+#    since #502; sqlite3.c, which run.sh also elaborates under
+#    --reject=atomics, with and without -DSQLITE_MEMORY_BARRIER=, in its
+#    project's configuration only, as a corpus file run in several,
+#    below), as recorded in tests/staged/oracle-realcode.txt. The real code includes the host's
 #    system headers, so these hashes hold on a host with the same ones: the
 #    file records the host's GCC and C library, and on another host the
 #    check is skipped (and says so) before any project is run. Every
@@ -75,7 +78,7 @@
 #                                 the same, for the second target only
 #                                 (failing without the cross compiler the
 #                                 header records)
-#        run.sh --record-new NOTE FILE...   add entries for corpus files
+#        run.sh --record-new NOTE ENTRY...  add entries for corpus files
 #                                 that the oracle does not record yet
 #                                 (newer than the oracle), with the built
 #                                 lean-cfront (or $LEAN_CFRONT): in
@@ -86,8 +89,13 @@
 #                                 (each other skipped, and said so; a file
 #                                 added to neither fails). A file already
 #                                 recorded in either fails, as does one
-#                                 that is not a corpus file of the target
-#                                 (or a real-code unit): nothing is added.
+#                                 that is not a corpus file of the target:
+#                                 nothing is added. An ENTRY that is a
+#                                 real-code unit (LABEL/FILE, #502) is
+#                                 added to oracle-realcode.txt, running
+#                                 only its projects (failing on another
+#                                 host, or when one is recorded already or
+#                                 its runner does not hash it).
 #                                 The header, the earlier `# NOTE` lines
 #                                 and every recorded entry stay as they
 #                                 are, byte for byte: the new entries are
@@ -220,6 +228,13 @@ note() {
   awk -v l="$2" 'NR > 1 && !done && !/^#/ { print l; done = 1 } { print } END { if (!done) print l }' "$1" > "$work/o" &&
     cat "$work/o" > "$1"
 }
+# unnote FILE LINE: FILE without the line `note` added, the last of its
+# leading `#` lines, which must be LINE (an earlier note may have the same
+# text); fails otherwise.
+unnote() {
+  awk -v l="$2" 'NR == FNR { if (!stop && /^#/) n = FNR; else stop = 1; next }
+    FNR == n { if ($0 != l) bad = 1; next } { print } END { exit bad || !n }' "$1" "$1"
+}
 # The corpus files the oracle records (by absolute path).
 files() {
   find "$CROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
@@ -275,10 +290,18 @@ if [ $mode = rerecord ]; then
         fi
         RFILES+=("$e") ;;
       *)
-        [ -z "$RNEW" ] || { echo "FAIL $ropt: $e is not a corpus file (tests/...)"; exit 1; }
-        [ $RTARGETS = all ] || { echo "FAIL --rerecord-aarch64: $e is not a corpus file (tests/...)"; exit 1; }
-        awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$ORACLERC" 2>/dev/null ||
-          { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        [ $RTARGETS = all ] || { echo "FAIL $ropt: $e is not a corpus file (tests/...)"; exit 1; }
+        if [ -n "$RNEW" ]; then
+          # A real-code unit (LABEL/FILE) not recorded yet (#502); that its
+          # project's runner hashes it is checked once it has run.
+          [[ $e =~ ^[A-Za-z0-9_.+-]+/[^[:space:]]+$ ]] ||
+            { echo "FAIL $ropt: $e is neither a corpus file (tests/...) nor a real-code unit (LABEL/FILE)"; exit 1; }
+          awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$ORACLERC" 2>/dev/null &&
+            { echo "FAIL $ropt: $e is already recorded in $(basename "$ORACLERC")"; exit 1; }
+        else
+          awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$ORACLERC" 2>/dev/null ||
+            { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
+        fi
         RCENTRIES+=("$e") ;;
     esac
   done
@@ -326,6 +349,10 @@ case $mode in realcode|update-realcode|fingerprints) ;; *)
   fi ;;
 esac
 export STAGED_LEANINC
+# The include-path variables, which lean-cfront reads (CPATH as -I
+# directories, C_INCLUDE_PATH as system ones), are in no suite's
+# configuration the oracle records: unset for every run (#502).
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH
 hdrcache() {
   local base=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   base=$(printf '%s' "$base" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
@@ -381,15 +408,35 @@ export -f frontend_ok
 #          toolchain the repository pins (`lean --print-prefix` in the
 #          repository's root, or $STAGED_LEAN_INCLUDE; without one the run
 #          fails), through a link of one length (STAGED_LEANINC, below),
-#          so the hash does not depend on where the toolchain is installed.
+#          so the hash does not depend on where the toolchain is installed;
+#  manifest the file is a primary file of the pinned environment whose
+#          manifest is FLAG (its path from the corpus root), as
+#          tests/embed/run.sh elaborates tests/embed/fixture/c/src's
+#          files through include_c (#502): the file is run in the
+#          manifest's directory, named by its path from there, in the
+#          manifest's dialect, with an -I for each root of its search list
+#          bound to a directory of the checkout, in manifest order
+#          (tests/staged/manifest_flags.py, which says why it refuses a
+#          manifest it cannot give so, and the run then fails), so that the
+#          file and its headers have the logical names the pinned
+#          environment gives them (src/main.c, inc/a.h: __FILE__ and the
+#          source locations); the root `frontend` is lean-cfront's own
+#          headers. The tails of the two search lists differ: the
+#          manifest's toolchain root `lean` (the Lean toolchain's
+#          include directory, which the rule needs, as `lean` does), and
+#          lean-cfront's host compiler's search list (that of --cc, cc
+#          or $AARCH64_CC); so the rule refuses the manifest unless no
+#          header name that the file or a file of a package root spells
+#          (`<absent.h>` too, which main.c's __has_include looks for and
+#          misses) is a file of either, and unless its package roots all
+#          come before `frontend`, as user roots. Not what the manifest's
+#          target, x86_64-linux, makes it: the second target runs the file
+#          too, with the same flags. lean-cfront makes no record.
 # Every suite whose corpus the oracle covers was read for the flags it
-# gives (#488, #491); the others give none but the dialect (read below)
-# and the four the first sentence leaves out. Not covered:
-# tests/embed/fixture, which its suite elaborates through
-# lean-cfront-embed with its manifest's include roots, not lean-cfront's
-# flags (tests/elab/run.sh's locals check leaves it out too). And where a
-# suite runs a file in several configurations, the oracle runs one, the
-# one without a profile or an option where there is such a run:
+# gives (#488, #491, #502); the others give none but the dialect (read
+# below) and the four the first sentence leaves out. And where a suite
+# runs a file in several configurations, the oracle runs one, the one
+# without a profile or an option where there is such a run:
 # tests/profile/fail (which tests/profile/run.sh also runs with the
 # --reject= its `expect:` line names, and --reject=all, and checks the
 # diagnostic each gives), and tests/interp/multi (also run with
@@ -411,6 +458,7 @@ tests/interp/ub/*.c        lines2 --no-check              tests/interp/run.sh
 tests/interp/ub/*.c        lines2 --minimal-math          tests/interp/run.sh
 tests/interp/unsupported/*.c lines2 --no-check            tests/interp/run.sh
 tests/interp/unsupported/*.c lines2 --minimal-math        tests/interp/run.sh
+tests/embed/fixture/c/src/*.c manifest tests/embed/fixture/c/embed.json tests/embed/run.sh
 '
 export STAGED_FLAG_TABLE
 # one FILE [FLAG...]: the line `PATH HASH` (with ` host` when recording
@@ -424,7 +472,7 @@ export STAGED_FLAG_TABLE
 # without the others but -mlong-double-64, and in gnu17 where the
 # dialects line has no gnu17.)
 one() {
-  local f=$1 first first2 std flags=() key pat when flag suite x64=1 leaninc=""; shift
+  local f=$1 first first2 std flags=() key pat when flag suite x64=1 leaninc="" md="" mb=""; shift
   key=${f#"$CROOT"/}
   case " $* " in *" --target="*) x64= ;; esac
   first=$(head -1 "$f"); first2=$(head -2 "$f")
@@ -452,11 +500,30 @@ one() {
         [ -n "$leaninc" ] ||
           { st="? (no Lean toolchain's lean/lean.h: lean --print-prefix, or STAGED_LEAN_INCLUDE, for $suite)"; failed; return 0; }
         flag=${flag//@LEANINC@/$leaninc} ;;
+      manifest)
+        # (The manifest's dialect, the file's path from the manifest's
+        # directory, and the -I flags of its roots: manifest_flags.py, given
+        # the host compiler and the Lean toolchain's headers, if any, to
+        # check that the search lists agree. Paths resolved first: the
+        # corpus root may be relative.)
+        local mf mo mrel mcc=cc a mflags=()
+        mf=$(realpath -m -s "$CROOT/$flag") && md=$(dirname "$mf") &&
+          mrel=$(realpath -m -s --relative-to="$md" "$f") ||
+          { st="? (the manifest $flag, for $suite: cannot resolve its path)"; failed; return 0; }
+        for a; do case $a in --cc=*) mcc=${a#--cc=} ;; esac; done
+        mo=$(cd "$md" && python3 -I "$ROOT/tests/staged/manifest_flags.py" "$mf" "$mrel" "$mcc" "$STAGED_LEANINC" 2>&1) ||
+          { st="? (the manifest $flag, for $suite: $(printf '%s' "$mo" | tail -1))"; failed; return 0; }
+        { read -r std; read -r mb; mapfile -t mflags; } <<< "$mo"
+        flags+=("${mflags[@]}")
+        continue ;;
       *) st="? (rule $when of STAGED_FLAG_TABLE unknown)"; failed; return 0 ;;
     esac
     flags+=("$flag")
   done <<< "$STAGED_FLAG_TABLE"
   d=$(dirname "$f"); b=$(basename "$f")
+  # (The `manifest` rule: run in the manifest's directory, on the file's
+  # path from there.)
+  [ -z "$md" ] || { d=$md; b=$mb; }
   o=$(mktemp) || { echo "$key FAILED mktemp"; return 0; }
   # run1 [-E] FLAG...: the output in $o.raw, normalised (with the exit
   # status, `exit N`) in $o, the status in st.
@@ -571,8 +638,9 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
     fi
   fi
   # The projects named must be recorded ones (a misspelt name would
-  # otherwise compare nothing, and pass).
-  for p in $STAGED_PROJECTS; do
+  # otherwise compare nothing, and pass); with --record-new, a project may
+  # be new, and each entry named must be hashed (below).
+  [ -n "$RNEW" ] || for p in $STAGED_PROJECTS; do
     awk -v p="$p" '!/^#/ { split($1, a, "/"); if (a[1] == p) { found = 1; exit } } END { exit !found }' "$ORACLERC" ||
       { echo "FAIL real code: no project $p is recorded in $ORACLERC"; exit 1; }
   done
@@ -606,11 +674,23 @@ if [ $mode = realcode ] || [ $mode = update-realcode ] || { [ $mode = rerecord ]
     # (Published with the corpus entries, below.)
     stage "$ORACLERC" || exit 1
     s=$STAGEFILE
-    for e in "${RCENTRIES[@]}"; do
-      put_entry "$s" "$(awk -v e="$e" '$1 == e' "$work/now")" || { echo "FAIL real code: not re-recorded"; exit 1; }
-    done
-    note "$s" "# $NOTE" || { echo "FAIL real code: not re-recorded"; exit 1; }
-    rdone+=("oracle: ${#RCENTRIES[@]} entries of $(basename "$ORACLERC") re-recorded")
+    if [ -n "$RNEW" ]; then
+      # (--record-new: the entries placed in order, the oracle's other lines
+      # kept as they were, as for the corpus, below.)
+      for e in "${RCENTRIES[@]}"; do awk -v e="$e" '$1 == e' "$work/now"; done > "$work/rcadded" &&
+        cp "$s" "$work/rcbefore" && add_entries "$s" "$work/rcadded" && note "$s" "# $NOTE" &&
+        awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/rcadded" "$s" > "$work/o1" &&
+        unnote "$work/o1" "# $NOTE" > "$work/o" &&
+        cmp -s "$work/o" "$work/rcbefore" ||
+        { echo "FAIL real code: adding the entries would change the oracle's other lines: nothing added"; exit 1; }
+      rdone+=("oracle: ${#RCENTRIES[@]} entries added to $(basename "$ORACLERC")")
+    else
+      for e in "${RCENTRIES[@]}"; do
+        put_entry "$s" "$(awk -v e="$e" '$1 == e' "$work/now")" || { echo "FAIL real code: not re-recorded"; exit 1; }
+      done
+      note "$s" "# $NOTE" || { echo "FAIL real code: not re-recorded"; exit 1; }
+      rdone+=("oracle: ${#RCENTRIES[@]} entries of $(basename "$ORACLERC") re-recorded")
+    fi
   else
     grep -v '^#' "$ORACLERC" > "$work/want"
     if [ -n "$STAGED_PROJECTS" ]; then
@@ -691,8 +771,8 @@ if [ $mode = rerecord ]; then
     note "$s" "# $NOTE" || return 1
     if [ -n "$RNEW" ]; then
       # Removing the note and the new entries gives back the oracle.
-      awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/added" "$s" |
-        awk -v l="# $NOTE" '$0 == l && !done { done = 1; next } { print }' > "$work/o" &&
+      awk 'FILENAME == ARGV[1] { a[$0]; next } !($0 in a)' "$work/added" "$s" > "$work/o1" &&
+        unnote "$work/o1" "# $NOTE" > "$work/o" &&
         cmp -s "$work/o" "$work/before" ||
         { echo "FAIL $how: adding the entries would change the oracle's other lines"; return 1; }
       rdone+=("oracle: $n entries added to $(basename "$oracle")")
