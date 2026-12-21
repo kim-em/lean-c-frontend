@@ -1420,9 +1420,9 @@ def iceVal : Expr → Option Int
 
 /-- A null pointer constant (6.3.2.3p3, C23 6.3.2.4): an integer constant
 expression with value 0, such an expression converted to `void *`, or a
-value of type `nullptr_t`; and, as GCC folds casts, a cast of a null
-pointer constant of type `void *` to its own type (`(void *)NULL`, an
-identity `conv cast`). -/
+value of type `nullptr_t`. A cast of a null pointer constant, even to its
+own type (`(void *)(void *)0`, an identity `conv cast`), is not one, as in
+GCC 14 (#494). -/
 def isNullPtrConst (x : Expr) : Bool :=
   x.cat = .rvalue &&
   (x.ty.ty = .nullptr ||
@@ -1430,11 +1430,7 @@ def isNullPtrConst (x : Expr) : Bool :=
    match x with
    | .mk (.conv .nullToPointer y _ _ _) T _ _ =>
      T.ty.erase = .pointer (.mk .void {} none) && isIntegerTy p y.ty.ty && iceVal t p y = some 0
-   | .mk (.conv .cast y _ _ _) T _ _ =>
-     T.ty.erase = .pointer (.mk .void {} none) && y.ty.ty.erase = T.ty.erase && isNullPtrConst y
    | _ => false)
-termination_by sizeOf x
-decreasing_by simp_wf; omega
 
 end
 

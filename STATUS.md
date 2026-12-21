@@ -864,6 +864,26 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **A cast of a null pointer constant is not one (#494).**
+  `(void *)(void *)0`, `(void *)NULL` (with `NULL` as `((void *)0)`),
+  `(V)(V)0` with `typedef void *V` and `(void *)(void *)(1-1)` were
+  classified as null pointer constants; per C17 6.3.2.3p3, and as in
+  GCC 14, they are not. So `c ? p : (void *)(void *)0` with `int *p` is a
+  `void *` (6.5.15p6; it was an `int *`, with wrong values for arithmetic
+  on it), and the operand is no longer wrapped in `nullToPointer`: in a
+  comparison, conversion or conditional with another pointer it converts
+  by `pointerToPointer`, and in ISO C dialects a function pointer no
+  longer compares with, or is assigned, initialised, passed or returned
+  from, it (`conv.incompatible-pointer`, as GCC's -pedantic-errors). The
+  checker's `isNullPtrConst` no longer accepts the identity `conv cast`
+  of a `void *` null pointer constant (a tightening). An object pointer
+  compared with a `void *` now converts to the `void *` (6.5.9p5; the
+  `void *` converted to the object pointer's type before, which for a
+  pointer to a variable length array spelt its bound in `--emit=c`).
+  `__atomic_always_lock_free` and `__atomic_is_lock_free` still take a
+  null pointer value such as `(void *)(void *)0` or `(char *)0` (now
+  too) as having the type's usual alignment, as GCC 14. AST and JSON
+  unchanged.
 - **GCC's `may_alias` is kept on types (#480; AST change, decision 36;
   docs/AST.md, *May-alias types*).** `__attribute__((may_alias))` and
   `__may_alias__`, ignored with a warning (`attr.ignored`) before, now

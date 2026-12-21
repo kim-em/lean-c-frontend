@@ -2745,7 +2745,13 @@ with a pointer arm (6.5.15p6), where it takes the other operand's type
 and the other operand is not converted. So with `typedef int (*F)(int);
 F p;`, `p == (void *)0` is `cmp p (conv nullToPointer ((void *)0) : F)`,
 `(F)(void *)0` is `conv nullToPointer ((void *)0) true : F`, and no
-function pointer converts to `void *` (#327).
+function pointer converts to `void *` (#327). Only an integer constant
+expression with value 0, or one cast once to an unqualified `void *` (a
+typedef of it, or `void * const`, included), is a null pointer constant:
+a cast of one, even to its own type, is not (`(void *)(void *)0`, an
+identity `conv cast`; `(V)(V)0` with `typedef void *V`), nor is
+`(const void *)0`, as in GCC 14 (#494). So `c ? p : (void *)(void *)0`
+with `int *p` is a `void *`, its `p` arm converted by `pointerToPointer`.
 
 ### Transparent unions
 

@@ -578,18 +578,13 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
     return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)
   return (convTo .usualArith a t, convTo .usualArith b t, t)
 
-/-- The operand of a pointer cast that needs no conversion (an identity
-`conv cast`, `castTo`), through any number of them. -/
-partial def stripPointerIdentityCasts (e : AExpr) : AExpr :=
-  match e.node with
-  | .conv .cast x _ _ _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
-  | _ => e
-
-/-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). A cast of
-one to `void *` that needs no conversion is one too (`(void *)NULL`), as
-in GCC. -/
+/-- Whether an rvalue is a null pointer constant (C17 6.3.2.3p3): an integer
+constant expression with value 0, or one cast (once) to `void *`, a
+typedef of it or `void * const` included, but not to `const void *`. A
+cast of a null pointer constant, even to its own type, is not one
+(`(void *)(void *)0`, `(void *)NULL`, `(V)(V)0`), as in GCC 14 (#494;
+black-box `_Generic` and `sizeof` tests on `1 ? &x : e`). -/
 def isNullPointerConstant (e : AExpr) : ElabM Bool := do
-  let e := stripPointerIdentityCasts e
   let s ← get
   let isZero (x : AExpr) : Bool :=
     x.ty.ty.isInteger && (match (evalIntConstExpr s x.toAstConst).run false with
@@ -1196,7 +1191,13 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       return mkE (.cmp op .pointer a (nullTo b a.ty.unqual) false) res .rvalue pos
     if ← isNullPointerConstant a then
       return mkE (.cmp op .pointer (nullTo a b.ty.unqual) b false) res .rvalue pos
-    -- Convert both to a common pointer type when they differ.
+    -- An object pointer compared with a `void *` converts to the `void *`
+    -- (6.5.9p5), not the other way round: so `(void *)(void *)0`, which
+    -- is not a null pointer constant (#494), never converts to a pointer
+    -- to a variable length array. Otherwise both convert to the left
+    -- operand's type when they differ.
+    if q.ty.isVoid && !p.ty.isVoid && !p.ty.isFunction then
+      return mkE (.cmp op .pointer (conv .pointerToPointer a b.ty.unqual) b false) res .rvalue pos
     let b := if bt.same at_ then b else conv .pointerToPointer b a.ty.unqual
     return mkE (.cmp op .pointer a b false) res .rvalue pos
   | .pointer _, _ =>

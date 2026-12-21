@@ -1,0 +1,1 @@
+object x: int, external linkage, tentative definition, align 4

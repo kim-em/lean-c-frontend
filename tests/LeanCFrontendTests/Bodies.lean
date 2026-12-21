@@ -544,13 +544,17 @@ def typeQueryTests : List TestCase :=
        | .vlaSizeof t _ => (t.ty matches .array _ (.variable _))
        | _ => false),
    checkEq "identity casts are kept, typedef'd ones too" casts.size 3,
-   checkEq "a cast null pointer constant is still one" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
+   checkEq "a cast of a null pointer constant initialises a void *" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
    check "and compares" (ok z),
    -- In C11 a function pointer compares only with a null pointer constant,
-   -- not with an object pointer such as `(void *)p`.
-   (let (fp, dfp) := elabC "int (*fp)(void); int g(void) { return fp == (void *)(void *)0 && (void *)(void *)0 != fp; }" "c11"
-    check "a function pointer compares with a cast null pointer constant in C11"
-      (errorIds dfp == [] && ok fp && !(errorIds (elabC "int (*fp)(void); void *p; int g(void) { return fp == (void *)(void *)p; }" "c11").2).isEmpty)
+   -- not with an object pointer such as `(void *)p`; and a cast of a null
+   -- pointer constant, even to its own type, is not one (6.3.2.3p3, #494).
+   (let (fp, dfp) := elabC "int (*fp)(void); int g(void) { return fp == (void *)0 && (void *)0 != fp; }" "c11"
+    check "a function pointer compares with a null pointer constant in C11, not with a cast of one"
+      (errorIds dfp == [] && ok fp &&
+        !(errorIds (elabC "int (*fp)(void); void *p; int g(void) { return fp == (void *)(void *)p; }" "c11").2).isEmpty &&
+        !(errorIds (elabC "int (*fp)(void); int g(void) { return fp == (void *)(void *)0; }" "c11").2).isEmpty &&
+        !(errorIds (elabC "typedef void *V; int (*fp)(void); int g(void) { return (V)(V)0 != fp; }" "c11").2).isEmpty)
       s!"{errorIds dfp}"),
    check "a constant query reading a hidden bound is rejected"
      (let (q, _) := elabC "unsigned long f(int n) { return sizeof (int (*)[n]); }"
