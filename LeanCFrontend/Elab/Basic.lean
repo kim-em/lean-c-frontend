@@ -671,11 +671,12 @@ structure State where
   mayAliasSeen : Bool := false
   mayAliasTypedefs : Std.HashSet String := {}
   mayAliasRvals : Std.HashSet SrcPos := {}
-  /-- Whether a function type has been formed whose result type, as
-  declared, is `may_alias` (which the function type does not keep, its
-  result type being unqualified): GCC gives a call's value the type as
-  declared (`Elab.operandMayAlias`). -/
-  mayAliasResults : Bool := false
+  /-- The result types of the function types formed whose result type,
+  as declared, is `may_alias` (which the function type does not keep, its
+  result type being unqualified), each once: GCC gives a call's value the
+  type as declared, so a call whose result type is one of them may have a
+  `may_alias` type (`Elab.rvalueMayAlias`). -/
+  mayAliasResults : Array CType := #[]
   /-- Files that the preprocessor marked as system headers; warnings in
   them are not reported. -/
   systemFiles : Std.HashSet String := {}
@@ -1166,7 +1167,7 @@ def State.withDiagnosticsOf (s0 s1 : State) : State :=
                      typeofExprSeen := s0.typeofExprSeen || s1.typeofExprSeen,
                      mayAliasSeen := s0.mayAliasSeen || s1.mayAliasSeen,
                      mayAliasTypedefs := s1.mayAliasTypedefs, mayAliasRvals := s1.mayAliasRvals,
-                     mayAliasResults := s0.mayAliasResults || s1.mayAliasResults }
+                     mayAliasResults := s1.mayAliasResults }
   -- The positions of the redeclarations of objects and functions declared
   -- before (`declLocs`, every declaration) are kept too: a declaration in
   -- code that is checked but not part of the program still declares the entity.

@@ -674,6 +674,18 @@ def resolveNoreturn (name : String) (ft : FunType) (s : Specs) (a : AttrInfo)
       if first.isNone && rivalApplies ft cond then first := some (some r)
   return (std || first == some none, first)
 
+/-- Whether `new`, a redeclaration's type compatible with `old`, has
+`may_alias` (`Quals.mayAlias`) somewhere that `old` has not, so that the
+composite type of the two has it there (`Quals.withMayAliasOf`). -/
+partial def addsMayAlias (old new : QualType) : Bool :=
+  (new.quals.mayAlias && !old.quals.mayAlias) ||
+  match old.ty, new.ty with
+  | .pointer a, .pointer b | .array a _, .array b _ => addsMayAlias a b
+  | .atomic a _ _, .atomic b _ _ => addsMayAlias (.ofType a) (.ofType b)
+  | .function (.mk r ps _ _), .function (.mk r' ps' _ _) =>
+    addsMayAlias r r' || (ps.zip ps').any fun (a, b) => addsMayAlias a b
+  | _, _ => false
+
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
 of function type (`F f;`). -/
@@ -789,6 +801,11 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       gnuDef != some false && !isAlias
     if isDefinition && aux.defined && !replacesInlineOnly then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
+    -- (As for an object, `declareObject`: the calls before it have the
+    -- earlier result type.)
+    if addsMayAlias f.type.ret ft.ret then
+      fail pos "unsupported.attribute"
+        s!"a redeclaration of '{name}' that makes its result type 'may_alias' is not supported"
     let f' : FunctionDecl :=
      { f with
       symbol,
@@ -1064,11 +1081,12 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
          else s!"non-thread-local declaration of '{name}' follows thread-local declaration")
     if g.status == .definition && status == .definition then
       fail pos "decl.redefinition" s!"redefinition of '{name}'"
-    -- GCC 14 gives the object the composite type, `may_alias` when either
-    -- declaration's is (`Quals.withMayAliasOf`); at the top of the type,
-    -- that would change the type of the uses typed before, which the AST
-    -- records with the object's type: not supported.
-    if t.quals.mayAlias && !g.type.quals.mayAlias then
+    -- GCC 14 gives the object the composite type, `may_alias` where either
+    -- declaration's is (`Quals.withMayAliasOf`), at any depth, and honours
+    -- it for the uses before the redeclaration too (`extern double *p;`,
+    -- then `*p = 1`, then `D *p;`), which the AST has typed with the
+    -- earlier type: not supported.
+    if addsMayAlias g.type t then
       fail pos "unsupported.attribute"
         s!"a redeclaration of '{name}' that makes its type 'may_alias' is not supported"
     let symbol ← match asmLabel with

@@ -84,7 +84,7 @@ struct S { double m __attribute__((may_alias)); } ss;|__typeof__(ss.m) *|*b = 0
 double (__attribute__((may_alias)) *v);|__typeof__(v) *|*b = 0
 double (__attribute__((may_alias)) *v);|__typeof__(v)|*b = 0
 typedef double D __attribute__((may_alias)); extern D x1; extern double x1;|__typeof__(x1) *|*b = 0
-typedef double D __attribute__((may_alias)); extern double *p1; extern D *p1;|__typeof__(p1)|*b = 0
+typedef double D __attribute__((may_alias)); extern D *p1; extern double *p1;|__typeof__(p1)|*b = 0
 typedef double D __attribute__((may_alias));|__typeof__(*(1 ? (D *)0 : (double *)0)) *|*b = 0
 typedef double D __attribute__((may_alias));|__typeof__(*(1 ? (double *)0 : (D *)0)) *|*b = 0
 typedef double D __attribute__((may_alias)); D *gp1; double *gq1; int c;|__typeof__(c ? gp1 : gq1)|*b = 0
@@ -95,12 +95,46 @@ typedef double D; typedef double D __attribute__((may_alias));|D *|*b = 0
 typedef double D __attribute__((may_alias)); typedef double D;|D *|*b = 0
 typedef double D __attribute__((may_alias)); typedef D A[2]; A aa;|__typeof__(aa[0]) *|*b = 0
 typedef double D __attribute__((may_alias)); double gd;|__typeof__(gd + 1.0) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__((D)1) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(-d) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__((0, d)) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(d = 1) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(d++) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(c ? d : d) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(c ? d : x) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__((double)d) *|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(&d)|*b = 0
+typedef double D __attribute__((may_alias)); D d; double x; int c;|__typeof__(!d) *|*(int *)b = 0
+typedef long L __attribute__((may_alias)); L l;|__typeof__(~l) *|*b = 0
+typedef short S __attribute__((may_alias)); S s;|__typeof__(s++) *|*b = 0
+typedef double D __attribute__((may_alias)); D g(void); int h(void);|__typeof__(h()) *|*(long *)b = 0
 enum E { Z }; typedef enum E TE __attribute__((may_alias));|TE *|*b = Z
 struct S { double a; }; typedef struct S T __attribute__((may_alias));|T *|b->a = 0
 struct __attribute__((may_alias)) S2 *ps2; struct S2 { double a; };|struct S2 *|b->a = 0
 typedef long long V64 __attribute__((__may_alias__));|V64 *|*b = 0
 typedef int V32 __attribute__((__may_alias__));|V32 *|*(long *)b = 0
 EOF
+
+# On a parameter, `may_alias` applies after the adjustment (#480 review):
+# to the pointer an array or function parameter becomes, whose type
+# `__typeof__` gives the next parameter.
+for pd in 'double b[2] __attribute__((may_alias))' 'double __attribute__((may_alias)) b[2]' \
+          'double b(void) __attribute__((may_alias))' 'double b[2]' 'double *b __attribute__((may_alias))'; do
+  n=$((n + 1))
+  f="$work/c$n.c"
+  printf '#include <stdio.h>\n__attribute__((noinline)) long f(long *a, %s, __typeof__(b) *q) { *a = 1; *q = 0; return *a; }\nint main(void) { long x; printf("%%ld\\n", f(&x, 0, (void *)&x)); return 0; }\n' "$pd" > "$f"
+  "$GCC" -std=gnu17 -O2 -w -o "$work/g$n" "$f" || { bad "parameter $pd: $GCC rejects it"; continue; }
+  g=$("$work/g$n")
+  if ! "$BIN" --cc="$GCC" --emit=c "$f" > "$work/e$n.c" 2> "$work/err"; then
+    bad "parameter $pd: refused"; sed 's/^/  /' "$work/err"; continue
+  fi
+  "$GCC" -std=gnu17 -O2 -w -o "$work/h$n" "$work/e$n.c" || { bad "parameter $pd: the output does not compile"; continue; }
+  e=$("$work/h$n")
+  "$BIN" --cc="$GCC" --emit=c "$work/e$n.c" > "$work/e2_$n.c" 2> /dev/null
+  if [ "$g" != "$e" ]; then bad "parameter $pd: GCC returns $g for the original, $e for the output"
+  elif ! cmp -s "$work/e$n.c" "$work/e2_$n.c"; then bad "parameter $pd: --emit=c is not a fixed point"
+  else pass=$((pass + 1)); seen="$seen $g"; fi
+done
 
 # Both outcomes occur, or the probe proves nothing.
 case "$seen" in *" 0"*) ;; *) bad "no case where GCC takes the attribute into account";; esac

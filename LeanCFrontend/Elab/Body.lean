@@ -5939,7 +5939,11 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           warnSpecDeprecated s ((dd.name.map (·.2)).getD il.pos)
           warnIgnoredParamAttrs ta dd.type ((dd.name.map (·.2)).getD il.pos)
           let dd := { dd with type := ← applyMode dd.type (declModes s.attrs dd.attrs ta la) }
-          let dd := { dd with type := ← applyMayAlias dd.type (declMayAlias s.attrs dd.attrs ta la) }
+          -- `may_alias` applies after the adjustment, as on a prototype's
+          -- parameter.
+          let maPos := declMayAlias s.attrs dd.attrs ta la
+          let adjusts := dd.type.ty matches .array .. | .function _
+          let dd ← if adjusts then pure dd else do pure { dd with type := ← applyMayAlias dd.type maPos }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
           if !nameSet.contains n then
@@ -5951,6 +5955,7 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
             let adj ← match dd.arrayAtomic with
               | some p => makeAtomic adj p
               | none => pure adj
+            let adj ← if adjusts then applyMayAlias adj maPos else pure adj
             bindOrdinary n (.local n adj)
             out := out.insert n (dd.type, s.storage == some .register, adj, dd.arrayStatic)
             own := own.insert n (ownBounds (sb ++ db))

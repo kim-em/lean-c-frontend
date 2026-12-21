@@ -134,31 +134,82 @@ def operandType (e : AExpr) : ElabM QualType := do
   | none => return fnDesignatorType s e
 
 
+/-- Whether GCC gives the value of the rvalue `e` a `may_alias` type
+(`Quals.mayAlias` at its top), which the type of an rvalue does not
+record: `some b` where the frontend knows GCC 14's answer `b`, `none`
+where it does not. GCC keeps the variant of the type that the value was
+read, cast, assigned or declared with, along the expression's spine
+(black-box tests of GCC 14, with `D d`, `D f (void)` for `typedef double
+D __attribute__((may_alias))`, and `double x`; docs/AST.md, *May-alias
+types*):
+- a cast to a may-alias type (`(D) x`, `(D) 1`) or a `va_arg` of one
+  (`State.mayAliasRvals`): yes; another cast (`(double) d`): no;
+- an lvalue read (lvalue conversion, and the other conversions that keep
+  the type): its type's; one that changes it, of a may-alias value (the
+  promotion in `-s` for a may-alias `short s`): not known;
+- `+d`, `-d`, `~l`: the operand's; `(0, d)`: the right operand's; `d = e`,
+  `d += e`, `d++`, `++d`: the left operand's; `c ? a : b`: yes when both
+  arms are, no when one is not (`c ? d : x`: no); a call: yes when the
+  function's declared result is (`f ()`), which the function type does
+  not record, so not known when a function type with a may-alias result
+  of the call's type has been formed (`State.mayAliasResults`), and no
+  otherwise; the association a `_Generic` selects: its own;
+- `!d`, comparisons, `&&`, `||` and `&d` (whose pointee keeps it): no;
+- arithmetic and pointer arithmetic with an operand that is: not known
+  (GCC gives `d + d` none but `l + 1` the may-alias `long`); without one:
+  no;
+- any other expression: not known if it may involve a may-alias type (by
+  its nodes' types, typedef names, `State.mayAliasTypedefs`, and the casts
+  and `va_arg`s recorded), otherwise no. -/
+partial def rvalueMayAlias (s : State) (e : AExpr) : Option Bool :=
+  if s.mayAliasRvals.contains e.loc then some true
+  else if e.cat == .lvalue then some e.ty.quals.mayAlias
+  else match e.rawNode with
+  | .paren x _ => rvalueMayAlias s x
+  | .conv _ x fromCast .. =>
+    if fromCast then some false
+    else match rvalueMayAlias s x with
+      | some true => if x.ty.ty.same e.ty.ty then some true else none
+      | r => r
+  | .unary _ _ x => rvalueMayAlias s x
+  | .comma _ r => rvalueMayAlias s r
+  | .cond _ t f =>
+    match rvalueMayAlias s t, rvalueMayAlias s f with
+    | some true, some true => some true
+    | some false, _ | _, some false => some false
+    | _, _ => none
+  | .assign l .. | .compoundAssign _ _ l .. | .ptrCompoundAssign l .. | .intPtrAddAssign l ..
+  | .incDec _ _ l .. | .ptrIncDec _ _ l .. | .vmPtrCompoundAssign l .. | .vmPtrIncDec _ _ l .. =>
+    some l.ty.quals.mayAlias
+  | .call _ _ (.mk r _ _ _) .. => if s.mayAliasResults.any (·.same r.ty) then none else some false
+  | .generic _ sel .. => rvalueMayAlias s sel
+  | .logNot _ | .cmp .. | .logAnd .. | .logOr .. | .addrOf _ | .intConst _ | .floatConst _
+  | .complexConst .. | .stringLit _ | .sizeofType .. | .alignofType .. | .labelAddr .. =>
+    some false
+  | .arith _ _ a b .. | .ptrAdd a b .. | .ptrDiff a b .. | .vmPtrAdd a b .. | .vmPtrDiff a b .. =>
+    match rvalueMayAlias s a, rvalueMayAlias s b with
+    | some false, some false => some false
+    | _, _ => none
+  | _ =>
+    let risky := TypedSource.foldSrcE (fun acc e => acc || e.ty.quals.mayAlias ||
+        e.ty.written.any s.mayAliasTypedefs.contains || s.mayAliasRvals.contains e.loc)
+      (fun acc _ => acc) false e
+    if risky then none else some false
+
 /-- Whether GCC gives the type of the operand `x` of `typeof` or
 `__auto_type` the `may_alias` attribute at its top (`Quals.mayAlias`;
-docs/AST.md, *May-alias types*). An lvalue has its type's. The type of an
-rvalue records none, where GCC keeps the variant of the type the value
-was read, cast or declared with (black-box tests of GCC 14:
-`__typeof__(+d)`, `__typeof__((0, d))`, `__typeof__(d = 1)`,
-`__typeof__((D) 1)` and `__typeof__(f ())` for `D d` and `D f (void)`
-are `may_alias`, `__typeof__(d + 1)` and `__typeof__(c ? d : 1.0)` are
-not): such an operand that may involve a `may_alias` type, by its nodes'
-types, typedef names (`State.mayAliasTypedefs`), the casts and `va_arg`s
-recorded (`State.mayAliasRvals`) and its calls (when a function's
-declared result was `may_alias`, `State.mayAliasResults`), is not
-supported (`unsupported.may-alias-rvalue`); otherwise it has none. -/
+docs/AST.md, *May-alias types*): an lvalue has its type's; an rvalue has
+what `rvalueMayAlias` gives, and where that is not known, the operand is
+not supported (`unsupported.may-alias-rvalue`). -/
 def operandMayAlias (x : AExpr) (pos : SrcPos) (what : String) : ElabM Bool := do
   if x.cat == .lvalue then return x.ty.quals.mayAlias
   let s ← get
   if !s.mayAliasSeen then return false
-  let risky := TypedSource.foldSrcE (fun acc e => acc || e.ty.quals.mayAlias ||
-      e.ty.written.any s.mayAliasTypedefs.contains || s.mayAliasRvals.contains e.loc ||
-      (s.mayAliasResults && e.rawNode matches .call ..))
-    (fun acc _ => acc) false x
-  if risky then
+  match rvalueMayAlias s x with
+  | some b => return b
+  | none =>
     fail pos "unsupported.may-alias-rvalue"
       s!"{what} of an expression that is not an lvalue and may have a 'may_alias' type is not supported"
-  return false
 
 /-- Whether the operand `e` of `sizeof`, `_Alignof`, `typeof`,
 `__auto_type` or `_Generic` has, as those operators see it (`operandType`),
@@ -2426,7 +2477,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     | .array .. => fail pos "decl.function-returning-array" "function cannot return an array"
     | _ => pure ()
     let ret := t.unqual.withWritten t.written
-    if t.quals.mayAlias then modify fun s => { s with mayAliasResults := true }
+    if t.quals.mayAlias then
+      modify fun s => if s.mayAliasResults.any (·.same t.ty) then s
+        else { s with mayAliasResults := s.mayAliasResults.push t.ty }
     let (ft, infos, kr, scope) ← funParams H ret ps pos
     if t.quals.align > 0 then
       let n? := if site == .decl then directName? inner else none
@@ -2532,12 +2585,18 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- `mode` gives the parameter its type before the adjustment, as in
         -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
         let d := { d with type := ← applyMode d.type d.attrs.modes }
-        let d := { d with type := ← applyMayAlias d.type d.attrs.mayAlias }
+        -- `may_alias` applies to the parameter's type after the adjustment,
+        -- as in GCC 14 (`double a[2] __attribute__((may_alias))` is a
+        -- may-alias `double *`, and so is the pointer a function
+        -- parameter's type becomes).
+        let adjusts := d.type.ty matches .array .. | .function _
+        let d ← if adjusts then pure d else do pure { d with type := ← applyMayAlias d.type d.attrs.mayAlias }
         let adj := adjustParam d.type d.arrayQuals
         -- `_Atomic` in the brackets makes the adjusted pointer atomic.
         let adj ← match d.arrayAtomic with
           | some p => makeAtomic adj p
           | none => pure adj
+        let adj ← if adjusts then applyMayAlias adj d.attrs.mayAlias else pure adj
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"

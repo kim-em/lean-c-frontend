@@ -415,8 +415,10 @@ an object of another type):
   before or after a declarator, the declared type of each declarator it
   applies to (`typedef double __attribute__((may_alias)) *P, Q;` makes
   both the pointer type `P` and `Q` may-alias, as GCC does); the same on
-  the declaration of an object, a member or a parameter, whose type then
-  has it;
+  the declaration of an object or a member, whose type then has it, and
+  of a parameter, whose type after the adjustment has it (`double a[2]
+  __attribute__((may_alias))` is a may-alias `double *`, and so is the
+  pointer a parameter of function type becomes);
 - at a pointer declarator (`double *__attribute__((may_alias)) p`), that
   pointer type; at the start of a parenthesised declarator (`double
   (__attribute__((may_alias)) *p)`), and in C23 after the type
@@ -441,8 +443,8 @@ It is kept through qualification and typedef names (`const D`,
 `typedef D E`), `typeof` of a type or of an lvalue (`typeof (d)`, also
 `typeof_unqual`), `_Atomic D` and `_Atomic (D)`, `__auto_type` from an
 lvalue, members and parameters, and the composite type of two
-declarations (`extern double *p; extern D *p;` makes `*p` may-alias, in
-either order; GCC keeps it from either). It is part of `QualType.same`,
+declarations (`extern D *p; extern double *p;` keeps `*p` may-alias; GCC
+keeps it from either). It is part of `QualType.same`,
 and compatibility ignores it, as GCC's does: `D *` and `double *` are
 compatible, `_Generic` does not tell them apart, and
 `__builtin_types_compatible_p` is 1. A typedef may be redefined with a
@@ -450,7 +452,13 @@ type that differs from the first only by `may_alias`, at any depth (GCC
 accepts it): the name keeps its first type. Like the alignment, it is
 dropped with the qualifiers, so an rvalue has none: lvalue conversion,
 the result of an operator or a call, and the value of a cast to a
-may-alias type have an unqualified type, with no `may_alias`.
+may-alias type have an unqualified type, with no `may_alias`. `typeof`
+and `__auto_type` of an rvalue give it where GCC 14 does
+(`Elab.rvalueMayAlias`): GCC keeps the variant of the type the value was
+read, cast, assigned or declared with along the expression, so for `D d`
+and `double x`, `(D) x`, `+d`, `-d`, `(0, d)`, `d = e`, `d += e`, `d++`,
+`++d` and `c ? d : d` are may-alias, and `(double) d`, `c ? d : x`, `!d`
+and `&d` (a pointer to a may-alias `double`) are not.
 
 Not supported (`unsupported.attribute`): `may_alias` on an array type
 (`typedef int A[4] __attribute__((may_alias))`, and on an array
@@ -458,20 +466,27 @@ declarator), and on the definition of an enumeration (GCC applies them
 in ways the AST does not represent: on an array, to its elements only
 in part; on an enumeration, not through the pointers formed before the
 definition); and a redeclaration of an object that adds it to the
-object's type (`extern double x; extern D x;`), since the entity's type
-must be one throughout. Not supported (`unsupported.may-alias-rvalue`):
-`typeof` or `__auto_type` of an rvalue that GCC gives a may-alias type
-(GCC keeps it for `(D)x`, `-d`, `(0, d)`, `d = e`, `d++`, `c ? d : d`
-and a call of a function returning `D`, but not for `d + d`, `(double)
-d` or `c ? d : x` with `x` a `double`): the AST's rvalues have no
-qualifiers, so the frontend refuses each `typeof` or `__auto_type` of
-an rvalue whose operand names a may-alias type, a cast to one or a
-function returning one, rather than give a type GCC does not.
+object's or function's type at any depth (`extern double x;` then
+`extern D x;`, `extern double *p;` then `extern D *p;`, and `double *f
+(void);` then `D *f (void);`), since GCC honours it for the uses before
+the redeclaration, which the AST has typed with the earlier type. Not
+supported (`unsupported.may-alias-rvalue`): `typeof` or `__auto_type` of
+an rvalue where the frontend does not know whether GCC gives it a
+may-alias type: arithmetic on a may-alias value (GCC gives `d + d` none,
+but `l + 1` the may-alias `long` for a may-alias `long l`), a conversion
+that changes the type of one (the promotion in `-s` for a may-alias
+`short s`), a call whose result type is that of a function declared with
+a may-alias result (which the function type does not record), and any
+other expression that involves a may-alias type in a way not listed
+above.
 
 The interpreter honours it: an access through a may-alias lvalue, or
 through a member of a may-alias structure or union, is exempt from the
 effective-type check, and a store through one to allocated storage
 gives it no effective type (`docs/INTERP.md`, *Effective types*).
+Linking units where a structure or union is may-alias in one and defined
+without it in another is not supported (`link.error`): the linked
+composite table has one entry for it.
 `--emit=c` prints it back (*`--emit=c`*, *Types and layout*).
 
 `CType` is one of:
@@ -745,8 +760,8 @@ Each entry (`Composite`) has:
 - `transparentUnion` (default false): GCC's `transparent_union`
   (*Transparent unions*, below).
 - `mayAlias` (default false): GCC's `may_alias` on the definition
-  (*Types*, *May-alias types*). After linking, a composite is may-alias
-  when any unit's is.
+  (*Types*, *May-alias types*). Linking refuses units that define it with
+  and without the attribute.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment

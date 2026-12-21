@@ -1007,6 +1007,15 @@ printf 'int clash = 4;\n' > tu_obj.c
 printf 'int clash(void) { return 1; }\nint main(void) { return 0; }\n' > tu_fn.c
 expect run-link-object-function 1 "multiple definition of 'clash'" - -- --run tu_obj.c tu_fn.c
 expect run-link-function-object 1 "multiple definition of 'clash'" - -- --run tu_fn.c tu_obj.c
+# A structure `may_alias` in one unit and defined without it in another
+# (#480): the linked entry is one, so not supported; an incomplete
+# declaration of it does not count.
+printf 'struct S { long a; };\nlong get(void *p) { return ((struct S *)p)->a; }\n' > tu_plain.c
+printf 'struct __attribute__((may_alias)) S { long a; };\nlong get(void *);\nint main(void) { double d = 0; return (int)get(&d); }\n' > tu_ma.c
+printf 'struct __attribute__((may_alias)) S { long a; };\nlong get2(void *p) { return ((struct S *)p)->a; }\nint main(void) { double d = 0; return (int)get2(&d); }\n' > tu_ma2.c
+printf 'struct S;\nstruct S *none(void) { return 0; }\n' > tu_inc.c
+expect run-link-may-alias 1 "'may_alias' in one unit and not in another" - -- --run tu_plain.c tu_ma.c
+expect run-link-may-alias-incomplete 0 "" "observation 1: exit 0" -- --run tu_ma2.c tu_inc.c
 # A use (C11 6.9p5) of an undefined external that folding drops from the
 # AST is an undefined reference, alone and linked, in every dialect (GCC
 # links it; docs/AST.md, *Used external identifiers*); with a definition,

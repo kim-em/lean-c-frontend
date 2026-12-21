@@ -916,13 +916,21 @@ def writeLV (lv : LVal) (v : Value) (loc : SrcPos) (init : Bool := false)
           Tag.partOf tg == tag && tg != tag
         match lv.partOf with
         | some (off, cty) =>
-          if o ≥ off then
+          -- (Through a `may_alias` complex lvalue: no effective type.)
+          if lvMayAlias lv then setTags id o n Tag.none
+          else if o ≥ off then
             setTags id (o - off) (← typeSize cty) (scalarTag s.ctx.prog s.ctx.ptrTags cty)
         | none => if !inPart then setTags id o n (if tag == Tag.char then Tag.none else tag)
     else if !a.declared then
       -- An aggregate store into allocated storage gives its bytes the
-      -- effective types of the aggregate's members (C11 6.5p6).
+      -- effective types of the aggregate's members (C11 6.5p6); through a
+      -- `may_alias` lvalue or of a `may_alias` structure or union, none.
       let s ← get
+      let compMA := match ty with
+        | .composite c => (s.ctx.prog.composites[c]?.map (·.mayAlias)).getD false
+        | _ => false
+      if lvMayAlias lv || compMA then setTags id o n Tag.none
+      else
       copyTags id o (declTags s.ctx.prog s.ctx.target s.ctx.ptrTags ty 0 (ByteArray.mk (Array.replicate n Tag.none)))
     writeBytes id o (bs.extract 0 n)
     return v
@@ -2231,6 +2239,29 @@ def computedGotoLabel (v : Value) (loc : SrcPos) : M String := do
 namespace Fuel
 
 mutual
+/-- Whether the lvalue `e` designates, directly, a part of a member of a
+`may_alias` structure or union (`Composite.mayAlias`): the member, a part
+of it (`p->m.n`, `__real__ p->z`) or an element of an array it is
+(`p->a[0]`), as GCC 14 exempts them (an access through a pointer stored
+elsewhere, `double *q = p->a; q[0]`, is not). -/
+partial def lvMemberMayAlias (e : Expr) : M Bool := do
+  match e.node with
+  | .member x c i | .bitField x c i =>
+    let (comp, _) ← getMember c i e.loc
+    if comp.mayAlias then return true else lvMemberMayAlias x
+  | .complexPart _ x => lvMemberMayAlias x
+  | .deref p _ => ptrMemberMayAlias p
+  | _ => return false
+/-- `lvMemberMayAlias` of the array that the pointer `p` points into, when
+`p` is the array's decay, plus or minus an offset. -/
+partial def ptrMemberMayAlias (p : Expr) : M Bool := do
+  match p.node with
+  | .conv .arrayDecay x .. => lvMemberMayAlias x
+  | .ptrAdd q _ _ _ => ptrMemberMayAlias q
+  | _ => return false
+end
+
+mutual
 
 
 /-- The object an lvalue designates. -/
@@ -2260,7 +2291,8 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
       | .addr _ o .., .array _ (.fixed _) | .addr _ o .., .array _ (.variable _) =>
         pure (some (o, o + (← typeSize e.ty.ty)))
       | _, _ => pure none
-    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext, repr, part }
+    return { ptr := p, ty := e.ty, align := ← derefAlign x e.ty.ty, ext, repr, part,
+             mayAlias := ← ptrMemberMayAlias x }
   | .member x c i =>
     let base ← objectOf dn x
     let (comp, m) ← getMember c i loc
@@ -2291,7 +2323,7 @@ def evalLV (dn : Nat) (e : Expr) : M LVal := do
     | .complex _ =>
       let off ← if imag then typeSize e.ty.ty else pure 0
       return { ptr := ptrOffset base.ptr off, ty := e.ty, align := min base.align (← typeAlign e.ty.ty),
-               partOf := some (off, x.ty.ty), repr, part }
+               partOf := some (off, x.ty.ty), repr, part, mayAlias := lvMayAlias base }
     | _ => internal loc "the part of an lvalue that is not complex"
   | .compoundLit n steps =>
     let lv ← localLV n loc

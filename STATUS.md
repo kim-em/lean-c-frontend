@@ -872,19 +872,22 @@ requirement `hardwarefloat`).
   false), placed as GCC 14 places it: typedefs (the x86 intrinsic
   headers' `__m128i_u` included), declarations, members, parameters,
   pointer declarators, parenthesised declarators, type names, C23
-  `[[gnu::may_alias]]`. It is part of `QualType.same` and the checker's
-  type identity, and compatibility ignores it; it survives typedefs,
-  qualification, `typeof` of lvalues, `_Atomic` and composite types; an
-  rvalue has none, as before. JSON: `"mayAlias":true` on a type's
+  `[[gnu::may_alias]]` (on a parameter, after the adjustment). It is part
+  of `QualType.same` and the checker's type identity, and compatibility
+  ignores it; it survives typedefs, qualification, `typeof` of lvalues and
+  of the rvalues GCC keeps it for (`(D) x`, `-d`, `(0, d)`, `d = e`, ...),
+  `_Atomic` and composite types; an rvalue's own type has none, as before. JSON: `"mayAlias":true` on a type's
   `quals` and on a composite, absent when false (older documents decode
   unchanged; the decoder refuses `"mayAlias":false` in `quals`); both
   schemas have it. `--emit=c` prints it back (a fixed point), `--emit=decls`
   as `may_alias`, the interpreter exempts its accesses from the
-  effective-type check, and linking keeps a composite may-alias if any
-  unit's is. New refusals: on an array type or an enumeration's
-  definition, and a redeclaration that adds it to an object's type
-  (`unsupported.attribute`); `typeof`/`__auto_type` of an rvalue GCC would
-  give a may-alias type (new identifier `unsupported.may-alias-rvalue`).
+  effective-type check, and linking refuses a structure or union that is
+  may-alias in one unit and not in another (`link.error`). New refusals:
+  on an array type or an enumeration's definition, and a redeclaration
+  that adds it, at any depth, to an object's type or a function's result
+  type (`unsupported.attribute`); `typeof`/`__auto_type` of an rvalue
+  whose may-alias-ness the frontend does not know, such as arithmetic on
+  a may-alias value (new identifier `unsupported.may-alias-rvalue`).
   Still `attr.ignored`: on a reference to a structure, union or enum, on
   a typedef or declaration of one (with GCC's warning "ignoring
   attributes applied to '...' after definition"), on a function type, an

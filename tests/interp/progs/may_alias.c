@@ -9,6 +9,9 @@ typedef unsigned int U32 __attribute__((may_alias));
 typedef unsigned short U16 __attribute__((__may_alias__));
 typedef float F __attribute__((may_alias));
 struct __attribute__((may_alias)) Words { unsigned short lo, hi; };
+struct __attribute__((may_alias)) Parts { unsigned short a[2]; };
+struct __attribute__((may_alias)) Cplx { float _Complex z; };
+typedef float _Complex Z __attribute__((may_alias));
 static unsigned bits_of(float f) { return *(U32 *)&f; }
 int main(void) {
   float f = 1.0f;
@@ -32,5 +35,25 @@ int main(void) {
   memcpy(&v, p, sizeof v);
   printf("%08x %08x\n", v, *(unsigned *)p);
   free(p);
+  /* An element of an array member, and a part of a complex member, of a
+     may_alias structure (#480 review). */
+  unsigned long long q = 0;
+  struct Parts *pa = (struct Parts *)&q;
+  pa->a[0] = 0x1111;
+  pa->a[1] = 0x2222;
+  struct Cplx *pc = (struct Cplx *)&q;
+  __imag__ pc->z = 1.0f;
+  printf("%016llx\n", q);
+  /* Stores into allocated storage of a whole may_alias structure, and
+     through a part of a may_alias complex lvalue, give it no effective
+     type: reading it as unsigned is defined. */
+  unsigned *r = malloc(2 * sizeof(unsigned));
+  if (!r) return 1;
+  struct Words wv = { 0x5678, 0x1234 };
+  *(struct Words *)r = wv;
+  __real__ *(Z *)r = 4.0f;
+  __imag__ *(Z *)r = 8.0f;
+  printf("%08x %08x\n", r[0], r[1]);
+  free(r);
   return 0;
 }
