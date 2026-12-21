@@ -2140,6 +2140,9 @@ def stringInitTraversal : TestCase :=
 
 /-! ### The rest of the source as written (#508) -/
 
+/-- The objects of kind `k`, expressions or not. -/
+def ofKind' (j : Json) (k : String) : Array (Array (String × Json)) := kindObjs j k
+
 /-- The kept parts that are in no expression (`writtenParts`), of each
 function body, then of the program: each one's kind, its bound or
 attribute and index, and the kind and span of its expression or name. -/
@@ -2307,6 +2310,85 @@ def foldedTraversal : TestCase :=
         else if evals != 1 then some s!"the evaluation traversal saw {evals}"
         else none }
 
+/-- Each prototype bound's parameters in scope, by name (#508, the Codex
+review): its prototype's earlier ones, then those of the prototypes
+around it; a block-scope prototype's own `n`, not the function's. -/
+def prototypeParams : TestCase := keptLowered "#508: a prototype bound has the parameters in scope"
+    ("void h(int n, void (*f)(int m, int b[n + m]));\n" ++
+     "int k(int n) { void q(int n, int c[n]); return n; }\n") fun j =>
+  let names := (ofKind' j "prototypeBound").map fun fs => match field fs "params" with
+    | some (.arr ps) => ps.filterMap fun p => match p with
+      | .obj o => match field o "name" with | some (.str n) => some n | _ => none
+      | _ => none
+    | _ => #[]
+  if names != #[#["n"], #["m", "n"]] then some s!"parameters {names}" else none
+
+/-- The operators around a `malloc` deallocator's name are kept (#508,
+the Codex review). -/
+def mallocWrappers : TestCase := keptLowered "#508: the operators around a malloc deallocator are kept"
+    ("void fr(void *);\nvoid *k1(void) __attribute__((malloc((&fr), 1)));\n" ++
+     "void *k2(void) __attribute__((malloc(*fr)));\n") fun j =>
+  -- void0 fr1 (2 void3 *4 )5 ;6 void7 *8 k1 9 (10 void11 )12 __attribute__13 (14 (15 malloc16 (17
+  -- (18 &19 fr20 )21 ,22 1 23 )24 )25 )26 ;27 void28 *29 k2 30 (31 void32 )33 __attribute__34 (35 (36
+  -- malloc37 (38 *39 fr40 )41 )42 )43 ;44
+  let ws := (ofKind' j "attrName").map fun fs => match field fs "wrappers" with
+    | some (.arr ws) => ws.filterMap fun w => match w with
+      | .obj o => some (match field o "kind" with | some (.str k) => k | _ => "?", spanOf o)
+      | _ => none
+    | _ => #[]
+  if ws != #[#[("paren", some (18, 21)), ("addrOf", some (19, 20))], #[("deref", some (39, 40))]] then
+    some s!"wrappers {ws}"
+  else none
+
+/-- Nested statement expressions folded to an lvalue hold what is folded
+once (#508, the Codex review): one `folded` node at each level. -/
+def nestedFoldedOnce : TestCase := keptLowered "#508: nested folded statement expressions are kept once each"
+    ("int w(int n) { int y = n; return ({ (0, ({ (0, ({ (0, ({ (0, ({ (0, ({ (0, ({ (0, y); })); })); }));" ++
+     " })); })); })); }); }\n") fun j =>
+  let n := (ofKind j "folded").size
+  if n != 7 then some s!"{n} folded nodes" else none
+
+/-- A string literal in the type name of a compound literal typing takes
+as its list is kept, in the source-only storage, with the attribute
+argument that reads it (#508, the Codex review). -/
+def compoundTypeNameStrings : TestCase := keptLowered "#508: a compound literal's type name keeps its strings"
+    ("struct S { int a; };\n" ++
+     "int u(void) { struct S s = (struct S __attribute__((alloc_size(\"x\"[0])))){ 1 }; return s.a; }\n") fun j =>
+  let refs := (ofKind j "stringLit").filterMap fun fs => match field fs "symbol" with
+    | some (.str s) => some s | _ => none
+  let so := match j with
+    | .obj top => match field top "sourceOnly" with
+      | some (.obj so) => match field so "strings" with
+        | some (.arr xs) => xs.filterMap fun (x : Json) => match x with
+          | .obj o => match field o "symbol" with | some (.str s) => some s | _ => none
+          | _ => none
+        | _ => #[]
+      | _ => #[]
+    | _ => #[]
+  if refs.size != 1 || !refs.all so.contains then some s!"strings {refs}, source-only {so}" else none
+
+/-- `j` with the arguments of each `foldedArgs` node emptied. -/
+partial def emptyFoldedArgs : Json → Json
+  | .obj fs =>
+    let foldedArgs := fs.any fun (k, v) => k == "kind" && v == .str "foldedArgs"
+    .obj (fs.map fun (k, v) => (k, if foldedArgs && k == "args" then .arr #[] else emptyFoldedArgs v))
+  | .arr xs => .arr (xs.map emptyFoldedArgs)
+  | j => j
+
+/-- The decoder refuses a `foldedArgs` node without arguments, as the
+schema does (#508, the Codex review). -/
+def foldedArgsNonEmpty : TestCase :=
+  { name := "#508: the decoder refuses a foldedArgs without arguments", run := pure <|
+      match typedJson "int x; int f(void) { return __atomic_load_n(&x, 2 + 3); }\n" with
+      | .error e => some e
+      | .ok j =>
+        let bad := emptyFoldedArgs j
+        if bad == j then some "no foldedArgs node"
+        else if (TypedSource.JsonCodec.decodeString j.render).toOption.isNone then some "the encoding does not decode"
+        else if (TypedSource.JsonCodec.decodeString bad.render).toOption.isSome then
+          some "a foldedArgs without arguments decodes"
+        else none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -2321,6 +2403,7 @@ def suites : List (String × List TestCase) :=
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
-      foldedArgsNotDecisive, foldedTraversal] ++ bitsBuiltins)]
+      foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
+      compoundTypeNameStrings, foldedArgsNonEmpty] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -396,17 +396,22 @@ def wConstExpr (c : ConstExpr) : EncM Unit := do
   key "e"; wExpr c.expr; key "value"; wInt c.value
   close
 
-/-- A written part (`WrittenPart`): `kind` (`prototypeBound` with `bound`
-and `size`, `attrExpr` with `attribute`, `index`, `e` and `value`, `null`
-when it is not an integer constant, or `attrName` with `attribute`,
-`index`, `name`, `loc` and `span`). -/
+/-- A written part (`WrittenPart`): `kind` (`prototypeBound` with `bound`,
+`size` and `params`, each with `name` and `type`, `attrExpr` with
+`attribute`, `index`, `e` and `value`, `null` when it is not an integer
+constant, or `attrName` with `attribute`, `index`, `name`, `wrappers`,
+each with `kind` and `span`, `loc` and `span`). -/
 def wWrittenPart : WrittenPart → EncM Unit
-  | .prototypeBound b x => do kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x; close
+  | .prototypeBound b x ps => do
+    kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
+    key "params"; wArr ps fun (n, t) => do openObj "name"; wStr n; key "type"; typeRef t; close
+    close
   | .attrExpr a i x v => do
     kindObj "attrExpr"; key "attribute"; wStr a; key "index"; wNat i; key "e"; wExpr x
     key "value"; wOpt wInt v; close
-  | .attrName a i n l sp => do
+  | .attrName a i n ws l sp => do
     kindObj "attrName"; key "attribute"; wStr a; key "index"; wNat i; key "name"; wStr n
+    key "wrappers"; wArr ws fun (k, s) => do kindObj k; key "span"; wSpan s; close
     key "loc"; wPos l; key "span"; wSpan sp; close
 
 def wBody (b : FunctionBody) : EncM Unit := do
@@ -688,7 +693,11 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
       return (← fld fs "bound" decStr, ← fld fs "size" decExpr)
     return .unevaluatedBounds (← fld fs "bounds" (decArrayOf bound)) (← e "e")
   | "folded" => return .folded (← e "written") (← e "value")
-  | "foldedArgs" => return .foldedArgs (← fld fs "args" (decArrayOf decExpr)) (← e "e")
+  | "foldedArgs" =>
+    let as ← fld fs "args" (decArrayOf decExpr)
+    -- (Typing makes none without an argument, `Elab.withFoldedArgs`.)
+    if as.isEmpty then within ".args" (fail "a foldedArgs node without arguments")
+    return .foldedArgs as (← e "e")
   | "extension" => return .extension (← e "e")
   | "plus" => return .plus (← e "e")
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
@@ -1162,15 +1171,26 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   let w := "a written part"
   match ← kindOf j w with
   | "prototypeBound" =>
-    let fs ← fields j w #["kind", "bound", "size"]
+    let fs ← fields j w #["kind", "bound", "size", "params"]
+    let param (j : Json) : DecM (String × QualType) := do
+      let fs ← fields j "a prototype bound's parameter" #["name", "type"]
+      return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
     return .prototypeBound (← fld fs "bound" decStr) (← fld fs "size" decExpr)
+      (← fld fs "params" (decArrayOf param))
   | "attrExpr" =>
     let fs ← fields j w #["kind", "attribute", "index", "e", "value"]
     return .attrExpr (← fld fs "attribute" decStr) (← fld fs "index" decNat) (← fld fs "e" decExpr)
       (← fld fs "value" (decOpt decInt))
   | "attrName" =>
-    let fs ← fields j w #["kind", "attribute", "index", "name", "loc", "span"]
+    let fs ← fields j w #["kind", "attribute", "index", "name", "wrappers", "loc", "span"]
+    let wrapper (j : Json) : DecM (String × Span) := do
+      let k ← kindOf j "a wrapper"
+      unless k == "paren" || k == "addrOf" || k == "deref" do
+        within ".kind" (fail s!"unknown wrapper kind \"{k}\"")
+      let fs ← fields j "a wrapper" #["kind", "span"]
+      return (k, ← fld fs "span" decSpan)
     return .attrName (← fld fs "attribute" decStr) (← fld fs "index" decNat) (← fld fs "name" decStr)
+      (← fld fs "wrappers" (decArrayOf wrapper))
       (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | k => within ".kind" (fail s!"unknown written part kind \"{k}\"")
 

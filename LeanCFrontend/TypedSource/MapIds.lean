@@ -211,7 +211,7 @@ def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
              { b with body := m.stmt b.body, ret := m.qt b.ret,
                       typeofOperands := b.typeofOperands.map m.expr,
                       constExprs := b.constExprs.map m.constExpr,
-                      writtenParts := b.writtenParts.map (·.mapExpr m.expr) } }
+                      writtenParts := b.writtenParts.map (·.mapExpr m.expr m.qt) } }
 
 /-- The source-only storage `so` with every entry mapped. -/
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=

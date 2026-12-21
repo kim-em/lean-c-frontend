@@ -1110,8 +1110,13 @@ inductive WrittenPart where
   not evaluated (a prototype's bounds are `[*]`, C11 6.7.6.2p5,
   6.7.6.3p12), with the name of its hidden bound (an empty one for the
   operand of a `typeof` of variably modified type, as
-  `ExprNode.typesCompatible`'s). -/
-  | prototypeBound (bound : String) (size : Expr)
+  `ExprNode.typesCompatible`'s), and `params`, the parameters in scope
+  where it is written, which its `local` references name: those declared
+  before it in its prototype (in order), then those of each prototype
+  around it, innermost first (`void h(int n, void (*f)(int m, int b[n +
+  m]));` has `m`, then `n`), each by its name and its type as adjusted
+  (C11 6.7.6.3p7). -/
+  | prototypeBound (bound : String) (size : Expr) (params : Array (String × QualType))
   /-- The argument `index` (from 0) of the GNU attribute `attr`
   (normalised: `alloc_size`, not `__alloc_size__`) that typing types as an
   expression, typed and not evaluated, and its value when it is an integer
@@ -1122,18 +1127,23 @@ inductive WrittenPart where
   /-- The identifier argument `index` of the GNU attribute `attr`, as
   written (`SI`, `__SI__`), at `loc` with the span `span`: the machine mode
   of `mode`, and the function `malloc`'s first argument names (written
-  `f`, `(f)`, `&f` or `*f`, the span the argument's). -/
-  | attrName (attr : String) (index : Nat) (name : String) (loc : SrcPos) (span : Span)
+  `f`, `(f)`, `&f` or `*f`, the span the argument's), with the operators
+  written around the name, `wrappers`, outermost first (`paren`,
+  `addrOf` or `deref`, each with its span: `(&f)` has a `paren` and an
+  `addrOf`). -/
+  | attrName (attr : String) (index : Nat) (name : String) (wrappers : Array (String × Span))
+      (loc : SrcPos) (span : Span)
   deriving Repr, Inhabited, BEq
 
 /-- The span of a written part (`WrittenPart`): its expression's, or its
 name's. -/
 def WrittenPart.span : WrittenPart → Span
-  | .prototypeBound _ (.mk _ _ _ _ sp) | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ sp => sp
+  | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp => sp
 
-/-- `f` applied to the expression of a written part (`WrittenPart`). -/
-def WrittenPart.mapExpr (f : Expr → Expr) : WrittenPart → WrittenPart
-  | .prototypeBound b x => .prototypeBound b (f x)
+/-- `f` applied to the expression of a written part (`WrittenPart`), and
+`t` to the types of a prototype bound's parameters. -/
+def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : WrittenPart → WrittenPart
+  | .prototypeBound b x ps => .prototypeBound b (f x) (ps.map fun (n, q) => (n, t q))
   | .attrExpr a i e v => .attrExpr a i (f e) v
   | p@(.attrName ..) => p
 

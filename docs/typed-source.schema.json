@@ -10762,7 +10762,7 @@
       ]
     },
     "writtenPart": {
-      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with its position and span.",
+      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span.",
       "oneOf": [
         {
           "type": "object",
@@ -10775,12 +10775,32 @@
             },
             "size": {
               "$ref": "#/$defs/expr"
+            },
+            "params": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "$ref": "#/$defs/typeRef"
+                  }
+                },
+                "required": [
+                  "name",
+                  "type"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [
             "kind",
             "bound",
-            "size"
+            "size",
+            "params"
           ],
           "additionalProperties": false
         },
@@ -10834,6 +10854,29 @@
             "name": {
               "type": "string"
             },
+            "wrappers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "paren",
+                      "addrOf",
+                      "deref"
+                    ]
+                  },
+                  "span": {
+                    "$ref": "#/$defs/span"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "span"
+                ],
+                "additionalProperties": false
+              }
+            },
             "loc": {
               "$ref": "#/$defs/pos"
             },
@@ -10846,6 +10889,7 @@
             "attribute",
             "index",
             "name",
+            "wrappers",
             "loc",
             "span"
           ],

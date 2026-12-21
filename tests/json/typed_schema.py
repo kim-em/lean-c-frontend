@@ -531,14 +531,23 @@ def derive(ast):
     defs["writtenPart"] = {
         "description": ("TypedSource.WrittenPart: a part of a declaration or type name as written, typed "
                         "and not evaluated, that the AST does not hold: a bound of a parameter of a "
-                        "prototype that is not a definition's (its name and size expression), or an "
+                        "prototype that is not a definition's (its name and size expression, and the "
+                        "parameters in scope there, innermost prototype first, by name and type), or an "
                         "argument of an attribute (its name and the argument's index), an expression, with "
                         "its value when it is an integer constant (null otherwise), or an identifier, with "
-                        "its position and span."),
-        "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex),
+                        "the operators around it (outermost first), its position and span."),
+        "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex, params={
+                      "type": "array", "items": {
+                          "type": "object", "properties": {"name": {"type": "string"},
+                                                         "type": {"$ref": "#/$defs/typeRef"}},
+                          "required": ["name", "type"], "additionalProperties": False}}),
                   obj("attrExpr", attribute={"type": "string"}, index=nat, e=ex,
                       value={"oneOf": [{"type": "null"}, {"$ref": "#/$defs/int"}]}),
                   obj("attrName", attribute={"type": "string"}, index=nat, name={"type": "string"},
+                      wrappers={"type": "array", "items": {
+                          "type": "object",
+                          "properties": {"kind": {"enum": ["paren", "addrOf", "deref"]}, "span": span},
+                          "required": ["kind", "span"], "additionalProperties": False}},
                       loc=pos, span=span)]}
     s["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
         "The parts of declarations and type names written outside function bodies that the AST does not "

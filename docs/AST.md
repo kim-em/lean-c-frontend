@@ -6712,8 +6712,11 @@ constructors, with the same fields and meaning, and in addition:
   constants folded to a `complexConst`, and a statement expression's
   value that GCC folds to an lvalue, `({ (0, y); })` (`written` the comma,
   `value` the `var` of `y`; one that is the lvalue itself is not wrapped).
-  Each operand is held once in `written`, and what `value` holds again
-  is typing's (the `var` read, or a constant);
+  `value` is typing's (the `var` read, or a constant); for a statement
+  expression, whose `written` holds the lvalue too, `value` is that
+  lvalue with each `folded` node in it replaced by its `value`
+  (`unfoldE`), so that what is folded is held once, in `written`, and
+  nested ones do not double at each level;
 - `foldedArgs (args e)`: the arguments as written that typing folded into
   a builtin's call `e`, typed, not evaluated, in source order (#508): a
   constant memory order (`__atomic_load_n (p, 2 + 3)`) and a constant weak
@@ -7045,12 +7048,18 @@ constructors, with the same fields and meaning, and in addition:
   that is not a definition's (`void g(int n, int a[n++]);`, the
   parameter types of a function pointer's, in a declarator or a type
   name, `sizeof (void (*)(int, int[n++]))`), typed and not evaluated, with
-  its hidden bound's name (a definition's own parameters' bounds are in
-  its parameters); `attrExpr attr index e value`, an expression argument
+  its hidden bound's name and `params`, the parameters in scope there,
+  which its `local` references name (those before it in its prototype,
+  then those of each prototype around it, innermost first, each by name
+  and adjusted type: in `int k(int n) { void q(int n, int c[n]); }`,
+  `q`'s `n`; a definition's own parameters' bounds are in its
+  parameters); `attrExpr attr index e value`, an expression argument
   of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`),
   typed, not evaluated, with its value when it is an integer constant;
-  and `attrName attr index name loc span`, an identifier argument (the
-  machine mode of `mode`, the deallocator of `malloc`). They are in the
+  and `attrName attr index name wrappers loc span`, an identifier
+  argument (the machine mode of `mode`, the deallocator of `malloc`), with
+  the operators written around it, outermost first (`paren`, `addrOf`,
+  `deref`, each with its span: `malloc ((&f), 1)`). They are in the
   `writtenParts` of the function body they are written in, or of the
   program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
   An attribute typing ignores or refuses keeps nothing.
@@ -7576,10 +7585,11 @@ which `tests/json/run.sh` checks is up to date):
   `caseLow` or `caseHigh`), then `e`, the expression, and `value`, an
   integer; the decoder refuses an `enum` that names no enumeration;
 - `writtenParts`, after `constExprs`, when not empty: an array of
-  objects, each with `kind` `prototypeBound` (with `bound` and `size`),
-  `attrExpr` (with `attribute`, `index`, `e` and `value`, an integer or
-  `null`) or `attrName` (with `attribute`, `index`, `name`, `loc` and
-  `span`);
+  objects, each with `kind` `prototypeBound` (with `bound`, `size` and
+  `params`, each with `name` and `type`), `attrExpr` (with `attribute`,
+  `index`, `e` and `value`, an integer or `null`) or `attrName` (with
+  `attribute`, `index`, `name`, `wrappers`, each with `kind`, `paren`,
+  `addrOf` or `deref`, and `span`, `loc` and `span`);
 - `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the

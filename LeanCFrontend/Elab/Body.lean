@@ -3691,7 +3691,10 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
             fail x.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType x.ty}'"
           -- The expression as written, folded to `x` (#508), unless it is
           -- `x` itself (an lvalue, which `gccFoldedLvalue?` gives as it is).
-          value := some (if raw.cat == .lvalue then x else mkE (.folded raw x) x.ty x.cat x.loc raw.span)
+          -- `raw` holds `x`: what is folded in `x` is kept once, in `raw`
+          -- (`unfoldE`), so that nested ones do not double at each level.
+          value := some (if raw.cat == .lvalue then x else
+            mkE (.folded raw (TypedSource.unfoldE x)) x.ty x.cat x.loc raw.span)
           cat := .lvalue
         else value := some (← lvalueConv raw)
       | none => value := some (← lvalueConv raw)
@@ -3967,8 +3970,18 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
       for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
         dropped x
     -- The constant expressions and written parts of the type name are
-    -- kept: it is not typed again (#487, #508).
-    else set { (s0.withErrorsOf s1) with constExprs := s1.constExprs, writtenParts := s1.writtenParts }
+    -- kept: it is not typed again (#487, #508). The string literals and
+    -- objects they refer to are kept in the source-only storage
+    -- (`State.keepSourceOnly`), with the names drawn for them (#508).
+    else
+      let (_, so, _, consts, parts) := s0.keepSourceOnly s1 none
+      let s2 := { (s0.withErrorsOf s1) with constExprs := s0.constExprs ++ consts,
+                                             writtenParts := s0.writtenParts ++ parts }
+      let o := s0.sourceOnly
+      set (if so.strings.size == o.strings.size && so.globals.size == o.globals.size &&
+            so.locals.size == o.locals.size && so.composites.size == o.composites.size &&
+            so.enums.size == o.enums.size && so.functions.size == o.functions.size then s2
+        else { s2.withNamesOf s1 with sourceOnly := so })
   -- (The literal's type as written: what it declares is kept, and when it
   -- declares nothing, the tables it names are as before.)
   return if same then some (ct, l, b, .list l items, need) else none
@@ -6105,12 +6118,18 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   let d ← declarator H s.type f.decl .decl
   -- The bounds of the definition's own parameters are evaluated on entry
   -- (6.9.1p10), not kept as a prototype's are (`ParamInfo.keptAt`, #508).
+  -- (Only the entries from the first of them on are looked at: the
+  -- declarator kept them, after those of the declarations before.)
   if let some ps := d.params then
     let own : Std.HashSet Nat := ps.foldl (init := {}) fun acc p =>
       (List.range p.bounds.size).foldl (fun acc i => acc.insert (p.keptAt + i)) acc
-    if !own.isEmpty then
-      modify fun st => { st with writtenParts :=
-        (st.writtenParts.zipIdx.filter fun (_, i) => !own.contains i).map (·.1) }
+    if let some k0 := ps.foldl (init := none) fun m p =>
+        if p.bounds.isEmpty then m else some (min p.keptAt (m.getD p.keptAt)) then
+      modify fun st =>
+        let ws := st.writtenParts
+        let st := { st with writtenParts := #[] }
+        { st with writtenParts := ws.extract 0 k0 ++
+            ((ws.extract k0 ws.size).zipIdx.filter fun (_, i) => !own.contains (k0 + i)).map (·.1) }
   let deps0 := (← get).paramScopeDeps
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty

@@ -16,6 +16,8 @@ void *al(size_t, size_t) __attribute__((alloc_align(2)));
 typedef int Q __attribute__((mode(QI)));
 void fr(void *);
 void *k(void) __attribute__((malloc(fr, 1)));
+void *k2(void) __attribute__((malloc((&fr))));
+void hh(int n, void (*f)(int m, int b[n + m]));
 _Alignas(long) char c;
 int x;
 _Complex double z(void) { return __builtin_complex(1.0, 2.0); }
@@ -28,6 +30,6 @@ long f(int n, int y[n + 6], int *p) {
   long s = sizeof(void (*)(int, int[n++]));
   s += __builtin_object_size(p, 1 + 0) + __atomic_always_lock_free(sizeof(int), 0)
     + __atomic_is_lock_free(4, 0) + *(char *)__builtin_alloca_with_align(n, 8 * 8);
-  s += ({ (0, v); }) + ({ 1 ? v : v; }) + +n + __extension__ (n + 1);
+  s += ({ (0, v); }) + ({ 1 ? v : v; }) + +n + __extension__ (n + 1) + ({ (0, ({ (0, v); })); });
   return s + d + (lp != 0) + y[0];
 }

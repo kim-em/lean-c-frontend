@@ -886,8 +886,10 @@ requirement `hardwarefloat`).
   the program and of a function body (after `constExprs`), keeps the
   bounds of the parameters of a prototype that is not a definition's
   (`prototypeBound`, `void g(int n, int a[n++]);`, `sizeof (void (*)(int,
-  int[n++]))`) and the arguments of the attributes `alloc_size`,
-  `alloc_align`, `mode` and `malloc` (`attrExpr`, `attrName`); the
+  int[n++]))`, with the parameters in scope there, `params`) and the
+  arguments of the attributes `alloc_size`, `alloc_align`, `mode` and
+  `malloc` (`attrExpr`, and `attrName`, with the operators around the
+  name, `wrappers`); the
   attributes `vector_size` and `cleanup` are refused, so keep nothing.
   Lowering drops all of it: the AST, its JSON and every other output are
   unchanged. `Expr.rawNode` and `Expr.node` see through the four new

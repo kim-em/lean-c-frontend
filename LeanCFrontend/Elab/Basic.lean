@@ -1253,9 +1253,11 @@ state `s1`, and the source-only storage with what it made
 (`TypedSource.SourceOnly`): the composites and enumerations, renumbered
 from `TypedSource.sourceIdBase` on (in `r` and in what is kept), the string
 literals, objects with static storage and functions, and the automatic
-objects of the current function. -/
-def State.keepSourceOnly (s0 s1 : State) (r : AExpr) :
-    AExpr × TypedSource.SourceOnly × Array (Option AExpr) × Array TypedSource.ConstExpr ×
+objects of the current function. With no `r`, what was typed is kept
+for the constant expressions and written parts typed since `s0` (those of
+a type name typing does not type again, `compoundAsList?`, #508). -/
+def State.keepSourceOnly (s0 s1 : State) (r : Option AExpr) :
+    Option AExpr × TypedSource.SourceOnly × Array (Option AExpr) × Array TypedSource.ConstExpr ×
       Array TypedSource.WrittenPart :=
   -- The `typeof` operands, the constant expressions and the written parts
   -- typed since `s0`, kept with `r`.
@@ -1298,7 +1300,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) :
       -- (With the addresses taken: all inside `r`, which declares them.)
       locals := so.locals ++ ls.map fun v =>
         m.localVar (if s1.addrTaken.contains v.name then { v with notRegisterable := true } else v) }
-  (m.expr r, so, typeofs.map (·.map m.expr), consts.map m.constExpr, parts.map (·.mapExpr m.expr))
+  (r.map m.expr, so, typeofs.map (·.map m.expr), consts.map m.constExpr, parts.map (·.mapExpr m.expr m.qt))
 
 /-- `s0` with the numbers of the generated names of the later state `s1`
 (`State.localNames`, `fileLocalNames`, `ownedNames`): those that typing
@@ -1325,7 +1327,8 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   try
     let (r, b) ← x
     let s1 ← get
-    let (r, so, typeofs, consts, parts) := s.keepSourceOnly s1 r
+    let (r', so, typeofs, consts, parts) := s.keepSourceOnly s1 (some r)
+    let r := r'.getD r
     -- The `typeof` operands, constant expressions and written parts in
     -- `r` are kept, as `r` is.
     let s2 := (s.withDiagnosticsOf s1).withNamesOf s1
@@ -1990,7 +1993,7 @@ def State.mapKeptSince (s : State) (m : TypedSource.IdMap) (t0 c0 w0 : Nat) : St
   let s := { s with typeofOperands := #[], constExprs := #[], writtenParts := #[] }
   { s with typeofOperands := ts.extract 0 t0 ++ (ts.extract t0 ts.size).map (·.map m.expr),
            constExprs := cs.extract 0 c0 ++ (cs.extract c0 cs.size).map m.constExpr,
-           writtenParts := ws.extract 0 w0 ++ (ws.extract w0 ws.size).map (·.mapExpr m.expr) }
+           writtenParts := ws.extract 0 w0 ++ (ws.extract w0 ws.size).map (·.mapExpr m.expr m.qt) }
 
 /-- `x`'s result, typed and checked in place but not evaluated (a generic
 selection's other associations, the operand of `__builtin_constant_p`, a

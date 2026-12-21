@@ -658,10 +658,11 @@ def attrIntArg? (H : Hooks) (attr : String) (index : Nat) (e : Syntax.Expr) : El
   return v?
 
 /-- Keep the identifier argument `name` (at `pos`) of the attribute `attr`
-as written, the argument `e` (`TypedSource.WrittenPart.attrName`, #508). -/
-def keepAttrName (attr : String) (index : Nat) (name : String) (pos : SrcPos) (e : Syntax.Expr) :
-    ElabM Unit :=
-  keepWritten (.attrName attr index name pos (.ofPair e.loc.first e.loc.last))
+as written, the argument `e`, with the operators around the name
+(`wrappers`; `TypedSource.WrittenPart.attrName`, #508). -/
+def keepAttrName (attr : String) (index : Nat) (name : String) (pos : SrcPos) (e : Syntax.Expr)
+    (wrappers : Array (String × TypedSource.Span) := #[]) : ElabM Unit :=
+  keepWritten (.attrName attr index name wrappers pos (.ofPair e.loc.first e.loc.last))
 
 /-- The deallocator a `malloc` attribute's first argument names (`f`,
 `(f)`, `&f` or `*f`), as GCC 14 takes it (black-box tests): its
@@ -670,15 +671,18 @@ prototype. An argument that names no function is an error ("'malloc'
 attribute argument 1 does not name a function"), an undeclared name is
 one as in an expression; another form of argument, which GCC sometimes
 accepts (`free + 0`), is not supported. -/
-partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) (written : Syntax.Expr := e) :
-    ElabM (Option (List QualType × Bool)) := do
+partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) (written : Syntax.Expr := e)
+    (wrappers : Array (String × TypedSource.Span) := #[]) : ElabM (Option (List QualType × Bool)) := do
   let notFunction {α} : ElabM α :=
     fail pos "attr.bad-argument" "'malloc' attribute argument 1 does not name a function"
+  let span (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
   match e with
-  | .paren _ e' | .unary _ .addrOf e' | .unary _ .deref e' => deallocOf H pos e' written
+  | .paren l e' => deallocOf H pos e' written (wrappers.push ("paren", span l))
+  | .unary l .addrOf e' => deallocOf H pos e' written (wrappers.push ("addrOf", span l))
+  | .unary l .deref e' => deallocOf H pos e' written (wrappers.push ("deref", span l))
   | .ident l n =>
     -- (The name, with the argument as written, #508.)
-    let keep : ElabM Unit := keepAttrName "malloc" 0 n l.pos written
+    let keep : ElabM Unit := keepAttrName "malloc" 0 n l.pos written wrappers
     match ← lookupOrdinary n with
     | some (.function idx) =>
       match (← get).functions[idx]? with
@@ -1426,6 +1430,21 @@ inductive DirectPre where
 /-- The pointers' attributes of a declarator, and what its direct
 declarator gives (`DirectPre`). -/
 abbrev DeclaratorPre := Array AttrInfo × DirectPre
+
+/-- The parameters in scope in the prototypes being typed, as a
+prototype's bound refers to them (`TypedSource.WrittenPart.prototypeBound`,
+#508): those of the innermost prototype scope, in order, then those of each
+prototype scope around it, by their names and adjusted types. -/
+def prototypeBindings (s : State) : Array (String × QualType) := Id.run do
+  let mut out := #[]
+  let mut d := s.scopes.size - 1
+  while d > 0 do
+    let some sc := s.scopes[d]? | break
+    if sc.kind != .prototype then break
+    for n in sc.ordinaryNames do
+      if let some (.local u t) := s.ordinary.findAt? d n then out := out.push (u, t)
+    d := d - 1
+  return out
 
 mutual
 
@@ -2627,7 +2646,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- own parameters: kept (`TypedSource.WrittenPart.prototypeBound`,
         -- #508), and taken back by the definition (`ParamInfo.keptAt`).
         let keptAt := (← get).writtenParts.size
-        for (b, x, _) in bounds do keepWritten (.prototypeBound b x)
+        if !bounds.isEmpty then
+          let params := prototypeBindings (← get)
+          for (b, x, _) in bounds do keepWritten (.prototypeBound b x params)
         -- The GNU attributes after the declarator, with the parameter's
         -- others, as after a K&R parameter's declarator.
         let ta ← processAttrs H .param attrs { s.attrs.merge d.attrs with modes := #[] }
