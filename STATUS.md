@@ -883,7 +883,14 @@ requirement `hardwarefloat`).
   that is itself not evaluated (`sizeof (({ sizeof ((int){n}); }))`, in
   the function's `locals` only). Before, the AST left them out, though
   typing had made them (numbered them), which `--emit=locals-check`
-  reported as `internal.locals`. GCC evaluates none
+  reported as `internal.locals`. Such an object of variably modified type
+  (a compound literal `(int (*)[n]){0}` there, and as before in the
+  operand of `sizeof` or `_Generic`, `sizeof ((int (*)[n]){0})`) is now in
+  the function's `locals` only, with `inBlock` false, as the objects of a
+  dropped statement expression are: it was in its block's list, whose
+  `--emit=c` declaration read bounds never set, and which, after a `case`
+  label, jumped into the scope of a variably modified identifier (#510,
+  item 1). GCC evaluates none
   of these size expressions (black-box tests, no literal is made), and
   neither does the AST: only the lists change, and `--emit=c` declares
   the objects. No corpus file nor real-code unit has such a construct

@@ -1213,7 +1213,12 @@ def dropSites : List String :=
     "int f(int n) { return sizeof (({ sizeof ((int){n}); })); }",
     "int f(int n) { return sizeof (int (*)[({ sizeof (int (*)[(int){n}]); })]); }",
     "int f(int n) { return _Generic (({ sizeof ((int){n}); }), default: 1); }",
-    "int f(int n) { return sizeof (({ int y = sizeof ((int){n}); ({ int z = sizeof ((int){y}); z; }); })); }" ]
+    "int f(int n) { return sizeof (({ int y = sizeof ((int){n}); ({ int z = sizeof ((int){y}); z; }); })); }",
+    -- Dropped objects of variably modified type, in the function's list
+    -- only (#509, #510).
+    "int f(int n) { switch (n) { case 1: return sizeof (int (*)[!!(int (*)[n]){0} + 1]); } return 0; }",
+    "int f(int n) { switch (n) { case 1: return sizeof ((int (*)[n]){0}); } return 0; }",
+    "int f(int n) { { return _Generic ((int (*)[n]){0}, default: 1); } }" ]
 
 /-- Typing declares every automatic object it makes, at each drop site
 (`Options.checkLocals`, `TypedSource.checkDecls`), and the check finds an

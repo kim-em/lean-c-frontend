@@ -105,6 +105,7 @@
 # #502: tests/embed/fixture/c/src/main.c and chains.c re-recorded with main's binary at 194d8913 (in the lcf-aarch64 container), now run as tests/embed/run.sh elaborates them, in their manifest's pinned environment (the manifest rule of STAGED_FLAG_TABLE: in tests/embed/fixture/c, as src/NAME.c, in gnu17, with -Iinc2 -Iinc), so main.c finds its headers (it was cpp.include-not-found) and both have their logical names (src/main.c, inc/a.h). Each output equals a7f1831's with the same flags but for #386 (capabilities), #420 (the align of the va_list composite's members), #402 (positions, sections) and decision 77d's renaming (tests/staged/bijection.py): 0 unexplained
 # #503: tests/json/as_written.c, new in #503, added with main's binary at 4bc7ef66 (the branch's gives the same output), in the lcf-aarch64 container
 # #509: tests/interp/progs/unevaluated_bound_objects.c, new in #509, added with the branch's binary (on b93fd1e9; main's lists none of the objects of its unevaluated size expressions, which is #509), in the lcf-aarch64 container
+# #509 (#510 item 1): tests/json/sizeof_erased_vm.c re-recorded with the branch's binary (on b93fd1e9): the compound literal of variably modified type in the operand of literal_m1's sizeof, (int (*)[++n]){0}, which typing drops, is now in the function's locals only (inBlock false), no longer in its block's list; the output equals main's otherwise, in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -1786,7 +1787,7 @@ tests/interp/progs/subarrays.c 35955ee1c3e01e3ae47d610a0aa2fb292b73f309ff42c424b
 tests/interp/progs/switch_odd.c 4569b3dff83993643c369e50c763a26df51d63e65f254438d79e75dc08b525b9 host
 tests/interp/progs/typeof_vla_no_declarator.c bcf0b66ca6a5edc0f3981edfe97d8e5d50768eaaea9be007e0deab541b67a4d1 host
 tests/interp/progs/types_compatible_arrays.c 6064fcb8afe51c1ceeb8f302afd3825b99336f7de3957c104c144d22e5bfd785 host
-tests/interp/progs/unevaluated_bound_objects.c 0c53e9e27f762ac5e82fffe4165ef6b9bbd29cf55b8dfdc86f602e8e6cfafe6c host
+tests/interp/progs/unevaluated_bound_objects.c e2f35b50c35dfec9a984fb08a228ecc999d6d7692832ca33ad003df59dedecb8 host
 tests/interp/progs/unions.c c94984775a30e66a9809b1e9955651c04f12e498993b036be907d37f50ebf67d host
 tests/interp/progs/unseq_bitfield_orders.c 61837af5c3ad13d47296b5a55c15e61549ff106364a4ff9fe091356739a5e6cf
 tests/interp/progs/unseq_complex_zero_large.c e87cae1939411a005d4155952a7994e0b2d692d537019a77fa4f934e42b0aac3
@@ -2063,7 +2064,7 @@ tests/json/permissive/implicit_after_block.c 38dca745b46679246109dda0cbe273b846c
 tests/json/permissive/int_ptr_add.c 2604c284ad150919a1fac4655839c9929ce09ba05fbcb58c975df6df0d04c9fb
 tests/json/regvars.c eb3eceb029fdbdea5895a3ddb872ceff2a76eaf2cdd308cafcb9e6e98ec79b85
 tests/json/sample.c bf91e5927fb9b6d4067f9f5ebe5aba7e3081fb0fb28d90978e851d5c600571f4
-tests/json/sizeof_erased_vm.c 93576ea000be5a37e5471bf61b5995ecd2f6bc107df3e1c046c4b0e9745d8ce4
+tests/json/sizeof_erased_vm.c 849f73c2dd41554b2d914a07e5b2086155fbbcf4356eadbfe5c1a199c863092f
 tests/json/temps.c b9780255e18ae5b759323f7cb33465a09e112ae059b94caa73f23bb6ae2eb348
 tests/json/vla.c 372440ea688e956697cb7ca140fea6154e5e39a24d9bf2e34e1c4d328b91f18a
 tests/layout/aggregates.c 1eb1d989421c5515a78da8655405401f31ff9364851ea0817279a5e8d027b536 host

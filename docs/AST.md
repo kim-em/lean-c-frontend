@@ -6872,7 +6872,12 @@ constructors, with the same fields and meaning, and in addition:
   dropped code too (`int a[sizeof ({ int x; x; })];`, and `sizeof (({
   sizeof ((int){n}); }))`, whose literal the inner `sizeof` drops, #509),
   at the end of the body, with `inBlock` false, as only the function's
-  `locals` lists it.
+  `locals` lists it. So is one of variably modified type (`sizeof ((int
+  (*)[n]){0})`, `sizeof (int (*)[!!(int (*)[n]){0} + 1])`), whatever its
+  scope: its bounds are never set, and a block that listed it would begin
+  the scope of a variably modified identifier, which a jump into the block
+  (`case 1: return sizeof ((int (*)[n]){0});`) must not pass (6.8.6.1p1),
+  #509.
   One made in an expression that is checked but not evaluated, whose
   objects typing does not keep (`Elab.typedOnly`), is the source-only
   storage's (below), and its `index` means nothing. The statement `seq (body)` is statements in sequence

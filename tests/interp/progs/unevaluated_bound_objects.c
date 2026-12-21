@@ -9,9 +9,12 @@
    those of a `sizeof` operand (`sizeof ((int){n})`) and of
    `__builtin_types_compatible_p` (docs/AST.md, What typing makes), which
    `--emit=locals-check` checks (tests/elab/run.sh); so are the objects a
-   statement expression that is itself dropped declares (dropped_scope). A
-   variable length array type name's bound is evaluated, its literal made
-   (vla). */
+   statement expression that is itself dropped declares (dropped_scope).
+   Such an object of variably modified type is in the function's list only,
+   so a `case` label or a `goto` past it does not jump into the scope of a
+   variably modified identifier, in the AST or in the --emit=c output (sw_*,
+   goto_operand). A variable length array type name's bound is evaluated,
+   its literal made (vla). */
 #include <stdio.h>
 static int cnt;
 static int g(int n) { cnt++; return n; }
@@ -60,6 +63,14 @@ static int dropped_scope(int n) { return sizeof(({ sizeof((int){n}); })); }
 static int dropped_scope_bound(int n) { return sizeof(int (*)[({ sizeof(int (*)[(int){n}]); })]); }
 static int dropped_scope_generic(int n) { return _Generic(({ sizeof((int){n}); }), default: 1); }
 static int dropped_scopes(int n) { return sizeof(({ int y = sizeof((int){n}); ({ int z = sizeof((int){y}); z; }); })); }
+static int sw_sizeof(int n) { switch (n) { case 3: return sizeof(int (*)[!!(int (*)[n]){0} + 1]); } return 0; }
+static int sw_alignof(int n) { switch (n) { case 3: return _Alignof(int (*)[!!(int (*)[n]){0} + 1]); } return 0; }
+static int sw_alignas(int n) { switch (n) { case 3: { _Alignas(int (*)[!!(int (*)[n]){0} + 1]) int x = 1; return x; } } return 0; }
+static int sw_proto(int n) { switch (n) { case 3: { int (*p)(int a[!!(int (*)[n]){0} + 1]) = 0; return p == 0; } } return 0; }
+static int sw_static(int n) { switch (n) { case 3: { static int (*p)[1] = (int (*)[!!(int (*)[n]){0} + 1])0; return p == 0; } } return 0; }
+static int sw_operand(int n) { switch (n) { case 3: return sizeof((int (*)[n]){0}); } return 0; }
+static int sw_generic(int n) { switch (n) { case 3: return _Generic((int (*)[n]){0}, default: 1); } return 0; }
+static int goto_operand(int n) { if (n) goto out; { return sizeof((int (*)[n]){0}); } out: return 2; }
 static int vla(int n) { cnt = 0; int r = sizeof(int [(int){g(n)}]); return r + cnt; }
 int main(void) {
   printf("%d %d %d %d %d %d\n", issue(3), probe(3), address(3), align_type(3), gnu_align(3), two(3));
@@ -69,6 +80,7 @@ int main(void) {
   printf("%d %d %d %d %d %d\n", case_body(3), static_cast(3), alignas_type(3), alignas_vla(3), proto_ptr(3), proto_param(3));
   printf("%d %d %d %d %d %d\n", proto_addr(3), block_decl(3), proto_typedef(3), proto_sizeof(3), proto_both(3), proto_member(3));
   printf("%d %d %d %d %d %d\n", proto_compat(3), proto_generic(3), vm_literal(3), vm_literal_alignas(3), vm_literal_proto(3), dropped_scope(3));
-  printf("%d %d %d %d\n", dropped_scope_bound(3), dropped_scope_generic(3), dropped_scopes(3), vla(3));
+  printf("%d %d %d %d %d %d\n", dropped_scope_bound(3), dropped_scope_generic(3), dropped_scopes(3), sw_sizeof(3), sw_alignof(3), sw_alignas(3));
+  printf("%d %d %d %d %d %d\n", sw_proto(3), sw_static(3), sw_operand(3), sw_generic(3), goto_operand(3), vla(3));
   return 0;
 }

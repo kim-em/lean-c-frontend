@@ -5161,7 +5161,23 @@ partial def closeScope (keep : List String) (ss : Array TypedSource.Stmt) (v : O
   modifyFn fun c => { c with blocks := c.blocks.pop, scopeIds := c.scopeIds.pop,
                              dropped := if ds.isEmpty then c.dropped else c.dropped.erase id,
                              droppedIdx := ds.foldl (fun s d => s.erase d.index) c.droppedIdx }
-  let ss := ss ++ droppedDeclares ds ss v
+  -- An object of variably modified type that typing dropped (`sizeof
+  -- ((int (*)[n]){0})`, `sizeof (int (*)[!!(int (*)[n]){0} + 1])`) is in
+  -- the function's list only (`LocalDecl.inBlock`), as an object of a
+  -- dropped scope is: its bounds are never set, and a block that listed it
+  -- would begin the scope of a variably modified identifier, which a jump
+  -- into the block (a `case` label) must not pass (C11 6.8.6.1p1), nor
+  -- would `--emit=c` declare it without reading its unset bounds (#509).
+  let dds := (droppedDeclares ds ss v).map fun st => match st with
+    | .declare d => if (TypedSource.typeBounds d.var.type.ty).isEmpty then st else .declare { d with inBlock := false }
+    | st => st
+  let vmIdx := dds.filterMap fun st => match st with
+    | .declare d => if d.inBlock then none else some d.index
+    | _ => none
+  if !vmIdx.isEmpty then
+    modifyFn fun c => { c with owners := vmIdx.foldl (fun o i => if i < o.size then o.set! i 0 else o) c.owners }
+  let decls := decls.filter fun x => !vmIdx.contains x.index
+  let ss := ss ++ dds
   if !keep.isEmpty then
     let kept := decls.filter (keep.contains ·.name)
     if !kept.isEmpty then
@@ -6388,7 +6404,10 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   -- A test aid only (`Options.checkLocals`), while there is no error
   -- (after which typing may drop what it made, and nothing is lowered).
   if (← get).opts.checkLocals && !(← get).diags.any (·.severity == .error) then
-    if let some why := TypedSource.checkDecls c.locals c.owners body then
+    -- (The owners after `closeScope`, which moves a dropped object of
+    -- variably modified type to the function's list only.)
+    let owners := ((← getFn).map (·.owners)).getD c.owners
+    if let some why := TypedSource.checkDecls c.locals owners body then
       error f.loc.pos "internal.locals"
         s!"internal error: the typed body of '{name}' does not declare its objects as typing made them ({why}); this is a bug in lean-cfront"
   warnJumpsPastInit f.loc.pos body

@@ -178,12 +178,15 @@ structure LocalDecl where
   of the tree is not that order (`int x = ({ int y; y; }) + (int){1};`
   makes `x`, `y`, then the literal). -/
   index : Nat
-  /-- Whether the object is in its scope's list. Two kinds of object are
+  /-- Whether the object is in its scope's list. Three kinds of object are
   in the function's list only (`Ast.FunctionBody.locals`): a variable
   length array object (its storage is allocated by `vlaAlloc` and freed by
-  `vlaFree`), and an object of a scope that is itself in code typing
+  `vlaFree`), an object of a scope that is itself in code typing
   drops (`return sizeof ({ int x; x; });`: the statement expression goes
-  with the constant it gives), whose `declare` is at the end of the body. -/
+  with the constant it gives), whose `declare` is at the end of the body,
+  and an object of variably modified type made in code typing drops
+  (`sizeof ((int (*)[n]){0})`, whose bounds are never set: a block that
+  listed it would begin the scope of a variably modified identifier, #509). -/
   inBlock : Bool := true
   /-- Whether the declaration begins the scope of a variably modified
   identifier other than a variable length array, for the jump rules (C11
