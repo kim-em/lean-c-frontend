@@ -376,6 +376,44 @@ structure DeclScopes where
   digests : Std.HashMap Nat (Option String) := {}
   deriving Inhabited
 
+/-- An entity declared `deprecated` (#473): GNU `__attribute__((deprecated))`
+or `deprecated(MSG)`, C23 `[[deprecated]]` or `[[deprecated(MSG)]]`. -/
+structure DeprecatedInfo where
+  /-- Its name, as the warning gives it; empty for a structure, union or
+  enumeration without a tag ("type is deprecated"). -/
+  name : String
+  /-- The message of the last `deprecated` attribute that had one (GCC 14
+  keeps it when a later one has none). -/
+  msg : Option String := none
+  /-- Its latest declaration, which the note "declared here" shows; none for
+  a typedef name, as GCC gives none. -/
+  declared : Option SrcPos := none
+  deriving Inhabited
+
+/-- `old`, declared deprecated again (or redeclared, `msg` none) by a later
+declaration: the latest message, and the latest declaration. -/
+def DeprecatedInfo.update (old : Option DeprecatedInfo) (new : DeprecatedInfo) : DeprecatedInfo :=
+  match old with
+  | some o => { new with msg := new.msg <|> o.msg }
+  | none => new
+
+/-- The deprecated entities (`DeprecatedInfo`), by what identifies each:
+objects with linkage or static storage and functions by index (so the
+declarations of one entity share it, in any scope), automatic objects by
+unique name, typedef names and enumeration constants by name and the depth
+of the scope that binds them (`State.ordinary`; `popScopesTo` forgets
+those of a scope it closes), tags by their type, and members by their
+structure or union and name. -/
+structure Deprecations where
+  globals : Std.HashMap Nat DeprecatedInfo := {}
+  functions : Std.HashMap Nat DeprecatedInfo := {}
+  locals : Std.HashMap String DeprecatedInfo := {}
+  byScope : Std.HashMap (String × Nat) DeprecatedInfo := {}
+  composites : Std.HashMap Nat DeprecatedInfo := {}
+  enums : Std.HashMap Nat DeprecatedInfo := {}
+  members : Std.HashMap (Nat × String) DeprecatedInfo := {}
+  deriving Inhabited
+
 structure State where
   target : Target
   dialect : Dialect
@@ -747,7 +785,35 @@ structure State where
   /-- What the declarations' scopes and provenance come from
   (`DeclScopes`, `declaredAt`). -/
   declScopes : DeclScopes := {}
+  /-- The entities declared `deprecated` (#473). -/
+  deprecations : Deprecations := {}
+  /-- The deprecated members of the structure or union whose members are
+  being elaborated, by name (`structSpec` records them in
+  `Deprecations.members`). -/
+  pendingMemberDeps : Array (String × DeprecatedInfo) := #[]
+  /-- The name, position and deprecation (`noteDeclaration`) of the
+  ordinary declaration being elaborated, until it binds the name
+  (`bindOrdinaryIn`) or ends. -/
+  pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
   deriving Inhabited
+
+/-- `noteDeclaration`, for the entity `b` that `name` is bound to at `depth`. -/
+def State.noteDeprecation (s : State) (name : String) (depth : Nat) (b : OrdBinding)
+    (pos : SrcPos) (dep : Option (Option String)) : State :=
+  let ds := s.deprecations
+  let old := match b with
+    | .global idx => ds.globals[idx]?
+    | .function idx => ds.functions[idx]?
+    | .local u _ => ds.locals[u]?
+    | .typedef _ | .enumConst .. => ds.byScope[(name, depth)]?
+  if dep.isNone && old.isNone then s else
+  let declared := match b with | .typedef _ => none | _ => some pos
+  let info := DeprecatedInfo.update old { name, msg := dep.getD none, declared }
+  { s with deprecations := match b with
+    | .global idx => { ds with globals := ds.globals.insert idx info }
+    | .function idx => { ds with functions := ds.functions.insert idx info }
+    | .local u _ => { ds with locals := ds.locals.insert u info }
+    | .typedef _ | .enumConst .. => { ds with byScope := ds.byScope.insert (name, depth) info } }
 
 abbrev ElabM := EStateM Unit State
 
@@ -826,6 +892,64 @@ def permerror (n : WarningName) (pos : SrcPos) (id msg : String) : ElabM Bool :=
 /-- Whether the error of `permerror n` at `pos` would be one. -/
 def permerrorIsError (n : WarningName) (pos : SrcPos) : ElabM Bool := do
   return (← namedOutcome n (!(← get).opts.permissive) pos) == some true
+
+/-! ## Deprecated entities (#473) -/
+
+/-- The binding of `name`, with the depth of the scope that binds it. -/
+def lookupOrdinaryDepth (name : String) : ElabM (Option (Nat × OrdBinding)) :=
+  return (← get).ordinary[name]?.bind (·.head?)
+
+/-- Warn at `pos` about a use of the deprecated entity `info`, as GCC 14's
+-Wdeprecated-declarations (`warn.deprecated`), which the warning options
+control (`namedDiag`). -/
+def warnDeprecated (pos : SrcPos) (info : DeprecatedInfo) : ElabM Unit := do
+  let what := if info.name.isEmpty then "type" else s!"'{info.name}'"
+  let msg := match info.msg with
+    | some m => s!"{what} is deprecated: {m}"
+    | none => s!"{what} is deprecated"
+  let notes : List DiagNote := match info.declared with
+    | some p => [{ range := rangeAt p, message := "declared here" }]
+    | none => []
+  let o ← namedOutcome .deprecatedDeclarations false pos
+  reportOutcome o { (Diagnostic.warning "warn.deprecated" msg (rangeAt pos)) with notes }
+
+/-- The deprecation of the entity the ordinary identifier `name` denotes,
+bound at `depth` as `b`, if it is deprecated. -/
+def ordinaryDeprecation? (name : String) (depth : Nat) (b : OrdBinding) : ElabM (Option DeprecatedInfo) := do
+  let ds := (← get).deprecations
+  return match b with
+    | .global idx => ds.globals[idx]?
+    | .function idx => ds.functions[idx]?
+    | .local u _ => ds.locals[u]?
+    | .typedef _ | .enumConst .. => ds.byScope[(name, depth)]?
+
+/-- Record that the entity the ordinary identifier `name` denotes is
+declared again at `pos`, deprecated (with the message, if any) when `dep`
+is some: a deprecated entity stays deprecated, and the note shows its
+latest declaration. -/
+def noteDeclaration (name : String) (pos : SrcPos) (dep : Option (Option String)) : ElabM Unit := do
+  let some (depth, b) ← lookupOrdinaryDepth name | return
+  modify (·.noteDeprecation name depth b pos dep)
+
+/-- Warn at `pos` if the ordinary identifier `name`, used there, denotes a
+deprecated entity. -/
+def checkDeprecatedUse (name : String) (pos : SrcPos) : ElabM Unit := do
+  let some (depth, b) ← lookupOrdinaryDepth name | return
+  if let some info ← ordinaryDeprecation? name depth b then warnDeprecated pos info
+
+/-- The deprecation of a structure, union or enumeration type, if its tag
+is deprecated. -/
+def typeDeprecation? (t : CType) : ElabM (Option DeprecatedInfo) := do
+  let ds := (← get).deprecations
+  return match t with
+    | .composite id => ds.composites[id]?
+    | .enum id => ds.enums[id]?
+    | _ => none
+
+/-- Warn at `pos` if the member `name` of the structure or union `id` is
+deprecated. -/
+def checkDeprecatedMember (id : Nat) (name : String) (pos : SrcPos) : ElabM Unit := do
+  if let some info := (← get).deprecations.members[(id, name)]? then warnDeprecated pos info
 
 /-! ## Elaboration profiles -/
 
@@ -1192,7 +1316,8 @@ def popScopesTo (n : Nat) : ElabM Unit := modify fun s => Id.run do
     let sc := s.scopes.back!
     s := { s with scopes := s.scopes.pop }
     for name in sc.ordinaryNames do
-      s := { s with ordinary := s.ordinary.unbind d name }
+      s := { s with ordinary := s.ordinary.unbind d name,
+                    deprecations := { s.deprecations with byScope := s.deprecations.byScope.erase (name, d) } }
     for name in sc.tagNames do
       s := { s with tags := s.tags.unbind d name }
   return s
@@ -1287,6 +1412,13 @@ def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :
   modify fun s =>
     let (m, fresh) := s.ordinary.bind depth name b
     let s := { s with ordinary := m }
+    -- The declaration being elaborated binds its name: what it declares is
+    -- deprecated from here, before its initialiser (`State.pendingDeprecation`).
+    let s := match s.pendingDeprecation with
+      | some (n, pos, dep) =>
+        if n == name then { s.noteDeprecation name depth b pos dep with pendingDeprecation := none }
+        else s
+      | none => s
     if fresh then { s with scopes := s.scopes.modify depth fun sc =>
       { sc with ordinaryNames := sc.ordinaryNames.push name } }
     else s
