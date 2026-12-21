@@ -107,6 +107,7 @@
 # #494 (branch npc-cast-cast rebased on e08fb0ca): an object pointer compared with a void * now converts to void * (6.5.9p5), not the void * to the object pointer type (the Codex review of #494): vla_emit_forms.c's two such comparisons, (int (*)[])(void *)fa and (int (*)[n])(void *)fa become (void *)fq and (void *)ar
 # #491: 18 entries re-recorded with main's binary at 194d8913, now run with the dialect and flags their own suites give them (STAGED_FLAG_TABLE in run.sh): --elementwise-builtins for tests/elementwise/progs (and, for lean_h.c, -I of the Lean toolchain's headers, named @LEANINC@), -fpermissive for tests/json/permissive, --minimal-math for minimal_math.c and minimal_math_nan.c, -fcommon for tests/staticdata/fcommon.c, --reject=all for tests/profile/ok (alloca.c, headers.c and math-classify.c change), and the dialect of the dialects: line for tests/layout/anonymous_member_attrs_c23.c (gnu23) and enums_c23.c (c23). The 13 that predate the split give a7f1831's output with the same flags but for the changes documented since (#281, #386, #335, #420, #402; for lean_h.c also #327's nullToPointer and #400's __builtin_expect) and decision 77d's renaming of generated names (tests/staged/bijection.py): 0 unexplained. The other 5 (newer than a7f1831, or flags it lacks) give the result their suites expect
 # #498: tests/elab/ok/enum-const-paren.c and tests/json/const_exprs.c, new in #498, added with main's binary at 194d8913 (which includes #498)
+# #491 (Codex review): tests/elementwise/progs/lean_h.c re-recorded with main's binary at 194d8913, the Lean toolchain's headers now given through a link of one length (the code units of __FILE__ in mimalloc.h's asserts named the toolchain's path); its output is still a7f1831's with the same flags but for the changes the #491 note lists
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -1238,7 +1239,7 @@ tests/elab/warn/warning-after-system-macro.c 5f82b57314030940990322e785dc1130c9d
 tests/elementwise/progs/flags.c e2478ab3019b0f50870db4d7776a9ce5428e43f944bac2e19e49ffe01375e6d8 host
 tests/elementwise/progs/has_builtin.c cb46c806e9662a1275be222dd29e46676a9b092411adbf1339a0a3ed2d3516ed host
 tests/elementwise/progs/inline.c bbb661c6f325caa9ba4e09089817bddd84264cb0388606a1077edb2664645b89 host
-tests/elementwise/progs/lean_h.c d5dbea802cf37fad7f4289ccfe007680e1b318ab51b8d0508504847b8cc0fe4a host
+tests/elementwise/progs/lean_h.c 42c9a4d42e836f8c5dde01874a65dc28cbbcf61c52c11bd51346110d6cc9dded host
 tests/elementwise/progs/nans.c 19c8b42dfb60ee7014c8fc6183243bb0729401b24c7d7cc8ba852dec6d08057c host
 tests/elementwise/progs/numbers.c 5c60f80ccb440df0ee913d36590edf238ea1eeb537f417d1f1e9482b331f6777 host
 tests/elementwise/progs/order.c d06e889eb39384d21b8634720ab2750173b4c8fdb64cb0d0f61981a17df80845 host

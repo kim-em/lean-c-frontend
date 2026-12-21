@@ -58,7 +58,15 @@ f="${@: -1}"; E=0
 for a; do [ "$a" = -E ] && E=1; done
 [ -n "${STUB_XDG_LOG:-}" ] && echo "$XDG_CACHE_HOME $(stat -c %a "$XDG_CACHE_HOME")" >> "$STUB_XDG_LOG"
 [ -n "${STUB_ARGS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$PWD/$f" "$XDG_CACHE_HOME" "$*" >> "$STUB_ARGS_LOG"
-[ -n "${STUB_ECHO_ARGS:-}" ] && [ $E = 0 ] && echo "args: $*"
+# (With STUB_ECHO_ARGS, the arguments, and the length and the code units
+# of each -I's directory, as `__FILE__` in a header there would put them
+# in the AST.)
+if [ -n "${STUB_ECHO_ARGS:-}" ] && [ $E = 0 ]; then
+  echo "args: $*"
+  for a; do
+    case $a in -I*) echo "ilen: ${#a} \"units\":[$(printf '%s' "${a#-I}" | od -An -v -tu1 | tr -s ' \n' '  ' | sed 's/^ //; s/ $//; s/ /,/g'),0]" ;; esac
+  done
+fi
 case ${STUB_MODE:-good} in
   segv) kill -SEGV $$ ;;
   exit2) exit 2 ;;
@@ -329,6 +337,7 @@ echo '/* -fno-common */' > "$F/staticdata/n.c"
 printf '/* x */\n/* --minimal-math */\n' > "$F/interp/progs/m.c"
 printf '/* x */\n/* y */\n/* --minimal-math */\n' > "$F/interp/progs/m3.c"
 echo '/* lean-cfront: -std=gnu17 --minimal-math */' > "$F/emitc/progs/m.c"
+printf '/* x */\n/* --minimal-math */\n' > "$F/emitc/progs/m2.c"
 echo 'int o;' > "$F/profile/ok/o.c"
 echo '/* expect: profile.vla */' > "$F/profile/fail/v.c"
 echo 'int e;' > "$F/elementwise/progs/e.c"
@@ -377,13 +386,15 @@ flagok() {
       exactly json/permissive/j.c "-std=gnu17 -fpermissive$a" $t &&
       exactly staticdata/c.c "-std=gnu17 -fcommon$a" $t && exactly staticdata/n.c "-std=gnu17$a" $t &&
       exactly interp/progs/m.c "-std=gnu17 --minimal-math$a" $t && exactly interp/progs/m3.c "-std=gnu17$a" $t &&
-      exactly emitc/progs/m.c "-std=gnu17 --minimal-math$a" $t &&
+      exactly emitc/progs/m.c "-std=gnu17 --minimal-math$a" $t && exactly emitc/progs/m2.c "-std=gnu17$a" $t &&
       exactly profile/fail/v.c "-std=gnu17$a" $t &&
       exactly elementwise/progs/e.c "-std=gnu17 --elementwise-builtins$a" $t &&
       exactly layout/c23.c "-std=c23$a" $t && exactly layout/g.c "-std=gnu17$a" $t || return 1
   done
   exactly profile/ok/o.c "-std=gnu17 --reject=all" && exactly profile/ok/o.c "-std=gnu17 --target=aarch64-linux --cc=$T/bin/xcc" aarch64 &&
-    exactly elementwise/progs/l.c "-std=gnu17 --elementwise-builtins -I$T/lean1" &&
+    runs elementwise/progs/l.c | grep -v -e ' -E ' |
+      grep -q -x -E -e '-std=gnu17 --elementwise-builtins -I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}/include --cpp=internal --emit=json --diagnostics=json l\.c' &&
+    ! runs elementwise/progs/l.c | grep -v -E -e ' -I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}/include ' | grep -q . &&
     exactly elementwise/progs/l.c "-std=gnu17 --elementwise-builtins --target=aarch64-linux --cc=$T/bin/xcc" aarch64
 }
 # recflagok: in a recording, the -E run and the run with the second header
@@ -404,18 +415,21 @@ if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && recflagok; then
 else bad "a recording runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 : > "$T/args"
 LEAN_CFRONT="$T/bin/cf" fl
-if [ $rc = 0 ] && has "17 files compared, 0 different" && flagok; then
+if [ $rc = 0 ] && has "18 files compared, 0 different" && flagok; then
   ok "the check runs each file with the flags its first line declares"
 else bad "the check runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
-# The Lean toolchain's include directory is named @LEANINC@ in what is
-# hashed: with another (of another length) the hashes are the same, and
-# they change with the arguments the stub echoes; without one, the run of
-# the file that includes <lean/lean.h> fails.
+# The Lean toolchain's include directory is given through a link of one
+# length, named @LEANINC@ in what is hashed: with another directory (of
+# another length) the hashes are the same, though the stub echoes the
+# arguments and the -I directory's length; without one, the run of the
+# file that includes <lean/lean.h> fails; and the link is removed.
 lhash() { awk '$1 == "tests/elementwise/progs/l.c" { print $2 }' "$1"; }
 cp "$T/fo/oracle.txt" "$T/fo.plain"
 STUB_ECHO_ARGS=1 fl --update "$T/bin/cf" 0000000; r1=$rc; cp "$T/fo/oracle.txt" "$T/fo.echo"
 STUB_ECHO_ARGS=1 STAGED_LEAN_INCLUDE="$T/lean22" LEAN_CFRONT="$T/bin/cf" FL_CC=/nonexistent/xcc fl
-if [ $r1 = 0 ] && [ $rc = 0 ] && has "17 files compared, 0 different" &&
+ldirs=$(awk -F '\t' '{ print $3 }' "$T/args" | grep -o -E -e '-I/tmp/cfrontend-staged-lean\.[A-Za-z0-9]{10}' | sed 's/^-I//' | sort -u)
+if [ $r1 = 0 ] && [ $rc = 0 ] && has "18 files compared, 0 different" && [ -n "$ldirs" ] &&
+   ! for l in $ldirs; do [ -e "$l" ] && echo "$l"; done | grep -q . &&
    [ -n "$(lhash "$T/fo.echo")" ] && [ "$(lhash "$T/fo.echo")" != "$(lhash "$T/fo.plain")" ]; then
   ok "the Lean toolchain's include directory is not in the hash"
 else bad "the Lean toolchain's include directory is not in the hash" "$(cat "$T/out")"; fi

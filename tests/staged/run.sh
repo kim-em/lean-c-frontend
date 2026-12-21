@@ -304,20 +304,47 @@ hdirs+=("$XDG_CACHE_HOME")
 STAGED_ALT=$(mktemp -d /tmp/cfrontend-staged-alt.XXXXXXXXXX) || { echo "FAIL: no header directory"; exit 1; }
 hdirs+=("$STAGED_ALT")
 export XDG_CACHE_HOME STAGED_ALT
+# The Lean toolchain's include directory (the `lean` rule of
+# STAGED_FLAG_TABLE), given to the frontend as
+# /tmp/cfrontend-staged-lean.XXXXXXXXXX/include, a link to it made for the
+# run (of one length on every host, as the header directory), so that
+# nothing the frontend computes from the path (`__FILE__`, whose string's
+# length is in the AST) depends on where the toolchain is installed; the
+# path is replaced with `@LEANINC@` before hashing. STAGED_LEANINC is
+# empty, and the rule's runs fail, without one.
+STAGED_LEANINC=
+case $mode in realcode|update-realcode|fingerprints) ;; *)
+  linc=${STAGED_LEAN_INCLUDE:-}
+  if [ -z "$linc" ]; then
+    linc=$(cd "$ROOT" && lean --print-prefix 2>/dev/null) && [ -n "$linc" ] && linc=$linc/include || linc=
+  fi
+  if [ -n "$linc" ] && [ -f "$linc/lean/lean.h" ]; then
+    ldir=$(mktemp -d /tmp/cfrontend-staged-lean.XXXXXXXXXX) || { echo "FAIL: no directory for the Lean headers"; exit 1; }
+    hdirs+=("$ldir")
+    ln -s "$linc" "$ldir/include" || { echo "FAIL: cannot link the Lean headers"; exit 1; }
+    STAGED_LEANINC=$ldir/include
+  fi ;;
+esac
+export STAGED_LEANINC
 hdrcache() {
   local base=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   base=$(printf '%s' "$base" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
   sed -E -e "s#$base/cfrontend/include-[^/\"]*#@HDRCACHE@#g"
 }
 export -f hdrcache
-# leanpath DIR: DIR, the Lean toolchain's include directory (the `lean`
-# rule of STAGED_FLAG_TABLE), replaced with `@LEANINC@`; with no DIR, the
-# text as it is.
+# leanpath DIR: DIR, the link to the Lean toolchain's include directory
+# (STAGED_LEANINC), replaced with `@LEANINC@`, and in the code units of a
+# string (`"units":[47,116,...]`, as `__FILE__` in its headers gives it)
+# with those of the same path with its random part (`mktemp`'s) as X's,
+# of the same length; with no DIR, the text as it is.
 leanpath() {
   if [ -z "$1" ]; then cat; return; fi
-  local l
+  local l u c
   l=$(printf '%s' "$1" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
-  sed -E -e "s#$l#@LEANINC@#g"
+  units() { printf '%s' "$1" | od -An -v -tu1 | tr -s ' \n' '  ' | sed 's/^ //; s/ $//; s/ /,/g'; }
+  u=$(units "$1")
+  c=$(units "$(printf '%s' "$1" | sed -E 's#(cfrontend-staged-lean\.)[A-Za-z0-9]{10}#\1XXXXXXXXXX#')")
+  sed -E -e "s#$l#@LEANINC@#g" -e "s#([[,])$u([],])#\1$c\2#g"
 }
 export -f leanpath
 # frontend_ok STATUS OUTPUT: the run ended as the frontend ends (0, or 1
@@ -353,14 +380,20 @@ export -f frontend_ok
 #          host): FLAG is -I@LEANINC@, the include directory of the Lean
 #          toolchain the repository pins (`lean --print-prefix` in the
 #          repository's root, or $STAGED_LEAN_INCLUDE; without one the run
-#          fails), named @LEANINC@ in the output before hashing, so the
-#          hash does not depend on where the toolchain is installed.
+#          fails), through a link of one length (STAGED_LEANINC, below),
+#          so the hash does not depend on where the toolchain is installed.
 # Every suite whose corpus the oracle covers was read for the flags it
 # gives (#488, #491); the others give none but the dialect (read below)
 # and the four the first sentence leaves out. Not covered:
 # tests/embed/fixture, which its suite elaborates through
 # lean-cfront-embed with its manifest's include roots, not lean-cfront's
-# flags (tests/elab/run.sh's locals check leaves it out too).
+# flags (tests/elab/run.sh's locals check leaves it out too). And where a
+# suite runs a file in several configurations, the oracle runs one, the
+# one without a profile or an option where there is such a run:
+# tests/profile/fail (which tests/profile/run.sh also runs with the
+# --reject= its `expect:` line names, and --reject=all, and checks the
+# diagnostic each gives), and tests/interp/multi (also run with
+# --erase-enums).
 STAGED_FLAG_TABLE='
 tests/elab/fail/*.c        word1  -fpermissive            tests/elab/run.sh
 tests/elab/warn/*.c        word1  -fpermissive            tests/elab/run.sh
@@ -370,8 +403,8 @@ tests/elementwise/progs/*.c always --elementwise-builtins tests/elementwise/run.
 tests/elementwise/progs/*.c lean  -I@LEANINC@             tests/elementwise/run.sh
 tests/profile/ok/*.c       native --reject=all            tests/profile/run.sh
 tests/staticdata/*.c       line1  -fcommon                tests/staticdata/run.sh
-tests/emitc/progs/*.c      lines2 --no-check              tests/interp/run.sh
-tests/emitc/progs/*.c      lines2 --minimal-math          tests/interp/run.sh
+tests/emitc/progs/*.c      line1  --no-check              tests/emitc/run.sh
+tests/emitc/progs/*.c      line1  --minimal-math          tests/emitc/run.sh
 tests/interp/progs/*.c     lines2 --no-check              tests/interp/run.sh
 tests/interp/progs/*.c     lines2 --minimal-math          tests/interp/run.sh
 tests/interp/ub/*.c        lines2 --no-check              tests/interp/run.sh
@@ -415,12 +448,8 @@ one() {
       lines2) case $first2 in *"$flag"*) ;; *) continue ;; esac ;;
       lean)
         [ -n "$x64" ] && grep -q '<lean/lean.h>' "$f" || continue
-        leaninc=${STAGED_LEAN_INCLUDE:-}
-        if [ -z "$leaninc" ]; then
-          leaninc=$(cd "$ROOT" && lean --print-prefix 2>/dev/null) && [ -n "$leaninc" ] && leaninc=$leaninc/include ||
-            leaninc=
-        fi
-        [ -n "$leaninc" ] && [ -f "$leaninc/lean/lean.h" ] ||
+        leaninc=$STAGED_LEANINC
+        [ -n "$leaninc" ] ||
           { st="? (no Lean toolchain's lean/lean.h: lean --print-prefix, or STAGED_LEAN_INCLUDE, for $suite)"; failed; return 0; }
         flag=${flag//@LEANINC@/$leaninc} ;;
       *) st="? (rule $when of STAGED_FLAG_TABLE unknown)"; failed; return 0 ;;
