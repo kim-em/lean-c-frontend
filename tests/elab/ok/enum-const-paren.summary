@@ -1,4 +1,3 @@
-translation unit enum-const-paren.c: 4 external declarations
 enum #0 <anonymous>: compatible type unsigned int
   X = 2
   Y = 3
