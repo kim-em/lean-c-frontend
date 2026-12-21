@@ -66,5 +66,19 @@ int main(int argc, char **argv) {
   int *r = (void *)(void *)0;
   p = (V)(V)0;
   printf("%d %d\n", r == 0, p == 0);
+  /* An object pointer compared with a `void *` converts to `void *`
+     (6.5.9p5): `(void *)(void *)0` does not convert to the pointer to a
+     variable length array, whose bound is set only in the arm not taken. */
+  int k = 1;
+  printf("%d %d %d\n", (0 ? (int (*)[++k])0 : 0) != (void *)(void *)0,
+         (void *)(void *)0 == (0 ? (int (*)[++k])0 : 0), k);
+  /* The atomic lock-free queries take a null pointer value, constant
+     cast or not, as having the type's usual alignment, as GCC 14 does. */
+  printf("%d %d %d %d %d %d\n", (int)__atomic_always_lock_free(4, (void *)0),
+         (int)__atomic_always_lock_free(4, (void *)(void *)0),
+         (int)__atomic_always_lock_free(4, (V)(V)0),
+         (int)__atomic_always_lock_free(4, (void *)(void *)(1 - 1)),
+         (int)__atomic_always_lock_free(4, (char *)0),
+         (int)__atomic_is_lock_free(4, (void *)(void *)0));
   return 0;
 }

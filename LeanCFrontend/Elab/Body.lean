@@ -3051,12 +3051,15 @@ partial def lockFreeEvaluated (p : AExpr) : Bool :=
 
 /-- `__atomic_always_lock_free (sz, p)` and `__atomic_is_lock_free (sz, p)`
 for a constant size `sz`: the pointer's pointed-to type gives the
-alignment, and a null pointer constant means the type's usual alignment.
-When the answer is not known, `__atomic_is_lock_free` asks the library. -/
+alignment, and a null pointer constant, or a null pointer constant cast to
+pointer and integer types (`(void *)(void *)0`, which is not one, #494;
+`(char *)0`; `isZeroScalarConstant`), means the type's usual alignment, as
+in GCC 14. When the answer is not known, `__atomic_is_lock_free` asks the
+library. -/
 partial def lockFreeQuery (pos : SrcPos) (n : String) (sz : Int) (p : AExpr) : ElabM AExpr := do
   let t ← target
   let st ← get
-  let aligned ← if ← isNullPointerConstant p then pure true else
+  let aligned ← if ← isZeroScalarConstant p then pure true else
     match p.ty.ty with
     | .pointer pt => pure (match typeLayout st pt.ty with
         | some l => sz.toNat ≤ l.align

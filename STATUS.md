@@ -876,7 +876,13 @@ requirement `hardwarefloat`).
   longer compares with, or is assigned, initialised, passed or returned
   from, it (`conv.incompatible-pointer`, as GCC's -pedantic-errors). The
   checker's `isNullPtrConst` no longer accepts the identity `conv cast`
-  of a `void *` null pointer constant (a tightening). AST and JSON
+  of a `void *` null pointer constant (a tightening). An object pointer
+  compared with a `void *` now converts to the `void *` (6.5.9p5; the
+  `void *` converted to the object pointer's type before, which for a
+  pointer to a variable length array spelt its bound in `--emit=c`).
+  `__atomic_always_lock_free` and `__atomic_is_lock_free` still take a
+  null pointer value such as `(void *)(void *)0` or `(char *)0` (now
+  too) as having the type's usual alignment, as GCC 14. AST and JSON
   unchanged.
 - **GCC's `may_alias` is kept on types (#480; AST change, decision 36;
   docs/AST.md, *May-alias types*).** `__attribute__((may_alias))` and

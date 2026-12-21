@@ -1191,7 +1191,13 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       return mkE (.cmp op .pointer a (nullTo b a.ty.unqual) false) res .rvalue pos
     if ← isNullPointerConstant a then
       return mkE (.cmp op .pointer (nullTo a b.ty.unqual) b false) res .rvalue pos
-    -- Convert both to a common pointer type when they differ.
+    -- An object pointer compared with a `void *` converts to the `void *`
+    -- (6.5.9p5), not the other way round: so `(void *)(void *)0`, which
+    -- is not a null pointer constant (#494), never converts to a pointer
+    -- to a variable length array. Otherwise both convert to the left
+    -- operand's type when they differ.
+    if q.ty.isVoid && !p.ty.isVoid && !p.ty.isFunction then
+      return mkE (.cmp op .pointer (conv .pointerToPointer a b.ty.unqual) b false) res .rvalue pos
     let b := if bt.same at_ then b else conv .pointerToPointer b a.ty.unqual
     return mkE (.cmp op .pointer a b false) res .rvalue pos
   | .pointer _, _ =>
