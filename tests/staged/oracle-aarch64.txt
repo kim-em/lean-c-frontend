@@ -98,6 +98,8 @@
 # #488: the 29 entries of tests/elab/fail and tests/elab/warn whose expect: line declares -fpermissive re-recorded with it (run.sh passes it now, as tests/elab/run.sh does), with main's binary at 531bac29, in the lcf-aarch64 container. The 12 that predate the split give a7f1831's output with the flag but for the changes documented since (#281's generated libatomic calls, #386's and #335's capabilities and usedExternals, #420's va_list member alignment, #402's position format), checked with those removed: 0 different
 # may_alias tests of #480, recorded with the #480 branch binary (no earlier entry changes: no corpus file used may_alias)
 # #474: tests/interp/multi added (branch link-incomplete-tag binary; output identical to origin/main 8a79910a's)
+# null pointer constant tests of #494, recorded with the #494 branch binary (rebased on e08fb0ca) in the lcf-aarch64 container
+# #494 (branch npc-cast-cast rebased on e08fb0ca, in the lcf-aarch64 container): an object pointer compared with a void * now converts to void * (6.5.9p5), not the void * to the object pointer type (the Codex review of #494): vla_emit_forms.c's two such comparisons
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -799,6 +801,7 @@ tests/elab/fail/non-utf8-identifier.c ea73a012729c532218aae59c9e7047a769059e265c
 tests/elab/fail/non-utf8-lines.c ef9292123156d982abfa5fbe9302e5765987ee9afbce7fa654c78541b9b364c4
 tests/elab/fail/non-utf8-string.c 58eaa6584699148a69db5fe0c8194ad244d93306c1cc2fe2f16a04144f14b015
 tests/elab/fail/not-constant.c fd07b7bd4f23e91b3004bf6a20c75e61aaa60913e21741fe1aa7306f00dcbee2
+tests/elab/fail/npc-cast-cast-function-pointer.c ccae2fd3d0c158ba4fd33e2ee791d9a45ec8450b8a6aefbd16340e8207eaeebf
 tests/elab/fail/nullptr-ordered.c 2bcec246b8c664fa2275a0b1fe8894df03be30a507222a3ac06acabf48e6b724
 tests/elab/fail/nullptr-pre-c23.c d6ece7f284472adfad59d59d5672ceeb19afbefe549cc33e1c0a1eb312e8f857
 tests/elab/fail/object-size-nonconstant.c 960f829f4df1cde549f7ea6b2f62984a067b13eb7f1e1721c31605d02ebede31
@@ -1111,6 +1114,7 @@ tests/elab/ok/may-alias.c b26d72b9f6fb964e9e40d54424d37bada00f9222f7989ee63186e1
 tests/elab/ok/memcpy-folded-size.c 68be92a10b5527376237b644c9e8ee9d7947dc01c25a68b83b37d17cc702db1e
 tests/elab/ok/non-utf8-comments.c c9bde6377b929d4f6821801d42dadf09a4231a4b41bf437f40043e5545aabdeb
 tests/elab/ok/non-utf8-not-output.c cbdbac289c99268d09bce8727cdf9688f75cb8313b895e44bbdc5f6d98160bdb
+tests/elab/ok/npc-cast-cast.c 32fd9e501c54c4c1550361f22d470b4b3888b2c97c50a6a21f5865df508d5030
 tests/elab/ok/offsetof-bounds.c 4166050f42a1da2efd91016aad1e298205f13a4352371ac7bba076499dfb3119 host
 tests/elab/ok/pragma-fenv-access.c bffb45f8e7714b88995a0be899e29a7c1d3d59d2257b3cb6d1c63cf371bb8199
 tests/elab/ok/pragma-stdc.c ac5eca76b446f62ca386156b7138f9b3b72eb9e44ce3a96c6619985c9738d012
@@ -1447,7 +1451,7 @@ tests/emitc/progs/varargs.c 435eee07ea7d34f16785966ca459b103bec7e268e2440d5a1c49
 tests/emitc/progs/varargs_once.c 8c13f3b57aee94f28bc5a4addaa7589e9c92c71dc8b60722c03e1e0cd80ce1e2 host
 tests/emitc/progs/vla.c 2d2445764133e30a617851028aadf0c2dd2ba64c320444f0232c55ce4d9ecf6a host
 tests/emitc/progs/vla_bound_quotients.c 062efb9e86ded900b24e05ca73e1d121fa692e4a8993fe30a492e00b9c27494f host
-tests/emitc/progs/vla_emit_forms.c 7f9dfdbf4ae83ee33b336635634e86416c016c7707c2cd86d6e3c39453caec6d host
+tests/emitc/progs/vla_emit_forms.c 08635ba64441b6915ea3c7335314c860d228380c36df8586490c5fbf4c44b909 host
 tests/emitc/progs/vla_gaps.c daa2d4b2cd26658bda8321b8654af501c92d3cf9475b3d50614499fea200400a host
 tests/emitc/progs/vla_param_atomic_ptr_ptr.c 2872ee749211f7bcbb7a673a0ba42b4279feac5925d399cce4abbb13e55258fc host
 tests/emitc/progs/vla_param_bounds.c 0732e3d9b97d0bcf7a291b41dca165225c416d16d41273f37e6e13ed5ab1b201 host
@@ -1719,6 +1723,7 @@ tests/interp/progs/no_return_discarded.c a48dc2af474cfb2f57700c5bf05c922184102d9
 tests/interp/progs/no_return_unused.c e4c2e96cc0810745704f117c403898fce01bf3104ffec4ca8855589cf973ccfb host
 tests/interp/progs/no_return_void_cast.c 0a7513a1b2ab3c700a3ae95bea333546b7da940fcf69783948ac40d4efe58a9b
 tests/interp/progs/noreturn_ignored.c 1dd4817bb56e08c1dd8cca2caf0f5b405a0cb0b8e9b14a007cc74456d633b19a host
+tests/interp/progs/npc_cast_cast.c af5bb916851c247bafe2359981c4ab7d20c13c9defdb9d858ae812ed76e4a32d host
 tests/interp/progs/offsetof_bounds.c d279328e8c11873a9e40769ae3273d4f811296fb04c91b0370a94d57d776fa7a host
 tests/interp/progs/order_args.c 2a38f0a887d12433912d00bc5c88995b45a7e9d2deae7ea982213e96ebabe146 host
 tests/interp/progs/order_operands.c 4b0727fb66aa7b65548450f28d216c741ea60d456c75017e77a75fcb5035a3b8 host
