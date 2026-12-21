@@ -118,6 +118,9 @@ structure Names where
   bitsTag : String := "__lcf_bits"
   /-- Every ordinary identifier the output declares. -/
   used : Std.HashSet String
+  /-- The names of the objects and functions named like builtins, and
+  their names in the output (`renameBuiltinSpelt`, #477). -/
+  builtinRenamed : Std.HashMap String String := {}
   deriving Inhabited
 
 /-! ## The printing monad -/
@@ -1425,7 +1428,7 @@ def printedFunType (f : FunctionDecl) : FunType :=
 that name's entity (which `emitC` lists among the functions). -/
 def refFunction (c : Ctx) (sym : String) (name : Option String) : Option FunctionDecl :=
   match name with
-  | some n => c.p.functions.find? (·.name == n)
+  | some n => c.p.functions.find? (·.name == c.n.builtinRenamed.getD n n)
   | none => c.p.functions.find? (·.symbol == sym)
 
 /-- Whether a type has, through pointers, arrays and function types, an
@@ -1474,7 +1477,7 @@ partial def printedCalleeFun? (c : Ctx) (fn : Expr) : Option FunType :=
   | .conv .functionDecay g _ _ _ | .addrOf g => designated g
   | .conv .lvalue (.mk (.var (.global sym n)) _ _ _) _ _ _ =>
     let g? : Option GlobalVar := match n with
-      | some nm => c.p.sharedGlobals.find? (·.name == nm)
+      | some nm => c.p.sharedGlobals.find? (·.name == c.n.builtinRenamed.getD nm nm)
       | none => c.p.globals.find? (·.symbol == sym)
     match (g?.map (·.type.ty) : Option CType) with
     | some (.pointer (.mk (.function pt) _ _)) => some pt
@@ -1931,7 +1934,7 @@ partial def peNode (e : Expr) : M (String × Bool) := do
   | .var (.local n) => return (c.locals.getD n (mangle n), false)
   -- Through another name of the symbol: that name, which the output
   -- declares (`Program.sharedGlobals`, `Program.sharedFunctions`).
-  | .var (.global _ (some n)) => return (n, false)
+  | .var (.global _ (some n)) => return (c.n.builtinRenamed.getD n n, false)
   | .var (.global s none) => return (c.n.sym.getD s (mangle s), false)
   | .stringLit s =>
     if c.inlineOnly || c.literalStrings then
@@ -4504,6 +4507,22 @@ def enumDefs (c : Ctx) : Array String := Id.run do
 
 /-! ## Names -/
 
+/-- Whether the output may print a builtin, or a call of one, under the
+name `n` (`builtin`, and the atomic operations): a name in the namespaces
+of GCC's builtins (#477). A declaration the output prints under such a
+name would hide the builtin where the original did not (a local declared
+after the builtin's use in its block, or one named like a builtin the
+output prints on its own, such as the `__builtin_memcpy` of an
+initialisation), so the output names it otherwise (`builtinSafe`), and an
+object or function with linkage keeps its symbol by an `__asm__` label
+(`renameBuiltinSpelt`). -/
+def builtinSpelt (n : String) : Bool :=
+  n.startsWith "__builtin_" || n.startsWith "__sync_" || n.startsWith "__atomic_" ||
+    n.startsWith "__c11_atomic_"
+
+/-- The name the output gives a declaration named `n` (`builtinSpelt`). -/
+def builtinSafe (n : String) : String := if builtinSpelt n then "__lcf" ++ n else n
+
 def computeNames (t : Target) (p : Program) : Names := Id.run do
   let mut file : Std.HashSet String := {}
   for g in p.globals do
@@ -4547,14 +4566,14 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
       let base := match g.symbol.splitOn "." with
         | b :: _ :: _ => if b.isEmpty then mangle g.symbol else b
         | _ => mangle g.symbol
-      let n := pick [all] (stripNumSuffixes (mangle base))
+      let n := pick [all] (builtinSafe (stripNumSuffixes (mangle base)))
       all := all.insert n; file := file.insert n
       sym := sym.insert g.symbol n
   let mut enumerators : Array (Array String) := #[]
   for e in p.enums do
     let mut ns := #[]
     for (n, _) in e.enumerators do
-      let m := if !file.contains n then n else pick [all] n
+      let m := if !file.contains n && !builtinSpelt n then n else pick [all] (builtinSafe n)
       file := file.insert m; all := all.insert m
       ns := ns.push m
     enumerators := enumerators.push ns
@@ -4643,8 +4662,8 @@ def computeNames (t : Target) (p : Program) : Names := Id.run do
       let mut taken : Std.HashSet String := {}
       let vars := b.params.map (·.var) ++ b.locals
       for v in vars do
-        let n := if isIdent v.name && !file.contains v.name then v.name
-          else pick [file, orig, taken] (mangle v.name)
+        let n := if isIdent v.name && !file.contains v.name && !builtinSpelt v.name then v.name
+          else pick [file, orig, taken] (mangle (builtinSafe v.name))
         taken := taken.insert n
         m := m.insert v.name n
       for q in b.params do
@@ -4782,6 +4801,39 @@ def renameLibatomic (p : Program) : Program :=
       if f.name == f.symbol && libatomicNames.contains f.name && f.definition matches .none then
         { f with name := "__lcf" ++ f.name }
       else f }
+
+/-- The program's objects with linkage and its functions named like a
+builtin (`builtinSpelt`, #477), the other names of symbols among them
+(`sharedGlobals`, `sharedFunctions`, already merged into the entries), are
+printed under another name, `__lcfn` for `n` or, when that is a name of the
+program, the first of `__lcfn_1`, `__lcfn_2`, ... that is not (`pick`),
+with an `__asm__` label that keeps their symbol: also a declaration with
+external linkage that follows a call of the builtin (`void f(unsigned v) {
+__builtin_popcount(v); } long __builtin_popcount(unsigned);`), which the
+output declares before it, and which would make GCC call the symbol
+`__builtin_popcount` there (the generic `libatomic` functions are already
+renamed, `renameLibatomic`). The objects whose labels a renamed function
+owns (`GlobalVar.labelOwner`) follow it. Also the renaming, from the old
+name to the new, for the references through another name of a symbol
+(`VarRef.global _ (some n)`). -/
+def renameBuiltinSpelt (p : Program) : Program × Std.HashMap String String := Id.run do
+  let mut used : Std.HashSet String := {}
+  for f in p.functions do used := (used.insert f.name).insert f.symbol
+  for g in p.globals do
+    if g.linkage != .none then used := (used.insert g.name).insert g.symbol
+  let mut m : Std.HashMap String String := {}
+  let olds := (p.functions.map (·.name)) ++ ((p.globals.filter (·.linkage != .none)).map (·.name))
+  for n in olds do
+    if builtinSpelt n && !m.contains n then
+      let n' := pick [used] ("__lcf" ++ n)
+      used := used.insert n'
+      m := m.insert n n'
+  let re (n : String) : String := m.getD n n
+  return ({ p with
+    functions := p.functions.map fun f => { f with name := re f.name }
+    globals := p.globals.map fun g =>
+      let g := if g.linkage != .none then { g with name := re g.name } else g
+      { g with labelOwner := g.labelOwner.map re } }, m)
 
 /-- The file-scope declarations and definitions of a program with
 file-scope `asm`, after the function declarations. `objects` are the
@@ -5117,7 +5169,8 @@ def emitC (t : Target) (d : Dialect) (p : Program) : String := Id.run do
     functions := p.functions.map (fun f => { f with attrs := own f.attrs f.ownAttrs, ownAttrs := none }) ++
       p.sharedFunctions,
     sharedGlobals := #[], sharedFunctions := #[] }
-  let names := computeNames t p
+  let (p, builtinRenamed) := renameBuiltinSpelt p
+  let names := { computeNames t p with builtinRenamed }
   let opts : Options := { target := t, dialect := d }
   let st : Elab.State :=
     { target := t, dialect := d, opts := opts, composites := p.composites, enums := p.enums }

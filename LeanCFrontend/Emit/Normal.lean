@@ -62,6 +62,9 @@ The normalisation:
   `()` definition, of the incoming parameter types);
 - a member name `__lcf_kw_x` is `x` (`--emit=c` renames the strict-C
   identifiers that are GNU keywords with macros);
+- an object of internal or no linkage named `__lcf__builtin_x` (and so on)
+  is listed as `__builtin_x` (`unBuiltinSafe`: `--emit=c` renames objects
+  named like builtins, #477);
 - static data is the flattened initialiser (`GlobalInit.flat`), with the
   union members the typed initialiser selects;
 - an object's explicit alignment (`explicitAlign`) is not printed, only its
@@ -331,6 +334,14 @@ def stripSuffixes (s : String) : String := Id.run do
     parts := parts.dropLast
   return "_".intercalate parts
 
+/-- A name without the `__lcf` prefix that `--emit=c` gives a declaration
+named like a builtin (`__lcf__builtin_x` is `__builtin_x`;
+`Emit.builtinSafe`, #477). -/
+def unBuiltinSafe (n : String) : String :=
+  let m := (n.drop 5).toString
+  if n.startsWith "__lcf" && (["__builtin_", "__sync_", "__atomic_", "__c11_atomic_"].any fun p => m.startsWith p) then m
+  else n
+
 /-- The names objects and functions are listed by: an external one's
 symbol; an internal function's symbol, mangled; and for an object of
 internal or no linkage, its symbol mangled without numeric suffixes (`x.3`,
@@ -349,7 +360,7 @@ def listedNames (p : Program) : Std.HashMap String String := Id.run do
       -- A lifted block-scope static of variably modified type is declared
       -- in its function by the output (`vmStatic`), so it comes after the
       -- others there: such objects are numbered among themselves (`x#v0`).
-      let b := stripSuffixes (mangle g.symbol)
+      let b := unBuiltinSafe (stripSuffixes (mangle g.symbol))
       let b := if g.type.ty.isVM then b ++ "#v" else b
       let k := count.getD b 0
       count := count.insert b (k + 1)
@@ -417,9 +428,10 @@ def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVa
   return out
 
 /-- A name (an `asm` operand's, or a C name of a symbol) without
-`--emit=c`'s `__lcf_kw_` prefix. -/
+`--emit=c`'s `__lcf_kw_` prefix, or its `__lcf` prefix before a builtin's
+spelling (`unBuiltinSafe`). -/
 def unKw (n : String) : String :=
-  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
+  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else unBuiltinSafe n
 
 def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String := do
   let link := match f.linkage with

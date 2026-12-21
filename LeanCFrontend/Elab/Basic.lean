@@ -335,6 +335,21 @@ calls (`externFunction`). GCC keeps the built-in's attributes then. -/
 def builtinFunAux? (d : Dialect) (name : String) : Option FunAux :=
   (builtinRival? d name).map fun (r, _) => { noreturnFirst := some (some r), builtinRival := true }
 
+/-- Whether `n` is spelt as a built-in function (#477): in the namespaces
+of GCC 14's built-in functions (`__builtin_`, `__sync_`, `__atomic_`), or
+one of Clang's builtins the frontend accepts (`__c11_atomic_`, and the
+elementwise ones with `--elementwise-builtins`, which are otherwise
+ordinary names, as for GCC). A program's function of such a name with
+external linkage is not supported (`unsupported.builtin-redeclaration`):
+GCC 14 calls the built-in or the declared function depending on the
+declaration's type, on the arguments and on the optimisation level
+(black-box tests). -/
+def builtinSpelling (opts : Options) (n : String) : Bool :=
+  if n.startsWith "__builtin_elementwise_" then
+    opts.elementwiseBuiltins && (Ast.MinMaxOp.ofBuiltinName? n).isSome
+  else n.startsWith "__builtin_" || n.startsWith "__sync_" || n.startsWith "__atomic_" ||
+    n.startsWith "__c11_atomic_"
+
 /-- The parameters of a prototype (C11 6.2.1p4, function prototype scope)
 being elaborated, for `LocalVar.notRegisterable`: the names of those
 declared so far, which a later parameter's declarator may refer to (by

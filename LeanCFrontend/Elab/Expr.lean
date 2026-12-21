@@ -144,8 +144,18 @@ def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
     | some b@(.function _) => pure (some b)
     | some _ => pure none
     | none => pure st.linked[name]?
+  -- A function with internal linkage, of the C name or of the symbol, is
+  -- not supported as a libc builtin's callee: GCC 14 calls it at `-O0` and
+  -- the C library's function at `-O2`, or the library's at both when it
+  -- has an assembler label (black-box tests, #372, #477), as for a later
+  -- `static` declaration (`unsupported.builtin`, `Declare.lean`).
+  let internal (idx : Nat) : ElabM Unit := do
+    if byName && (st.functions[idx]?.map (·.linkage)) == some .internal then
+      fail pos "unsupported.builtin"
+        s!"a call of the {what} builtin of '{name}' where '{name}' is a function with internal linkage, or one has that symbol, is not supported (GCC 14 calls the C library's function or that one, depending on the optimisation level)"
   let idx ← match byC with
     | some (.function idx) =>
+      internal idx
       if !compatibleFun st st.functions[idx]!.type ft then conflict
       pure idx
     | some _ =>
@@ -153,6 +163,7 @@ def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
     | none =>
       match st.symbols[name]? with
       | some (.function idx) =>
+        internal idx
         if !compatibleFun st st.functions[idx]!.type ft then conflict
         pure idx
       | some _ =>
