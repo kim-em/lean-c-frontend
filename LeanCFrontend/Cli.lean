@@ -79,6 +79,9 @@ inductive Action where
   /-- Print the frontend's capabilities (`frontendCapabilities`), one per
   line (`--capabilities`). -/
   | capabilities
+  /-- Print the supported GCC warning names, each with the diagnostics it
+  controls (`warningNamesText`, `--warning-names`). -/
+  | warningNames
   deriving DecidableEq, Repr, Inhabited
 
 structure Config where
@@ -168,6 +171,12 @@ options:
                           type, and check the result (docs/AST.md, Erasing
                           enumerated types)
   -w                      suppress warnings
+  -Werror=NAME, -Wno-error=NAME, -WNAME, -Wno-NAME
+                          GCC's warning options, in order, for the names
+                          --warning-names lists; GCC's other names are refused
+                          where they could change the result, a name GCC does
+                          not know is an error, and -Werror and -pedantic-errors
+                          are refused (docs/INTERFACE.md, Warning options)
   --reject=CLASS,...      the elaboration profile: reject these feature classes
                           (stmt-expr, switch, vla, atomics, thread-local, complex,
                           int128, long-double, bitint, memcpy, annex-f,
@@ -185,6 +194,8 @@ options:
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
   --capabilities          print the frontend's capabilities, one per line, and exit
+  --warning-names         print the supported GCC warning names, one per line, each
+                          followed by the diagnostics it controls, and exit
   --version, --help
 "
 
@@ -214,6 +225,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
     else if a == "--version" then parseArgs rest { cfg with action := .version }
     else if a == "--capabilities" then parseArgs rest { cfg with action := .capabilities }
+    else if a == "--warning-names" then parseArgs rest { cfg with action := .warningNames }
     else if a == "-E" then parseArgs rest { cfg with action := .preprocess }
     else if a == "--print-cpp-command" then parseArgs rest { cfg with action := .printCppCommand }
     else if a == "--print-cpp-env" then parseArgs rest { cfg with action := .printCppEnv }
@@ -289,6 +301,9 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
       | some n => parseArgs rest { cfg with calibrate := some n }
       | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    -- Checked when the program is elaborated (`WarningOption.refusal`).
+    else if let some w := WarningOption.parse? a then
+      parseArgs rest (withOpts fun o => { o with warnings := o.warnings.push w })
     else if a == "--elementwise-builtins" then
       parseArgs rest (withOpts fun o => { o with elementwiseBuiltins := true })
     else if a == "--minimal-math" then
@@ -561,7 +576,8 @@ def main (args : List String) : IO UInt32 := do
     let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
     IO.println s!"calibration {n}: {r}"
     return 0
-  if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version || cfg.action == .capabilities) &&
+  if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version || cfg.action == .capabilities ||
+      cfg.action == .warningNames) &&
       !(cfg.action == .run && (cfg.emit == .json || cfg.emit == .data || cfg.emit == .run)) then
     stderr.putStrLn "lean-cfront: error: --erase-enums applies to --emit=json, --emit=data and --run only"
     return 1
@@ -570,6 +586,7 @@ def main (args : List String) : IO UInt32 := do
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
   | .capabilities => for c in frontendCapabilities do IO.println c
                      return 0
+  | .warningNames => IO.print warningNamesText; return 0
   | .decodeJson =>
     -- As for C input, the output may not overwrite the input.
     if let (#[file], some out) := (cfg.files, cfg.output) then

@@ -629,6 +629,26 @@ def charPointeeSignMismatch (p q : QualType) : Bool :=
   charKind p.ty && charKind q.ty && !p.ty.same q.ty &&
     p.quals.const == q.quals.const && p.quals.volatile == q.quals.volatile
 
+/-- Whether `p`, the pointee of the target of a conversion as if by
+assignment, and `q`, that of its operand, are integer types that differ
+only in signedness, with every qualifier of `q` on `p`: the mismatch GCC
+14 reports with -Wpointer-sign alone (black-box tests, #473), not
+-Wincompatible-pointer-types. The character types are one family;
+`_Bool`, enumerated types, atomic types and the bit-precise types are in
+none; `long` and `long long` are different families. -/
+def signOnlyPointees (p q : QualType) : Bool :=
+  let family : IntKind → Option Nat
+    | .char | .schar | .uchar => some 0
+    | .short | .ushort => some 1
+    | .int | .uint => some 2
+    | .long | .ulong => some 3
+    | .llong | .ullong => some 4
+    | .int128 | .uint128 => some 5
+    | _ => none
+  match p.ty, q.ty with
+  | .int a, .int b => a != b && (family a).isSome && family a == family b && p.quals.includes q.quals
+  | _, _ => false
+
 /-- Convert an rvalue as if by assignment to `target` (C11 6.5.16.1),
 reporting constraint violations. `what` names the context. With
 `charSign` (simple assignment, a fixed parameter of a prototyped call,
@@ -684,7 +704,7 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bo
       (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
     if !okPointee then
       if charSign && charPointeeSignMismatch p q then
-        warn pos "conv.char-pointer-sign"
+        discard <| namedDiag .pointerSign false pos "conv.char-pointer-sign"
           s!"pointer targets in {what} from '{← showType e.ty}' to '{← showType target}' differ in signedness"
         let written ← match castWritten with
           | some n => do
@@ -696,8 +716,19 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bo
       if transparentParamsDiffer s p.ty q.ty then
         fail pos "unsupported.transparent-union"
           s!"{what} converts between function types that differ in a parameter of a transparent union type and one of a member's type (GCC treats them as compatible; not supported)"
-      permissiveError pos "conv.incompatible-pointer"
-        s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
+      let msg := s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
+      -- Between `void *` and a function pointer (ISO C), GCC's -Wpedantic;
+      -- otherwise -Wincompatible-pointer-types, but -Wpointer-sign alone
+      -- where the pointees are integer types that differ only in
+      -- signedness (`int *` to `unsigned *`), which GCC accepts by default:
+      -- an error if either makes it one (#473).
+      if voidAndFunction p q then permissiveError pos "conv.incompatible-pointer" msg
+      else
+        let ipt ← namedOutcome .incompatiblePointerTypes (!s.opts.permissive) pos
+        let o ← if signOnlyPointees p q then
+            pure (WarningState.worse ipt (← namedOutcome .pointerSign false pos))
+          else pure ipt
+        reportOutcome o (.warning "conv.incompatible-pointer" msg (rangeAt pos))
     else if p.ty.isFunction && q.ty.isFunction then
       -- Qualifiers of a function type (C17 6.7.3p9 leaves them undefined)
       -- are, to GCC, attributes the function has (`const`, and `volatile`
@@ -720,14 +751,26 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bo
   | .pointer _, _ =>
     if ← isNullPointerConstant e then return conv .nullToPointer e t
     if et.isInteger then
-      permissiveError pos "conv.int-to-pointer" s!"{what} makes a pointer from an integer without a cast"
+      -- GCC's -Wint-conversion, but from a `_Bool` or an enumerated type,
+      -- which GCC rejects in every mode.
+      if (match et with | .int k => k != .bool | _ => false : Bool) then
+        discard <| permerror .intConversion pos "conv.int-to-pointer"
+          s!"{what} makes a pointer from an integer without a cast"
+      else
+        permissiveError pos "conv.int-to-pointer" s!"{what} makes a pointer from an integer without a cast"
       return conv .intToPointer e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, .pointer _ =>
     if tt.isInteger then
       -- GCC 14 and later make this an error, which `-fpermissive` makes a
       -- warning again (#78); the conversion is then that of a cast.
-      permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
+      -- GCC's -Wint-conversion, but to an enumerated type, which GCC
+      -- rejects in every mode.
+      if tt matches .int _ then
+        discard <| permerror .intConversion pos "conv.pointer-to-int"
+          s!"{what} makes an integer from a pointer without a cast"
+      else
+        permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
       return conv .pointerToInt e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, _ =>

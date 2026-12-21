@@ -786,6 +786,47 @@ def fail (pos : SrcPos) (id msg : String) : ElabM α := do
 def permissiveError (pos : SrcPos) (id msg : String) : ElabM Unit := do
   if (← get).opts.permissive then warn pos id msg else error pos id msg
 
+/-! ## Warnings that GCC names (#473) -/
+
+/-- Whether warnings are not reported at `pos`: under `-w`, or in a system
+header (as `report` drops them). -/
+def quietAt (pos : SrcPos) : ElabM Bool := do
+  let s ← get
+  return s.opts.noWarnings || s.systemFiles.contains pos.file
+
+/-- What a diagnostic at `pos` that GCC's warning `n` controls is under the
+warning options (`WarningState.outcome`): none, a warning (`some false`) or
+an error (`some true`). `baseError`: it is an error without them. -/
+def namedOutcome (n : WarningName) (baseError : Bool) (pos : SrcPos) : ElabM (Option Bool) := do
+  return ((← get).opts.warningState n).outcome baseError (← quietAt pos)
+
+/-- Report the diagnostic `d` with the outcome `o` (`namedOutcome`): not at
+all, as a warning or as an error. -/
+def reportOutcome (o : Option Bool) (d : Diagnostic) : ElabM Unit :=
+  match o with
+  | none => pure ()
+  | some e => report { d with severity := if e then .error else .warning }
+
+/-- A diagnostic that GCC's warning `n` controls, an error without warning
+options when `baseError`: reported as the warning options make it
+(`namedOutcome`). Whether it is an error. -/
+def namedDiag (n : WarningName) (baseError : Bool) (pos : SrcPos) (id msg : String) : ElabM Bool := do
+  let o ← namedOutcome n baseError pos
+  reportOutcome o (.warning id msg (rangeAt pos))
+  return o == some true
+
+/-- One of the errors that GCC 14 makes of its warning `n` by default
+(`-Wimplicit-function-declaration`, `-Wimplicit-int`, `-Wint-conversion`,
+`-Wincompatible-pointer-types`), which `-fpermissive` makes a warning, and
+the warning options change as GCC's (`namedDiag`). Whether it is an error:
+when it is not, the program is accepted, as with `-fpermissive`. -/
+def permerror (n : WarningName) (pos : SrcPos) (id msg : String) : ElabM Bool := do
+  namedDiag n (!(← get).opts.permissive) pos id msg
+
+/-- Whether the error of `permerror n` at `pos` would be one. -/
+def permerrorIsError (n : WarningName) (pos : SrcPos) : ElabM Bool := do
+  return (← namedOutcome n (!(← get).opts.permissive) pos) == some true
+
 /-! ## Elaboration profiles -/
 
 /-- Whether the elaboration profile rejects `f`. -/

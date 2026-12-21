@@ -1407,9 +1407,11 @@ identifier is the token `tok` (`DeclTokens`), in the innermost block
 (`bindImplicit`). -/
 partial def implicitDeclaration (pos : SrcPos) (tok : Nat) (n : String)
     (ft : FunType := .mk (intType .int) [] false false) : ElabM AExpr := do
-  if !(← get).opts.permissive then
-    fail pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
-  warn pos "decl.implicit-function" s!"implicit declaration of function '{n}'"
+  -- An error, or with `-fpermissive` or the warning options that make
+  -- GCC accept it (`permerror`) a warning or nothing.
+  if ← permerror .implicitFunctionDeclaration pos "decl.implicit-function"
+      s!"implicit declaration of function '{n}'" then
+    throw ()
   -- A function of another name whose assembler name is `n` shares its
   -- symbol (`resolveSymbols`).
   let idx := (← get).functions.size
@@ -1911,16 +1913,23 @@ partial def conditional (pos : SrcPos) (c a b : Syntax.Expr) : ElabM AExpr := do
     if voidAndObject p q || (voidAndFunction p q && (← gnuOk pos)) then
       let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
       return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
-    error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
+    -- An error in every mode, but GCC's -Wincompatible-pointer-types
+    -- controls it (#473), except between `void *` and a function pointer
+    -- (ISO C; GCC's -Wpedantic).
+    if voidAndFunction p q then
+      error pos "conv.incompatible-pointer" "pointer type mismatch in conditional expression"
+    else
+      discard <| namedDiag .incompatiblePointerTypes true pos "conv.incompatible-pointer"
+        "pointer type mismatch in conditional expression"
     let t := QualType.ofType (.pointer (qualify (.ofType .void) (p.quals.union q.quals)))
     return mk (convTo .pointerToPointer a t.ty) (convTo .pointerToPointer b t.ty) t
   | .pointer _, _ =>
     if ← isNullPointerConstant b then return mk a (conv .nullToPointer b a.ty.unqual) a.ty.unqual
-    permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
+    discard <| permerror .intConversion pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk a (conv .intToPointer b a.ty.unqual) a.ty.unqual
   | _, .pointer _ =>
     if ← isNullPointerConstant a then return mk (conv .nullToPointer a b.ty.unqual) b b.ty.unqual
-    permissiveError pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
+    discard <| permerror .intConversion pos "conv.int-to-pointer" "pointer/integer type mismatch in conditional expression"
     return mk (conv .intToPointer a b.ty.unqual) b b.ty.unqual
   | _, _ => fail pos "expr.cond" "type mismatch in conditional expression"
 
@@ -1968,7 +1977,13 @@ partial def compoundAssignment (pos : SrcPos) (bop : Syntax.BinaryOp) (lhs rhs :
     -- It is one read-modify-write, `intPtrAddAssign` (or `atomicRMW` with
     -- `intPtrAdd`): the pointer plus the integer, converted back.
     if o == .add && lt.isInteger && rhs.ty.ty.isPointer then
-      permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
+      -- GCC's -Wint-conversion, but for a `_Bool` (which GCC accepts) or an
+      -- enumerated object (which it rejects in every mode).
+      if (match lt with | .int k => k != .bool | _ => false : Bool) then
+        discard <| permerror .intConversion pos "conv.pointer-to-int"
+          "compound assignment makes an integer from a pointer without a cast"
+      else
+        permissiveError pos "conv.pointer-to-int" "compound assignment makes an integer from a pointer without a cast"
       if let .pointer q := rhs.ty.ty then
         if q.ty.isVLA then
           fail pos "unsupported.int-plus-vla-pointer"
@@ -2226,7 +2241,7 @@ partial def allocaCall (pos : SrcPos) (l : Syntax.Loc) (args : Array Syntax.Expr
       -- (Only for the callee `alloca` as written, `call`; an object
       -- `alloca` declared in a block that has ended is called through, as
       -- `call` does.)
-      if !(← get).opts.permissive || !bare then return none
+      if (← permerrorIsError .implicitFunctionDeclaration l.pos) || !bare then return none
       if (← get).linked["alloca"]? matches some (.global _) then return none
       let _ ← implicitCallee l.pos l.first "alloca" (.mk voidPtr [size] false true)
       -- (The function it declares, which it binds in this block.)
@@ -5901,7 +5916,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       let (ty, reg) ← match declared[n]? with
         | some (_, reg, adj, _) => pure (adj, reg)
         | none =>
-          permissiveError p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
+          discard <| permerror .implicitInt p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
       -- The default argument promotions; an enumerated type promotes as
       -- its compatible integer type. An atomic type promotes as its base,

@@ -6,6 +6,7 @@ import LeanCFrontend.Target
 import LeanCFrontend.Dialect
 import LeanCFrontend.Profile
 import LeanCFrontend.MacroOption
+import LeanCFrontend.Warnings
 import LeanCFrontend.Util.Json
 import LeanCFrontend.Util.Sha256
 
@@ -144,6 +145,10 @@ structure Manifest where
   refused. A setting of the
   elaboration, so part of the manifest's digest, which the record keeps. -/
   emptyParamsAsVoid : Bool := false
+  /-- The warning options (`Env.warnings`), in order, as on the command
+  line: they decide which diagnostics are errors, so they are part of the
+  manifest's digest, which the record keeps. -/
+  warnings : Array WarningOption := #[]
   deriving Inhabited
 
 namespace Manifest
@@ -207,7 +212,8 @@ def toJson (m : Manifest) : Json :=
     (if m.elementwiseBuiltins then #[("elementwiseBuiltins", .bool true)] else #[]) ++
     (if m.minimalMath then #[("minimalMath", .bool true)] else #[]) ++
     (if m.fcommon then #[("fcommon", .bool true)] else #[]) ++
-    (if m.emptyParamsAsVoid then #[("emptyParamsAsVoid", .bool true)] else #[]))
+    (if m.emptyParamsAsVoid then #[("emptyParamsAsVoid", .bool true)] else #[]) ++
+    (if m.warnings.isEmpty then #[] else #[("warnings", .arr (m.warnings.map (.str ·.spelling)))]))
 
 /-- The SHA-256 of the canonical form, which the record keeps. -/
 def digest (m : Manifest) : String := Sha256.hexDigest m.toJson.render.toUTF8
@@ -253,7 +259,7 @@ Unknown members and other versions are refused. -/
 def ofJson (j : Json) : Except String Manifest := do
   onlyMembers "a manifest" ["format", "version", "target", "dialect", "reject", "macros", "roots",
     "source", "date", "time", "timestamp", "elementwiseBuiltins", "minimalMath", "fcommon",
-    "emptyParamsAsVoid"] j
+    "emptyParamsAsVoid", "warnings"] j
   if (← str? j "format") != some jsonFormat then throw s!"not a '{jsonFormat}' document"
   match (j.get? "version").bind Json.int? with
   | some v => if v != jsonVersion then throw s!"unsupported manifest version {v} (expected {jsonVersion})"
@@ -282,7 +288,15 @@ def ofJson (j : Json) : Except String Manifest := do
       elementwiseBuiltins := (← bool? j "elementwiseBuiltins").getD false,
       minimalMath := (← bool? j "minimalMath").getD false,
       fcommon := (← bool? j "fcommon").getD false,
-      emptyParamsAsVoid := (← bool? j "emptyParamsAsVoid").getD false }
+      emptyParamsAsVoid := (← bool? j "emptyParamsAsVoid").getD false,
+      warnings := ← match j.get? "warnings" with
+        | none => pure #[]
+        | some (.arr ws) => ws.mapM fun
+          | .str w => match WarningOption.parse? w with
+            | some o => pure o
+            | none => throw s!"'{w}' is not a warning option"
+          | _ => throw "the elements of 'warnings' must be strings"
+        | some _ => throw "member 'warnings' must be an array" }
   m.validate
   return m
 

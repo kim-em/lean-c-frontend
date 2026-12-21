@@ -1374,7 +1374,7 @@ partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array Qua
   if h : other.size = 1 then
     return other[0]
   if bases.isEmpty then
-    permissiveError pos "decl.implicit-int" "type specifier missing (implicit int is not allowed)"
+    discard <| permerror .implicitInt pos "decl.implicit-int" "type specifier missing (implicit int is not allowed)"
     return intType .int
   let count (b : BaseTypeSpec) := (bases.filter (·.1 == b)).size
   -- `_Complex` (C11 6.7.2p2) with `float`, `double` or `long double`; alone,
