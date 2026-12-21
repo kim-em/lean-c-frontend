@@ -17,7 +17,8 @@ directory of the frontend's own headers
 (`${XDG_CACHE_HOME:-$HOME/.cache}/cfrontend/include-...`) with
 `@HDRCACHE@`. A run that does not end as the frontend ends (0, or 1 with
 its diagnostics: not a failure to launch it, a timeout, a crash, an
-uncaught exception or a panic, as tests/staged/run.sh's `frontend_ok`)
+uncaught exception, a panic or a refused command line, as
+tests/staged/run.sh's `frontend_ok`)
 gives no line, says so on standard error, and makes the exit status 1.
 
 Up to JOBS units run at once, so that each unit starts only `timeout` and
@@ -37,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 # The starts of the lines of a failed run (`frontend_ok`). GNU grep, on
 # output with a NUL byte (binary), takes NUL as a line boundary too.
-FAILED_RUN = (b"uncaught exception: ", b"PANIC at ", b"INTERNAL PANIC")
+FAILED_RUN = (b"uncaught exception: ", b"PANIC at ", b"INTERNAL PANIC", b"lean-cfront: error: ")
 
 
 def failed_line(line):

@@ -7,7 +7,8 @@
 # frontend is built or run): each property run.sh's comments state, and
 # each way it was found to fail.
 #  - A run that fails (a missing binary, a crash, an exit the frontend
-#    does not make, an uncaught exception) fails the check, on this host
+#    does not make, an uncaught exception, a command line the frontend
+#    refuses, #501) fails the check, on this host
 #    and on another (where it once exempted itself: an absolute path in
 #    the failure's message flagged the entry `host`), and is never
 #    recorded: --update and --rerecord fail and change nothing.
@@ -96,6 +97,7 @@ case ${STUB_MODE:-good} in
   segv) kill -SEGV $$ ;;
   exit2) exit 2 ;;
   exception) echo "uncaught exception: boom"; exit 1 ;;
+  usage) echo "lean-cfront: error: unknown option '--x'"; echo "run 'lean-cfront --help' for usage"; exit 1 ;;
 esac
 [ "${f##*/}" = crash.c ] && kill -SEGV $$
 if [ $E = 1 ]; then
@@ -153,7 +155,7 @@ else bad "the check passes on its own recording" "$(cat "$T/out")"; fi
 
 # The same oracle as recorded on another host.
 other() { { sed '1s/native: .*; path sha256$/native: cc 0.0 other \/ none; path sha256/' "$T/good"; } > "$STAGED_ORACLE"; }
-for m in missing segv exit2 exception; do
+for m in missing segv exit2 exception usage; do
   for where in this other; do
     cp "$T/good" "$STAGED_ORACLE"; [ $where = other ] && other
     if [ $m = missing ]; then LEAN_CFRONT=/nonexistent/abs/lean-cfront run
@@ -193,8 +195,8 @@ for l in en_US.utf8; do
   else bad "a recording in the locale $l is in C order" "$(cat "$STAGED_ORACLE")"; fi
 done
 
-# A failed run is never recorded.
-for m in segv exception; do
+# A failed run is never recorded (#501: nor a refused command line).
+for m in segv exception usage; do
   cp "$T/good" "$STAGED_ORACLE"
   STUB_MODE=$m run --update "$T/bin/cf" 0000000
   if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--update with a failed run ($m) changes nothing"
@@ -317,7 +319,7 @@ else bad "a Clang host compiler is fingerprinted by its version" "$(cat "$T/out"
   BIN="$T/bin/cf"
   l=$(staged_hash L "$T/corpus/tests" gnu17 -- a.c) && [[ $l =~ ^L/a\.c\ [0-9a-f]{64}$ ]] || exit 1
   l=$(staged_hash L "$T/corpus/tests/sub" gnu17 -- d.c) && [[ $l =~ ^L/d\.c\ [0-9a-f]{64}$ ]] || exit 2
-  for m in segv exit2 exception; do
+  for m in segv exit2 exception usage; do
     l=$(STUB_MODE=$m staged_hash L "$T/corpus/tests" gnu17 -- a.c 2>/dev/null) && exit 3
     [ -z "$l" ] || exit 4
   done
@@ -597,7 +599,7 @@ echo 'int l;' > "$V/l.c"; echo 'int long_;' > "$V/long.c"
 cat > "$T/bin/cfgs.py" <<'EOF2'
 import os, sys
 croot, target, key = sys.argv[1:4]
-if os.environ.get("CFGS_FAIL") and key == "tests/a.c":
+if os.environ.get("CFGS_FAIL") in ("1", target) and key == "tests/a.c":
     sys.exit("boom")
 native = target == "x86_64-linux"
 c = {"tests/a.c": ["gnu17", "gnu17\t--reject=x,y", "c11", "c11"],
@@ -708,10 +710,22 @@ if [ $rc = 0 ] && [ ! -s "$T/args" ] && grep -q -x -F "tests/a.c@-std=gnu17,--re
    [ "$(grep -c . "$T/out")" = 22 ]; then
   ok "--list prints every entry and its options without a run"
 else bad "--list prints every entry and its options without a run" "$(cat "$T/out")"; fi
-# A failure of the configurations script fails the file's run.
+# A failure of the configurations script fails the file's run, --list,
+# and --record-new of one of the file's configurations, though the other
+# target lists it.
 CFGS_FAIL=1 vrun
 if [ $rc != 0 ] && has "tests/a.c FAILED exit ? (tests/staged/configs.py: boom)"; then ok "a failed configurations script fails the run"
 else bad "a failed configurations script fails the run" "$(cat "$T/out")"; fi
+CFGS_FAIL=1 vrun --list
+if [ $rc != 0 ] && has "FAIL --list: the configurations of some files cannot be listed:"; then ok "a failed configurations script fails --list"
+else bad "a failed configurations script fails --list" "$(cat "$T/out")"; fi
+grep -v '^tests/a.c@-std=c11 ' "$T/vgood" > "$VO"; grep -v '^tests/a.c@-std=c11 ' "$T/vgood64" > "$VO64"
+cp "$VO" "$T/v.b"; cp "$VO64" "$T/v.b64"
+CFGS_FAIL=x86_64-linux vrun --record-new n 'tests/a.c@-std=c11'
+if [ $rc != 0 ] && has "the run of the frontend failed: tests/a.c FAILED" && cmp -s "$VO" "$T/v.b" && cmp -s "$VO64" "$T/v.b64"; then
+  ok "--record-new of PATH@OPTS fails, changing nothing, where the configurations cannot be listed"
+else bad "--record-new of PATH@OPTS fails, changing nothing, where the configurations cannot be listed" "$(cat "$T/out")"; fi
+cp "$T/vgood" "$VO"; cp "$T/vgood64" "$VO64"
 # -I@LEANINC@ in another configuration is the `lean` rule's directory,
 # named @LEANINC@ in what is hashed; without one the run fails.
 lvh() { awk '$1 == "tests/l.c@-std=gnu17,-I@LEANINC@" { print $2 }' "$1"; }

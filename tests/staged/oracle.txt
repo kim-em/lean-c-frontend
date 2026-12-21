@@ -113,7 +113,7 @@
 # #509: tests/interp/progs/unevaluated_bound_objects.c, new in #509, added with the branch's binary (on b93fd1e9; main's lists none of the objects of its unevaluated size expressions, which is #509)
 # #509 (#510 item 1): tests/json/sizeof_erased_vm.c re-recorded with the branch's binary (on b93fd1e9): the compound literal of variably modified type in the operand of literal_m1's sizeof, (int (*)[++n]){0}, which typing drops, is now in the function's locals only (inBlock false), no longer in its block's list; the output equals main's otherwise
 # #508: tests/json/as_written_more.c and as_written_c23.c, new in #508, added with main's binary at 5dc9320b (the branch's gives the same output)
-# #501: each file's other configurations (PATH@OPTS, tests/staged/configs.py: the dialects and flags its suites also run it in) added with main's binary at b506aece. Against a7f1831 under the same options: 1023 use a flag a7f1831 lacks (--erase-enums; the classes alloca, alignof-expr, nested-tag-body, array-self-init); 667 equal its output (270 byte for byte, 328 up to the positions and header names of #402 and #419's nocommon, 69 up to decision 77d's renaming); 88 differ as their base entries do (by the changes documented in the notes above: #367, decision 55, #473, #327 and #400) or are of files newer than a7f1831 (each its introducing change's output); 1 differs unexplained: tests/profile/fail/nested-tag-body-va-start.c@-std=gnu17, where a7f1831 lists the compound literal of __builtin_va_start's discarded second operand (and its type) among f's locals and main does not (since the split commits after ff73cd79)
+# #501: each file's other configurations (PATH@OPTS, tests/staged/configs.py: the dialects and flags its suites and Lean tests also elaborate it in) added with the branch's binary (b506aece with #501's fix: the objects of __builtin_va_start's second operand before C23 are the function's locals, as docs/AST.md's `locals` says and a7f1831 had them; the fix changes no other entry). Against a7f1831 under the same options: 1025 use a flag or class it lacks (--erase-enums, -fcommon, --minimal-math, the classes alloca, alignof-expr, nested-tag-body and array-self-init; tests/profile/fail's 103 --reject=OTHERS entries, run again without those classes, which changes none of their outputs: 95 equal a7f1831's, 8 are of files newer than it); 834 equal its output (429 byte for byte, 329 up to #402's positions and header names and #419's nocommon, 76 up to decision 77d's renaming); 108 differ: as their base entries do (#367, decision 55, #473, #327 and #400, the notes above), or are of files newer than a7f1831 (each its introducing change's output), and tests/elab/ok/stdatomic.c@-std=c11,--reject=atomics by #330 (under the profile __GCC_ATOMIC_INT_LOCK_FREE is not defined, docs/INTERFACE.md)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -1054,21 +1054,27 @@ tests/elab/ok/alias-static.c@-std=gnu17,--erase-enums 55b0d7cff8dbf8424b43b42e8a
 tests/elab/ok/alias-static.c@-std=gnu17,--target=x86_64-linux-ldbl64 9b80fc9a1a381ec3a69cc0964b074ad622bb32c14672e5a998a5220825613256
 tests/elab/ok/alignof-function-assign.c ce319a57e65960b60832b1d1d4b85ad3e3df274607a9a888e68b1c8aa227a546
 tests/elab/ok/alignof-function-assign.c@-std=gnu17,--erase-enums ce319a57e65960b60832b1d1d4b85ad3e3df274607a9a888e68b1c8aa227a546
+tests/elab/ok/alignof-function-assign.c@-std=gnu17,--reject=atomics 412542ca7a367948517cddf9a387530835cdba9e97d6ecce42ffd3290e261d60
+tests/elab/ok/alignof-function-assign.c@-std=gnu17,--reject=thread-local 686b065ca7ef5d48e067659a4ae670a1654a4c245013ae2f43a92f4eee575850
 tests/elab/ok/alignof-function-assign.c@-std=gnu17,--target=x86_64-linux-ldbl64 66d1a94962843a03af0cba466f77791a5345fb1240f9ab3aaf66378abdf165e1
 tests/elab/ok/alignof-object.c 3211f30851fd1dfe26f9ee88fbbdeeeb77a17c9e2d2a7fc04a1845804f54b8c5
 tests/elab/ok/alignof-object.c@-std=gnu17,--erase-enums 3211f30851fd1dfe26f9ee88fbbdeeeb77a17c9e2d2a7fc04a1845804f54b8c5
+tests/elab/ok/alignof-object.c@-std=gnu17,--reject=asm-label a915b03d0b5e4dbb15bf2fcaab6cd2bb6d945e8124fc756d78761965ac610f97
+tests/elab/ok/alignof-object.c@-std=gnu17,--reject=vla 571c1ca7936a4cc9acde8d8e854e50df4d2e918f4e5593f9bdf0d80c0ea488a6
 tests/elab/ok/alignof-object.c@-std=gnu17,--target=x86_64-linux-ldbl64 af80492abfa4ae954c520bc84aab70baea221b4b88775d9c226979e8c92a899e
 tests/elab/ok/alloca-conflicting.c fd1579b1c26f94a18e4e2f81ba664d4c4858f71083cb9bf1aef96d56fb463ce4
 tests/elab/ok/alloca-conflicting.c@-std=gnu17,--erase-enums fd1579b1c26f94a18e4e2f81ba664d4c4858f71083cb9bf1aef96d56fb463ce4
 tests/elab/ok/alloca-conflicting.c@-std=gnu17,--target=x86_64-linux-ldbl64 1adf514bea83328212aa365f013ead198588ffffb7124bfccfe86c180b26f017
 tests/elab/ok/alloca-ordinary.c 6edbd5ef67320ce434524aab925e81b247b8a44a6e332a1287e768b7df6fc5c9
 tests/elab/ok/alloca-ordinary.c@-std=c17,--erase-enums 6edbd5ef67320ce434524aab925e81b247b8a44a6e332a1287e768b7df6fc5c9
+tests/elab/ok/alloca-ordinary.c@-std=c17,--reject=alloca 6a89f66b44bee0bf843335510cb84d1f8435eaa6bbcc7ae87cb59c7acb0e60e3
 tests/elab/ok/alloca-ordinary.c@-std=c17,--target=x86_64-linux-ldbl64 1ad3698e6de2b52202d5eb71e29c1b00ac29401c15053e5357608fe48fb82066
 tests/elab/ok/alloca-static.c 152ed1841dfacade7d32d70cc1105a4a43e3e0dbfd76b829a78c5a843d45d6b1
 tests/elab/ok/alloca-static.c@-std=gnu17,--erase-enums 152ed1841dfacade7d32d70cc1105a4a43e3e0dbfd76b829a78c5a843d45d6b1
 tests/elab/ok/alloca-static.c@-std=gnu17,--target=x86_64-linux-ldbl64 29276e771bcab82d994968b5becdf574820c4d15d9fc463effe24218bec658e0
 tests/elab/ok/alloca.c ef1f01dce438d2cc77f7f451f70a3fdd138de5722b66c5445f5ea82a4ebd0769
 tests/elab/ok/alloca.c@-std=gnu17,--erase-enums ef1f01dce438d2cc77f7f451f70a3fdd138de5722b66c5445f5ea82a4ebd0769
+tests/elab/ok/alloca.c@-std=gnu17,--reject=alloca 3f52e671b8efb2d0a3911bb66cd7389f2c39364d6fc6c343d198fe8712db0329
 tests/elab/ok/alloca.c@-std=gnu17,--target=x86_64-linux-ldbl64 d60d05eab8eaaa0c88c686754ceedcbc1822d512f4c55aa97ba8249fe7fbc503
 tests/elab/ok/array-init-self.c ac74a8596fe5ea3f62d488840af3d46e089c288b908a6b4c7936d54067094d56
 tests/elab/ok/array-init-self.c@-std=gnu17,--erase-enums ac74a8596fe5ea3f62d488840af3d46e089c288b908a6b4c7936d54067094d56
@@ -1078,54 +1084,78 @@ tests/elab/ok/array-objects.c@-std=gnu17,--erase-enums d0cba402ff46c006aff60c387
 tests/elab/ok/array-objects.c@-std=gnu17,--target=x86_64-linux-ldbl64 9b7bc5c3f99362678ec759d215d4a50704d3c57d0eaeab576717f67a8823f538
 tests/elab/ok/asm-byte-immediate.c f4bb4f540569c9cf16d705787b2f3545914c00f8457cfd18de6e62fb3d62bd3c
 tests/elab/ok/asm-byte-immediate.c@-std=gnu17,--erase-enums f4bb4f540569c9cf16d705787b2f3545914c00f8457cfd18de6e62fb3d62bd3c
+tests/elab/ok/asm-byte-immediate.c@-std=gnu17,--reject=machine-constraint c1c7526fa7154ee8843bc57e1f4bf8e225b5f484c9f5ece5dc284785fec65204
 tests/elab/ok/asm-byte-immediate.c@-std=gnu17,--target=x86_64-linux-ldbl64 c94a6a8a5daf33df552a7962514f42417c76a6768aae979b3556128a420e71fe
 tests/elab/ok/asm-forms.c 97083aed43c646892c71924d71cd542899eede7d9460a3565b1134453f7a2c10
 tests/elab/ok/asm-forms.c@-std=gnu17,--erase-enums 97083aed43c646892c71924d71cd542899eede7d9460a3565b1134453f7a2c10
+tests/elab/ok/asm-forms.c@-std=gnu17,--reject=machine-constraint c481f9b6489da94994c90cb9a6d223f44c3c330fc387c8a3a1195d8cff4aaee1
 tests/elab/ok/asm-forms.c@-std=gnu17,--target=x86_64-linux-ldbl64 953bbbb192232a0c165cf55ca786083d2adc86a3743723a56c0254e1040e47df
 tests/elab/ok/asm-label-shared.c b7728cfbf306d4e5ec22879c98a27972de16e082ce4850ca2362b7ef2c4ef1d1
 tests/elab/ok/asm-label-shared.c@-std=gnu17,--erase-enums b7728cfbf306d4e5ec22879c98a27972de16e082ce4850ca2362b7ef2c4ef1d1
+tests/elab/ok/asm-label-shared.c@-std=gnu17,--reject=asm-label 2edbf81b8b97188e2ffb5b7538ff541613649d16ad945727c167006eac6c5d13
 tests/elab/ok/asm-label-shared.c@-std=gnu17,--target=x86_64-linux-ldbl64 276501ca66b1f9e3910bfeb9b29f018829c7d11c3d480ffd07bd06591cc2d630
 tests/elab/ok/asm-memory.c d51f256dff991e49194dafffa28ef3e2a06da635917c9800b2a1ed34df52ba43
 tests/elab/ok/asm-memory.c@-std=gnu17,--erase-enums d51f256dff991e49194dafffa28ef3e2a06da635917c9800b2a1ed34df52ba43
+tests/elab/ok/asm-memory.c@-std=gnu17,--reject=machine-constraint f9b7635f982cde7f697cace0f3381a8111819e53b03ba991eae94c3d794eb5a8
 tests/elab/ok/asm-memory.c@-std=gnu17,--target=x86_64-linux-ldbl64 ea5087b3835282a4fe3f8c81ebbfd3f1b8edaa386909ae3234970ca015fc0bb6
 tests/elab/ok/asm-name-entities.c 1ff5725f2f3e54f106b3b613e461bfb25b9d4bc6ead23521270598645d64018a
 tests/elab/ok/asm-name-entities.c@-std=gnu17,--erase-enums 1ff5725f2f3e54f106b3b613e461bfb25b9d4bc6ead23521270598645d64018a
+tests/elab/ok/asm-name-entities.c@-std=gnu17,--reject=asm-label f0467b21e677dee8fc09937c849679e4a9f9baa21c4d263b11e1881b80a73c53
 tests/elab/ok/asm-name-entities.c@-std=gnu17,--target=x86_64-linux-ldbl64 076121498c2e07fc1dc8c78cae07bbfa669c9647075da9487251d8d96f5040ac
 tests/elab/ok/asm-per-name.c 53a38fa5a1ff451bfd7b63253291302c26c223410ba37a9e8c8b15363c63a4ff
 tests/elab/ok/asm-per-name.c@-std=gnu17,--erase-enums 53a38fa5a1ff451bfd7b63253291302c26c223410ba37a9e8c8b15363c63a4ff
+tests/elab/ok/asm-per-name.c@-std=gnu17,--reject=asm-label 0e4799b527cadc8296b17b4591f9a755162d6b5288f2439ad2ca0f0c1448102b
 tests/elab/ok/asm-per-name.c@-std=gnu17,--target=x86_64-linux-ldbl64 d390255ce3543fd562a2a3a3fb1187cc8b2735cd1ff546c39a1bf990036d41f6
 tests/elab/ok/asm-register-vars.c f6ecd5e358c0bc17724811c2a08f8d33c9a6f97d908b5c9658f935b7d6708642
 tests/elab/ok/asm-register-vars.c@-std=gnu17,--erase-enums f6ecd5e358c0bc17724811c2a08f8d33c9a6f97d908b5c9658f935b7d6708642
+tests/elab/ok/asm-register-vars.c@-std=gnu17,--reject=machine-constraint c38b53fbd8e2af8e2f3863f1799ad4fd0e0c8075b345424b971996f77758cd7b
+tests/elab/ok/asm-register-vars.c@-std=gnu17,--reject=register-variable dd99b694fce9efbd26240f67f9092226025055aad416aabcf595df8a3954a5c4
 tests/elab/ok/asm-register-vars.c@-std=gnu17,--target=x86_64-linux-ldbl64 79373b6c9382600827c3a40989ee5974d9993c04ab6337da511dcfdcd357e440
 tests/elab/ok/asm-symbol.c 0f1fa257bfdc44e672a2dbb00bd64449c8e0d76b6b0591c8282b8df9c8d1e8a5
 tests/elab/ok/asm-symbol.c@-std=gnu17,--erase-enums 0f1fa257bfdc44e672a2dbb00bd64449c8e0d76b6b0591c8282b8df9c8d1e8a5
+tests/elab/ok/asm-symbol.c@-std=gnu17,--reject=asm-label e71d4feebd85a3e74021f1c76965aa9861df2d101fa3c4638a41c0430f429fcd
 tests/elab/ok/asm-symbol.c@-std=gnu17,--target=x86_64-linux-ldbl64 e4043950fe12ccf1da2bec9863a76ae33d0b5289e612b51ed71c10add235cc4d
 tests/elab/ok/asm.c 0be951df86b5777de5047c7617cc1b350faa4860a7eb5310aef0d2ff898d60f9
 tests/elab/ok/asm.c@-std=gnu17,--erase-enums 0be951df86b5777de5047c7617cc1b350faa4860a7eb5310aef0d2ff898d60f9
+tests/elab/ok/asm.c@-std=gnu17,--reject=asm-label 98bba3109ae56650afd471768ab23cf2dc92cb3f9e6cb12ad6ce17b12389890e
+tests/elab/ok/asm.c@-std=gnu17,--reject=machine-constraint 45df3dc9293120a5acc2f4a381ed1f14f69d51afbe13abad7666e519c47812a9
+tests/elab/ok/asm.c@-std=gnu17,--reject=stmt-expr 2bac9e4d86747ff3837c0ecb7e8f3859589b167e77cd486a2100e937da2c52c5
 tests/elab/ok/asm.c@-std=gnu17,--target=x86_64-linux-ldbl64 433154b1d569f38fac1db011f890b1a9a76ce42f8aa3309a2d5b2032430c28c2
 tests/elab/ok/atomic-builtins.c 7a57976e0f15c01aa7cb1b02fe3cade732b86f65a0b26fa82d5f1d0aac51682b
 tests/elab/ok/atomic-builtins.c@-std=gnu17,--erase-enums 7a57976e0f15c01aa7cb1b02fe3cade732b86f65a0b26fa82d5f1d0aac51682b
+tests/elab/ok/atomic-builtins.c@-std=gnu17,--reject=atomics 6c427a94ef6d0b3ea6523e3b6e74d8e48422b76946892e5473e1e460907be52d
 tests/elab/ok/atomic-builtins.c@-std=gnu17,--target=x86_64-linux-ldbl64 67bbd8c06205badec58f928863ae52ec768f0c50fea55a49571f9b31960cea4b
 tests/elab/ok/atomic-complex.c c069b966b91d7b978242d3d2133b870efc29838e5d22260e061bc93873f2c375 host
 tests/elab/ok/atomic-complex.c@-std=gnu17,--erase-enums 4a839325e21235f00013425514b6b2f0d741fc0b863055129c3c990fa4a8b3a3 host
+tests/elab/ok/atomic-complex.c@-std=gnu17,--reject=atomics 15e06ea2d7ef87459d69c4b27ec0afde83fbcd9a35fe451af1ad9a410149a03c host
+tests/elab/ok/atomic-complex.c@-std=gnu17,--reject=complex 6ca7e52c6960a5c02358d419fa6e697fa2cf25ba03ca21369a3eb683ecbe0e5a host
+tests/elab/ok/atomic-complex.c@-std=gnu17,--reject=stmt-expr 79e01a864795a25c292969671ab1c7d67e65d57a3231ca16f4c7bba3a878dd8b host
 tests/elab/ok/atomic-complex.c@-std=gnu17,--target=x86_64-linux-ldbl64 a83908e376f8bca2903019b456f162e9d6ad19f3effa16289202537f4d34e8ed host
 tests/elab/ok/atomic-incomplete.c 8074580e767dfa506fe20dd0d9570c759aca6b305cdcfc7dc19fe4df661aab3e
 tests/elab/ok/atomic-incomplete.c@-std=gnu17,--erase-enums 8074580e767dfa506fe20dd0d9570c759aca6b305cdcfc7dc19fe4df661aab3e
+tests/elab/ok/atomic-incomplete.c@-std=gnu17,--reject=atomics 873db0cf3d065f0d4e4bcbcaab4b43404d275fa8f61ec4088adce2eda37f4418
 tests/elab/ok/atomic-incomplete.c@-std=gnu17,--target=x86_64-linux-ldbl64 beb511471e331605eedaee5a85f3026fe56af8eb53a3890ddd16037624994360
 tests/elab/ok/atomic-knr-params.c 9ba9bd5a8d4de2bf14eb7363fe6d2711125c96f77cf867c6ae3c192a0c330dab
 tests/elab/ok/atomic-knr-params.c@-std=gnu17,--erase-enums 9ba9bd5a8d4de2bf14eb7363fe6d2711125c96f77cf867c6ae3c192a0c330dab
+tests/elab/ok/atomic-knr-params.c@-std=gnu17,--reject=atomics 73490c88bb011f20490f15384567ce1adb8a906f67ad378eda754a7fb63b24b2
 tests/elab/ok/atomic-knr-params.c@-std=gnu17,--target=x86_64-linux-ldbl64 b78ab8d02e787cbfef7296b9fea918377b34439e043b63e5821fab19ea8413f8
 tests/elab/ok/atomic-large-unevaluated.c 02fd36f73dd0b742fb9e163ab60e2ebaa5649d00eb18d9774192eb75dcbfd68f
 tests/elab/ok/atomic-large-unevaluated.c@-std=gnu17,--erase-enums 02fd36f73dd0b742fb9e163ab60e2ebaa5649d00eb18d9774192eb75dcbfd68f
+tests/elab/ok/atomic-large-unevaluated.c@-std=gnu17,--reject=atomics 57d129e8864f0babc6e9f3742dfe8a039c8731f8213c3e56979bdb2dcd762410
+tests/elab/ok/atomic-large-unevaluated.c@-std=gnu17,--reject=int128 37c1d9694d2f663551b12b22d1abaa2fc6ac7039b41bd209cb63fe19d22cb234
 tests/elab/ok/atomic-large-unevaluated.c@-std=gnu17,--target=x86_64-linux-ldbl64 62bdcf2503f923fe9ef3d3cb844554c72f90b30ed2d6897f7403fa857f9576e3
 tests/elab/ok/atomic-params.c 3f6ac1867a7da852ffe0bc5821021ad3667149a2789f914910718c3d2a782b43
 tests/elab/ok/atomic-params.c@-std=gnu17,--erase-enums 3f6ac1867a7da852ffe0bc5821021ad3667149a2789f914910718c3d2a782b43
+tests/elab/ok/atomic-params.c@-std=gnu17,--reject=atomics 4b30606f7c3e4138974bca489913fad5077a4048c5a33c3e6ce41e90127e48f0
 tests/elab/ok/atomic-params.c@-std=gnu17,--target=x86_64-linux-ldbl64 4ce7c2c820d355f2da9cd059fabca7e240d8275d4aa1aa1ca2d36032915c40b8
 tests/elab/ok/atomic-rmw-libatomic.c dcf2ba5bf8c5b6286bbaea0a905be1287b01f03d5324d37b5fe2f6860642b718
 tests/elab/ok/atomic-rmw-libatomic.c@-std=gnu17,--erase-enums dcf2ba5bf8c5b6286bbaea0a905be1287b01f03d5324d37b5fe2f6860642b718
+tests/elab/ok/atomic-rmw-libatomic.c@-std=gnu17,--reject=atomics fa3e3fd85d0b3c4ebba6e910b1524cb7b325f1f7153d06c3dd27d721703e3bca
+tests/elab/ok/atomic-rmw-libatomic.c@-std=gnu17,--reject=int128 6733cd5d2d293308a1516985c60c88aac4823b65c5c6c827bac138e8f19419cf
 tests/elab/ok/atomic-rmw-libatomic.c@-std=gnu17,--target=x86_64-linux-ldbl64 8f155a511d639cc9656f4232dd9203fb73966da6bbff26529912df1fd785dbf3
 tests/elab/ok/atomic.c 6b57d400b0acdd4f05601841cee4a257b9846a09e25ffff9bc1bf2d42f1020b7
 tests/elab/ok/atomic.c@-std=gnu17,--erase-enums 6b57d400b0acdd4f05601841cee4a257b9846a09e25ffff9bc1bf2d42f1020b7
+tests/elab/ok/atomic.c@-std=gnu17,--reject=atomics 27597b6ed0514790d74456d6fd184bb003409276dcc024b4a1c7b3cc4f69bfc3
 tests/elab/ok/atomic.c@-std=gnu17,--target=x86_64-linux-ldbl64 67e362329628a3f931d22acd24059ae6c75d8450e6d204724408c983489d1c13
 tests/elab/ok/attr-after-parameter.c 4154d391e0064555940ed014001baf9bbf24879cfa436c19959239659c81bfd3
 tests/elab/ok/attr-after-parameter.c@-std=gnu17,--erase-enums 4154d391e0064555940ed014001baf9bbf24879cfa436c19959239659c81bfd3
@@ -1150,6 +1180,7 @@ tests/elab/ok/attr-mode-precedence.c@-std=gnu17,--erase-enums 321e698d1df0f45888
 tests/elab/ok/attr-mode-precedence.c@-std=gnu17,--target=x86_64-linux-ldbl64 1ae8fa3eb06cfa42ab9d121a94d52d6a5ae7c1ecd8cfbc548d0be04f146f02ca
 tests/elab/ok/attr-nocommon-weak-asm.c 47ab979a59588ef16a554964228c043cdef87a8b50057b0f980db69b9869a1e4
 tests/elab/ok/attr-nocommon-weak-asm.c@-std=gnu17,--erase-enums 47ab979a59588ef16a554964228c043cdef87a8b50057b0f980db69b9869a1e4
+tests/elab/ok/attr-nocommon-weak-asm.c@-std=gnu17,--reject=asm-label a513985fc1304cd70cf5b9a3a4920817503b2d6c1a415e6de12005084ffcd956
 tests/elab/ok/attr-nocommon-weak-asm.c@-std=gnu17,--target=x86_64-linux-ldbl64 351e4ff63b1f7e3898774ad42712c548bd07ac60f3d878d9119063dae50c6d3c
 tests/elab/ok/attr-noreturn-c23.c 8fc20f099107db3a1caeba9e3aa4db5f831162e12ac31ee6f419d1180329704f
 tests/elab/ok/attr-noreturn-c23.c@-std=c23,--erase-enums 8fc20f099107db3a1caeba9e3aa4db5f831162e12ac31ee6f419d1180329704f
@@ -1168,6 +1199,7 @@ tests/elab/ok/attr-tag-only-arguments.c@-std=c23,--erase-enums bf8654c23878f7ca6
 tests/elab/ok/attr-tag-only-arguments.c@-std=c23,--target=x86_64-linux-ldbl64 9a276fc5193b7a9ea5b1af0f69ba1479f82dc13d546ad05bc30f1c7ec327c829
 tests/elab/ok/auto-type.c fc06881d613a6471285545269530c8744a3b3b0ae1deaf142a2f20d92536ddb9
 tests/elab/ok/auto-type.c@-std=gnu17,--erase-enums fc06881d613a6471285545269530c8744a3b3b0ae1deaf142a2f20d92536ddb9
+tests/elab/ok/auto-type.c@-std=gnu17,--reject=atomics ab2235006a8b5a87839e41f4cb5368d789f84318d0d540be0c9a1e39c1b7ce33
 tests/elab/ok/auto-type.c@-std=gnu17,--target=x86_64-linux-ldbl64 c89bc748fc776ec311a626cc862b0a92dba2b45d2c0f0a96846beecd6b7d044d
 tests/elab/ok/bitfield-packed-volatile.c f80281bb91ac13848e29d104f09d6c6856fed26279f59871cd28faed2192f31b
 tests/elab/ok/bitfield-packed-volatile.c@-std=gnu17,--erase-enums f80281bb91ac13848e29d104f09d6c6856fed26279f59871cd28faed2192f31b
@@ -1180,15 +1212,19 @@ tests/elab/ok/bitfield-wide.c@-std=gnu17,--erase-enums 07c5b3eceb49b3584bfa2bde4
 tests/elab/ok/bitfield-wide.c@-std=gnu17,--target=x86_64-linux-ldbl64 53b0ec929da565b8585d08c1fca2ce6fa0bb9361bfdb1c87745de5dc21e0c0f1
 tests/elab/ok/block-object-call.c 8f7b9a4f225472982ff71f5fff69a772d4a45da549862d6c1b348b6e9827aeee
 tests/elab/ok/block-object-call.c@-std=c17,--erase-enums 8f7b9a4f225472982ff71f5fff69a772d4a45da549862d6c1b348b6e9827aeee
+tests/elab/ok/block-object-call.c@-std=c17,--reject=atomics da175858ed4e82599c6799824019d51b2c1c5e7e07281d4979bdf8f1d39d695a
 tests/elab/ok/block-object-call.c@-std=c17,--target=x86_64-linux-ldbl64 4c05a906d0255804907625b879c2dc7c9bf6a46f58b994e20f1a06d8f8bcd4fd
 tests/elab/ok/block-prototype-scope.c 63e9941cc506cf089a89d816c1d7c56aa6c26d20fb52c0041aad80a61fecca1e
 tests/elab/ok/block-prototype-scope.c@-std=c17,--erase-enums 63e9941cc506cf089a89d816c1d7c56aa6c26d20fb52c0041aad80a61fecca1e
 tests/elab/ok/block-prototype-scope.c@-std=c17,--target=x86_64-linux-ldbl64 335c6e137d2253af68def3784172016bed4002e42bee4f481f60acde845d1574
 tests/elab/ok/builtin-inf.c 9d55c6c4caf8682b41a04c0d8084cfb2af473d1435bf8f4d0438f9bf27b55ac4
 tests/elab/ok/builtin-inf.c@-std=gnu17,--erase-enums 9d55c6c4caf8682b41a04c0d8084cfb2af473d1435bf8f4d0438f9bf27b55ac4
+tests/elab/ok/builtin-inf.c@-std=gnu17,--reject=complex 01158df71d5fab96e79fbee5c1740d932b2f0f6fb0b2388189ab1a5bcc319da9
 tests/elab/ok/builtin-inf.c@-std=gnu17,--target=x86_64-linux-ldbl64 5f214109252b967860d317f643ef44a1938605659ac59e62f66ee75140367d58
 tests/elab/ok/builtin-libc-declared-after.c 01ad5929ef299c0d23c157e360b2e716639a00e21228806bc7503838de7c7c3e
 tests/elab/ok/builtin-libc-declared-after.c@-std=gnu17,--erase-enums 01ad5929ef299c0d23c157e360b2e716639a00e21228806bc7503838de7c7c3e
+tests/elab/ok/builtin-libc-declared-after.c@-std=gnu17,--reject=asm-label 1e70781cecf956fc9b5aaa380acf9cbcd16df29dbca9893cbf014a093584c19f
+tests/elab/ok/builtin-libc-declared-after.c@-std=gnu17,--reject=libc-builtin 5757f87e8d696fe376d0a6f61bcd0d768acd3d9a2cabde7af2c8970459552e25
 tests/elab/ok/builtin-libc-declared-after.c@-std=gnu17,--target=x86_64-linux-ldbl64 90e5119b704af380ad1bcc51db02748806f96e1d39cdae31c2566f71ac2b16b4
 tests/elab/ok/builtin-old-style-enum.c ec2b00ba28c8a42369141c4d1bb4cf5cea2f6b1158182a8187a8280c1b178d67
 tests/elab/ok/builtin-old-style-enum.c@-std=gnu17,--erase-enums d08d1de2f7d10e9d72943df571ec3fb594925a1f028471389a42b810ba8a087c
@@ -1208,24 +1244,31 @@ tests/elab/ok/c23.c@-std=c23,--erase-enums 74088ccd349cde496a0efa3007138ab9d19a2
 tests/elab/ok/c23.c@-std=c23,--target=x86_64-linux-ldbl64 6d0e530f9260e62ddcb3161abaa8721afa99c44f0cc638cf51406056dd910fae
 tests/elab/ok/complex-constexpr.c b635098e8f758b5ad918f1fa81bbca750aadadca593a8693a90207d4a3caecf9
 tests/elab/ok/complex-constexpr.c@-std=c23,--erase-enums b635098e8f758b5ad918f1fa81bbca750aadadca593a8693a90207d4a3caecf9
+tests/elab/ok/complex-constexpr.c@-std=c23,--reject=complex e0b0014553cdfd32bf54accde6496aff36d12a4f01057fc91bd56bb07e415408
 tests/elab/ok/complex-constexpr.c@-std=c23,--target=x86_64-linux-ldbl64 2fe8471baa8efe4bda5dba85f7743b7852ce1da16fe8f9c0cda15a77f2585fb8
 tests/elab/ok/complex-long-double-part.c 34d91a2ef163426cbfa9460db6a9609237a90218649dfc8b9b505590c33ba31c
 tests/elab/ok/complex-long-double-part.c@-std=gnu17,--erase-enums 34d91a2ef163426cbfa9460db6a9609237a90218649dfc8b9b505590c33ba31c
+tests/elab/ok/complex-long-double-part.c@-std=gnu17,--reject=complex 390770c566006c54a51b7247417c9c0a1d0d253a16bc5bc78e1880ef2e5cb122
 tests/elab/ok/complex-long-double-part.c@-std=gnu17,--target=x86_64-linux-ldbl64 4ec2d5d6b18c24aa3fa75c2309818262e480da179a1e294f6a7da75a4d830e0c
 tests/elab/ok/complex-parts.c 5340fc14593b5c8a6d9e7e8fed55b449d72d2bd0cd023ce1607e57e4779946d3
 tests/elab/ok/complex-parts.c@-std=gnu17,--erase-enums 5340fc14593b5c8a6d9e7e8fed55b449d72d2bd0cd023ce1607e57e4779946d3
+tests/elab/ok/complex-parts.c@-std=gnu17,--reject=complex 39eda5a4d12b5efaff49fc2f4b94037dddecd120a2c53e2fe32a367d921c0469
 tests/elab/ok/complex-parts.c@-std=gnu17,--target=x86_64-linux-ldbl64 3245a1b8ae1dabbaa6d7a930a1e234508f6669f4b5be2e2dbebea28486dfcb46
 tests/elab/ok/complex.c 01efba4c34ed1bdb0df328f0323f424495c210223839e26e1195d800bc086eaf host
 tests/elab/ok/complex.c@-std=gnu17,--erase-enums 01efba4c34ed1bdb0df328f0323f424495c210223839e26e1195d800bc086eaf host
+tests/elab/ok/complex.c@-std=gnu17,--reject=complex 80600e16ef7989fd7c1a3f07a2882c82652680fe70bb4fb5a1753b99e65495f3 host
 tests/elab/ok/complex.c@-std=gnu17,--target=x86_64-linux-ldbl64 137eb0f0bc909aae0445835b766d75dca19232b4f6ad1c3aa0b0a951c28558d7 host
 tests/elab/ok/composite.c 7832361377a80c14d8787841b99fdc012961bab3e862494bfa235b36766b5ce9
 tests/elab/ok/composite.c@-std=gnu17,--erase-enums 31954581198fd306da8bad9a6c8110a13a2a92633700c63de782bebd213a3e28
 tests/elab/ok/composite.c@-std=gnu17,--target=x86_64-linux-ldbl64 9521f42dc7c22167645195db49ed7b5eff04518e19f3fe08dae2238b768ea512
 tests/elab/ok/compound-literal-array-qualified.c b39e30fbd053602297a8d814a006f968831c3803ca41d7c730b6119da8905b8b
 tests/elab/ok/compound-literal-array-qualified.c@-std=gnu17,--erase-enums b39e30fbd053602297a8d814a006f968831c3803ca41d7c730b6119da8905b8b
+tests/elab/ok/compound-literal-array-qualified.c@-std=gnu17,--reject=atomics 3375503dc467e26de7938988e86205cfb4c69ae37c5733ed5d85e493ab727137
 tests/elab/ok/compound-literal-array-qualified.c@-std=gnu17,--target=x86_64-linux-ldbl64 08dd31f3dfe1bf695e681f35e251fdb1af091b21277248e6456234bf329af556
 tests/elab/ok/constant-p-addresses.c c405c0ea60d2f6bf4bbaca73832c0ea7a1ff4f146a0427badc2e070422ab8428
 tests/elab/ok/constant-p-addresses.c@-std=gnu17,--erase-enums c405c0ea60d2f6bf4bbaca73832c0ea7a1ff4f146a0427badc2e070422ab8428
+tests/elab/ok/constant-p-addresses.c@-std=gnu17,--reject=asm-label 398c4e64b99eb7715f854936f9188f73d8c7429b6e4d311bdeb5857f1696fb18
+tests/elab/ok/constant-p-addresses.c@-std=gnu17,--reject=thread-local 9f8db931c6e73b4e331454d1e36f75c078d28181ee8f1f85564fb239f587a679
 tests/elab/ok/constant-p-addresses.c@-std=gnu17,--target=x86_64-linux-ldbl64 5df1eb83477d99ecd9ce72e2b0964b37150603203a0cf9d66add37ab23ac4a2a
 tests/elab/ok/constant-p-nullptr.c 15c49e13019be8688d3847cb8a80fa988ef2af5e11536e81bbc4f9c9495952a8
 tests/elab/ok/constant-p-nullptr.c@-std=gnu23,--erase-enums 15c49e13019be8688d3847cb8a80fa988ef2af5e11536e81bbc4f9c9495952a8
@@ -1286,12 +1329,15 @@ tests/elab/ok/int128-c23.c@-std=c23,--erase-enums a929c99d6fa7a9cb0a1efd5a84ed9b
 tests/elab/ok/int128-c23.c@-std=c23,--target=x86_64-linux-ldbl64 133405f2bc252373d5047884df8fcb7a29718339363f7be273392235e96bd543
 tests/elab/ok/int128-declarations.c aa2eac759c45f8f3b900d9dd302876deefff6a04051636a9a2673b82f5dfd696
 tests/elab/ok/int128-declarations.c@-std=gnu17,--erase-enums aa2eac759c45f8f3b900d9dd302876deefff6a04051636a9a2673b82f5dfd696
+tests/elab/ok/int128-declarations.c@-std=gnu17,--reject=int128 d0986ad1087879e604c457843e84e5533acb02dc633e9aae6c12bdfc23ed9825
 tests/elab/ok/int128-declarations.c@-std=gnu17,--target=x86_64-linux-ldbl64 c6fa17f6c006cb3af93f26a92abf7752e3bc48616af5a3e308ccb13e37f223a0
 tests/elab/ok/int128.c 5ceecd308d5ac2c7a7c60cf6ceacc513aa313f7b755795c37a413421647f5f5d
 tests/elab/ok/int128.c@-std=gnu17,--erase-enums 5ceecd308d5ac2c7a7c60cf6ceacc513aa313f7b755795c37a413421647f5f5d
+tests/elab/ok/int128.c@-std=gnu17,--reject=int128 466b16cb2e97afd5f6328e09601d0192be29d2f2dd68b3ee7de8701038a48711
 tests/elab/ok/int128.c@-std=gnu17,--target=x86_64-linux-ldbl64 2c35365c77f83ac451ddf9c9a34cfdd35b01affd1275ea5761b684dd3f8b822c
 tests/elab/ok/kr-array-param-qualifiers.c 54d36cd0cee74d12940d6f5abd0318988964eb9881bdffa2ff77a29526240468
 tests/elab/ok/kr-array-param-qualifiers.c@-std=gnu17,--erase-enums 54d36cd0cee74d12940d6f5abd0318988964eb9881bdffa2ff77a29526240468
+tests/elab/ok/kr-array-param-qualifiers.c@-std=gnu17,--reject=vla 242dcbe7687785abbd45ef8fcb33b74515c9503261164ca9987f3b32efb6a5f3
 tests/elab/ok/kr-array-param-qualifiers.c@-std=gnu17,--target=x86_64-linux-ldbl64 6c8cc1e3bad64d87d208a4c3eeaee27d5fae30ddb12ec869df0d75fde7bf6faa
 tests/elab/ok/kr-param-scope.c 26d20018e317f96f1710064a8e9d6dec3ddae5cfda86b597db854a27572ff47a
 tests/elab/ok/kr-param-scope.c@-std=c17,--erase-enums 26d20018e317f96f1710064a8e9d6dec3ddae5cfda86b597db854a27572ff47a
@@ -1301,12 +1347,15 @@ tests/elab/ok/labels-as-values.c@-std=gnu17,--erase-enums 3beb1a09bdd4f10d13b77d
 tests/elab/ok/labels-as-values.c@-std=gnu17,--target=x86_64-linux-ldbl64 5c65e50829f1eaafeec524cdd41cbe08cd92c6bac7367d856678734e980157f0
 tests/elab/ok/libatomic-declared-after.c d4fe5ad03b5719493796e57e6b9706aebafa1d088a58afc9e57329f6b31c171e
 tests/elab/ok/libatomic-declared-after.c@-std=gnu17,--erase-enums d4fe5ad03b5719493796e57e6b9706aebafa1d088a58afc9e57329f6b31c171e
+tests/elab/ok/libatomic-declared-after.c@-std=gnu17,--reject=atomics c3b538f06bf9e1765341fa35da7ee3c63e10e161c55b4797084c1ca56ed3e564
 tests/elab/ok/libatomic-declared-after.c@-std=gnu17,--target=x86_64-linux-ldbl64 3169c11fab4d2c8bbe005f78c8cbd392f8df66d05751b2cb79b6e2f42d6e5d7c
 tests/elab/ok/libc-builtins.c 3c1dd9bf1841d4d93656dfa77e108ad99270e67345a85e615fe796766956f1ad host
 tests/elab/ok/libc-builtins.c@-std=gnu17,--erase-enums 3c1dd9bf1841d4d93656dfa77e108ad99270e67345a85e615fe796766956f1ad host
+tests/elab/ok/libc-builtins.c@-std=gnu17,--reject=libc-builtin d19de3d8635249bac90f15289310fdb9e4f5a01e1137eae9d4956aae1b9f84b3 host
 tests/elab/ok/libc-builtins.c@-std=gnu17,--target=x86_64-linux-ldbl64 11e7b4b0799acfcfd0584d4b4c61680ffa8929ee54764efbb48c4dd351755272 host
 tests/elab/ok/linkage.c f40da1d1096a25c896ec31eb88a6e33c0a8043759449b8c19c2551a78416b5e0
 tests/elab/ok/linkage.c@-std=gnu17,--erase-enums f40da1d1096a25c896ec31eb88a6e33c0a8043759449b8c19c2551a78416b5e0
+tests/elab/ok/linkage.c@-std=gnu17,--reject=asm-label 801fa16ee46a43a78d6d8d284662e2e017bc8633bb323a4595125368a8f99776
 tests/elab/ok/linkage.c@-std=gnu17,--target=x86_64-linux-ldbl64 4c4ef84faa9c8b015f6277da0340edbe1c0ddc79749a916112bb5c869d871136
 tests/elab/ok/long-double-sizeof-value.c 532a029d9fddb86342021d3dceebb0b861bc7827a8851e5a4c7d50b2e4b8bb1f
 tests/elab/ok/long-double-sizeof-value.c@-std=gnu17,--erase-enums 532a029d9fddb86342021d3dceebb0b861bc7827a8851e5a4c7d50b2e4b8bb1f
@@ -1316,15 +1365,18 @@ tests/elab/ok/math-builtins.c@-std=c17,--erase-enums 2dbf5234958baf7ff04839c5213
 tests/elab/ok/math-builtins.c@-std=c17,--target=x86_64-linux-ldbl64 f576af4783f4c5fa8927f6e80be080b9c96b111c1c931f5a5d755c1739a90dc1
 tests/elab/ok/may-alias.c bdfc85a187de814f5f6882e70aa75801bf80f3dafafe19851bc333d01d584a47
 tests/elab/ok/may-alias.c@-std=gnu17,--erase-enums bdfc85a187de814f5f6882e70aa75801bf80f3dafafe19851bc333d01d584a47
+tests/elab/ok/may-alias.c@-std=gnu17,--reject=atomics 7b4dca01474db933d17d9ba25b29ce1e47d55957254782b4719b0cdc9ece04df
 tests/elab/ok/may-alias.c@-std=gnu17,--target=x86_64-linux-ldbl64 059dbc84dace2e9ee63192ff008f13aef0cd372b9115359510c7105e235b1bb4
 tests/elab/ok/memcpy-folded-size.c 2d6a517a3e8eb3e6ed0022c2d056da439a38b911d767b4ca201322822f7f7250
 tests/elab/ok/memcpy-folded-size.c@-std=c23,--erase-enums 2d6a517a3e8eb3e6ed0022c2d056da439a38b911d767b4ca201322822f7f7250
+tests/elab/ok/memcpy-folded-size.c@-std=c23,--reject=int128 0ccec985f9e853b4a4046f42416af5444e5caf1ff352f09b9ac2f3de07368933
 tests/elab/ok/memcpy-folded-size.c@-std=c23,--target=x86_64-linux-ldbl64 c7d2077cb4a03e7aecadfaa8f3678bf023836400aeac9ab3d9503bb960393d51
 tests/elab/ok/non-utf8-comments.c ed6eb9eb19787d611cdc49a5342a0403241b5a4c80b9583daad862a28cd35c94
 tests/elab/ok/non-utf8-comments.c@-std=gnu17,--erase-enums ed6eb9eb19787d611cdc49a5342a0403241b5a4c80b9583daad862a28cd35c94
 tests/elab/ok/non-utf8-comments.c@-std=gnu17,--target=x86_64-linux-ldbl64 5638921d1181abf68bb703006fd63fdccada2850571e74cc83971b8787320c2d
 tests/elab/ok/non-utf8-not-output.c 2fd5f06f11d0093a7d4e7e73eabb654b086f1229b89c835d4347d7f70366d365
 tests/elab/ok/non-utf8-not-output.c@-std=gnu17,--erase-enums 2fd5f06f11d0093a7d4e7e73eabb654b086f1229b89c835d4347d7f70366d365
+tests/elab/ok/non-utf8-not-output.c@-std=gnu17,--reject=thread-local c2a0b1f27fa2ac30d1799b0fe4aaba925abccdfe9da1351055e76fe4b1e288d0
 tests/elab/ok/non-utf8-not-output.c@-std=gnu17,--target=x86_64-linux-ldbl64 2346e4518b7f18a18cda0e20b4f2bf9919e47c97d42ba428e5372eb2b6c75b8f
 tests/elab/ok/npc-cast-cast.c af1bfd5bd8ad03853e8af210c35a6dd2c1610ada0b6dec9f200022031f1f78d3
 tests/elab/ok/npc-cast-cast.c@-std=gnu17,--erase-enums af1bfd5bd8ad03853e8af210c35a6dd2c1610ada0b6dec9f200022031f1f78d3
@@ -1334,6 +1386,7 @@ tests/elab/ok/offsetof-bounds.c@-std=gnu17,--erase-enums bc995e4a96567682840c5e7
 tests/elab/ok/offsetof-bounds.c@-std=gnu17,--target=x86_64-linux-ldbl64 d05455b2eaa235a14d1ae5a7e38d686bf67cb837474a9b8abcbd08ee88a6d86a host
 tests/elab/ok/pragma-fenv-access.c eb78f953f95f3276eb84e7fa26061d9099c5e5c8901a23c6945cd4d0806d5bdc
 tests/elab/ok/pragma-fenv-access.c@-std=gnu17,--erase-enums eb78f953f95f3276eb84e7fa26061d9099c5e5c8901a23c6945cd4d0806d5bdc
+tests/elab/ok/pragma-fenv-access.c@-std=gnu17,--reject=stmt-expr 4a11633e88ae3cb3f157aac67e4de91d9fb2786e5643970aa9e627fe80eb0cfc
 tests/elab/ok/pragma-fenv-access.c@-std=gnu17,--target=x86_64-linux-ldbl64 74309250ef032d3b95afe7ac7233a4a0654d6207d476bce9b1c1e2c06d325c9c
 tests/elab/ok/pragma-stdc.c 2aad260306bc4741e32b23e6b537bbf496a303dd01b7649962721c4ecc6a2da9
 tests/elab/ok/pragma-stdc.c@-std=c23,--erase-enums 2aad260306bc4741e32b23e6b537bbf496a303dd01b7649962721c4ecc6a2da9
@@ -1343,6 +1396,7 @@ tests/elab/ok/qualified-function-pointer.c@-std=gnu17,--erase-enums d0b0554941de
 tests/elab/ok/qualified-function-pointer.c@-std=gnu17,--target=x86_64-linux-ldbl64 d720e5daacb2abec591f65f20aa61a8c13be448759a8f19d3514b6f7255d8d9f
 tests/elab/ok/return-void-expression.c 49495583b8521f75243968f5c2c03a0dd4b7347028e0a31f681be2fa4c49b277
 tests/elab/ok/return-void-expression.c@-std=gnu17,--erase-enums 49495583b8521f75243968f5c2c03a0dd4b7347028e0a31f681be2fa4c49b277
+tests/elab/ok/return-void-expression.c@-std=gnu17,--reject=stmt-expr 44e0126dad5c5ba57f8f7acce9828b466dae8217c46a11e29960809cc312c9ed
 tests/elab/ok/return-void-expression.c@-std=gnu17,--target=x86_64-linux-ldbl64 0a3d2953ee074950c9372bd06cf96d14dd6f04b26698620daf9bb4f020796174
 tests/elab/ok/review-c17.c ee215f6fe847c7999081736a5e1816f6c44b87267aaedb1a4de3d5cef1747958
 tests/elab/ok/review-c17.c@-std=c17,--erase-enums ee215f6fe847c7999081736a5e1816f6c44b87267aaedb1a4de3d5cef1747958
@@ -1352,30 +1406,41 @@ tests/elab/ok/review-gnu17.c@-std=gnu17,--erase-enums 334c64760e5b52dd3c5aebc8f5
 tests/elab/ok/review-gnu17.c@-std=gnu17,--target=x86_64-linux-ldbl64 f5f0106744e7c65b9474c624e9678d6f6e26682322bfbfe8920b4f90d17e6d5e
 tests/elab/ok/sizeof-erased-vm.c 6170be3b6736a9974f55ad09960cd84eb12586c32b74970d4a26778f57eb6528
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--erase-enums 6170be3b6736a9974f55ad09960cd84eb12586c32b74970d4a26778f57eb6528
+tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--reject=vla 3e41eb6783e5061cdc940a05fc8e78bb717cfbc1ea021574308f94451531edf9
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f551cf5a40d56c6853ff842c6f101cfe46bb21d2b96c437ba932b522c8f
 tests/elab/ok/stdatomic.c 738eb008c35b83fefb53c2b65b22d59f38671bfa02200a9d519fa08167c0c056 host
 tests/elab/ok/stdatomic.c@-std=c11,--erase-enums df096ac0d28fc92ebfc511a15011374fcb14978b2f7771bb6c9ac97456b3b5e3 host
+tests/elab/ok/stdatomic.c@-std=c11,--reject=atomics 0bf60c2cf82762eef1dfa94799e8b41a0e360b8fb1d6fbc6d1be6169a44fd9b7 host
+tests/elab/ok/stdatomic.c@-std=c11,--reject=stmt-expr f5305c286c06892ed18b8f3d7fdcaecc404dfac9115421f99aa20f9a89455c8d host
 tests/elab/ok/stdatomic.c@-std=c11,--target=x86_64-linux-ldbl64 4be29b37da3c196da41bd716a50901725edc3e64e38b6bca4e66429a0940d9de host
 tests/elab/ok/stmt-expr-lvalue.c 92e07f4fb04e42d03015add04a61d600187903306f2962f54576dccf9cee0d96
 tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--erase-enums 92e07f4fb04e42d03015add04a61d600187903306f2962f54576dccf9cee0d96
+tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--reject=bit-field-type 3525a4d859681f5279b3fe317c07f665ee7af693bb4b14c5f766a2262ed34e6f
+tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--reject=vla bf7503afd5eb59b92bfafc879b9a4a8311b788f1c3cb99641e16c7917f3a2db2
 tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--target=x86_64-linux-ldbl64 7459759b4e5b56581c04a4f5eec50251ffa6c9ba43fe40de2251182cb7b64f38
 tests/elab/ok/stmt-expr-reserved-bound-value.c 43625b0d9a71f84d80f0136a7c84163c4eaa31eb212c8b3dae72180d17f199a9
 tests/elab/ok/stmt-expr-reserved-bound-value.c@-std=gnu17,--erase-enums 43625b0d9a71f84d80f0136a7c84163c4eaa31eb212c8b3dae72180d17f199a9
 tests/elab/ok/stmt-expr-reserved-bound-value.c@-std=gnu17,--target=x86_64-linux-ldbl64 788ce6a7d310c1b0a092923468ad32b072e9cc958e753085a7ffff72f871ce6c
 tests/elab/ok/thread-local.c 8c6a0d2c540eca384b34da97c18f776e85ddc19a9b9612fad9564f8b0707865a
 tests/elab/ok/thread-local.c@-std=gnu17,--erase-enums 8c6a0d2c540eca384b34da97c18f776e85ddc19a9b9612fad9564f8b0707865a
+tests/elab/ok/thread-local.c@-std=gnu17,--reject=atomics 3645dffc0870d12e8e4158ef0199a15d73fdb26d80944fcfd7f0387df9eb04bd
+tests/elab/ok/thread-local.c@-std=gnu17,--reject=thread-local 495a4302d299d2c8ba95033a4fa41ab00e278d42a4ad89dd62f2d450ee44b6f9
 tests/elab/ok/thread-local.c@-std=gnu17,--target=x86_64-linux-ldbl64 e15d6405a665fd2e93b874eaead7b57629ffc26eb4aaefa9719549f49dd9c8f3
 tests/elab/ok/transparent-union.c daa69e2641100fbff52737f5ab3cb202dd83e7a2a969f6a4e29da953c05ae3c5
 tests/elab/ok/transparent-union.c@-std=gnu17,--erase-enums bf661ac1c49b3387edd881deabc4aa47e4ef216496a61273d59568de08f63095
+tests/elab/ok/transparent-union.c@-std=gnu17,--reject=atomics f803c9548f7936b30c5f8bca6c4e4e319ecc4c6cc87db56c3d57e13b29f4ac7c
 tests/elab/ok/transparent-union.c@-std=gnu17,--target=x86_64-linux-ldbl64 8d2fdeecf222f54b4d09dacbb43a316efb9af06be8c4ea6e1453ff105d665b77
 tests/elab/ok/typedef-aligned-natural.c c0f7b06f12060f47f7a67494584f6bd10933369f722c0301da95031f381b87ea
 tests/elab/ok/typedef-aligned-natural.c@-std=gnu17,--erase-enums c0f7b06f12060f47f7a67494584f6bd10933369f722c0301da95031f381b87ea
+tests/elab/ok/typedef-aligned-natural.c@-std=gnu17,--reject=int128 9b6073775fa8d14b3fa6b8e9f7769dc142b45dccd90781df6a86138fe56ca9ba
 tests/elab/ok/typedef-aligned-natural.c@-std=gnu17,--target=x86_64-linux-ldbl64 b6732e8b7eae9e0ed1aa6c1679f8b1f017baf997cf38659bba925c79ba0c997f
 tests/elab/ok/typedef-aligned-review.c 827530ee43787876c64f70622e181f70f6f65bd47572ffa8333cc1153b1369df
 tests/elab/ok/typedef-aligned-review.c@-std=gnu17,--erase-enums 827530ee43787876c64f70622e181f70f6f65bd47572ffa8333cc1153b1369df
+tests/elab/ok/typedef-aligned-review.c@-std=gnu17,--reject=atomics 0564126ae342b4f9429bde8990b84a10c2951c894ffc05d70e889a8337d73ac2
 tests/elab/ok/typedef-aligned-review.c@-std=gnu17,--target=x86_64-linux-ldbl64 f747b33efb00d321c764bf1018880cb430d64613597b08abba875f5f21e0d002
 tests/elab/ok/typedef-aligned.c efae275c5b778bef99b33384866d256ef805349db5ad2523bba3f7885f0dab90 host
 tests/elab/ok/typedef-aligned.c@-std=gnu17,--erase-enums efae275c5b778bef99b33384866d256ef805349db5ad2523bba3f7885f0dab90 host
+tests/elab/ok/typedef-aligned.c@-std=gnu17,--reject=atomics 9536a63494ae8b597eedd18f879e86107265b58b25dedb7bb0fd99ad56945a02 host
 tests/elab/ok/typedef-aligned.c@-std=gnu17,--target=x86_64-linux-ldbl64 533d7dc488bf6b6c8190ab2fd0cd7d116902a1dc9c6b781b26c4dd6ac3bf6091 host
 tests/elab/ok/types.c 85a64dabd48a4195d3db1232d1c826d8bc204877b55f0e2e9c69c9dfb2b621a9
 tests/elab/ok/types.c@-std=gnu17,--erase-enums 85a64dabd48a4195d3db1232d1c826d8bc204877b55f0e2e9c69c9dfb2b621a9
@@ -1388,24 +1453,32 @@ tests/elab/ok/variadic-no-named-extension.c@-std=gnu17,--erase-enums 00f5f4be755
 tests/elab/ok/variadic-no-named-extension.c@-std=gnu17,--target=x86_64-linux-ldbl64 4f51cfb4c2cb4cca3c6196bbaf1aa314d5428fe4fbe96c92384d740b2ebaae36
 tests/elab/ok/vla-goto-asm-operand.c 5e7638a7dcd49762d4c4c3f0bd90fb94595f63181709c7205bbd43b70fc8ee27
 tests/elab/ok/vla-goto-asm-operand.c@-std=gnu17,--erase-enums 5e7638a7dcd49762d4c4c3f0bd90fb94595f63181709c7205bbd43b70fc8ee27
+tests/elab/ok/vla-goto-asm-operand.c@-std=gnu17,--reject=stmt-expr be32e4016ecb10f4d487508b688ac3675e69c33422456fe20fc2e06881f62d9d
+tests/elab/ok/vla-goto-asm-operand.c@-std=gnu17,--reject=vla 4546299d5a75a9ebc6393a61a21920e440c5ae1541af86bd16cfd65dadfc0b15
 tests/elab/ok/vla-goto-asm-operand.c@-std=gnu17,--target=x86_64-linux-ldbl64 534ac41c58411e9a350f2a9733877d185d2773d38f546423b28ad2a52c0bad25
 tests/elab/ok/vla-unspecified-size-sizeof.c f4847333db7fbb5fe67a1fd9b437302b755e45778fe7b705b88ff9b52b95b877
 tests/elab/ok/vla-unspecified-size-sizeof.c@-std=gnu17,--erase-enums f4847333db7fbb5fe67a1fd9b437302b755e45778fe7b705b88ff9b52b95b877
+tests/elab/ok/vla-unspecified-size-sizeof.c@-std=gnu17,--reject=vla ca4cc1dc5bda410ed239127c5755c72cf10e37467ffe13ee6c8f606cf3fad539
 tests/elab/ok/vla-unspecified-size-sizeof.c@-std=gnu17,--target=x86_64-linux-ldbl64 29db30d24c2d73158ad62caa2375b99fd6a1c992cb52e538b2bbc638041653d2
 tests/elab/ok/vla-unspecified-size-use.c 970c0da1744da4e954ed317598566f2c77b5fe49eee85a7d2822c724248e3236
 tests/elab/ok/vla-unspecified-size-use.c@-std=gnu17,--erase-enums 970c0da1744da4e954ed317598566f2c77b5fe49eee85a7d2822c724248e3236
+tests/elab/ok/vla-unspecified-size-use.c@-std=gnu17,--reject=vla 7ec23df91193e43327f4706e8675bb4236338652305cd9d5639d5650492ac3ae
 tests/elab/ok/vla-unspecified-size-use.c@-std=gnu17,--target=x86_64-linux-ldbl64 1bb7af1101ce500182c7d5f06549e526e3c589729bc66e5cffce79312bb3f553
 tests/elab/ok/vla.c 737c62f3253d028b0fba1f3a82afcc5f04c5d229895f6fc4f63f547917ed7f77 host
 tests/elab/ok/vla.c@-std=gnu17,--erase-enums 737c62f3253d028b0fba1f3a82afcc5f04c5d229895f6fc4f63f547917ed7f77 host
+tests/elab/ok/vla.c@-std=gnu17,--reject=vla 921017a5ac2109da65e15738ca95cf953ea7dafa4dfe4bea39adbb6653313239 host
 tests/elab/ok/vla.c@-std=gnu17,--target=x86_64-linux-ldbl64 fdb94e015155d9c953b31296c424c27c2843729a9a7fd3cf76de79daba1166d2 host
 tests/elab/ok/vla_file_scope.c 378231a85d3716c72cf951c46e1a4d25cddb7a19dae1633811b769d1760f6c3a
 tests/elab/ok/vla_file_scope.c@-std=c17,--erase-enums 378231a85d3716c72cf951c46e1a4d25cddb7a19dae1633811b769d1760f6c3a
 tests/elab/ok/vla_file_scope.c@-std=c17,--target=x86_64-linux-ldbl64 202a72017fba748aa427890e87848c2e92c7be2382c7a75d52bbe4eda8c18fad
 tests/elab/ok/vla_gaps.c e3d0e8ca0941968e514330300361ea0b9bc799a3419f7e7eccf4d858f3f8a169
 tests/elab/ok/vla_gaps.c@-std=gnu17,--erase-enums e3d0e8ca0941968e514330300361ea0b9bc799a3419f7e7eccf4d858f3f8a169
+tests/elab/ok/vla_gaps.c@-std=gnu17,--reject=atomics fc419d9c283a1fd937082a41c44c797154c55cdc01ec7bb8205985f444654230
+tests/elab/ok/vla_gaps.c@-std=gnu17,--reject=vla 65e29bd519037b2a0992aeb05c9357a9ad915f32857c218c04509762128570b8
 tests/elab/ok/vla_gaps.c@-std=gnu17,--target=x86_64-linux-ldbl64 66a91c784a7b9b3062bd2b4b0a57764f96e2bf0b58bbf5d70f0693c95d2d3e5a
 tests/elab/ok/vm-typedef-alias-jumps.c ea7e2db77ec98d22b14c819706f566cf8a99b3e8962355f54167f021d04634b5
 tests/elab/ok/vm-typedef-alias-jumps.c@-std=gnu17,--erase-enums ea7e2db77ec98d22b14c819706f566cf8a99b3e8962355f54167f021d04634b5
+tests/elab/ok/vm-typedef-alias-jumps.c@-std=gnu17,--reject=vla 39f75b963889add36dbec67ce539cfcf2dc61084d6c9ace6463287bad22db53d
 tests/elab/ok/vm-typedef-alias-jumps.c@-std=gnu17,--target=x86_64-linux-ldbl64 af76b012c62996c08dd87e3cac30ef8d18fc96200d9b62326ce3dc64bd72614e
 tests/elab/warn/asm-escape-out-of-range-permissive.c 99575398474a3eef577c48e7ded881b5d59e8a6eb4e6105b636486be8abc3d29
 tests/elab/warn/asm-escape-out-of-range-permissive.c@-std=gnu17 0b9c540382fc4d39c8c44afedc867188f10893705b9cf426f732f6b529eb97ae
@@ -1607,20 +1680,34 @@ tests/elab/warn/warning-after-system-macro.c 5f82b57314030940990322e785dc1130c9d
 tests/elab/warn/warning-after-system-macro.c@-std=gnu17,--erase-enums 5f82b57314030940990322e785dc1130c9d162cf140842f66331de109ed03c27 host
 tests/elementwise/progs/flags.c e2478ab3019b0f50870db4d7776a9ce5428e43f944bac2e19e49ffe01375e6d8 host
 tests/elementwise/progs/flags.c@-std=gnu17 37c15ffac6605f33ae6ef2be321a8290d669041e46a063b600d4871bcbe6148b host
+tests/elementwise/progs/flags.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ e2478ab3019b0f50870db4d7776a9ce5428e43f944bac2e19e49ffe01375e6d8 host
+tests/elementwise/progs/flags.c@-std=gnu17,-I@LEANINC@ 37c15ffac6605f33ae6ef2be321a8290d669041e46a063b600d4871bcbe6148b host
 tests/elementwise/progs/has_builtin.c cb46c806e9662a1275be222dd29e46676a9b092411adbf1339a0a3ed2d3516ed host
 tests/elementwise/progs/has_builtin.c@-std=gnu17 0af2bf2c30f0b95a17ee540fb0cc3e7f36044990a74ce6fce7a4e55517446628
+tests/elementwise/progs/has_builtin.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ cb46c806e9662a1275be222dd29e46676a9b092411adbf1339a0a3ed2d3516ed host
+tests/elementwise/progs/has_builtin.c@-std=gnu17,-I@LEANINC@ 0af2bf2c30f0b95a17ee540fb0cc3e7f36044990a74ce6fce7a4e55517446628
 tests/elementwise/progs/inline.c bbb661c6f325caa9ba4e09089817bddd84264cb0388606a1077edb2664645b89 host
 tests/elementwise/progs/inline.c@-std=gnu17 4fcdd4b8420c6615086443a003a196eaa2f1319239c0da5973bc9d5c2815cc4a host
+tests/elementwise/progs/inline.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ bbb661c6f325caa9ba4e09089817bddd84264cb0388606a1077edb2664645b89 host
+tests/elementwise/progs/inline.c@-std=gnu17,-I@LEANINC@ 4fcdd4b8420c6615086443a003a196eaa2f1319239c0da5973bc9d5c2815cc4a host
 tests/elementwise/progs/lean_h.c 42c9a4d42e836f8c5dde01874a65dc28cbbcf61c52c11bd51346110d6cc9dded host
 tests/elementwise/progs/lean_h.c@-std=gnu17,-I@LEANINC@ ce0d82bd71636535a8817c2e0c8d3c8295da7c814baa944f558b0712a969f3f0 host
 tests/elementwise/progs/nans.c 19c8b42dfb60ee7014c8fc6183243bb0729401b24c7d7cc8ba852dec6d08057c host
 tests/elementwise/progs/nans.c@-std=gnu17 fd28c8da89d31935a9d0cc052925e71c46e93d0d3cd4bd904a965fde845fdd76 host
+tests/elementwise/progs/nans.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ 19c8b42dfb60ee7014c8fc6183243bb0729401b24c7d7cc8ba852dec6d08057c host
+tests/elementwise/progs/nans.c@-std=gnu17,-I@LEANINC@ fd28c8da89d31935a9d0cc052925e71c46e93d0d3cd4bd904a965fde845fdd76 host
 tests/elementwise/progs/numbers.c 5c60f80ccb440df0ee913d36590edf238ea1eeb537f417d1f1e9482b331f6777 host
 tests/elementwise/progs/numbers.c@-std=gnu17 9a5b3763c5f6a100e81af39606fb4c5f55a0eb39a15fccc2af863e43c283937c host
+tests/elementwise/progs/numbers.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ 5c60f80ccb440df0ee913d36590edf238ea1eeb537f417d1f1e9482b331f6777 host
+tests/elementwise/progs/numbers.c@-std=gnu17,-I@LEANINC@ 9a5b3763c5f6a100e81af39606fb4c5f55a0eb39a15fccc2af863e43c283937c host
 tests/elementwise/progs/order.c d06e889eb39384d21b8634720ab2750173b4c8fdb64cb0d0f61981a17df80845 host
 tests/elementwise/progs/order.c@-std=gnu17 5735573872cfcd0385ea962fbd3c220d4b0d7129d1965e381472d8ce1922d9ff host
+tests/elementwise/progs/order.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ d06e889eb39384d21b8634720ab2750173b4c8fdb64cb0d0f61981a17df80845 host
+tests/elementwise/progs/order.c@-std=gnu17,-I@LEANINC@ 5735573872cfcd0385ea962fbd3c220d4b0d7129d1965e381472d8ce1922d9ff host
 tests/elementwise/progs/shared.c b6322cc9d708af776f40b1c4788b6de9753b12b441912213eb58fa12f0680508 host
 tests/elementwise/progs/shared.c@-std=gnu17 25283849ef4a4b5c8f58d4f95ec4e0a7a86bd7917da9dba222fb311347bbb088 host
+tests/elementwise/progs/shared.c@-std=gnu17,--elementwise-builtins,-I@LEANINC@ b6322cc9d708af776f40b1c4788b6de9753b12b441912213eb58fa12f0680508 host
+tests/elementwise/progs/shared.c@-std=gnu17,-I@LEANINC@ 25283849ef4a4b5c8f58d4f95ec4e0a7a86bd7917da9dba222fb311347bbb088 host
 tests/embed/fixture/c/src/chains.c 6bea6faadbef7ef1a0d9a907fa1489790c01a3059caa89336a22a9f03a7928af
 tests/embed/fixture/c/src/chains.c@-std=gnu17 4c7c9e281f3a015aafef3308bd8a68f6961b9ea6f310be690e8245f54d77df6a
 tests/embed/fixture/c/src/main.c dc7002b98818b79f69f91279e4cf6be5f5521f93c03deaa3285f76d9527fc076
@@ -1719,46 +1806,67 @@ tests/emitc/progs/arrays.c 6fa3e2291b318001195ac359a2cbae26607079df270df1f0478fd
 tests/emitc/progs/arrays.c@-std=gnu17,--erase-enums 6fa3e2291b318001195ac359a2cbae26607079df270df1f0478fdf0f35dccafc host
 tests/emitc/progs/asm_file_order.c bb86f69355d5538df1eff870af9f4186438490552feb16ece185e9855ab519ea host
 tests/emitc/progs/asm_file_order.c@-std=gnu17,--erase-enums bb86f69355d5538df1eff870af9f4186438490552feb16ece185e9855ab519ea host
+tests/emitc/progs/asm_file_order.c@-std=gnu17,--reject=thread-local 2420ff667887d0aabaa92e52b4efc37cbe50b96c243cc360547d11cf582f9653 host
 tests/emitc/progs/asm_file_order_float.c 88fe73d3000ccb11566129a3564d94fdc526a2ac8b0c6f8236d5df865572f0e4 host
 tests/emitc/progs/asm_file_order_float.c@-std=gnu17,--erase-enums 88fe73d3000ccb11566129a3564d94fdc526a2ac8b0c6f8236d5df865572f0e4 host
+tests/emitc/progs/asm_file_order_float.c@-std=gnu17,--reject=complex dc7c411ba5ecbf96d9d52c42e38a516df9851e952428f2964a5e11a25b31d648 host
 tests/emitc/progs/asm_keyword_names.c ad931583874394abe9d0674b191348ab103b482cf9e03c628f2201b291a593ec host
 tests/emitc/progs/asm_keyword_names.c@-std=c17,--erase-enums ad931583874394abe9d0674b191348ab103b482cf9e03c628f2201b291a593ec host
 tests/emitc/progs/asm_regvars_x86.c 4ebe190557edbd522fe31f708b8cd74af137c47b50581f426bec23f1b4b48fa6 host
 tests/emitc/progs/asm_regvars_x86.c@-std=gnu17,--erase-enums 4ebe190557edbd522fe31f708b8cd74af137c47b50581f426bec23f1b4b48fa6 host
+tests/emitc/progs/asm_regvars_x86.c@-std=gnu17,--reject=machine-constraint f2768d514fb3c2da050d8ff3b9fa4c9022d40f3cb09283d2302dd0aa7533695b host
+tests/emitc/progs/asm_regvars_x86.c@-std=gnu17,--reject=register-variable 47ff0f639f3d7c1332be57ebadafc24e4de00dbe07459811f57e5f7981c5ee25 host
 tests/emitc/progs/asm_shared_keyword.c 1d261b201e9538ae65c575b4364cae79524d69f5b8dc4dc37f665b8e0ce4b69b host
 tests/emitc/progs/asm_shared_keyword.c@-std=c17,--erase-enums 1d261b201e9538ae65c575b4364cae79524d69f5b8dc4dc37f665b8e0ce4b69b host
+tests/emitc/progs/asm_shared_keyword.c@-std=c17,--reject=asm-label a80db883a6114b5bc8119cce47ca744ec98b544282f1e9d61af31a9d554165cb host
 tests/emitc/progs/asm_shared_names.c 589f03e31a8cda421d58221def96b46e681c5938189586a8b4408b4de291ccad host
 tests/emitc/progs/asm_shared_names.c@-std=gnu17,--erase-enums 589f03e31a8cda421d58221def96b46e681c5938189586a8b4408b4de291ccad host
+tests/emitc/progs/asm_shared_names.c@-std=gnu17,--reject=asm-label ffd25f81f15f50f4c6f1b4f34f4e2c8f0f0c157c80873fdea4fe713a243a1944 host
 tests/emitc/progs/asm_symbols.c 9122213cd3a5a2e418da2e8a5134f108d8afe341e804a2ab8545eb492fde4fc4 host
 tests/emitc/progs/asm_symbols.c@-std=gnu17,--erase-enums 9122213cd3a5a2e418da2e8a5134f108d8afe341e804a2ab8545eb492fde4fc4 host
+tests/emitc/progs/asm_symbols.c@-std=gnu17,--reject=asm-label dd35553b329c31b04862927bfd2901e59b9f0dffb4ae29501e83c400fd95cb63 host
 tests/emitc/progs/asm_x86.c d1bb50f3c2d129129f78fd838ca656cac0ec091e9e77b4835987dbd7f235fe5f host
 tests/emitc/progs/asm_x86.c@-std=gnu17,--erase-enums d1bb50f3c2d129129f78fd838ca656cac0ec091e9e77b4835987dbd7f235fe5f host
+tests/emitc/progs/asm_x86.c@-std=gnu17,--reject=machine-constraint abdf21e2915163d471e422a6589c31ac49aabffeaa257545eec2d3bb87e9ca89 host
+tests/emitc/progs/asm_x86.c@-std=gnu17,--reject=stmt-expr 47041308948e5d717335efa4b91ae59aa4e1431aec17675fd5ccbef030af7748 host
 tests/emitc/progs/asm_x86_forms.c 57f08cd0d3a51d48d539cee0084cd3dee2f2bae27451094355a6990156aa7b23 host
 tests/emitc/progs/asm_x86_forms.c@-std=gnu17,--erase-enums 57f08cd0d3a51d48d539cee0084cd3dee2f2bae27451094355a6990156aa7b23 host
+tests/emitc/progs/asm_x86_forms.c@-std=gnu17,--reject=machine-constraint c4f639fdc9229a0760a4c2f92efa0dbabd721f6c18cf02c48deebbcd2059b152 host
 tests/emitc/progs/atomic_builtins.c 0ced545a2a11a0e6e65a10d0b43ff0298e5fc22bae39cbd918361586918a08a8 host
 tests/emitc/progs/atomic_builtins.c@-std=gnu17,--erase-enums 0ced545a2a11a0e6e65a10d0b43ff0298e5fc22bae39cbd918361586918a08a8 host
+tests/emitc/progs/atomic_builtins.c@-std=gnu17,--reject=atomics c2b1679e04a5722827c2572bb8b46e94fe285d5ed4b00eb35e755528c1ae62d7 host
 tests/emitc/progs/atomic_ops.c 139c7165fab0fe401e7912d23ece3d5475d3b19189d5b24944d17e5b5b6ef67f host
 tests/emitc/progs/atomic_ops.c@-std=gnu17,--erase-enums 5c2024cde87a99e5d833c3322b48ab9f65ef79ff0ecc3824885169ec51077a55 host
+tests/emitc/progs/atomic_ops.c@-std=gnu17,--reject=atomics f58b7bbb690391e56e6f8f2a8db976b498227fc6c04ed67b95aaec811b3f4fe6 host
+tests/emitc/progs/atomic_ops.c@-std=gnu17,--reject=stmt-expr 49a395cfc2b12ec06b68a229775f56c32e402debe63378bfc3f3928b3d76dc81 host
 tests/emitc/progs/atomic_order_effects.c b79fdcbebf1a71253af6c642d824f4271ffbb5b47f2069b637ee3839002ba68e host
 tests/emitc/progs/atomic_order_effects.c@-std=gnu17,--erase-enums 43c19de4c013a53151f55775176dedef4c4ef0b8558a562e895b11143b387fe2 host
+tests/emitc/progs/atomic_order_effects.c@-std=gnu17,--reject=atomics dd053ebc03ee54e01f70a432ef05a56c0245de6d52193138e422c803b764b3f2 host
 tests/emitc/progs/attr_escapes.c 3ab68c29610c5b192c19c0f82436c8360552b751ae73cd1268858c887b97ee0d host
 tests/emitc/progs/attr_escapes.c@-std=gnu17,--erase-enums 3ab68c29610c5b192c19c0f82436c8360552b751ae73cd1268858c887b97ee0d host
 tests/emitc/progs/attributes.c d7393bb2155078fe5f85c06a7ce7c197e5d9b8f5c4202a988a5da2f61d9775be host
 tests/emitc/progs/attributes.c@-std=gnu17,--erase-enums d7393bb2155078fe5f85c06a7ce7c197e5d9b8f5c4202a988a5da2f61d9775be host
+tests/emitc/progs/attributes.c@-std=gnu17,--reject=asm-label e8852599af02715f80b8bc79b5ae35d6bebae318cd00c1fd5e5654b20a51cd09 host
 tests/emitc/progs/bitfield_attrs.c 6423e0ebe8cec9cf2bd133dcc849a432a342d6c4b312f96a7c8ab8ed72d23327 host
 tests/emitc/progs/bitfield_attrs.c@-std=gnu17,--erase-enums 6423e0ebe8cec9cf2bd133dcc849a432a342d6c4b312f96a7c8ab8ed72d23327 host
 tests/emitc/progs/bitfield_values.c 1bdb4571cebb0895d2c94bea5a8c9674c92e5d3a9726b312f4b6e0c11cc84d89 host
 tests/emitc/progs/bitfield_values.c@-std=gnu17,--erase-enums 4b33bc23fb47fc0bdb095e1b3a0206b3006bda7b40a7a8d0a1e3437685362425 host
 tests/emitc/progs/bitfield_wide.c 35b12856875d95785ca49137688390d3fcfd35e44cb9fc1862f3195cf39f95e8 host
 tests/emitc/progs/bitfield_wide.c@-std=gnu17,--erase-enums 35b12856875d95785ca49137688390d3fcfd35e44cb9fc1862f3195cf39f95e8 host
+tests/emitc/progs/bitfield_wide.c@-std=gnu17,--reject=int128 904f10215fbef45f8a72afdd0c10804f10b7ae5ef67f484d95c23177a0c585b1 host
 tests/emitc/progs/bitfield_width_types.c 486e88263ca939fed4da78791c1e7c09f9bceaf42d5f1033b461939fe97c1b69 host
 tests/emitc/progs/bitfield_width_types.c@-std=gnu17,--erase-enums 486e88263ca939fed4da78791c1e7c09f9bceaf42d5f1033b461939fe97c1b69 host
+tests/emitc/progs/bitfield_width_types.c@-std=gnu17,--reject=bit-field-type f4c45dd32280a899236df7271f9e83d940a70fa699b2cb07cc3894381543e7df host
+tests/emitc/progs/bitfield_width_types.c@-std=gnu17,--reject=int128 ad2dd5ea66daa666faad3ead50aa2f1408f98159da959c6841c778af08e901e1 host
+tests/emitc/progs/bitfield_width_types.c@-std=gnu17,--reject=stmt-expr 6325de0791d4dc00b547d8bfaa80f1a2ef28657f63f1cf28edd37f63a0e1f608 host
+tests/emitc/progs/bitfield_width_types.c@-std=gnu17,--reject=vla d9e558e6bae93d14f1cee9b9d4c5dfef22b12ff5c2619d74b6fbff6e36bcdaeb host
 tests/emitc/progs/bitfields.c 402b921935f0f4d7567b93586acdc4b6b42a07d75deb2bdf61dcdcad84b8ff44 host
 tests/emitc/progs/bitfields.c@-std=gnu17,--erase-enums 402b921935f0f4d7567b93586acdc4b6b42a07d75deb2bdf61dcdcad84b8ff44 host
 tests/emitc/progs/block_statics.c bc08209c7dcc3be731f1325d02b41e18c3f2a58009f73d6346f15623d9f4a303 host
 tests/emitc/progs/block_statics.c@-std=gnu17,--erase-enums bc08209c7dcc3be731f1325d02b41e18c3f2a58009f73d6346f15623d9f4a303 host
 tests/emitc/progs/builtin_expect_sequenced.c f161fa2e71063152c7aaa373b7cb8164a7ca29634840671c4a04fc24eacc335f host
 tests/emitc/progs/builtin_expect_sequenced.c@-std=gnu17,--erase-enums f161fa2e71063152c7aaa373b7cb8164a7ca29634840671c4a04fc24eacc335f host
+tests/emitc/progs/builtin_expect_sequenced.c@-std=gnu17,--reject=stmt-expr 0c920b911ec757210c16e90809f5319a1db2c58beeb9f3a9059e5aa6d40200e7 host
 tests/emitc/progs/builtin_spelt_collide.c c1c50280d134aba28d2cada965fd8045397f76225acffec31744575934238a61 host
 tests/emitc/progs/builtin_spelt_collide.c@-std=gnu17,--erase-enums c1c50280d134aba28d2cada965fd8045397f76225acffec31744575934238a61 host
 tests/emitc/progs/builtin_spelt_extern_after.c 0b5c5f5057bd77ba8af228c349c43b7b901968a5fc9d8abc9242edfb35f98def
@@ -1767,6 +1875,7 @@ tests/emitc/progs/builtin_spelt_names.c cecf4ce6c12126897fe22727d7faa08d9b042d67
 tests/emitc/progs/builtin_spelt_names.c@-std=gnu17,--erase-enums cecf4ce6c12126897fe22727d7faa08d9b042d67caeef29cdca935db993b80b0 host
 tests/emitc/progs/builtin_spelt_shared.c b4d14e599c24fa4cdc22286a6b49dc630531e669716f8e60eeba4117cad37813 host
 tests/emitc/progs/builtin_spelt_shared.c@-std=gnu17,--erase-enums b4d14e599c24fa4cdc22286a6b49dc630531e669716f8e60eeba4117cad37813 host
+tests/emitc/progs/builtin_spelt_shared.c@-std=gnu17,--reject=asm-label 9a1cbf53bf24d5e042833c0f0ddda963808308d663b53a6133115e95bb88ae75 host
 tests/emitc/progs/builtins.c 8d2e6007da9f5adbc27a32e5435a1994948047a23b066450b51e027f2c9afe52 host
 tests/emitc/progs/builtins.c@-std=gnu17,--erase-enums 8d2e6007da9f5adbc27a32e5435a1994948047a23b066450b51e027f2c9afe52 host
 tests/emitc/progs/c23_constexpr_ptr.c e1579509e9c77df45c1b546f8b297ed59d94d84657796d24abf880b91fb5bcfe host
@@ -1785,6 +1894,7 @@ tests/emitc/progs/common_symbols.c 542cf37b6f9476f5e2e9acea821999e48da845a5b184c
 tests/emitc/progs/common_symbols.c@-std=gnu17,--erase-enums 542cf37b6f9476f5e2e9acea821999e48da845a5b184cf38a664621c8dfdf225 host
 tests/emitc/progs/complex.c 6211f32244d80e95549181e8026985b75d73fd2de354fadbcda44ca1c434f463 host
 tests/emitc/progs/complex.c@-std=gnu17,--erase-enums 6211f32244d80e95549181e8026985b75d73fd2de354fadbcda44ca1c434f463 host
+tests/emitc/progs/complex.c@-std=gnu17,--reject=complex 96d6c9dbcd16b55a6ca7b08185dfa39e1fcedaac16cb6385fd81559dae86c767 host
 tests/emitc/progs/compound_literals.c 7b0b9fea4257070e5a510f500eaab32c75d2aed54919406e5d8ee89a54de5fe1 host
 tests/emitc/progs/compound_literals.c@-std=gnu17,--erase-enums 7b0b9fea4257070e5a510f500eaab32c75d2aed54919406e5d8ee89a54de5fe1 host
 tests/emitc/progs/cond_compound_literals.c 03059245fe13a8b62906bcaf719e77f30396084df873769c9af71e8a2e47f3fd host
@@ -1797,6 +1907,7 @@ tests/emitc/progs/conversions.c f79533c6c66c234ea7954a0cfec7e5316f5239dda0f16852
 tests/emitc/progs/conversions.c@-std=gnu17,--erase-enums f79533c6c66c234ea7954a0cfec7e5316f5239dda0f1685278eec5097b306806 host
 tests/emitc/progs/duff.c 148241e6d5f72c47df4f7afa7c4ae54829c61a98b62d86226658014be8d8e365 host
 tests/emitc/progs/duff.c@-std=gnu17,--erase-enums 148241e6d5f72c47df4f7afa7c4ae54829c61a98b62d86226658014be8d8e365 host
+tests/emitc/progs/duff.c@-std=gnu17,--reject=switch 900946d5f3c3f854132e7b06206c6e074c29002202b72d02328708a47021173e host
 tests/emitc/progs/empty_parens_address.c 31a8261c1d973cb715a67f52f1b4d0608b94a5b0f3598a02ce8fb32e04210f05 host
 tests/emitc/progs/empty_parens_address.c@-std=gnu17,--erase-enums 31a8261c1d973cb715a67f52f1b4d0608b94a5b0f3598a02ce8fb32e04210f05 host
 tests/emitc/progs/enum_outside_int.c b5ffc33edb56f7eb0cd70e1284be61be3a85a628d3747a5c91bbbc28767a1ec9 host
@@ -1805,6 +1916,7 @@ tests/emitc/progs/enums.c da5d633744ee756f0750949c5337b26b45357577c1a8d44f287240
 tests/emitc/progs/enums.c@-std=gnu17,--erase-enums c000ccfe6c4cc8fe32ab28876380eef3e3b872dfe7fff8380fa4526a506c9c59 host
 tests/emitc/progs/extension_c17.c eec11ab5bd66b8db46ebca2fcb991e22aeda0da0e84082434a86c5bf13b4db3f host
 tests/emitc/progs/extension_c17.c@-std=c17,--erase-enums eec11ab5bd66b8db46ebca2fcb991e22aeda0da0e84082434a86c5bf13b4db3f host
+tests/emitc/progs/extension_c17.c@-std=c17,--reject=stmt-expr d01b6231816efae749abb385b839b1282473b704d7a95f2f1d546a8222b64692 host
 tests/emitc/progs/flexible.c 727c12f5b535c0021c030dfec8391936ea16ca36f68aaa93bc020aabc10583e0 host
 tests/emitc/progs/flexible.c@-std=gnu17,--erase-enums 727c12f5b535c0021c030dfec8391936ea16ca36f68aaa93bc020aabc10583e0 host
 tests/emitc/progs/float_arith.c cd86944f29700cce3f725348b3a2d22e5cec7f51fc8073428cd07caf5b0c6ba8 host
@@ -1827,6 +1939,7 @@ tests/emitc/progs/init_self_reference.c 9fc87517142533d5684dc9b469e8d6d21e67a72c
 tests/emitc/progs/init_self_reference.c@-std=gnu17,--erase-enums 9fc87517142533d5684dc9b469e8d6d21e67a72c6469515e16ba5c42f1b9e605 host
 tests/emitc/progs/int128.c 483f3727ece119e8f53548d76c079e6bbb7f2ccf0622e1a01725f93e044102e8 host
 tests/emitc/progs/int128.c@-std=gnu17,--erase-enums 483f3727ece119e8f53548d76c079e6bbb7f2ccf0622e1a01725f93e044102e8 host
+tests/emitc/progs/int128.c@-std=gnu17,--reject=int128 eb95e702774fe923cf9ba2787b1a8a1d8c26a2963dd5d5bce700d0118d4344d5 host
 tests/emitc/progs/int_arith.c f077d45cd1da293130c3d65027e422e0116684dcf19daec81e475888f5e2616e host
 tests/emitc/progs/int_arith.c@-std=gnu17,--erase-enums f077d45cd1da293130c3d65027e422e0116684dcf19daec81e475888f5e2616e host
 tests/emitc/progs/int_constants.c 536f39083f0599ac4e82d01b80e192e843d53b9f6a7b30d73a339b15b9d4d654 host
@@ -1835,24 +1948,32 @@ tests/emitc/progs/knr.c 10d380a9fa8600239579770c868df714a7c77880f65e5c44c7aa9668
 tests/emitc/progs/knr.c@-std=gnu17,--erase-enums 10d380a9fa8600239579770c868df714a7c77880f65e5c44c7aa9668e41fc55c host
 tests/emitc/progs/knr_array_param_qualifiers.c 7515c845a124b4c0d05d326e2aea8a91c4dda394f587f0c9fc5487d5fda17b41 host
 tests/emitc/progs/knr_array_param_qualifiers.c@-std=gnu17,--erase-enums 7515c845a124b4c0d05d326e2aea8a91c4dda394f587f0c9fc5487d5fda17b41 host
+tests/emitc/progs/knr_array_param_qualifiers.c@-std=gnu17,--reject=vla 6e02aac1341cabbfd69856fe4efe2d3648ed57b2df2d1f53ddcaa1ce3bbfa7b2 host
 tests/emitc/progs/knr_atomic_pointer_param.c d0acd78de8a19610aacf6b2d81e32b03065da00883ca2b7fd84b60c9fc4397ef host
 tests/emitc/progs/knr_atomic_pointer_param.c@-std=gnu17,--erase-enums d0acd78de8a19610aacf6b2d81e32b03065da00883ca2b7fd84b60c9fc4397ef host
+tests/emitc/progs/knr_atomic_pointer_param.c@-std=gnu17,--reject=atomics 14e14a40395214e4594a83697f21dc76536335607eb3b68fc09a44f4e8e22ba4 host
 tests/emitc/progs/knr_const.c 184be96298a43e7781def6cf31ef4799fd5b8ac6f3c0f85a7c638e0539036b82 host
 tests/emitc/progs/knr_const.c@-std=gnu17,--erase-enums 184be96298a43e7781def6cf31ef4799fd5b8ac6f3c0f85a7c638e0539036b82 host
 tests/emitc/progs/knr_enum_prototype.c 9118b96120db28cebffda25e560595168b3058f9be13535a37cc4522a1b419eb host
 tests/emitc/progs/knr_enum_prototype.c@-std=gnu17,--erase-enums 230a056a80a6dae6152dd8dc3822888dcedb2c0591252cae4fa68720014660a0 host
+tests/emitc/progs/knr_enum_prototype.c@-std=gnu17,--reject=atomics 66014abae003dda7f632b308aeac1268f82ab5c3888fd57c6a0d9e46643fbf40 host
 tests/emitc/progs/knr_vm_params.c 6059f613a76ed513a8d45864a37d0af77d6b83e36b3bf6b1a8d30d303d9c0add host
 tests/emitc/progs/knr_vm_params.c@-std=gnu17,--erase-enums 6059f613a76ed513a8d45864a37d0af77d6b83e36b3bf6b1a8d30d303d9c0add host
+tests/emitc/progs/knr_vm_params.c@-std=gnu17,--reject=vla f1e187a23d7e14d35a22626ec93293fa1d5820933d97bc786d38daaa82c4552e host
 tests/emitc/progs/label_inline_shared.c fdf2bfb8f8f452b0acf61d60143a75d999af483d70c0ab5e39db1148914aff79 host
 tests/emitc/progs/label_inline_shared.c@-std=gnu17,--erase-enums fdf2bfb8f8f452b0acf61d60143a75d999af483d70c0ab5e39db1148914aff79 host
+tests/emitc/progs/label_inline_shared.c@-std=gnu17,--reject=asm-label 467a6993f3b4dabbde53efcb1ef1e1e57b69165da17a8cd6bc5e1ebf90916714 host
 tests/emitc/progs/label_statics.c d1c6f253d43c9799051603a2e02ac7ae954abc1ebd30649a608699d75cd6be40 host
 tests/emitc/progs/label_statics.c@-std=gnu17,--erase-enums d1c6f253d43c9799051603a2e02ac7ae954abc1ebd30649a608699d75cd6be40 host
+tests/emitc/progs/label_statics.c@-std=gnu17,--reject=asm-label 89a799c5c6b8448ed57cd46d23d1cedb88ee9e59b0b9f9bc671bbccb706187e4 host
 tests/emitc/progs/labels_as_values.c 06feacffa81f923b180ad188110aa91ba9d917f8fb549a629c527a429e96eef5 host
 tests/emitc/progs/labels_as_values.c@-std=gnu17,--erase-enums 06feacffa81f923b180ad188110aa91ba9d917f8fb549a629c527a429e96eef5 host
 tests/emitc/progs/libc_builtins.c f32f6d9ee4f7c018234e94c9b98b3ef2a9b67e7d52e32049c9083a08b2801333 host
 tests/emitc/progs/libc_builtins.c@-std=gnu17,--erase-enums f32f6d9ee4f7c018234e94c9b98b3ef2a9b67e7d52e32049c9083a08b2801333 host
+tests/emitc/progs/libc_builtins.c@-std=gnu17,--reject=libc-builtin db48f64425f7cd5e554aaa4a6a1e5854eef380df5a8e5ae980f5bdb2b86aea2a host
 tests/emitc/progs/lifetimes_jumps.c b62f54adfba7ac247e55a6c943bf3664e44c7dff7caaa156204fcf7a344b473b host
 tests/emitc/progs/lifetimes_jumps.c@-std=gnu17,--erase-enums b62f54adfba7ac247e55a6c943bf3664e44c7dff7caaa156204fcf7a344b473b host
+tests/emitc/progs/lifetimes_jumps.c@-std=gnu17,--reject=stmt-expr 7dedc4494f5d9f36c0d35c5618613608b964b03c01d97023f08df6f6e3b44931 host
 tests/emitc/progs/limits.c e1fc78b629bd45c6f18d777bc9d7fcac3d9549dd5ab47e9fd41dadbdf3564375 host
 tests/emitc/progs/limits.c@-std=gnu17,--erase-enums e1fc78b629bd45c6f18d777bc9d7fcac3d9549dd5ab47e9fd41dadbdf3564375 host
 tests/emitc/progs/linkage_inline.c fcc56f64cf79e539cc37df67ed269727baa7fb0e510689a8c4b8d7c11bcc7765 host
@@ -1871,10 +1992,12 @@ tests/emitc/progs/minimal_math_nan.c@-std=gnu17,--minimal-math,--erase-enums d5d
 tests/emitc/progs/minimal_math_nan.c@-std=gnu17,-mlong-double-64,--minimal-math 5bcb105c1d5bd7ff19e6f2af656cc02ac06f010230ee4fd8bf0a7a527f4b197b host
 tests/emitc/progs/mode_float.c 6df4f19add73041c80b08ee83daa83e6f46c347c9243ef4d5e3af4e36b2d2fb0 host
 tests/emitc/progs/mode_float.c@-std=gnu17,--erase-enums 6df4f19add73041c80b08ee83daa83e6f46c347c9243ef4d5e3af4e36b2d2fb0 host
+tests/emitc/progs/mode_float.c@-std=gnu17,--reject=int128 abea8dc2c898486123bc026d3fb38d88110cb22fd67f5a01a1699fcf94583d3e host
 tests/emitc/progs/nested_static_init.c 1df32988c5a5335cff08f01896fb59772bb1877042866423f40192a5de97e353 host
 tests/emitc/progs/nested_static_init.c@-std=gnu17,--erase-enums 6a9d6630216e92f05dd1c95356dce0d32e29ed96c2534ac5db260225417d2f1b host
 tests/emitc/progs/null_pointer_constants.c fca546cc7f75046b7304cd8d17f603c8d5b244dbbaf290568603fd1bd572d7df host
 tests/emitc/progs/null_pointer_constants.c@-std=gnu17,--erase-enums fca546cc7f75046b7304cd8d17f603c8d5b244dbbaf290568603fd1bd572d7df host
+tests/emitc/progs/null_pointer_constants.c@-std=gnu17,--reject=vla 72381b63ffee87d8917740df9b35c2d49718d300576361e8572d5039311d0155 host
 tests/emitc/progs/packed_aligned.c 88cdea0bc9d604a618314560ef3fd104d0ba00ecf959798e2d72af87856829ab host
 tests/emitc/progs/packed_aligned.c@-std=gnu17,--erase-enums 88cdea0bc9d604a618314560ef3fd104d0ba00ecf959798e2d72af87856829ab host
 tests/emitc/progs/param_attrs.c 525cf81864c517e28607984327ebe06b2efee749891e45a242ed3678e32230db host
@@ -1893,12 +2016,15 @@ tests/emitc/progs/register_volatile.c 4732db04bad3fe8e8e1c36debc8438a9f5832bdeb7
 tests/emitc/progs/register_volatile.c@-std=gnu17,--erase-enums 4732db04bad3fe8e8e1c36debc8438a9f5832bdeb7cf4fa0bab6ec0c9b59165b host
 tests/emitc/progs/regvars_plain_x86.c aa1226620886ed12e9f5e55aa85ae0261e8430749c0efb89743acf46ea791aeb host
 tests/emitc/progs/regvars_plain_x86.c@-std=gnu17,--erase-enums aa1226620886ed12e9f5e55aa85ae0261e8430749c0efb89743acf46ea791aeb host
+tests/emitc/progs/regvars_plain_x86.c@-std=gnu17,--reject=register-variable e183c8cbe784cf6bbce298745c67ae7b01ab26a64f10913744560224deecc7ea host
 tests/emitc/progs/same_anon_structs.c cd756a166249eada3beecd9438570fd5cad358a97aec6a8aa260692a1eaf0cdb host
 tests/emitc/progs/same_anon_structs.c@-std=gnu17,--erase-enums cd756a166249eada3beecd9438570fd5cad358a97aec6a8aa260692a1eaf0cdb host
 tests/emitc/progs/sort_strings.c c17cc944edcf0a635e071ba3cfdd017c22d4b88ebfb2f56055471ae7e63cf6ee host
 tests/emitc/progs/sort_strings.c@-std=gnu17,--erase-enums c17cc944edcf0a635e071ba3cfdd017c22d4b88ebfb2f56055471ae7e63cf6ee host
 tests/emitc/progs/source_facts.c 2fd63c751cb89e574ee5f02d4d3fe1403f2628fc07b665910d0cd4ed3688db72 host
 tests/emitc/progs/source_facts.c@-std=gnu17,--erase-enums 2fd63c751cb89e574ee5f02d4d3fe1403f2628fc07b665910d0cd4ed3688db72 host
+tests/emitc/progs/source_facts.c@-std=gnu17,--reject=stmt-expr 3fa3cee97410062fe2f484375da2614368b63995dc3345e30ac7d10a9b291b09 host
+tests/emitc/progs/source_facts.c@-std=gnu17,--reject=vla a0ca5248eab55aa21e5d61c1753a548cd9e4b30fcdbb1cec3ff11d24bcfe6972 host
 tests/emitc/progs/static_addr.c 7f789ef9c0f6fa85a09b6533a2142017bf3434dfca8b81d01c2e8fb39e0b6969 host
 tests/emitc/progs/static_addr.c@-std=gnu17,--erase-enums 7f789ef9c0f6fa85a09b6533a2142017bf3434dfca8b81d01c2e8fb39e0b6969 host
 tests/emitc/progs/static_data.c cbd1373f0dbb7d79e29e0a09d5b83e4f98085f610f4df72944e669c2cc458324 host
@@ -1911,16 +2037,25 @@ tests/emitc/progs/static_round_trip_record.c 1e9dc5ce277e1dce4b982d4b631cb42b4e7
 tests/emitc/progs/static_round_trip_record.c@-std=gnu17,--erase-enums 1e9dc5ce277e1dce4b982d4b631cb42b4e7349c0330798009509c0cbd8424afa host
 tests/emitc/progs/stmt_expr.c b735c653e66ca629951c53ac432b2c9c449e20639bdadc983773ffe7477b172e host
 tests/emitc/progs/stmt_expr.c@-std=gnu17,--erase-enums b735c653e66ca629951c53ac432b2c9c449e20639bdadc983773ffe7477b172e host
+tests/emitc/progs/stmt_expr.c@-std=gnu17,--reject=stmt-expr 48c98d498960c24ee7e510b9367b6aa1eb2e2108e7265619ed184d05221f050e host
 tests/emitc/progs/stmt_expr_lvalue.c 9d256e004066b6bdf701c0139fae64f841e29d77ca9902a6fdb5baedfa6cc3c4 host
 tests/emitc/progs/stmt_expr_lvalue.c@-std=gnu17,--erase-enums 9d256e004066b6bdf701c0139fae64f841e29d77ca9902a6fdb5baedfa6cc3c4 host
+tests/emitc/progs/stmt_expr_lvalue.c@-std=gnu17,--reject=atomics f8535b18a1a0619c901b335dcfdebe5fe124cb401700b7d7293db12611f91027 host
+tests/emitc/progs/stmt_expr_lvalue.c@-std=gnu17,--reject=stmt-expr 0f5bb02272220243fd34ca4475e6ef454ff718ab1778af63fb6229c3edd66255 host
+tests/emitc/progs/stmt_expr_lvalue.c@-std=gnu17,--reject=vla debd23bafe5ce2b0a2882bc48835ff2d57d2122fee01e2511139801a396f8b27 host
 tests/emitc/progs/stmt_expr_lvalue_asm.c a03c3a42ae1fca428cecc13165ddb0f8daf3b7857ee85c05b038c0ac08cbd804 host
 tests/emitc/progs/stmt_expr_lvalue_asm.c@-std=gnu17,--erase-enums a03c3a42ae1fca428cecc13165ddb0f8daf3b7857ee85c05b038c0ac08cbd804 host
 tests/emitc/progs/stmt_expr_trailing_pragma.c 8cf9ddcff0a83c54bed099dec99a48770fc41f10af00120c510cefd71c5ad603 host
 tests/emitc/progs/stmt_expr_trailing_pragma.c@-std=gnu17,--erase-enums 8cf9ddcff0a83c54bed099dec99a48770fc41f10af00120c510cefd71c5ad603 host
+tests/emitc/progs/stmt_expr_trailing_pragma.c@-std=gnu17,--reject=stmt-expr 0df0944d9b297be8002ae2df6adb99742f93fae4873318e30a4c29d9eb204148 host
+tests/emitc/progs/stmt_expr_trailing_pragma.c@-std=gnu17,--reject=vla a2fb327ed5fb1cd7a8aa2b8912135811e3ac12d682df8b7d01f2f2757c8abe17 host
 tests/emitc/progs/stmt_expr_value_readback.c a7d5c0ba198872ac3757889fbf093c36717a9fc78e1a2a8155fd2163e11d9770 host
 tests/emitc/progs/stmt_expr_value_readback.c@-std=gnu17,--erase-enums a7d5c0ba198872ac3757889fbf093c36717a9fc78e1a2a8155fd2163e11d9770 host
+tests/emitc/progs/stmt_expr_value_readback.c@-std=gnu17,--reject=stmt-expr 42a48a725083f0ca89792c9be7a08c0c36e8ac9ba3dc2248e2545d7600b35c34 host
 tests/emitc/progs/stmt_expr_void_vla.c 9b308590990d313045cbada90b556e7502728492bf92afdc327f748495240baf host
 tests/emitc/progs/stmt_expr_void_vla.c@-std=gnu17,--erase-enums 9b308590990d313045cbada90b556e7502728492bf92afdc327f748495240baf host
+tests/emitc/progs/stmt_expr_void_vla.c@-std=gnu17,--reject=stmt-expr 89873cd81eecef4daaab2c20e9168042aed2bdbc393dee137b43f62b0d9deb80 host
+tests/emitc/progs/stmt_expr_void_vla.c@-std=gnu17,--reject=vla 4dbfa29940c2040f1734a6594bfa5804c68aa1cf9c9d910cce4543b83e23b6a1 host
 tests/emitc/progs/strict_type_queries.c 915adc296ac327be49aecf28c9dd50ac16159c853755ed64be46124381204e61 host
 tests/emitc/progs/strict_type_queries.c@-std=c11,--erase-enums 915adc296ac327be49aecf28c9dd50ac16159c853755ed64be46124381204e61 host
 tests/emitc/progs/strings.c 7f04797ccf7dcb2ca1f53a2a643c52005dc6e52da57c93c6a611149a8ed50726 host
@@ -1933,24 +2068,33 @@ tests/emitc/progs/structs.c b261e2d30aca6264568ffcf66ed536ae97992c2e15c8d65fc68a
 tests/emitc/progs/structs.c@-std=gnu17,--erase-enums b261e2d30aca6264568ffcf66ed536ae97992c2e15c8d65fc68ada2384895bc7 host
 tests/emitc/progs/switch_case.c 61581de9ce5ceda64697f615ab706bf7ebf5f50753a9917040d24155f4b2d6a0 host
 tests/emitc/progs/switch_case.c@-std=gnu17,--erase-enums 61581de9ce5ceda64697f615ab706bf7ebf5f50753a9917040d24155f4b2d6a0 host
+tests/emitc/progs/switch_case.c@-std=gnu17,--reject=switch ab033abe81a83da1f2cca3090ea93090ea6034a7bbc0552d5b21f47116db9f71 host
 tests/emitc/progs/sys_socket_gnu.c bf14491411f02e7b5e59197d007fe557190d78ccbe2d1c83495bcb72b0c57e8d host
 tests/emitc/progs/sys_socket_gnu.c@-std=gnu17,--erase-enums bf14491411f02e7b5e59197d007fe557190d78ccbe2d1c83495bcb72b0c57e8d host
 tests/emitc/progs/sys_socket_transparent.c d90a47a7c52274b4910ecdaad9c2a1492a03615370b86372543f1199babcd330 host
 tests/emitc/progs/sys_socket_transparent.c@-std=gnu17,--erase-enums d90a47a7c52274b4910ecdaad9c2a1492a03615370b86372543f1199babcd330 host
 tests/emitc/progs/thread_local.c 4898a4056c3b2212f71fd31872620088cb6b4be5c44d656e40ff304fa9dd8c53 host
 tests/emitc/progs/thread_local.c@-std=gnu17,--erase-enums 4898a4056c3b2212f71fd31872620088cb6b4be5c44d656e40ff304fa9dd8c53 host
+tests/emitc/progs/thread_local.c@-std=gnu17,--reject=thread-local 8e473db0966cb10cea970fc1c8c6e2046b1ff9763fd9124d8b8989e4655bd3dd host
 tests/emitc/progs/threads_pthread.c 5aa69b42063a9ec4d1d0e49e25017a8280506bc8dd91bc16b1390c8a56cb8db9 host
 tests/emitc/progs/threads_pthread.c@-std=gnu17,--erase-enums 756035e33bba9ea74202f4c798bc95667904ccdfced07eb12b9882c4c55ee4cc host
+tests/emitc/progs/threads_pthread.c@-std=gnu17,--reject=atomics a539828b8c968f8703e64a8535addb6a1abe0df8434e8e8ccd980b9bb03a7852 host
+tests/emitc/progs/threads_pthread.c@-std=gnu17,--reject=stmt-expr 873c3bedc943ad19d8b61cf8b424eaad7bee2a73b2f868b91771e9f750466d72 host
+tests/emitc/progs/threads_pthread.c@-std=gnu17,--reject=thread-local 1d9c2b0a786c519e5c43b25f3905d61fa96560b3358d2cb4fdeeffeb0c0bad7e host
 tests/emitc/progs/threads_tls.c bf53ab3849f3aee5fcd11fe279db891fd0a3bf151f9720a1e627884df6d05387 host
 tests/emitc/progs/threads_tls.c@-std=gnu17,--erase-enums 82052de594f70025cf6090cbb9229aedb2f9edb264a68496eb40d06b8ee84a6c host
+tests/emitc/progs/threads_tls.c@-std=gnu17,--reject=atomics d6da7c97cc606fde44447aaeb32345c53058322b330b6176a17adbe8714984be host
+tests/emitc/progs/threads_tls.c@-std=gnu17,--reject=thread-local 1f6f7d399732676605a19bfd5f628b351b4821d8cb7d8b3c37dfd910940ac8e3 host
 tests/emitc/progs/transparent_union.c 2871a22f64271b60e5c0fc0c745692ced0321b73c74b348f0b04e2fa6bcf1620 host
 tests/emitc/progs/transparent_union.c@-std=gnu17,--erase-enums 1b2d46077bf3c5473b11bad8382b32d5049544351dc04d75ff0557436fd10530 host
+tests/emitc/progs/transparent_union.c@-std=gnu17,--reject=atomics 1cd8f88bf8433cbf82e800964d67a6398bef127c81b3a858f7179d51c2cad6f7 host
 tests/emitc/progs/typedef_aligned.c c89d3e28d7980f95616275b7040e4e78129850c1cc4321fe1b8e099dc2f3a14e host
 tests/emitc/progs/typedef_aligned.c@-std=gnu17,--erase-enums c89d3e28d7980f95616275b7040e4e78129850c1cc4321fe1b8e099dc2f3a14e host
 tests/emitc/progs/typedef_aligned_scalar.c ba0e668ab55c02f4c468b51254142c751ac6e07fade3ea19af1c45bec6331c57 host
 tests/emitc/progs/typedef_aligned_scalar.c@-std=gnu17,--erase-enums ba0e668ab55c02f4c468b51254142c751ac6e07fade3ea19af1c45bec6331c57 host
 tests/emitc/progs/typedef_chains.c 492954b23bf3b4be44b69fe696699ee6a838d96a506a62486ffc9af5f7d88835 host
 tests/emitc/progs/typedef_chains.c@-std=gnu17,--erase-enums 492954b23bf3b4be44b69fe696699ee6a838d96a506a62486ffc9af5f7d88835 host
+tests/emitc/progs/typedef_chains.c@-std=gnu17,--reject=vla fd72378611aba545f08a5483ebf8bb531f32a6009b708dc2edd92f4dca524e44 host
 tests/emitc/progs/typedefs.c 829a697c3bfc9cf239598b2d15ea4669d0c2a3b3bdc70e08eecba97d68da9291 host
 tests/emitc/progs/typedefs.c@-std=gnu17,--erase-enums 829a697c3bfc9cf239598b2d15ea4669d0c2a3b3bdc70e08eecba97d68da9291 host
 tests/emitc/progs/union_zero.c f220ab5680b1188603ed32eb450cedcb610ee0f1f8d20549abc06e3aac2a8247 host
@@ -1959,76 +2103,119 @@ tests/emitc/progs/unions.c 834908c288a38cc357061d3a12ed07b9a5feee8dab3214da6e1aa
 tests/emitc/progs/unions.c@-std=gnu17,--erase-enums 834908c288a38cc357061d3a12ed07b9a5feee8dab3214da6e1aa2bb9f6947dc host
 tests/emitc/progs/unobserved.c d2e84f17b97771c4a8ed3e4a8bd5c1f752f661c3902d45e43ca007d80d518a20 host
 tests/emitc/progs/unobserved.c@-std=gnu17,--erase-enums d2e84f17b97771c4a8ed3e4a8bd5c1f752f661c3902d45e43ca007d80d518a20 host
+tests/emitc/progs/unobserved.c@-std=gnu17,--reject=vla 10d01c3e08a2406664bdeef1394b05175068a64b1fe0d4310be4dd3cfed3fdf9 host
 tests/emitc/progs/usual_arith.c 07fa8bc4ccc67864c8adb6f348d95804f8259ddfeb2fbd57b6f0859f6dbc474a host
 tests/emitc/progs/usual_arith.c@-std=gnu17,--erase-enums 07fa8bc4ccc67864c8adb6f348d95804f8259ddfeb2fbd57b6f0859f6dbc474a host
 tests/emitc/progs/varargs.c fce6934fd73c7f328a58b1536d0d6620182face2a960899c1f4b5b674a5a656a host
 tests/emitc/progs/varargs.c@-std=gnu17,--erase-enums fce6934fd73c7f328a58b1536d0d6620182face2a960899c1f4b5b674a5a656a host
 tests/emitc/progs/varargs_once.c b6881a6eaa02218cfbc3673413248e4d9a68653983a2fb9232ddcba8b7add079 host
 tests/emitc/progs/varargs_once.c@-std=gnu17,--erase-enums b6881a6eaa02218cfbc3673413248e4d9a68653983a2fb9232ddcba8b7add079 host
+tests/emitc/progs/varargs_once.c@-std=gnu17,--reject=stmt-expr cef659c1e6b029ac11e4b662c0e8faefb6a15974e845b8d07c1b75ce4e479e5d host
 tests/emitc/progs/vla.c 5965cd6114bdb320f01e5c5ba26d444d8c91d63f626a949f34885517b8e610af host
 tests/emitc/progs/vla.c@-std=gnu17,--erase-enums 5965cd6114bdb320f01e5c5ba26d444d8c91d63f626a949f34885517b8e610af host
+tests/emitc/progs/vla.c@-std=gnu17,--reject=stmt-expr fbe6a7859d8a4f406444c33aa16e86511b650a9e16ef6efb54b94d06e2852a69 host
+tests/emitc/progs/vla.c@-std=gnu17,--reject=vla 7736851f9996c576837ffe9f07343971ec5c8e34f0a0271093f19ea238e7f19d host
 tests/emitc/progs/vla_bound_quotients.c ba61e60cbfe5a415ac23c3d8a4361841adf33744dac908d5124019b2db7ca8cc host
 tests/emitc/progs/vla_bound_quotients.c@-std=gnu17,--erase-enums ba61e60cbfe5a415ac23c3d8a4361841adf33744dac908d5124019b2db7ca8cc host
+tests/emitc/progs/vla_bound_quotients.c@-std=gnu17,--reject=vla e8a09dba73712de92a100400b8c8f169b764a278264d8086e71a784e73ab9a84 host
 tests/emitc/progs/vla_emit_forms.c 6dead214e4147be7e8744a0467ac6b88d67b001145729cd38c3430271e99c959 host
 tests/emitc/progs/vla_emit_forms.c@-std=gnu17,--erase-enums 6dead214e4147be7e8744a0467ac6b88d67b001145729cd38c3430271e99c959 host
+tests/emitc/progs/vla_emit_forms.c@-std=gnu17,--reject=atomics dca9ab0842bdd804dad1ed1f41064e5624d05446a8d9ab9af1d561d9c6a10ed4 host
+tests/emitc/progs/vla_emit_forms.c@-std=gnu17,--reject=vla 09e45889fa87608d4bb88170338ced6a0f51c48791e0f5615d7f3833834b0ec0 host
 tests/emitc/progs/vla_gaps.c d28e409cd6ea3d6ef5257fd332d9fdf4ee83b672429f46d873344aed4e186f6d host
 tests/emitc/progs/vla_gaps.c@-std=gnu17,--erase-enums d28e409cd6ea3d6ef5257fd332d9fdf4ee83b672429f46d873344aed4e186f6d host
+tests/emitc/progs/vla_gaps.c@-std=gnu17,--reject=atomics abc574d19f741044038c4923849d89f9f93f991da83728634bcaae94800316ac host
+tests/emitc/progs/vla_gaps.c@-std=gnu17,--reject=thread-local 2bd61e0af2bb91cec7e336c7f3cceec40613cbaa4f27d244a516da20b1f7bec7 host
+tests/emitc/progs/vla_gaps.c@-std=gnu17,--reject=vla b8264ff42f453caa950fc37ac01cb38c70667f6c6cba3be64712924dfbcb16c5 host
 tests/emitc/progs/vla_param_atomic_ptr_ptr.c 5a91b50f801f2b6662110aed874fcb137a4244524f5134c8be7668d48c90a914 host
 tests/emitc/progs/vla_param_atomic_ptr_ptr.c@-std=gnu17,--erase-enums 5a91b50f801f2b6662110aed874fcb137a4244524f5134c8be7668d48c90a914 host
+tests/emitc/progs/vla_param_atomic_ptr_ptr.c@-std=gnu17,--reject=atomics 17f11362bcde0e833a49d187c90f5b3afa76e7885888674545bd821ab9445ef2 host
+tests/emitc/progs/vla_param_atomic_ptr_ptr.c@-std=gnu17,--reject=vla dc2b9b5cc697bdc7b9e44d64e22b9c3c3725d9f39fbc5e51f5d53de6181da86c host
 tests/emitc/progs/vla_param_bounds.c b53504b2ed5301df9411ec1faa9fabeea4d2e0f0a4c179ca7d0deba16c358159 host
 tests/emitc/progs/vla_param_bounds.c@-std=gnu17,--erase-enums b53504b2ed5301df9411ec1faa9fabeea4d2e0f0a4c179ca7d0deba16c358159 host
+tests/emitc/progs/vla_param_bounds.c@-std=gnu17,--reject=vla 6931da5ec28cf4f62c4bd05d7feb8de7c11339992650fe44ce4aae780ec1f4ad host
 tests/emitc/progs/vla_param_bounds_entry.c 50da223491e534e9a62442fbbf4986b597f7d2199ca0320bf444d2e8e15b0163 host
 tests/emitc/progs/vla_param_bounds_entry.c@-std=gnu17,--erase-enums 50da223491e534e9a62442fbbf4986b597f7d2199ca0320bf444d2e8e15b0163 host
+tests/emitc/progs/vla_param_bounds_entry.c@-std=gnu17,--reject=vla 20a1f69f26fe225cce233b88e35800cf8387c40aae67381d4519a9ee20f1105f host
 tests/emitc/progs/vla_param_deep.c d68a8a61e3eae082d82472ceaf05b096312e6a686653a99e4e91cdcd9c3a5e86 host
 tests/emitc/progs/vla_param_deep.c@-std=gnu17,--erase-enums d68a8a61e3eae082d82472ceaf05b096312e6a686653a99e4e91cdcd9c3a5e86 host
+tests/emitc/progs/vla_param_deep.c@-std=gnu17,--reject=vla 6d793535d1100931c74eeb9947505b7ebea1f979d120894a879f46fa41e33c40 host
 tests/emitc/progs/vla_param_dims_2d.c b6ffb49c06115f973f8744c1f509b0eba7cc4f03dcb35a5e36a0ac784fa380a6 host
 tests/emitc/progs/vla_param_dims_2d.c@-std=gnu17,--erase-enums b6ffb49c06115f973f8744c1f509b0eba7cc4f03dcb35a5e36a0ac784fa380a6 host
+tests/emitc/progs/vla_param_dims_2d.c@-std=gnu17,--reject=vla 51cd66ff12cb335b4a38eb06bf04a9f92720e7a1ff26508820daf98d22025177 host
 tests/emitc/progs/vla_param_fenv_asm.c 25d6e55eea6eff9806960e62791441177d91e826bed28cf53d0f3709993b07c2 host
 tests/emitc/progs/vla_param_fenv_asm.c@-std=gnu17,--erase-enums 25d6e55eea6eff9806960e62791441177d91e826bed28cf53d0f3709993b07c2 host
+tests/emitc/progs/vla_param_fenv_asm.c@-std=gnu17,--reject=vla 9c2426e8abc00c9b2a176a3b0d2e7a72103b2411a24937dd45fadc7e4ff50cc4 host
 tests/emitc/progs/vla_param_outer_fenv.c 79ad77386864cf168846f8c60fb4ad562835f8c813a09884e2c8f551f280f02f host
 tests/emitc/progs/vla_param_outer_fenv.c@-std=gnu17,--erase-enums 79ad77386864cf168846f8c60fb4ad562835f8c813a09884e2c8f551f280f02f host
+tests/emitc/progs/vla_param_outer_fenv.c@-std=gnu17,--reject=vla 32a375822f22c65367ce6f6a8d5cb5112e1d92fcba1366d46102aca003da0069 host
 tests/emitc/progs/vla_param_outer_order.c cfe68684c0902c458492378eaedca1354128f63a2948b3eecacafb0db8cfadbd host
 tests/emitc/progs/vla_param_outer_order.c@-std=gnu17,--erase-enums cfe68684c0902c458492378eaedca1354128f63a2948b3eecacafb0db8cfadbd host
+tests/emitc/progs/vla_param_outer_order.c@-std=gnu17,--reject=vla e7c2ddbe71a5ad6fb17261948112a4b9a9e3ce5f55d71b6261b11d2905a32ef1 host
 tests/emitc/progs/vla_param_split_fn_atomic.c 077ab146e2c889975bced8cbe7c6ee8fb6b6a6de0bba11a165e67e36224017a0 host
 tests/emitc/progs/vla_param_split_fn_atomic.c@-std=gnu17,--erase-enums 077ab146e2c889975bced8cbe7c6ee8fb6b6a6de0bba11a165e67e36224017a0 host
+tests/emitc/progs/vla_param_split_fn_atomic.c@-std=gnu17,--reject=atomics 3219f4d5285ee7b188cffa64caf363a8be0b6ecba36013a84a1d2a265494a452 host
+tests/emitc/progs/vla_param_split_fn_atomic.c@-std=gnu17,--reject=vla 45b64beffe1a01f30cf9cf4da11923fab25c203f11dec7ffd3376166c16a9f58 host
 tests/emitc/progs/vla_param_typeof_general.c 8cd9770f4c0a49ab2ef179cbfeb322f5b05cdf0643b70e431bb6257439da3ddc host
 tests/emitc/progs/vla_param_typeof_general.c@-std=gnu17,--erase-enums 8cd9770f4c0a49ab2ef179cbfeb322f5b05cdf0643b70e431bb6257439da3ddc host
+tests/emitc/progs/vla_param_typeof_general.c@-std=gnu17,--reject=vla 07f44e6d2d3f6e68a4bc06e5035e7841ff4f8a5cd2393aead645d91d7c30baca host
 tests/emitc/progs/vla_param_typeof_local.c 5a46a78f5d9659a387c0d32c831accbbb9a7d8db009cabd22ceb758f46811e39 host
 tests/emitc/progs/vla_param_typeof_local.c@-std=gnu17,--erase-enums 5a46a78f5d9659a387c0d32c831accbbb9a7d8db009cabd22ceb758f46811e39 host
+tests/emitc/progs/vla_param_typeof_local.c@-std=gnu17,--reject=vla f53f80ebcca31fad07d560e6c6c423bc257ef13a1e21fbb5eeb72c9f8792cae9 host
 tests/emitc/progs/vla_param_typeof_narrow.c 70659f239b2755f7cc5554a470c1ff834062cee6ed24d1f3f8d062a433c2727c host
 tests/emitc/progs/vla_param_typeof_narrow.c@-std=gnu17,--erase-enums 70659f239b2755f7cc5554a470c1ff834062cee6ed24d1f3f8d062a433c2727c host
+tests/emitc/progs/vla_param_typeof_narrow.c@-std=gnu17,--reject=vla c21345b0e8c9cd00403fd8a69da6d3bae1b7a08c1eb78e2d92596211c2c89b1d host
 tests/emitc/progs/vla_param_typeof_order.c 458c618410008e19999fdae23833f6b59ae44ddf239657b8511b978ed15e10bf host
 tests/emitc/progs/vla_param_typeof_order.c@-std=gnu17,--erase-enums 458c618410008e19999fdae23833f6b59ae44ddf239657b8511b978ed15e10bf host
+tests/emitc/progs/vla_param_typeof_order.c@-std=gnu17,--reject=vla 16c380ae99a958d5c1556d81dac7e398152fe306c968aefb3215438c166b9a83 host
 tests/emitc/progs/vla_param_typeof_outer.c 62d085f7342f514724be8564de1b393874b851455394a4642c32831de6c78477 host
 tests/emitc/progs/vla_param_typeof_outer.c@-std=gnu17,--erase-enums 62d085f7342f514724be8564de1b393874b851455394a4642c32831de6c78477 host
+tests/emitc/progs/vla_param_typeof_outer.c@-std=gnu17,--reject=vla 41809681d94098a12cfb0162764efef58c2fb569d83cc3c71a8d412b06edd603 host
 tests/emitc/progs/vla_param_typeof_shared.c 0ca47b20ce6d8aaa422d5bbd26833a8cc2666323f7d46a7f67e019a0e49a52ee host
 tests/emitc/progs/vla_param_typeof_shared.c@-std=gnu17,--erase-enums 0ca47b20ce6d8aaa422d5bbd26833a8cc2666323f7d46a7f67e019a0e49a52ee host
+tests/emitc/progs/vla_param_typeof_shared.c@-std=gnu17,--reject=vla 5e4d7d0bb713a348bff54def9982392f562c815ef8ac7f0ced3c732bbc3a40df host
 tests/emitc/progs/vla_param_typeof_shared_forms.c a3ff4d948eba546899183feba5f490d99f24bd6e14f7ab67c94e15b5036693c0 host
 tests/emitc/progs/vla_param_typeof_shared_forms.c@-std=gnu17,--erase-enums a3ff4d948eba546899183feba5f490d99f24bd6e14f7ab67c94e15b5036693c0 host
+tests/emitc/progs/vla_param_typeof_shared_forms.c@-std=gnu17,--reject=atomics b65509469872a622de5f51f9c5443511b19a51890a8caa277b52c47ff00fe37a host
+tests/emitc/progs/vla_param_typeof_shared_forms.c@-std=gnu17,--reject=vla 055cb8391fb96de8511b07bcb274d85777b6c02ab35563612213a1f98527ec86 host
 tests/emitc/progs/vla_param_typeof_zero.c 1fcaac506089345901fef6c55a9aa4aa8c6ca843b466429fbad21b52941595a6 host
 tests/emitc/progs/vla_param_typeof_zero.c@-std=gnu17,--erase-enums 1fcaac506089345901fef6c55a9aa4aa8c6ca843b466429fbad21b52941595a6 host
+tests/emitc/progs/vla_param_typeof_zero.c@-std=gnu17,--reject=vla f5a4e5e9cbd62f302de81b76823cecd648254e4ca57c233f4f80666d93287b13 host
 tests/emitc/progs/vla_param_zero_inline.c 2fb8767ec31e908b04f714038323c6e33afca988a2ba2939531b54cfb548ed85 host
 tests/emitc/progs/vla_param_zero_inline.c@-std=gnu17,--erase-enums 2fb8767ec31e908b04f714038323c6e33afca988a2ba2939531b54cfb548ed85 host
+tests/emitc/progs/vla_param_zero_inline.c@-std=gnu17,--reject=vla 916aba2313e798452cca16ea8014997e6e056b61fc4867f6718127d77f65541d host
 tests/emitc/progs/vla_param_zero_recursive.c c2730b2d0cf58ae40128e44b34d622d24fc0fd0152405d54c9fe2dc61680d1fd host
 tests/emitc/progs/vla_param_zero_recursive.c@-std=gnu17,--erase-enums c2730b2d0cf58ae40128e44b34d622d24fc0fd0152405d54c9fe2dc61680d1fd host
+tests/emitc/progs/vla_param_zero_recursive.c@-std=gnu17,--reject=vla a317563f810bcfe7f282ae5204ec219823f6799ff626ac20050ca9ec37a16466 host
 tests/emitc/progs/vla_param_zero_split.c 840bc45e9ead4cdd0aca46b713530c963b74c047d38cce593e2c0e794d9fdab1 host
 tests/emitc/progs/vla_param_zero_split.c@-std=gnu17,--erase-enums 840bc45e9ead4cdd0aca46b713530c963b74c047d38cce593e2c0e794d9fdab1 host
+tests/emitc/progs/vla_param_zero_split.c@-std=gnu17,--reject=atomics 075cac9b89906f8b537aae31da9cc4e6ac9ebecea03d99efbc712fe25595ece0 host
+tests/emitc/progs/vla_param_zero_split.c@-std=gnu17,--reject=vla 2f69a0dd7fdcb187a611fbebb2b3aad352661fd901d8fd3a589da99685c6ede9 host
 tests/emitc/progs/vla_params.c 133e6c58fc9d400f13dbaae7d7c62a691d9834c9626428a3665462cf4fb2b08e host
 tests/emitc/progs/vla_params.c@-std=gnu17,--erase-enums 133e6c58fc9d400f13dbaae7d7c62a691d9834c9626428a3665462cf4fb2b08e host
+tests/emitc/progs/vla_params.c@-std=gnu17,--reject=vla 025baffd528285ebdbd1b0c9dec317206f7ec3690483e5779bd328b7a4234586 host
 tests/emitc/progs/vla_review.c 1f6cd8a001740e80a49713ab81c38cab8cb7c8f496989acdb2c4c196820ac93c host
 tests/emitc/progs/vla_review.c@-std=gnu17,--erase-enums 1f6cd8a001740e80a49713ab81c38cab8cb7c8f496989acdb2c4c196820ac93c host
+tests/emitc/progs/vla_review.c@-std=gnu17,--reject=stmt-expr 49753ee7e17fd367268efed5d24dec698ba0bb7fcf9a81b1ccfbcb28c649cc7d host
+tests/emitc/progs/vla_review.c@-std=gnu17,--reject=vla 1be1cc84a5005636d080cdb7bf2b762c0900233367d029a3e9be9565a24c7ecb host
 tests/emitc/progs/vla_rmw_bounds.c 43d3087ed868155916127d1087fa203c3bbff466d53da178cf433f8bae55c1d1 host
 tests/emitc/progs/vla_rmw_bounds.c@-std=gnu17,--erase-enums 43d3087ed868155916127d1087fa203c3bbff466d53da178cf433f8bae55c1d1 host
+tests/emitc/progs/vla_rmw_bounds.c@-std=gnu17,--reject=vla ae20921a15afdc420b050812a0da8b5b61c3e005d7ea31e0772f96add5c2b8e2 host
 tests/emitc/progs/vla_static_params.c 32ebcbd77354c3c4ef8e6b260b3038100371ee61e2d86084e91f38103fce4847 host
 tests/emitc/progs/vla_static_params.c@-std=gnu17,--erase-enums 32ebcbd77354c3c4ef8e6b260b3038100371ee61e2d86084e91f38103fce4847 host
+tests/emitc/progs/vla_static_params.c@-std=gnu17,--reject=atomics 4158bda4370492fb5cefca698ab597e5d7c42102e01747b8e1df3c558a2e1a94 host
+tests/emitc/progs/vla_static_params.c@-std=gnu17,--reject=vla 363c34a21ad60c71f64927df2e00bc5696d528d1762c8fa7db076710778d925b host
 tests/emitc/progs/vla_volatile_typedef.c f7246e5eaabc7c387e042317f5c7465addc61e8f50d83a179c25722eb97e2c02 host
 tests/emitc/progs/vla_volatile_typedef.c@-std=gnu17,--erase-enums f7246e5eaabc7c387e042317f5c7465addc61e8f50d83a179c25722eb97e2c02 host
+tests/emitc/progs/vla_volatile_typedef.c@-std=gnu17,--reject=vla b7b8781a3f784adf59d8feb52942aac3d91e2d886a0dccaf8bbd03b0b2423d87 host
 tests/emitc/progs/vm_param_chain.c a63da4a40eca18bf3c833a308fcaf963f520be4ffe8c4326e3ef7bfc158bcdd4 host
 tests/emitc/progs/vm_param_chain.c@-std=gnu17,--erase-enums a63da4a40eca18bf3c833a308fcaf963f520be4ffe8c4326e3ef7bfc158bcdd4 host
+tests/emitc/progs/vm_param_chain.c@-std=gnu17,--reject=vla 3001d624ce0c898a87d02e4e11cdd0292514a212cf3ebc2a328b33069e9d8658 host
 tests/emitc/progs/volatile_compound_constexpr.c 6c28d99ee8c400e50ecab8625ce9addeef6d13b6735089b015c6bf86d0d21f6c host
 tests/emitc/progs/volatile_compound_constexpr.c@-std=gnu23,--erase-enums 6c28d99ee8c400e50ecab8625ce9addeef6d13b6735089b015c6bf86d0d21f6c host
 tests/emitc/progs/volatile_compound_init.c 8bc1d71e145fc6b946653f54de569393e0cc3681e780c9fee1b4e4c64d701d40 host
 tests/emitc/progs/volatile_compound_init.c@-std=gnu17,--erase-enums 8bc1d71e145fc6b946653f54de569393e0cc3681e780c9fee1b4e4c64d701d40 host
+tests/emitc/progs/volatile_compound_init.c@-std=gnu17,--reject=atomics 3044fda495475fc0f35ea4b721b76fb081183c8d0b5e564e9de3ca19b30fa9e0 host
 tests/emitc/progs/wide_strings.c c124405a19bbdaf209bebaa8698f55b26c54470be3648a3115bda93ebf6c55e1 host
 tests/emitc/progs/wide_strings.c@-std=gnu17,--erase-enums c124405a19bbdaf209bebaa8698f55b26c54470be3648a3115bda93ebf6c55e1 host
 tests/emitc/progs/zero_init.c 7d32c3c147a1a56297eac5743244415b2b5acfcd4ac4f07a7e42299deca799b8 host
@@ -3812,10 +3999,11 @@ tests/profile/fail/mode.c@-std=gnu17,--reject=mode 549aa2077a6444a1ad8cf0d1d9a9d
 tests/profile/fail/mode.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,complex,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr 69fe9ca6ed7d512b5927545c1870d9d769aed1488d964900b5038ec5189f6b37
 tests/profile/fail/nested-tag-body-atomic.c fa64c423f099135ee683e68b7efcbce9d6575943a5728a09b44903f7a5b74feb
 tests/profile/fail/nested-tag-body-atomic.c@-std=gnu17,--reject=all 34d8c62f5c3d458a37dc276208f66aed07ba474bd6d993aec387115ce06dfd95
+tests/profile/fail/nested-tag-body-atomic.c@-std=gnu17,--reject=atomics 144d16cd70b5adaa271891b6a90817e7472000d792bece844cdb4194be90ba0d
 tests/profile/fail/nested-tag-body-atomic.c@-std=gnu17,--reject=nested-tag-body 3050c4babe55da04add5fa40b5cb4d55fd86c83214ac27298eee099a9e991ab9
 tests/profile/fail/nested-tag-body-atomic.c@-std=gnu17,--reject=stmt-expr,switch,vla,thread-local,complex,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,array-self-init,alloca,alignof-expr fa64c423f099135ee683e68b7efcbce9d6575943a5728a09b44903f7a5b74feb
 tests/profile/fail/nested-tag-body-va-start.c f5259144dbe4d84c8e845d55f244f0395e14c66c2d44541f1068ed7aaac8a4e5
-tests/profile/fail/nested-tag-body-va-start.c@-std=gnu17 327a9fcdbf270c20bb6afb05428e657858f75fa05f30cd5aea45a4fcd2cba463
+tests/profile/fail/nested-tag-body-va-start.c@-std=gnu17 bef75c0f52dfd44e963e2027fff04bd9f7611727cb5bec0720636d400ca456ed
 tests/profile/fail/nested-tag-body-va-start.c@-std=gnu23,--reject=all bbd9bdef051d2e36b9b9eba5b796fc8ae3cdf3ad64b66bcd7111c0bb141b7d4d
 tests/profile/fail/nested-tag-body-va-start.c@-std=gnu23,--reject=nested-tag-body bbd9bdef051d2e36b9b9eba5b796fc8ae3cdf3ad64b66bcd7111c0bb141b7d4d
 tests/profile/fail/nested-tag-body-va-start.c@-std=gnu23,--reject=stmt-expr,switch,vla,atomics,thread-local,complex,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,array-self-init,alloca,alignof-expr f5259144dbe4d84c8e845d55f244f0395e14c66c2d44541f1068ed7aaac8a4e5

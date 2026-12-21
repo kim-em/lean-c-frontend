@@ -84,6 +84,11 @@ elif fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
   src=$(unpack "$CACHE/lua-5.4.7.tar.gz") || { echo "FAIL extracting Lua"; fail=1; }
   d="$src/lua-5.4.7/src"; o="$work/lua"
   units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -- $(cd "$d" 2>/dev/null && ls *.c)
+  # The staged oracle hashes the units again as tests/cpp/agree.sh
+  # elaborates them, without the jump table (#501).
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    staged_hash_config Lua "$d" gnu17 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -DLUA_USE_JUMPTABLE=0 -- $(cd "$d" 2>/dev/null && ls *.c)
+  fi
   if [ $units_ok = 1 ] && fetch lua-5.4.7-tests.tar.gz https://www.lua.org/tests/lua-5.4.7-tests.tar.gz \
       8a4898ffe4c7613c8009327a0722db7a41ef861d526c77c5b46114e59ebf811e; then
     lok=1
@@ -133,10 +138,13 @@ elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-am
   d="$src/sqlite-amalgamation-3470200"; o="$work/sqlite"
   units SQLite "$d" "$o" gnu17 lib -- sqlite3.c shell.c
   # The staged oracle hashes sqlite3.c in the two other configurations
-  # this script elaborates it in (below), as entries of their own (#501).
+  # this script elaborates it in (below), and both units as
+  # tests/cpp/agree.sh elaborates them, single-threaded, as entries of
+  # their own (#501).
   if [ -n "${STAGED_HASHES:-}" ]; then
     staged_hash_config SQLite "$d" gnu17 --reject=atomics -- sqlite3.c
     staged_hash_config SQLite "$d" gnu17 --reject=atomics -DSQLITE_MEMORY_BARRIER= -- sqlite3.c
+    staged_hash_config SQLite "$d" gnu17 -DSQLITE_THREADSAFE=0 -- sqlite3.c shell.c
   fi
   if [ $units_ok = 1 ]; then
     sok=1

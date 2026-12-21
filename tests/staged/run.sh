@@ -25,12 +25,14 @@
 #  - with --realcode, on every translation unit of the real code
 #    (tests/realcode/run.sh, musl.sh and valkey.sh, each unit with its
 #    project's flags, and the projects' excluded files: c-testsuite's
-#    since #502; and, since #501, sqlite3.c again in the two other
-#    configurations tests/realcode/run.sh elaborates it in, under
-#    --reject=atomics, with and without -DSQLITE_MEMORY_BARRIER=, as the
-#    entries `SQLite/sqlite3.c@-std=gnu17,--reject=atomics` and
-#    `...,-DSQLITE_MEMORY_BARRIER=`: no runner elaborates another unit in
-#    another configuration), as recorded in
+#    since #502; and, since #501, the units some suite elaborates in
+#    another configuration again in it, as the entry LABEL/FILE@OPTS:
+#    sqlite3.c in the two of tests/realcode/run.sh, under
+#    --reject=atomics, with and without -DSQLITE_MEMORY_BARRIER=, such as
+#    `SQLite/sqlite3.c@-std=gnu17,--reject=atomics`, and SQLite's and
+#    Lua's units as tests/cpp/agree.sh elaborates them, with
+#    -DSQLITE_THREADSAFE=0 and -DLUA_USE_JUMPTABLE=0; its other projects'
+#    flags are their runners'), as recorded in
 #    tests/staged/oracle-realcode.txt. The real code includes the host's
 #    system headers, so these hashes hold on a host with the same ones: the
 #    file records the host's GCC and C library, and on another host the
@@ -413,10 +415,12 @@ export -f leanpath
 # frontend_ok STATUS OUTPUT: the run ended as the frontend ends (0, or 1
 # with its diagnostics), not with a failure to launch it (126, 127), a
 # timeout (124), a crash or a kill (a signal, 128 and above), nor an
-# uncaught exception or a panic.
+# uncaught exception or a panic; nor a command line the frontend refuses
+# (`lean-cfront: error: `, such as an option or a class a binary has not,
+# #501), which is no hash of the file.
 frontend_ok() {
   case $1 in 0|1) ;; *) return 1 ;; esac
-  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC)' "$2"
+  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC|lean-cfront: error: )' "$2"
 }
 export -f frontend_ok
 # The frontend flags each corpus file is run with: those its owning suite
@@ -873,6 +877,10 @@ if [ $mode = rerecord ]; then
       cp "${rlines[$p]}" "$work/lines" || return 1
       if [ "$f" != "$p" ]; then
         ks=("$f")
+        # (A file whose configurations could not be listed fails: it is not
+        # one this target lacks.)
+        e=$(awk -v p="$p" '$1 == p && $2 == "FAILED"' "$work/lines")
+        [ -z "$e" ] || { echo "FAIL $how: the run of the frontend failed: $e"; return 1; }
         if [ -n "$RNEW" ] && { ! awk -v f="$f" '$1 == f { found = 1 } END { exit !found }' "$work/lines" ||
              ! awk -v p="$p" '!/^#/ && $1 == p { found = 1 } END { exit !found }' "$oracle"; }; then continue; fi
       elif [ -n "$RNEW" ]; then
@@ -958,12 +966,19 @@ if [ $mode = list ]; then
   # Every entry a check computes, with its options, without running the
   # frontend: the default target's, then (with the cross compiler) the
   # second's, after `aarch64-linux `.
+  # A file whose configurations cannot be listed (its `FAILED` line) fails
+  # the listing, which would be incomplete.
   export STAGED_LIST=1
-  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort || exit 1
+  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/list" || exit 1
   if command -v "$AARCH64_CC" > /dev/null; then
     export AARCH64_CC
-    files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort | sed 's/^/aarch64-linux /' || exit 1
+    files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort | sed 's/^/aarch64-linux /' >> "$work/list" || exit 1
   fi
+  if grep -q -E '^(aarch64-linux )?[^ 	]+ FAILED ' "$work/list"; then
+    echo "FAIL --list: the configurations of some files cannot be listed:"
+    grep -E '^(aarch64-linux )?[^ 	]+ FAILED ' "$work/list" | head -20; exit 1
+  fi
+  cat "$work/list"
   exit 0
 fi
 recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (native: .+); path sha256$/\1/p')

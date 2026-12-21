@@ -37,16 +37,16 @@ why:
   - Generated inputs (tests/headers, tests/floatlit, tests/perf,
     tests/robustness, tests/generators, the --emit=c outputs that suites
     elaborate again, the derived inputs of the fuzzer): not corpus files.
-  - tests/LeanCFrontendTests/Api.lean's profile completeness test, which
-    elaborates each program of tests/elab/ok, tests/emitc/progs and
-    tests/profile/fail again under a profile rejecting one class for each
-    class its elaboration finds: which classes depends on the output, not
-    on the file's text. Its first run (the dialect of `lean-cfront:
-    -std=`, no flag) is below; tests/profile/run.sh's --reject runs are
-    the CLI's.
   - The embed fixture's pinned environment, which is the base
     configuration (`manifest`); cpp/agree.sh's run of it, from the
     repository's root without the manifest's roots, is below.
+  - tests/cpp/agree.sh's runs of cpp-agree with --host-queries (the host
+    compiler's answers to __has_attribute and the like): no lean-cfront
+    configuration gives them.
+  - The real code, whose other configurations (sqlite3.c's under
+    --reject=atomics, and SQLite's and Lua's units as tests/cpp/agree.sh
+    elaborates them) tests/realcode/run.sh hashes itself
+    (`staged_hash_config`).
 """
 
 import os
@@ -69,6 +69,24 @@ def profile_classes():
     if not m:
         sys.exit("configs.py: no ALL list in tests/profile/run.sh")
     return m.group(1).split()
+
+
+def api_classes(key):
+    """The classes Api.lean's profile completeness test finds in KEY and
+    elaborates it again rejecting, one at a time, as
+    tests/staged/profile-classes.txt lists them (the test checks the list,
+    on the host it was written on)."""
+    try:
+        with open(os.path.join(ROOT, "tests/staged/profile-classes.txt"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#"):
+                    continue
+                k, _, cs = line.rstrip("\n").partition(" ")
+                if k == key:
+                    return cs.split(",")
+    except OSError:
+        sys.exit("configs.py: no tests/staged/profile-classes.txt")
+    return []
 
 
 def sed1(pattern, line):
@@ -178,10 +196,14 @@ def configs(key, text, target):
     # in gnu17, with --elementwise-builtins and without it, with the Lean
     # toolchain's headers for one that includes lean.h (on the default
     # target only).
+    # And tests/cpp/agree.sh (1b, 5), where the toolchain is installed,
+    # gives every program that directory, on the default target only.
     if under("tests/elementwise/progs"):
         inc = ["-I@LEANINC@"] if lean else []
         add("gnu17", "--elementwise-builtins", *inc, only_native=lean)
         add("gnu17", *inc, only_native=lean)
+        add("gnu17", "--elementwise-builtins", "-I@LEANINC@", only_native=True)
+        add("gnu17", "-I@LEANINC@", only_native=True)
 
     # tests/asm/run.sh and tests/integration/run.sh: gnu17, no flags.
     if under("tests/asm/x86_64-linux", "tests/asm/aarch64-linux", "tests/asm/x86_64-linux/fail",
@@ -313,12 +335,16 @@ def configs(key, text, target):
     if under("tests/cli/noreturn"):
         add(last)
 
-    # tests/LeanCFrontendTests: Api.lean's profile completeness test (its
-    # first run: the dialect of `lean-cfront: -std=`, no flags);
+    # tests/LeanCFrontendTests: Api.lean's profile completeness test, in
+    # the dialect of `lean-cfront: -std=`, without flags and then rejecting
+    # each class it finds, one at a time (tests/staged/profile-classes.txt,
+    # which depends on the output: the test checks it);
     # TypedSource.lean's tests/elab/warn and tests/staticdata (gnu17, no
     # flags); Integration.lean's units (gnu17).
     if under("tests/elab/ok", "tests/emitc/progs", "tests/profile/fail"):
         add(lc)
+        for c in api_classes(key):
+            add(lc, "--reject=" + c)
     if under("tests/elab/warn", "tests/staticdata"):
         add("gnu17")
 
