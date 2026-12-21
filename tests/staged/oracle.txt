@@ -105,6 +105,9 @@
 # #474: tests/interp/multi added (branch link-incomplete-tag binary; output identical to origin/main 8a79910a's)
 # null pointer constant tests of #494, recorded with the #494 branch binary (rebased on e08fb0ca)
 # #494 (branch npc-cast-cast rebased on e08fb0ca): an object pointer compared with a void * now converts to void * (6.5.9p5), not the void * to the object pointer type (the Codex review of #494): vla_emit_forms.c's two such comparisons, (int (*)[])(void *)fa and (int (*)[n])(void *)fa become (void *)fq and (void *)ar
+# #491: 18 entries re-recorded with main's binary at 194d8913, now run with the dialect and flags their own suites give them (STAGED_FLAG_TABLE in run.sh): --elementwise-builtins for tests/elementwise/progs (and, for lean_h.c, -I of the Lean toolchain's headers, named @LEANINC@), -fpermissive for tests/json/permissive, --minimal-math for minimal_math.c and minimal_math_nan.c, -fcommon for tests/staticdata/fcommon.c, --reject=all for tests/profile/ok (alloca.c, headers.c and math-classify.c change), and the dialect of the dialects: line for tests/layout/anonymous_member_attrs_c23.c (gnu23) and enums_c23.c (c23). The 13 that predate the split give a7f1831's output with the same flags but for the changes documented since (#281, #386, #335, #420, #402; for lean_h.c also #327's nullToPointer and #400's __builtin_expect) and decision 77d's renaming of generated names (tests/staged/bijection.py): 0 unexplained. The other 5 (newer than a7f1831, or flags it lacks) give the result their suites expect
+# #498: tests/elab/ok/enum-const-paren.c and tests/json/const_exprs.c, new in #498, added with main's binary at 194d8913 (which includes #498)
+# #491 (Codex review): tests/elementwise/progs/lean_h.c re-recorded with main's binary at 194d8913, the Lean toolchain's headers now given through a link of one length (the code units of __FILE__ in mimalloc.h's asserts named the toolchain's path); its output is still a7f1831's with the same flags but for the changes the #491 note lists
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -1090,6 +1093,7 @@ tests/elab/ok/constant-p-addresses.c c405c0ea60d2f6bf4bbaca73832c0ea7a1ff4f146a0
 tests/elab/ok/constant-p-nullptr.c 15c49e13019be8688d3847cb8a80fa988ef2af5e11536e81bbc4f9c9495952a8
 tests/elab/ok/constexpr.c 5c3f5afbe8637aecedff4ea22f517eb960a7fa0f4cb2b7d00a2772f7cb2f654b
 tests/elab/ok/emitc-unprototyped-refs.c 819a443292021fdce0cf82ada32d64d6942764bdd0ee841bc98ca1bea76364ec
+tests/elab/ok/enum-const-paren.c 19f2d60aab70e76bf0edcc57dfb202285c4d6597c0b9c9e90d13ffe940cab445
 tests/elab/ok/enum-packed.c 3038c1669af2560fdcd4c6fb18eca67d4060203fd65eb94054275e11ffab36d6
 tests/elab/ok/enum-range-extension.c c5192cbe30fc8860ba580b9efb11b9902abe7d3176c78a357c2609719e176ef4
 tests/elab/ok/extension-empty-init-c99.c 8e5234e4ad7616ea1b998075fcdcf7fed0b8a37bc59a248a30589bfdf649e00d
@@ -1232,14 +1236,14 @@ tests/elab/warn/stmt-expr-lvalue-pointer-to-int.c 98cd930a7d897b59e786f0ee926b3a
 tests/elab/warn/string-escape-out-of-range-permissive.c c7c5b1702a6991dca882b0df4cd2dd1e387b04afaff7c466ed4e4a9957096958
 tests/elab/warn/tentative-array.c 3eb4add4b26d4893c2c41d9d46f6384fefb7871662fb0e3ac7cf740872346d0f
 tests/elab/warn/warning-after-system-macro.c 5f82b57314030940990322e785dc1130c9d162cf140842f66331de109ed03c27 host
-tests/elementwise/progs/flags.c 37c15ffac6605f33ae6ef2be321a8290d669041e46a063b600d4871bcbe6148b host
-tests/elementwise/progs/has_builtin.c 0af2bf2c30f0b95a17ee540fb0cc3e7f36044990a74ce6fce7a4e55517446628
-tests/elementwise/progs/inline.c 4fcdd4b8420c6615086443a003a196eaa2f1319239c0da5973bc9d5c2815cc4a host
-tests/elementwise/progs/lean_h.c 5a316c1d3f34bff031eaf1b944dfb8f47ef7099181b4fe3b656ddd34fa3226de
-tests/elementwise/progs/nans.c fd28c8da89d31935a9d0cc052925e71c46e93d0d3cd4bd904a965fde845fdd76 host
-tests/elementwise/progs/numbers.c 9a5b3763c5f6a100e81af39606fb4c5f55a0eb39a15fccc2af863e43c283937c host
-tests/elementwise/progs/order.c 5735573872cfcd0385ea962fbd3c220d4b0d7129d1965e381472d8ce1922d9ff host
-tests/elementwise/progs/shared.c 25283849ef4a4b5c8f58d4f95ec4e0a7a86bd7917da9dba222fb311347bbb088 host
+tests/elementwise/progs/flags.c e2478ab3019b0f50870db4d7776a9ce5428e43f944bac2e19e49ffe01375e6d8 host
+tests/elementwise/progs/has_builtin.c cb46c806e9662a1275be222dd29e46676a9b092411adbf1339a0a3ed2d3516ed host
+tests/elementwise/progs/inline.c bbb661c6f325caa9ba4e09089817bddd84264cb0388606a1077edb2664645b89 host
+tests/elementwise/progs/lean_h.c 42c9a4d42e836f8c5dde01874a65dc28cbbcf61c52c11bd51346110d6cc9dded host
+tests/elementwise/progs/nans.c 19c8b42dfb60ee7014c8fc6183243bb0729401b24c7d7cc8ba852dec6d08057c host
+tests/elementwise/progs/numbers.c 5c60f80ccb440df0ee913d36590edf238ea1eeb537f417d1f1e9482b331f6777 host
+tests/elementwise/progs/order.c d06e889eb39384d21b8634720ab2750173b4c8fdb64cb0d0f61981a17df80845 host
+tests/elementwise/progs/shared.c b6322cc9d708af776f40b1c4788b6de9753b12b441912213eb58fa12f0680508 host
 tests/embed/fixture/c/src/chains.c 4c7c9e281f3a015aafef3308bd8a68f6961b9ea6f310be690e8245f54d77df6a
 tests/embed/fixture/c/src/main.c d6c3e1878800c2a6795c655df8689519de01a4fe317eed9699b1d32ba5a790d9
 tests/emitc/multi/anon_typedefs/a.c ba21ba66c152b7988115e8ce9090eed6f28e986c664b0d80d1a73625c098446d host
@@ -1405,7 +1409,7 @@ tests/emitc/progs/logic_cond.c b706da45532b0c8da386802219a4f68dad0c385b34eac9dd4
 tests/emitc/progs/long_chains.c 5007c4ff3823550315c95f5f4a6aba82668c9e4cd93a7ba7f9259d98ff48855b host
 tests/emitc/progs/macros_misc.c 503ff6d26b574404bd73c998ed387799ec16c7370e9687f8cd5f43b2434fea77 host
 tests/emitc/progs/matrix.c b16bb1c51e5ee91f369830ab8791d2348c43b9d33b1b31c8f283b546c01aca2b host
-tests/emitc/progs/minimal_math_nan.c 173b75a2098db7016ca386ca2a3ad85d9bad80e6b129327df6dc73bc562c41d2 host
+tests/emitc/progs/minimal_math_nan.c d5d8b8ca294b5bd3a132176c6e837f6e926a1f8f2294f059c4ee6d197a69acf0 host
 tests/emitc/progs/mode_float.c 6df4f19add73041c80b08ee83daa83e6f46c347c9243ef4d5e3af4e36b2d2fb0 host
 tests/emitc/progs/nested_static_init.c 1df32988c5a5335cff08f01896fb59772bb1877042866423f40192a5de97e353 host
 tests/emitc/progs/null_pointer_constants.c fca546cc7f75046b7304cd8d17f603c8d5b244dbbaf290568603fd1bd572d7df host
@@ -1711,7 +1715,7 @@ tests/interp/progs/math_builtins_fenv.c db7597234ccf6aca1a0915f1a104b6f3f3f11b58
 tests/interp/progs/math_builtins_fenv_order.c cbdce4fb38a5c2126eed4cf80cb1846b9fa5111ca26980a505981de4ec9993ce host
 tests/interp/progs/matrix.c 4fcceca901ce5d6c7d3f93f4991cf68de1779afb9bbcb567a0347a5ec26a3a0d host
 tests/interp/progs/may_alias.c 210da57a6a5ddb482526d572290ea8600be6d9930865082fa14412f0baf8cad5 host
-tests/interp/progs/minimal_math.c 3f1e13e0cc69d9ffd6e374587904bc416d1fddb34dbf1334eb054632b6d43377 host
+tests/interp/progs/minimal_math.c f9d5a86959fcff4db218092456ec6f16bae62260d3f0fec7de80908bcf894592 host
 tests/interp/progs/mode_atomic.c 69778597acf5a89b34178c47ba648efa11bea9eab984f4259bf5e7917f44a0ff host
 tests/interp/progs/mode_param.c ead1e41a31a22d1394d78551be4e9b4fbb0b20040b4f35904d6561c6a35eafd4 host
 tests/interp/progs/mode_type_name.c 0d986d74e5c04145c0aef916124182014986511347ad4018478f11d93c148226 host
@@ -2053,10 +2057,11 @@ tests/json/align.c b26d8d109288424e8248303b74c7349dea18789449a4921b6b46d2b9478a7
 tests/json/atomics.c 1b321fce066bca1f28c504f64c0f0192a82c26df0f7b65d14861eb2fc02c6ba8 host
 tests/json/bits_enum.c b157c404bfef9f69122a630e797e75375a72c941fae6fef85e6c1b06fe47d5be
 tests/json/char_pointer_sign.c 468e49dc41d1734a7c083589e5385c494ed4a18b261641bb6440427d0ee63411 host
+tests/json/const_exprs.c 20f81d849b279bbca4b16674dc6b10e46eed55b712513363aa17d3ef382c3ac1
 tests/json/init_order.c 28bdf2b41520e6fb07321d644d154ecb10f2e067aba6bb192ed86508bbf82da8
 tests/json/may_alias.c dea37bd29e048b4b0d790c4cb1b0285a6fed89fe373b797591f8ba36b7b196dd
-tests/json/permissive/implicit_after_block.c 6d3aafb8595f73f08f88b55faa62ae03c6b927c09639ac85a1de248f6adedfc4
-tests/json/permissive/int_ptr_add.c 4231111fa238450f6c61c177a4cf56395c01131dddc0435a818524d4fe92124b
+tests/json/permissive/implicit_after_block.c 47070f501e6dae003c09bf40c392bbea1c82617544a23cf8abada8718a69c1cc
+tests/json/permissive/int_ptr_add.c c340a45d71bed20e4172f57ad19edb3222ab3ef57fef29d79cf2a08f6ad9b7da
 tests/json/regvars.c 4a971e00d480e6c62c00863708071cd5286dc4309ee0b42a92fe0ad15abb03d3
 tests/json/sample.c aa5df7197244914d780aa6807f7d4d462aafb0e23ffdf313eb3249be5c8251b4
 tests/json/sizeof_erased_vm.c 1682b46f93d3a08013c012850fdb672c9ab148814e00be38391feafa38990520
@@ -2066,7 +2071,7 @@ tests/layout/aggregates.c df9c3adb7d519f849410cfec9647e9978c4616bf0758b9239d4f95
 tests/layout/aligned_scalar_typedef.c 145789cb48f7be88152c55d5535298344015333f74f43dacf3522935aad4e36e
 tests/layout/aligned_typedef.c 560d824cc1604314cc833babb10db7f07f4d5078b6eec043013896f12a553258
 tests/layout/anonymous_member_attrs.c b39cff8a1674dc9a6cbae0f0c311f5fe061a477ad1bcbb2fe0f7b816d8e486e9
-tests/layout/anonymous_member_attrs_c23.c 5be181101c21f5f100c4ba93e4eb14bdb49fbaa9464b9c5a956570372742f03c
+tests/layout/anonymous_member_attrs_c23.c 23be3fd4c4dff9ffe7aa8cbadc073e50c9002a903683a225da2df3689421ed2d
 tests/layout/atomics.c ff10c334e6eebf50b285b104479292f4220c23d3c91bc23cce4d8b23b9998fa5
 tests/layout/attributes.c f14d4364062ed8b478d438b7c5086d2710b4e67102ea1182db9e4f4a76483ba2
 tests/layout/bitfield_const.c 788fa6dfda8ec78acc62d7eb1fdab5759d60da6c9ba41a2749e44a3979243eaf
@@ -2074,7 +2079,7 @@ tests/layout/bitfield_units.c 0787a40c413603efd63aa0cf5fa4c6b1cbb75bd80d086547aa
 tests/layout/bitfields.c 12213a3622c0d1150ebd8e134ad0ebccca0ca224dff4e09b7960d3909be45790
 tests/layout/complex.c dd7c0e5f76682ec792e1fc5fd2014c595e9b0965cf4347402c66cc74fda3f458
 tests/layout/enums.c e47672cc45d162b335719eed485176659f1fc5aec5306f6f291a31c5b1c120b7
-tests/layout/enums_c23.c 8b29608909e6cb56bcd9282cfff8416ac30b5be496b60f4c6b51a18464f6348c
+tests/layout/enums_c23.c e983f6d2d9f77f61cc8eb8c320cb4d9e23452ccad137803ed600ef10cd9b3a09
 tests/layout/enums_wide.c 2a054fc2f812d62ee439a107b776b84263d8d199d949bb21f06aa4d5b8e3966a
 tests/layout/gnu_extensions.c 3324b01fd097ade0f01922cb9ea1ea8c2d970de9f8b45adbc21aee329f5e8543
 tests/layout/int128.c 0744c6d384590bfe34319871091f90595a13101397480913187feac1d3b6e9b6
@@ -2258,11 +2263,11 @@ tests/profile/fail/vla-sizeof.c d28c0f8a6835f1674ec34db44b21c03e355633a66191948a
 tests/profile/fail/vla-star.c f906a8f028277d1e152d8b5495408f8231340e1a367517de4c06afea94a9083e
 tests/profile/fail/vla-typedef.c 1e8ec79b490414c770807efe348ea794c9fabb34cd6b07b2f1f71e20e435bd66
 tests/profile/fail/vla.c ba971b687fb6af911575b975e3ea1a80cd474932a080319ea5529a7b5ff1e6b0
-tests/profile/ok/alloca.c db243d478252311c8c0a30947645ac1b42bd49ae3b9758659ce07d648c0f1c7f
+tests/profile/ok/alloca.c 838ace21b1230b08ccecf45812852201f39470024b2fe3d8486253a216025e90
 tests/profile/ok/asm-label-system.c 9a4947e102a5b9de6fd551d1da9cbeb1c45fd4f0efed20f4937593b4791cf142 host
 tests/profile/ok/cast-and-bit-field.c 08902e011018fdac9a7317cbd68234a3d07d4b63a8852c95d13190ab572d26dd
-tests/profile/ok/headers.c d70a0709a8b5c2863254fd5b8e0c28c71ad7e5666b5ae6937acca8a929a47a90 host
-tests/profile/ok/math-classify.c d0207e22ebfee88e4ac125e51a426a86e0f941c9bb79ae7836723459765a20d1 host
+tests/profile/ok/headers.c e78de1f7c31e6930a3d80ba01d26d3ae84733e9d6d67b09485a4b6c00571c363 host
+tests/profile/ok/math-classify.c e14df5dda0649947217b7b8ba5b559d01cd40c0eb6e87e58995ccce8a8f61908 host
 tests/profile/ok/memcpy.c 0b16ae0057335611de072d83309021e2cd656b9e0f07a6a2c30c8eb86af588ab
 tests/profile/ok/mode-asm-builtins.c 177e3aec3a070b6f48d0fe982ccfad5795edaf7286e79754a2d4d2f0469103a0
 tests/profile/ok/mode-system.c c7314849305568d595642f2ad1738fc3d3625a8919b418e63022a36e56acf516 host
@@ -2283,7 +2288,7 @@ tests/staticdata/complex-fold.c b7f55cd771b797c63668b78622c559447aab8bf92a0f4912
 tests/staticdata/complex-nonfinite.c d99c9633b3f6af6bea92c254567ed9169aa8854d19990a2100d6b667be430866
 tests/staticdata/complex-opposed-inf.c 4b38afb80f20084235e73311866d4f81de0fba7e231fb3452c3822468199466b
 tests/staticdata/complex.c 682965d1bf108e169f9975916355508f3d1e71b3e940ab861241f059a196eaaf
-tests/staticdata/fcommon.c 91897addda4e3c993eb4171e87a7e2251eb95ba6bb8a29ba3fb50f837e94af86
+tests/staticdata/fcommon.c 7a853f5e5c9f6c2c54e9ed50c89d7564c4a1f91259ad3c8ef2744f90f27e229d
 tests/staticdata/flexible-init.c 8d0b53f73d81bdacffc3f1b5d0a0a34fc48e90049d19593ff75760ee240f7cc1 host
 tests/staticdata/float-casts.c fd77b47d7306dfdab74cbfcf41d17a5f4cf366515c1e63cdfcf41ed4dad71bc3
 tests/staticdata/gnu.c 8adf722e2c4c618957f58d6fe993f63b863c438ec28a1c174bc6cfa8dce29863
