@@ -2539,7 +2539,7 @@ def typeNameParens : TestCase := keptLowered "#514: va_arg's type name and a lis
 /-- The coverage check (`TypedSource.Coverage.check`) of the tree of
 `treeSrc` against the syntax tree of `cstSrc` (both without directives):
 the kinds of construct it finds not kept. -/
-def coverageGaps (cstSrc treeSrc : String) : Except String (Array String) := do
+def coverageGaps (cstSrc treeSrc : String) (env : Env := env) : Except String (Array String) := do
   let d := env.dialect
   let (toks, _) := Syntax.lex d "<input>" cstSrc
   let (tu, ds) := Syntax.parse d toks true
@@ -2552,7 +2552,8 @@ def coverageGaps (cstSrc treeSrc : String) : Except String (Array String) := do
 another source of the same tokens' shape does not keep (#514): a
 parenthesis typed as a call, a unary `+` as a `-`, a cast as a call, and
 a typedef name written in a declaration, a member declaration, a typedef
-declaration or a type name that the tree's types do not record. -/
+declaration, a K&R parameter's declaration, an enumeration's underlying
+type or a type name that the tree's types do not record. -/
 def coverageSound : TestCase :=
   { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
       -- (The second: a parameter's prototype, checked against the
@@ -2573,9 +2574,13 @@ def coverageSound : TestCase :=
                       "typedef name 'B'"),
                      ("typedef int A; typedef A B; struct s { B m; };\n",
                       "typedef int A; typedef A B; struct s { A m; };\n", "typedef name 'B'"),
-                     ("typedef int A; typedef A   B;\n", "typedef int A; typedef int B;\n", "typedef name 'A'")]
+                     ("typedef int A; typedef A   B;\n", "typedef int A; typedef int B;\n", "typedef name 'A'"),
+                     ("typedef int T; int f(a) T   a; { return a; }\n",
+                      "typedef int T; int f(a) int a; { return a; }\n", "typedef name 'T'"),
+                     ("typedef unsigned char U; enum E : U { X };\n",
+                      "typedef unsigned char U; enum E : unsigned char { X };\n", "typedef name 'U' in a type name")]
       for (a, b, k) in cases do
-        match coverageGaps a b with
+        match coverageGaps a b (if (a.splitOn "enum E :").length > 1 then c23 else env) with
         | .error e => return some e
         | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
       return none }

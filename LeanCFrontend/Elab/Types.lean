@@ -2218,6 +2218,9 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
     | none => pure none
     | some tn =>
       let ut ← elabTypeName H tn
+      -- (As written, with its typedef names: the enum keeps the kind.)
+      let .mk tl _ _ := tn
+      keepWritten (.typeName ut tl.pos (.ofPair tl.first tl.last))
       match ut.ty with
       | .int k => pure (some k)
       | _ => fail pos "decl.enum-underlying" "the underlying type of an enum must be an integer type"

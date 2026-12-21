@@ -458,6 +458,26 @@ where
     | .array _ inner _ _ _ _ | .func _ inner _ _ => go inner
     | .abstract => none
 
+/-- The identifier a declarator declares. -/
+partial def declIdent? : Syntax.Declarator → Option String
+  | .mk _ dd => go dd
+where
+  go : Syntax.DirectDecl → Option String
+    | .name _ n _ => some n
+    | .paren _ _ d => declIdent? d
+    | .array _ inner _ _ _ _ | .func _ inner _ _ => go inner
+    | .abstract => none
+
+/-- The identifier list of a function definition's declarator (K&R). -/
+partial def identListOf : Syntax.Declarator → Array (Loc × String)
+  | .mk _ dd => go dd
+where
+  go : Syntax.DirectDecl → Array (Loc × String)
+    | .func _ (.name ..) (.identList ns) _ => ns
+    | .func _ inner _ _ | .array _ inner _ _ _ _ => go inner
+    | .paren _ _ d => identListOf d
+    | .name .. | .abstract => #[]
+
 /-- `typedefs`' reason to leave out the typedef names of the specifiers
 `specs` of the declarators `ds`. -/
 def typedefExemption (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarator) : Option String :=
@@ -611,7 +631,10 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
     for a in trailing do attr a
   | .enum _ (.mk attrs _ u es trailing _) =>
     for a in attrs do attr a
-    if let some u := u then typeName u
+    if let some u := u then
+      -- (The underlying type, against its `typeName` part.)
+      let .mk ul _ _ := u
+      typeNameIn u (((← read).ix.written[(Span.ofPair ul.first ul.last).packed]?).getD #[])
     if let some es := es then
       for e in es do
         let .mk _ _ as v := e
@@ -787,7 +810,19 @@ def check (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (t : Program
         within "function definition" do
           specs' f.specs #[f.decl]
           entityDeclarator f.decl
-          for k in f.krDecls do declaration k
+          -- (A K&R parameter's declaration: checked against the type of
+          -- the parameter, which is at its identifier in the list.)
+          let krNames := identListOf f.decl
+          for k in f.krDecls do
+            let ns : Option (Array String) := match k with
+              | .mk _ _ inits => inits.foldl (init := some #[]) fun acc (.mk _ _ d _ _ _) =>
+                  match acc, declIdent? d with
+                  | some xs, some n => match krNames.find? (·.2 == n) with
+                    | some (l, _) => (ix.atPos[l.pos]?).map (xs ++ ·)
+                    | none => none
+                  | _, _ => none
+              | .staticAssert .. => none
+            withReader (fun c => { c with inType := ns }) (declaration k)
           stmt f.body
       | .asm .. | .pragma .. | .empty _ => pure ()
   ((run.run { ix, toks, context := "" }).run {}).2

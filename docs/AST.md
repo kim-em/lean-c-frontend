@@ -7107,7 +7107,9 @@ constructors, with the same fields and meaning, and in addition:
   or the type a typedef declaration gives a name, as written, at the
   identifier's position, with the init-declarator's span (the name's
   type in `typedefs` has the name itself as its spelling, so `typedef A
-  B;` has no `A` there, and a redefinition keeps the first's);
+  B;` has no `A` there, and a redefinition keeps the first's), or an
+  enumeration's underlying type as written (the enumeration keeps only
+  its integer kind);
   and `parens spans`, the parentheses around a compound literal that
   GCC takes as its object's initialiser list (`Init.compound`) or around
   a string argument of an attribute (a `text`), each pair's span,
@@ -7694,7 +7696,10 @@ the tree has at the position of that declarator's identifier (for a
 parameter of a prototype, the enclosing declarator's entity), and one
 written in a member declaration a written name of the types of the
 members it declares (found by `Member.declRange`), one in a typedef
-declaration a written name of its `typeName`; a declarator with no
+declaration a written name of its `typeName`, one in a K&R parameter's
+declaration one of the parameter's type (at its identifier in the
+list), one in an enumeration's underlying type one of its `typeName`; a
+declarator with no
 entity at its position is checked against all the tree's typedef names,
 and counted as left out.
 The callee of a builtin call must be the builtin's node (its parentheses
