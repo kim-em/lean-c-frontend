@@ -77,8 +77,9 @@ In the scope of `#pragma STDC FENV_ACCESS ON` no operation is folded: only
 `__builtin_complex` of two constants (or negated constants), which is
 exact, becomes a constant, as `--emit=c` prints a complex constant. -/
 def foldComplexIn (s : State) (e : AExpr) : AExpr :=
+  -- (The expression as written, folded to the constant, #508.)
   let ok (re im : FloatBits) : AExpr :=
-    .mk (.complexConst re im) e.ty .rvalue e.loc e.span
+    .mk (.folded e (.mk (.complexConst re im) e.ty .rvalue e.loc e.span)) e.ty .rvalue e.loc e.span
   let part (x : AExpr) : Option FloatBits := match x.node with
     | .floatConst b => some b
     | .unary .neg _ y => match y.node with
@@ -745,7 +746,7 @@ conditional or a comma expression (`callWith`, `--empty-params-as-void`,
 #460). -/
 partial def designatedFunction? (f : AExpr) : Option Nat :=
   match f with
-  | .mk (.paren x _) .. | .mk (.generic _ x _ _ _) .. => designatedFunction? x
+  | .mk (.paren x _) .. | .mk (.generic _ x _ _ _) .. | .mk (.extension x) .. => designatedFunction? x
   | .mk (.conv .functionDecay x _ _ _) .. | .mk (.addrOf x) .. | .mk (.deref x _) .. =>
     designatedFunction? x
   | .mk (.conv .pointerToPointer x false _ _) .. => designatedFunction? x
@@ -836,7 +837,10 @@ partial def elabRaw (e : Syntax.Expr) : ElabM AExpr := do
     let (x, inner) := parenRun x 0
     let x ← elabRaw x
     return .mk (.paren x inner) x.ty x.cat x.loc (spanOf l)
-  | .extension _ x => elabRaw x
+  -- (`__extension__` as written, #508.)
+  | .extension l x =>
+    let x ← elabRaw x
+    return .mk (.extension x) x.ty x.cat x.loc (spanOf l)
   | _ => match ← elabRawNode e with
     | .mk n t c l _ =>
       let sp := spanOf e.loc
@@ -1045,7 +1049,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- (Lowering drops the bounds, `dropped`.)
     for (_, x, _) in ab ++ bb do dropped x
     return mkE (.typesCompatible a b (ab.map fun (n, x, _) => (n, x)) (bb.map fun (n, x, _) => (n, x)) v) v.ty v.cat v.loc
-  | .extension _ x => elabRaw x
+  | .extension .. => elabRaw e
   | .realImag l imag x => complexPart l.pos imag x
 
 /-- `sizeof x`, for an elaborated operand `x` (`elabRawNode`); `erased`:
@@ -1358,7 +1362,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
         return builtinCallE n #[] #[a] (.intConst (if r then 1 else 0)) (intType .int) .rvalue pos
       else fail pos "expr.builtin-args" "__builtin_constant_p takes one argument"
     | _ =>
-      if let some r ← builtinCall pos n args then
+      -- (With the arguments as written that typing folds into the call,
+      -- #508.)
+      if let some r ← withFoldedArgs (builtinCall pos n args) then
         -- (A use of a declaration of the builtin's name, if there is one.)
         checkDeprecatedUse n pos
         return r
@@ -1864,7 +1870,9 @@ partial def unary (pos : SrcPos) (op : UnaryOp) (x : Syntax.Expr) : ElabM AExpr 
   | .plus =>
     let e ← elabRValue x
     if !e.ty.ty.isArithmetic then fail pos "expr.type" "wrong type argument to unary plus"
-    promote e
+    -- (The operator as written, around the promoted operand, #508.)
+    let r ← promote e
+    return mkE (.plus r) r.ty r.cat r.loc
   | .neg | .bitNot =>
     let e ← elabRValue x
     if op == .bitNot && e.ty.ty.isComplex then
@@ -2438,7 +2446,10 @@ partial def allocaConstArg (n : String) (i : Nat) (arg : Syntax.Expr) : ElabM Na
     | .error _ => match (evalArithV s c).run false with
       | .ok (.int v, _) => some v
       | _ => none
-  if let some v := v? then return (v % 2 ^ t.intWidth t.sizeT).toNat
+  if let some v := v? then
+    -- (The argument as written, folded into the builtin, #508.)
+    keepFoldedArg k
+    return (v % 2 ^ t.intWidth t.sizeT).toNat
   if i == 2 then
     if (match (evalArithV s k).run false with
         | .ok (.flt _, _) | .ok (.cpx .., _) => true
@@ -2479,6 +2490,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     -- before C23, can only pass: `int f(...)`, #389).
     if !(← isC23) then
       let last ← elabRaw args[1]!
+      -- (Checked, not passed: kept as written, #508.)
+      keepFoldedArg last
       if ← isZeroScalarConstant last then return some (mk .vaStart #[ap] voidT)
       match last.node, c.lastParam with
       | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"
@@ -2651,6 +2664,7 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     let cvp : QualType := .ofType (.pointer (.mk .void { const := true } none))
     let p ← argAs 0 cvp
     let k ← elabRValue args[1]!
+    let k0 := k
     let bad {α} : ElabM α :=
       fail k.loc "expr.builtin-args" s!"last argument of '{n}' is not integer constant between 0 and 3"
     -- Converted to the parameter's type `int` first, as GCC does
@@ -2661,6 +2675,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
       | .ok (v, _) => pure v
       | .error _ => bad
     if v < 0 || v > 3 then bad
+    -- (The type as written, folded into the builtin, #508.)
+    keepFoldedArg k0
     return some (mk (.objectSize v.toNat (n == "__builtin_dynamic_object_size")) #[p] (intType t.sizeT))
   | "__builtin_va_arg_pack_len" =>
     nargs 0
@@ -2754,7 +2770,10 @@ partial def memOrderArg (x : Syntax.Expr) (fence : Bool) : ElabM OrderArg := do
   match (evalIntConst (← get) e.toAstConst).run false with
   | .ok (v, _) =>
     if 0 ≤ v then
-      if let some o := Ast.MemOrder.ofNat? v.toNat then return .const o
+      if let some o := Ast.MemOrder.ofNat? v.toNat then
+        -- (The order as written, folded into the operation, #508.)
+        keepFoldedArg e
+        return .const o
     if 65536 ≤ v && v < 4 * 65536 && v % 65536 ≤ 5 then
       fail e.loc "unsupported.atomic-hle" "the HLE bits of a memory order are not supported"
     if fence then fail e.loc "unsupported.atomic-order" s!"the memory order {v} is not supported"
@@ -2796,7 +2815,10 @@ partial def weakOf (x : Syntax.Expr) : ElabM (Bool × Option AExpr) := do
   requireScalar e "the weak argument"
   let e ← if e.ty.ty.isInteger then pure e else castTo e.loc (intType .bool) e
   match (evalIntConst (← get) e.toAstConst).run false with
-  | .ok (v, _) => return (v != 0, none)
+  | .ok (v, _) =>
+    -- (The flag as written, folded into the operation, #508.)
+    keepFoldedArg e
+    return (v != 0, none)
   | .error _ => return (false, some e)
 
 /-- `((void) pre, e)`: the side effects of an order or `weak` argument
@@ -3098,7 +3120,9 @@ partial def lockFreeQuery (pos : SrcPos) (n : String) (sz : Int) (p : AExpr) : E
     if n == "__atomic_is_lock_free" && lockFreeEvaluated p && hasSideEffects p then
       return mkE (.comma (conv .toVoid p (.ofType .void)) c) c.ty .rvalue pos
     -- Otherwise a constant, as in GCC, which does not evaluate the pointer
-    -- of `__atomic_always_lock_free` at all.
+    -- of `__atomic_always_lock_free` at all: the pointer as written is
+    -- folded into it (#508).
+    keepFoldedArg p
     return c
   let p ← if p.ty.ty.isPointer then pure p else castTo p.loc (.ofType (.pointer (.ofType .void))) p
   libatomicCall "__atomic_is_lock_free" #[intConstE sz t.sizeT pos, voidPtr p] pos
@@ -3287,7 +3311,10 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     return some (seqBefore pre (mk (if n == "__atomic_thread_fence" then .atomicFence o else .atomicSignalFence o) voidT))
   | "__atomic_always_lock_free" =>
     nargs 2
-    let sz ← constInt (hooks ()) args[0]! s!"argument 1 of '{n}'"
+    let x ← elabRValue args[0]!
+    let sz ← constValue x s!"argument 1 of '{n}'"
+    -- (The size as written, folded into the result, #508.)
+    keepFoldedArg x
     return some (← lockFreeQuery pos n sz (← elabRValue args[1]!))
   | "__atomic_is_lock_free" =>
     nargs 2
@@ -3297,7 +3324,11 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     let e ← castTo e.loc (intType t.sizeT) e
     let p ← elabRValue args[1]!
     match (evalIntConst (← get) e.toAstConst).run false with
-    | .ok (sz, _) => return some (← lockFreeQuery pos n sz p)
+    | .ok (sz, _) =>
+      -- (The size as written, folded into the result or into the
+      -- library call's argument, #508.)
+      keepFoldedArg e
+      return some (← lockFreeQuery pos n sz p)
     | .error _ =>
       -- A size known only at run time is passed to the library.
       if !p.ty.ty.isPointer && !(← isNullPointerConstant p) then
@@ -3454,8 +3485,11 @@ partial def c11Builtin (pos : SrcPos) (n : String) (args : Array Syntax.Expr) : 
     match (evalIntConst (← get) e.toAstConst).run false with
     | .ok (sz, _) =>
       -- An object of a lock-free size is lock-free when aligned as its
-      -- `_Atomic` type is, to its size.
-      if 0 ≤ sz && t.isLockFree sz.toNat then return intConstE 1 .bool pos
+      -- `_Atomic` type is, to its size (the size as written folded into
+      -- the result, #508).
+      if 0 ≤ sz && t.isLockFree sz.toNat then
+        keepFoldedArg e
+        return intConstE 1 .bool pos
       libatomicCall "__atomic_is_lock_free" #[e, null] pos
     | .error _ => libatomicCall "__atomic_is_lock_free" #[e, null] pos
   | _ => fail pos "unsupported.builtin" s!"the builtin '{n}' is not supported"
@@ -3655,7 +3689,9 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
           -- as in GCC, though the lvalue is not read.)
           if !x.ty.ty.isVoid && !(← isComplete x.ty.ty) then
             fail x.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType x.ty}'"
-          value := some x
+          -- The expression as written, folded to `x` (#508), unless it is
+          -- `x` itself (an lvalue, which `gccFoldedLvalue?` gives as it is).
+          value := some (if raw.cat == .lvalue then x else mkE (.folded raw x) x.ty x.cat x.loc raw.span)
           cat := .lvalue
         else value := some (← lvalueConv raw)
       | none => value := some (← lvalueConv raw)
@@ -3820,7 +3856,9 @@ partial def stringWritten (e : Syntax.Expr) : ElabM AExpr := do
     let (x, inner) := parenRun x 0
     let x ← stringWritten x
     return .mk (.paren x inner) x.ty x.cat x.loc (spanOf l)
-  | .extension _ x => stringWritten x
+  | .extension l x =>
+    let x ← stringWritten x
+    return .mk (.extension x) x.ty x.cat x.loc (spanOf l)
   | .string l lit =>
     let t ← target
     let ek := elemKind t (← isC23) lit.pfx
@@ -3924,13 +3962,13 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
       -- (What the type name kept refers to the objects it declared by
       -- their symbols, `State.movedGlobals`.)
       set (match State.movedGlobals s0.globals.size s1 with
-        | some m => s2.mapKeptSince m s0.typeofOperands.size s0.constExprs.size
+        | some m => s2.mapKeptSince m s0.typeofOperands.size s0.constExprs.size s0.writtenParts.size
         | none => s2)
       for (_, x, _) in s1.pendingBounds.extract s0.pendingBounds.size s1.pendingBounds.size do
         dropped x
-    -- The constant expressions of the type name are kept: it is not typed
-    -- again (#487).
-    else set { (s0.withErrorsOf s1) with constExprs := s1.constExprs }
+    -- The constant expressions and written parts of the type name are
+    -- kept: it is not typed again (#487, #508).
+    else set { (s0.withErrorsOf s1) with constExprs := s1.constExprs, writtenParts := s1.writtenParts }
   -- (The literal's type as written: what it declares is kept, and when it
   -- declares nothing, the tables it names are as before.)
   return if same then some (ct, l, b, .list l items, need) else none
@@ -6065,6 +6103,14 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
   modify fun st => { st with protoLocals := #[], paramScopeDeps := #[] }
   let d ← declarator H s.type f.decl .decl
+  -- The bounds of the definition's own parameters are evaluated on entry
+  -- (6.9.1p10), not kept as a prototype's are (`ParamInfo.keptAt`, #508).
+  if let some ps := d.params then
+    let own : Std.HashSet Nat := ps.foldl (init := {}) fun acc p =>
+      (List.range p.bounds.size).foldl (fun acc i => acc.insert (p.keptAt + i)) acc
+    if !own.isEmpty then
+      modify fun st => { st with writtenParts :=
+        (st.writtenParts.zipIdx.filter fun (_, i) => !own.contains i).map (·.1) }
   let deps0 := (← get).paramScopeDeps
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
@@ -6160,19 +6206,25 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
           byScope := st.deprecations.byScope.insert (n, depth) info } }
     for (n, b) in tags do bindTag n b
     let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
-    -- The body's own unevaluated `typeof` operands and constant
-    -- expressions go with it.
+    -- The body's own unevaluated `typeof` operands, constant expressions
+    -- and written parts go with it.
     let typeofs0 := (← get).typeofOperands
     let consts0 := (← get).constExprs
-    modify fun st => { st with fn := some fc, typeofOperands := #[], constExprs := #[], addrTaken := {} }
+    let parts0 := (← get).writtenParts
+    modify fun st => { st with fn := some fc, typeofOperands := #[], constExprs := #[], writtenParts := #[],
+                               addrTaken := {} }
     let r ← tryCatch (functionBody idx name ft d f) fun e => do
-      modify fun st => { st with fn := none, typeofOperands := typeofs0, constExprs := consts0 }
+      modify fun st => { st with fn := none, typeofOperands := typeofs0, constExprs := consts0,
+                                 writtenParts := parts0 }
       throw e
     let typeofs := (← get).typeofOperands
     let consts := (← get).constExprs
-    modify fun st => { st with fn := none, typeofOperands := typeofs0, constExprs := consts0 }
+    let parts := (← get).writtenParts
+    modify fun st => { st with fn := none, typeofOperands := typeofs0, constExprs := consts0,
+                               writtenParts := parts0 }
     pure { r with typeofOperands := typeofs.filterMap id,
-                  constExprs := TypedSource.ConstExpr.sourceOrder consts }
+                  constExprs := TypedSource.ConstExpr.sourceOrder consts,
+                  writtenParts := TypedSource.WrittenPart.sourceOrder parts }
   modify fun st => { st with functions := st.functions.modify idx ({ · with body := some body }) }
 
 partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declared) (f : Syntax.FunctionDef) :

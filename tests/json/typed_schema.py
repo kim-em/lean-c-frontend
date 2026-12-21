@@ -11,14 +11,16 @@ no `vlaFree`, `vlaExit` and `vmDecl` statements, which lowering makes), the
 evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
 `__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), GNU `__alignof__` of an expression
-(`alignofExpr`), the type names' bounds that are not evaluated (`unevaluatedBounds`), the compound assignments of atomic
+(`alignofExpr`), the type names' bounds that are not evaluated (`unevaluatedBounds`), what typing
+folds as written (`folded`, `foldedArgs`), GNU `__extension__` and unary `+` (`extension`, `plus`), the compound assignments of atomic
 objects (`atomicCompound`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (static initialisers as written),
 with every object's `init` `null`, the optional `earlyAtomics`, the
 optional `sourceOnly` storage and the optional `typeofOperands`, of the program and of a function body, that are
-not evaluated, and `constExprs`, the integer constant expressions as written whose values the AST holds folded).
+not evaluated, `constExprs`, the integer constant expressions as written whose values the AST holds folded,
+and `writtenParts`, the parts of declarations as written that the AST does not hold).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -358,13 +360,28 @@ def derive(ast):
                                      "that are not evaluated (name and size expression), in sizeof, "
                                      "_Alignof or a cast in a static initialiser, and the expression "
                                      "they are written in, which lowering gives.")))
+    alts.insert(8, dict(expr_alt("folded", written=ex, value=ex),
+                        description=("ExprNode.folded: an expression as written that typing folded to "
+                                     "value (a constexpr object's read, __builtin_complex of constants, "
+                                     "a statement expression's value GCC folds to an lvalue), which "
+                                     "lowering gives; the written one is not evaluated.")))
+    alts.insert(9, dict(expr_alt("foldedArgs", args={"type": "array", "items": ex, "minItems": 1}, e=ex),
+                        description=("ExprNode.foldedArgs: the arguments as written that typing folded "
+                                     "into a builtin's call (constant memory orders and weak flags, the "
+                                     "lock-free queries' operands, __builtin_object_size's type, "
+                                     "__builtin_alloca_with_align's alignment, va_start's parameter), "
+                                     "in source order, not evaluated, and the call, which lowering gives.")))
+    alts.insert(10, dict(expr_alt("extension", e=ex),
+                         description="ExprNode.extension: GNU __extension__ as written, and its operand, which lowering gives."))
+    alts.insert(11, dict(expr_alt("plus", e=ex),
+                         description="ExprNode.plus: unary + as written, and its promoted operand, which lowering gives."))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(9, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(13, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=at),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "
                                      "read-modify-write typing resolved, which lowering expands.")))
-    alts.insert(10, dict(expr_alt("atomicOp", value=at),
+    alts.insert(14, dict(expr_alt("atomicOp", value=at),
                         description=("ExprNode.atomicOp: the read or the assignment of an atomic object "
                                      "that is not lock-free, as typing resolved it, which lowering "
                                      "expands.")))
@@ -496,17 +513,38 @@ def derive(ast):
                         "the expression. kind is its place: the value of the enumerator name of the enum "
                         "enum, the length of an array declarator of fixed length, the width of the "
                         "bit-field member (null for an unnamed one), the operand of _Alignas or of the "
-                        "aligned attribute, the condition of _Static_assert, or a case label's value or a "
+                        "aligned attribute, the type name of _Alignas (an alignofType, its value the "
+                        "alignment; in an unevaluatedBounds when it has bounds), the condition of _Static_assert, or a case label's value or a "
                         "GNU case range's low or high end."),
         "oneOf": [obj("enumerator", enum=nat, name={"type": "string"}, **const_props),
                   obj("bitWidth", member=str_or_null, **const_props),
                   *[obj(k, **const_props) for k in
-                    ["arrayBound", "alignas", "aligned", "staticAssert", "caseLabel", "caseLow", "caseHigh"]]]}
+                    ["arrayBound", "alignas", "alignasType", "aligned", "staticAssert", "caseLabel", "caseLow", "caseHigh"]]]}
     s["properties"]["constExprs"] = dict(arr("constExpr"), description=(
         "The integer constant expressions written outside function bodies whose values the AST holds "
         "folded, as written, in source order. Omitted when empty."))
     defs["body"]["properties"]["constExprs"] = dict(arr("constExpr"), description=(
         "The integer constant expressions written in the body whose values the AST holds folded, as "
+        "written, in source order. Omitted when empty."))
+    # The parts of declarations as written that the AST does not hold
+    # (`TypedSource.WrittenPart`).
+    defs["writtenPart"] = {
+        "description": ("TypedSource.WrittenPart: a part of a declaration or type name as written, typed "
+                        "and not evaluated, that the AST does not hold: a bound of a parameter of a "
+                        "prototype that is not a definition's (its name and size expression), or an "
+                        "argument of an attribute (its name and the argument's index), an expression, with "
+                        "its value when it is an integer constant (null otherwise), or an identifier, with "
+                        "its position and span."),
+        "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex),
+                  obj("attrExpr", attribute={"type": "string"}, index=nat, e=ex,
+                      value={"oneOf": [{"type": "null"}, {"$ref": "#/$defs/int"}]}),
+                  obj("attrName", attribute={"type": "string"}, index=nat, name={"type": "string"},
+                      loc=pos, span=span)]}
+    s["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
+        "The parts of declarations and type names written outside function bodies that the AST does not "
+        "hold, as written, in source order. Omitted when empty."))
+    defs["body"]["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
+        "The parts of declarations and type names written in the body that the AST does not hold, as "
         "written, in source order. Omitted when empty."))
     defs["expr"]["description"] = (
         "An expression: its node's kind, its type, value category, position and span, then the "

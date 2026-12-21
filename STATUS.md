@@ -864,6 +864,40 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps the rest of what typing folded or
+  dropped as written** (#508, milestone 18; in place in typed source tree
+  version 1, from the commit that makes it; docs/AST.md, *The typed
+  source tree*). Four new expression kinds: `folded` (`written`,
+  `value`), an expression typing folded, as written and not evaluated,
+  beside the value lowering gives (a `constexpr` object's read, which was
+  an `intConst` or a constant with the read's span; `__builtin_complex`
+  and the complex `*` and `/` of constants; a statement expression's
+  value GCC folds to an lvalue, `({ (0, y); })`, which kept only the
+  `var`); `foldedArgs` (`args`, `e`), the arguments typing folded into a
+  builtin's call, which the tree dropped (constant memory orders and weak
+  flags, both operands of `__atomic_always_lock_free` and
+  `__atomic_is_lock_free` folded to a constant, the type selector of
+  `__builtin_object_size` and `__builtin_dynamic_object_size`, the
+  alignment of `__builtin_alloca_with_align`, `va_start`'s parameter
+  before C23); `extension` (`e`), GNU `__extension__`, and `plus` (`e`),
+  unary `+`, which the tree had dropped, keeping only the span. The new
+  constant expression kind `alignasType` keeps the type name of `_Alignas
+  (type)` (an `alignofType`). The new optional member `writtenParts`, of
+  the program and of a function body (after `constExprs`), keeps the
+  bounds of the parameters of a prototype that is not a definition's
+  (`prototypeBound`, `void g(int n, int a[n++]);`, `sizeof (void (*)(int,
+  int[n++]))`) and the arguments of the attributes `alloc_size`,
+  `alloc_align`, `mode` and `malloc` (`attrExpr`, `attrName`); the
+  attributes `vector_size` and `cleanup` are refused, so keep nothing.
+  Lowering drops all of it: the AST, its JSON and every other output are
+  unchanged. `Expr.rawNode` and `Expr.node` see through the four new
+  nodes (to `value` or `e`); `Expr.ownNode` is the node itself. Still
+  not kept as written: the string arguments of attributes (`section`,
+  `alias`, `visibility`, `tls_model`, `deprecated`) and the message of
+  `_Static_assert`, kept as their strings only; the arguments of
+  attributes typing ignores; type names, kept as types without spans;
+  and the extra arguments of C23 `va_start`, which are not typed (as in
+  GCC).
 - **The objects made in size expressions that are not evaluated are
   listed** (#509; the AST changes in place, decision 36; docs/AST.md,
   *Function bodies* and *What typing makes*). A compound literal, the

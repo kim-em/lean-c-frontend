@@ -804,6 +804,14 @@ structure State where
   made them: `TypedSource.FunctionBody.constExprs` and
   `TypedSource.Program.constExprs` have them in source order. -/
   constExprs : Array TypedSource.ConstExpr := #[]
+  /-- The parts of declarations and type names typed so far that the AST
+  does not hold (`TypedSource.WrittenPart`), in the order typing made
+  them, as `constExprs`. -/
+  writtenParts : Array TypedSource.WrittenPart := #[]
+  /-- The arguments as written of the builtin call being typed that typing
+  folded into it (`TypedSource.ExprNode.foldedArgs`), in order: each call
+  takes those it pushed (`withFoldedArgs`). -/
+  foldedArgs : Array TypedSource.Expr := #[]
   /-- The positions of the `[*]` array declarators elaborated so far in
   the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
   definition's own parameters may not have anywhere (6.7.6.2p4). -/
@@ -1247,11 +1255,13 @@ from `TypedSource.sourceIdBase` on (in `r` and in what is kept), the string
 literals, objects with static storage and functions, and the automatic
 objects of the current function. -/
 def State.keepSourceOnly (s0 s1 : State) (r : AExpr) :
-    AExpr × TypedSource.SourceOnly × Array (Option AExpr) × Array TypedSource.ConstExpr :=
-  -- The `typeof` operands and the constant expressions typed since `s0`,
-  -- kept with `r`.
+    AExpr × TypedSource.SourceOnly × Array (Option AExpr) × Array TypedSource.ConstExpr ×
+      Array TypedSource.WrittenPart :=
+  -- The `typeof` operands, the constant expressions and the written parts
+  -- typed since `s0`, kept with `r`.
   let typeofs := s1.typeofOperands.extract s0.typeofOperands.size s1.typeofOperands.size
   let consts := s1.constExprs.extract s0.constExprs.size s1.constExprs.size
+  let parts := s1.writtenParts.extract s0.writtenParts.size s1.writtenParts.size
   let so := s1.sourceOnly
   let (nc0, nc1, ne0, ne1) := (s0.composites.size, s1.composites.size, s0.enums.size, s1.enums.size)
   let l0 := (s0.fn.map (·.locals.size)).getD 0
@@ -1259,7 +1269,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) :
     | some c => c.locals.extract l0 c.locals.size
     | none => #[]
   if nc1 == nc0 && ne1 == ne0 && s1.strings.size == s0.strings.size && s1.globals.size == s0.globals.size
-      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so, typeofs, consts) else
+      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so, typeofs, consts, parts) else
   let cb := TypedSource.sourceIdBase + so.composites.size
   let eb := TypedSource.sourceIdBase + so.enums.size
   -- (And the objects with static storage it moves, by their symbols:
@@ -1288,7 +1298,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) :
       -- (With the addresses taken: all inside `r`, which declares them.)
       locals := so.locals ++ ls.map fun v =>
         m.localVar (if s1.addrTaken.contains v.name then { v with notRegisterable := true } else v) }
-  (m.expr r, so, typeofs.map (·.map m.expr), consts.map m.constExpr)
+  (m.expr r, so, typeofs.map (·.map m.expr), consts.map m.constExpr, parts.map (·.mapExpr m.expr))
 
 /-- `s0` with the numbers of the generated names of the later state `s1`
 (`State.localNames`, `fileLocalNames`, `ownedNames`): those that typing
@@ -1315,12 +1325,12 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   try
     let (r, b) ← x
     let s1 ← get
-    let (r, so, typeofs, consts) := s.keepSourceOnly s1 r
-    -- The `typeof` operands and constant expressions in `r` are kept, as
-    -- `r` is.
+    let (r, so, typeofs, consts, parts) := s.keepSourceOnly s1 r
+    -- The `typeof` operands, constant expressions and written parts in
+    -- `r` are kept, as `r` is.
     let s2 := (s.withDiagnosticsOf s1).withNamesOf s1
     set { s2 with sourceOnly := so, typeofOperands := s.typeofOperands ++ typeofs,
-                  constExprs := s.constExprs ++ consts }
+                  constExprs := s.constExprs ++ consts, writtenParts := s.writtenParts ++ parts }
     return (r, b)
   catch e =>
     let s1 ← get
@@ -1785,6 +1795,36 @@ def dropped (e : TypedSource.Expr) : ElabM Unit := do
   if (← get).fn.isNone then return
   declareDropped e.decls
 
+/-- Keep the part `p` of a declaration or type name as written, which the
+AST does not hold (`State.writtenParts`, `TypedSource.WrittenPart`). -/
+def keepWritten (p : TypedSource.WrittenPart) : ElabM Unit :=
+  modify fun s => { s with writtenParts := s.writtenParts.push p }
+
+/-- Keep the argument `e` as written of the builtin call being typed,
+which typing folds into the call (`State.foldedArgs`, `withFoldedArgs`). -/
+def keepFoldedArg (e : TypedSource.Expr) : ElabM Unit :=
+  modify fun s => { s with foldedArgs := s.foldedArgs.push e }
+
+/-- `x`, the typing of a builtin call, with the arguments it folded
+(`keepFoldedArg`) kept around its result, in source order
+(`TypedSource.ExprNode.foldedArgs`, #508); the result itself when it
+folded none, or when there is none. -/
+def withFoldedArgs (x : ElabM (Option TypedSource.Expr)) : ElabM (Option TypedSource.Expr) := do
+  let saved := (← get).foldedArgs
+  modify fun s => { s with foldedArgs := #[] }
+  let r ← tryCatch x fun e => do
+    modify fun s => { s with foldedArgs := saved }
+    throw e
+  let as := (← get).foldedArgs
+  modify fun s => { s with foldedArgs := saved }
+  match r with
+  | some r =>
+    if as.isEmpty then return some r
+    -- (Typed in the order typing reads them, which is not always theirs.)
+    let as := as.qsort fun a b => a.span.first < b.span.first
+    return some (.mk (.foldedArgs as r) r.ty r.cat r.loc r.span)
+  | none => return none
+
 /-- What `State.discarding` reads of the state before the code it
 discards. -/
 structure DiscardBase where
@@ -1939,15 +1979,18 @@ def State.discarding (s0 : DiscardBase) (s1 : State) : State :=
              asmLabeledGlobals := eraseElems asmLabeled g0 hi, commonSeen := eraseElems commonSeen g0 hi,
              nocommonSeen := eraseElems nocommonSeen g0 hi }
 
-/-- `s` with `m` applied to the `typeof` operands and constant expressions
-typed since there were `t0` and `c0` of them: those kept of code whose
-objects `State.discarding` moved (`State.movedGlobals`). -/
-def State.mapKeptSince (s : State) (m : TypedSource.IdMap) (t0 c0 : Nat) : State :=
+/-- `s` with `m` applied to the `typeof` operands, constant expressions
+and written parts typed since there were `t0`, `c0` and `w0` of them:
+those kept of code whose objects `State.discarding` moved
+(`State.movedGlobals`). -/
+def State.mapKeptSince (s : State) (m : TypedSource.IdMap) (t0 c0 w0 : Nat) : State :=
   let ts := s.typeofOperands
   let cs := s.constExprs
-  let s := { s with typeofOperands := #[], constExprs := #[] }
+  let ws := s.writtenParts
+  let s := { s with typeofOperands := #[], constExprs := #[], writtenParts := #[] }
   { s with typeofOperands := ts.extract 0 t0 ++ (ts.extract t0 ts.size).map (·.map m.expr),
-           constExprs := cs.extract 0 c0 ++ (cs.extract c0 cs.size).map m.constExpr }
+           constExprs := cs.extract 0 c0 ++ (cs.extract c0 cs.size).map m.constExpr,
+           writtenParts := ws.extract 0 w0 ++ (ws.extract w0 ws.size).map (·.mapExpr m.expr) }
 
 /-- `x`'s result, typed and checked in place but not evaluated (a generic
 selection's other associations, the operand of `__builtin_constant_p`, a
@@ -1985,13 +2028,13 @@ def discardedMoving (x : ElabM α) : ElabM (α × Option TypedSource.IdMap) := d
   -- What the operand kept refers to the objects it declared, which are
   -- moved to the source-only storage, by their symbols
   -- (`State.movedGlobals`).
-  let (t0, c0) := (s.typeofOperands.size, s.constExprs.size)
+  let (t0, c0, w0) := (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
   let moved ← modifyGet fun s1 =>
     let moved := State.movedGlobals s0.globals s1
     let u := s1.keepUses s0.globals none s1.extUses u0
     let s2 := State.discarding s0 { s1 with extUses := u }
     let s2 := match moved with
-      | some m => s2.mapKeptSince m t0 c0
+      | some m => s2.mapKeptSince m t0 c0 w0
       | none => s2
     (moved, { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore,
                       linkedObjects := mergeLinkedObjects outerLinked s2.linkedObjects })

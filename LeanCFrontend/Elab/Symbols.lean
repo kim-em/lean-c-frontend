@@ -152,6 +152,10 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
     .typesCompatible a b (ab.map fun (n, x) => (n, expr f x)) (bb.map fun (n, x) => (n, expr f x)) (expr f v)
   | .alignofExpr o v => .alignofExpr (expr f o) (expr f v)
   | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, expr f y)) (expr f x)
+  | .folded w v => .folded (expr f w) (expr f v)
+  | .foldedArgs as x => .foldedArgs (as.map (expr f)) (expr f x)
+  | .extension x => .extension (expr f x)
+  | .plus x => .plus (expr f x)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
     (match l with
@@ -555,7 +559,8 @@ def resolveSymbols : ElabM Unit := do
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,
                  typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f),
-                 constExprs := b.constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr } } }
+                 constExprs := b.constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr },
+                 writtenParts := b.writtenParts.map (·.mapExpr (Symbols.Typed.expr f)) } }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)
@@ -587,7 +592,9 @@ def resolveSymbols : ElabM Unit := do
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
   let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
   let constExprs := (← get).constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr }
+  let writtenParts := (← get).writtenParts.map (·.mapExpr (Symbols.Typed.expr f))
   set { (← get) with globals, functions, strings, folds, constants, sharedGlobals, sharedFunctions,
-                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, constExprs, usedExternals }
+                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, constExprs, writtenParts,
+                     usedExternals }
 
 end LeanCFrontend.Elab

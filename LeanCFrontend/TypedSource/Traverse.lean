@@ -29,7 +29,7 @@ def Expr.namesLocal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesLocal P n
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e =>
+  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e =>
     Expr.namesLocal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesLocal P l || Expr.namesLocalO P r || AtomicLowering.namesLocal P a
@@ -148,7 +148,7 @@ def Expr.namesGlobal (P : String → Bool) : Expr → Bool
   | .mk n _ _ _ _ => ExprNode.namesGlobal P n
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e =>
+  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e | .extension e | .plus e =>
     Expr.namesGlobal P e
   -- (The object, the operand and the operation.)
   | .atomicCompound _ l r a => Expr.namesGlobal P l || Expr.namesGlobalO P r || AtomicLowering.namesGlobal P a
@@ -266,7 +266,8 @@ evaluated. `foldSrcE` is the source traversal. -/
   let r := foldE f g
   match e.node with
   | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
-  | .alignofExpr _ x | .unevaluatedBounds _ x => r acc x
+  | .alignofExpr _ x | .unevaluatedBounds _ x | .folded _ x | .foldedArgs _ x | .extension x | .plus x =>
+    r acc x
   -- (An atomic operation lowering expands: its operands, and a reference
   -- to each function it calls, as the expansion's calls have.)
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
@@ -351,11 +352,14 @@ and of `__alignof__` (`alignofExpr`), but not the value or size that
 typing computed for it; and a type name's bounds that are not evaluated
 (`unevaluatedBounds`), which `Expr.rawNode` looks through, so the node
 itself is matched (`Expr.ownNode`); and the string literal of a string
-initialiser (`Init.string`). With `kept := false`, the elaborator's
-traversal, those three (what typing keeps only for the readers of the
-tree, #503) are not visited: the elaborator's queries (`hasConstantP`,
-`rvalueMayAlias`, `refuseUnsetBound`) see what they saw before the tree
-kept them. `foldE` is the evaluation traversal. -/
+initialiser (`Init.string`); and an expression as written that typing
+folded (`folded`: `written`, not the value), and the arguments of a
+builtin call that typing folded into it (`foldedArgs`). With `kept :=
+false`, the elaborator's traversal, those (what typing keeps only for the
+readers of the tree, #503, #508) are not visited, and a folded
+expression's value is, in place of its written form: the elaborator's
+queries (`hasConstantP`, `rvalueMayAlias`, `refuseUnsetBound`) see what
+they saw before the tree kept them. `foldE` is the evaluation traversal. -/
 partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr)
     (kept : Bool := true) : σ :=
   let acc := f acc e
@@ -369,6 +373,14 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   -- `sizeof` or `_Alignof`, a leaf, or the cast, whose operand follows
   -- its type name.)
   | .unevaluatedBounds bs x => r (if kept then bs.foldl (fun acc (_, y) => r acc y) acc else acc) x
+  -- (The expression as written, not the value typing folded it to; for
+  -- the elaborator, the value, as before the tree kept it, #508.)
+  | .folded w v => if kept then r acc w else r acc v
+  -- (The call as typing made it, then the arguments it folded, which
+  -- follow its operands in the cases typing folds: the orders, the
+  -- `weak` flag, the type of `__builtin_object_size`.)
+  | .foldedArgs as x => let acc := r acc x; if kept then as.foldl r acc else acc
+  | .extension x | .plus x => r acc x
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   -- An atomic builtin has its operands in the operation typing resolved
   -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
@@ -472,7 +484,9 @@ def ExprNode.operandsSpanned : ExprNode → Bool
   | .offsetof _ _ xs v => v.span != {} && xs.all (·.span != {})
   | .typesCompatible _ _ ab bb v => v.span != {} && ab.all (·.2.span != {}) && bb.all (·.2.span != {})
   | .unevaluatedBounds bs e => e.span != {} && bs.all (·.2.span != {})
-  | .alignofExpr a b => a.span != {} && b.span != {}
+  | .alignofExpr a b | .folded a b => a.span != {} && b.span != {}
+  | .foldedArgs as x => x.span != {} && as.all (·.span != {})
+  | .extension x | .plus x => x.span != {}
   | .atomicCompound _ l rhs a => a.operands.all (·.span != {}) && l.span != {} && rhs.all (·.span != {})
   | .paren e _ | .conv _ e _ _ _ | .vlaSizeof _ e | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
   | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _
@@ -511,6 +525,10 @@ partial def fillN (sp : Span) : ExprNode → ExprNode
     .typesCompatible a b (ab.map fun (n, x) => (n, fillE sp x)) (bb.map fun (n, x) => (n, fillE sp x)) (fillE sp v)
   | .alignofExpr o v => .alignofExpr (fillE sp o) (fillE sp v)
   | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, fillE sp y)) (fillE sp x)
+  | .folded w v => .folded (fillE sp w) (fillE sp v)
+  | .foldedArgs as x => .foldedArgs (as.map (fillE sp)) (fillE sp x)
+  | .extension x => .extension (fillE sp x)
+  | .plus x => .plus (fillE sp x)
   | .generic c x ts os i => .generic (fillE sp c) (fillE sp x) ts (os.map (fillE sp)) i
   | .builtinCall n as un l => .builtinCall n (as.map (fillE sp)) (un.map (fillE sp))
     (match l with

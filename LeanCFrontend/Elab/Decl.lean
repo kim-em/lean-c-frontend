@@ -302,7 +302,8 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
       sharedGlobalInits := (Array.range st.sharedGlobals.size).map (st.sharedTypedInits[·]?),
       earlyAtomics := !st.earlyAtomics.isEmpty, sourceOnly := st.sourceOnly,
       typeofOperands := st.typeofOperands.filterMap id,
-      constExprs := TypedSource.ConstExpr.sourceOrder st.constExprs, usedExternals := st.usedExternals,
+      constExprs := TypedSource.ConstExpr.sourceOrder st.constExprs,
+      writtenParts := TypedSource.WrittenPart.sourceOrder st.writtenParts, usedExternals := st.usedExternals,
       sections }
   (p, st.diags, { folds := st.folds, constants := st.constants })
 

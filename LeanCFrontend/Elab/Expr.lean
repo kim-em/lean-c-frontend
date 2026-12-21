@@ -406,6 +406,8 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       -- or an `IntKind.bits` type), which `_Generic`, `typeof` and `sizeof`
       -- see and which promotes by the field's width (6.3.1.1p2).
       let vt := e.ty.unqual.withWritten e.ty.written
+      -- (Each with the read as written, `folded`, #508.)
+      let folded (v : AExpr) : AExpr := .mk (.folded e v) v.ty v.cat v.loc e.span
       if let .bitField _ c i := e.node then
         let s ← get
         if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
@@ -414,7 +416,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             | some .zero => some 0
             | _ => none
           if let some v := v? then
-            return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc e.span
+            return folded (mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc e.span)
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
         -- A constant whose folding had a free floating result: its
@@ -422,7 +424,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
         if let some (n, p) := localMemberPath e then
           if let some leaves := s.fn.bind (·.freeConstants[n]?) then
             match leaves.find? (·.1 == p) with
-            | some (_, .mk node _ _ loc span) => return .mk node vt .rvalue loc span
+            | some (_, .mk node _ _ loc span) => return folded (.mk node vt .rvalue loc span)
             | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
         let n? : Option ExprNode := match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
@@ -443,7 +445,7 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             modify fun s => { s with valueAligns := s.valueAligns.insert e.loc e.ty.quals.align }
           -- (With the read's span: the constant is where the object is
           -- named.)
-          return mkE n vt .rvalue e.loc e.span
+          return folded (mkE n vt .rvalue e.loc e.span)
       return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
     else return e
 

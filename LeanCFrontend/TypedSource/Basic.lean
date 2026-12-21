@@ -387,6 +387,35 @@ inductive ExprNode where
   type, category and position the node has. Lowering, `Expr.node` and
   `Expr.rawNode` see `e` (#503). -/
   | unevaluatedBounds (bounds : Array (String × Expr)) (e : Expr)
+  /-- An expression as written, `written`, typed and not evaluated, that
+  typing folded to `value`, whose type, category and position the node
+  has (#508): a read of a named constant (a C23 `constexpr` object, or a
+  member of one) folded to its value, a complex `*` or `/` (or
+  `__builtin_complex`) of constants folded to a complex constant, and the
+  final expression of a statement expression that GCC folds to an lvalue
+  (`({ (0, x); })`, `({ 1 ? x : f (); })`), whose `value` is that lvalue,
+  an operand of `written` (so held twice). Lowering, `Expr.node` and
+  `Expr.rawNode` see `value`. -/
+  | folded (written value : Expr)
+  /-- The arguments as written of a builtin call that typing folded into
+  `e` (the call as typing made it, whose type, category and position the
+  node has), typed and not evaluated, in order (#508): the constant memory
+  orders and `weak` flags of the atomic builtins, the size and pointer of
+  a lock-free query folded to a constant (the size alone when only it is
+  folded), the type of `__builtin_object_size` and
+  `__builtin_dynamic_object_size`, the alignment and maximum of
+  `__builtin_alloca_with_align` and `__builtin_alloca_with_align_and_max`,
+  and the parameter `va_start` names (before C23). Lowering, `Expr.node`
+  and `Expr.rawNode` see `e`. -/
+  | foldedArgs (args : Array Expr) (e : Expr)
+  /-- GNU `__extension__ e` as written (GCC manual, *Alternate Keywords*),
+  which changes only diagnostics: the node has `e`'s type, category and
+  position. Lowering, `Expr.node` and `Expr.rawNode` see `e` (#508). -/
+  | extension (e : Expr)
+  /-- Unary `+ e` as written (C11 6.5.3.3p2): `e` is the operand after the
+  integer promotions, whose type, category and position the node has.
+  Lowering, `Expr.node` and `Expr.rawNode` see `e` (#508). -/
+  | plus (e : Expr)
   /-- A generic selection (C11 6.5.1.1) as written: the controlling
   expression (typed, without lvalue conversion, not evaluated), the
   selected association's expression `selected`, whose type, category and
@@ -780,19 +809,24 @@ constant is the node of its value (`intConst`), as the elaborator reads it
 (its name is only for the readers of the tree, #487), and `__alignof__` of
 an expression and an expression with unevaluated bounds (`alignofExpr`,
 `unevaluatedBounds`) are the node of the expression typing made for them
-(#503). `ownNode` is the node itself. -/
+(#503), as are an expression as written that typing folded and a builtin
+call with folded arguments (`folded`, `foldedArgs`, #508): through any
+number of them. `ownNode` is the node itself. -/
 def rawNode : Expr → ExprNode
   | .mk (.enumConst _ v) _ _ _ _ => .intConst v
-  -- (The value of `__alignof__ e` and an expression with unevaluated
-  -- bounds, as the elaborator made them before the tree kept them, #503:
-  -- an `alignofType` node or a constant, and a `sizeofType`,
-  -- `alignofType` or `conv` node, none of them one this maps.)
-  | .mk (.alignofExpr _ (.mk n _ _ _ _)) _ _ _ _ | .mk (.unevaluatedBounds _ (.mk n _ _ _ _)) _ _ _ _ => n
+  -- (The value of `__alignof__ e`, an expression with unevaluated bounds,
+  -- a folded expression and a builtin call with folded arguments, as the
+  -- elaborator made them before the tree kept them, #503, #508.)
+  | .mk (.alignofExpr _ v) _ _ _ _ | .mk (.unevaluatedBounds _ v) _ _ _ _
+  | .mk (.folded _ v) _ _ _ _ | .mk (.foldedArgs _ v) _ _ _ _
+  | .mk (.extension v) _ _ _ _ | .mk (.plus v) _ _ _ _ => v.rawNode
   | .mk n _ _ _ _ => n
+termination_by e => sizeOf e
 /-- The node itself, as typing made it: unlike `rawNode`, an enumeration
-constant's, `__alignof__`'s of an expression and that of an expression
-with unevaluated bounds (`alignofExpr`, `unevaluatedBounds`), for the
-readers of the tree as written. -/
+constant's, `__alignof__`'s of an expression, that of an expression with
+unevaluated bounds, of a folded expression and of a builtin call with
+folded arguments (`alignofExpr`, `unevaluatedBounds`, `folded`,
+`foldedArgs`), for the readers of the tree as written. -/
 def ownNode : Expr → ExprNode | .mk n _ _ _ _ => n
 def ty : Expr → QualType | .mk _ t _ _ _ => t
 def cat : Expr → ValueCat | .mk _ _ c _ _ => c
@@ -832,6 +866,7 @@ def builtinValue (l : BuiltinLowering) (args : Array Expr) (ty : QualType) (cat 
 /-- The expression inside any parentheses, the value of a `sizeof`
 expression, of `__alignof__` of an expression, of `__builtin_offsetof` and
 of `__builtin_types_compatible_p`, an expression with unevaluated bounds,
+the value of a folded expression, a builtin call with folded arguments,
 the selected association of a generic selection, what a builtin call
 lowers to (`builtinValue`), the expression of a native atomic
 operation and the value of a statement expression that is an lvalue
@@ -844,6 +879,10 @@ def unparen : Expr → Expr
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.unparen
   | .mk (.alignofExpr _ v) _ _ _ _ => v.unparen
   | .mk (.unevaluatedBounds _ v) _ _ _ _ => v.unparen
+  | .mk (.folded _ v) _ _ _ _ => v.unparen
+  | .mk (.foldedArgs _ v) _ _ _ _ => v.unparen
+  | .mk (.extension v) _ _ _ _ => v.unparen
+  | .mk (.plus v) _ _ _ _ => v.unparen
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.unparen
   | e@(.mk (.builtinCall _ as _ (.arg none)) _ _ _ _) =>
     if h : 0 < as.size then as[0].unparen else e
@@ -1020,6 +1059,12 @@ inductive ConstSite where
   | bitWidth (member : Option String)
   /-- The operand of `_Alignas` (`alignas`). -/
   | alignas
+  /-- The type name of `_Alignas (type)`, which is `_Alignas (_Alignof
+  (type))` (C11 6.7.5p3): the expression is that `alignofType` node, with
+  the type name's span (and any size expressions of the type name, which
+  are not evaluated, around it, `ExprNode.unevaluatedBounds`), and the
+  value is the alignment (#508). -/
+  | alignasType
   /-- The argument of GNU `__attribute__ ((aligned (e)))`. -/
   | aligned
   /-- The condition of `_Static_assert` (`static_assert`). -/
@@ -1055,6 +1100,51 @@ def ConstExpr.sourceOrder (cs : Array ConstExpr) : Array ConstExpr :=
       (sa.last > sb.last || (sa.last == sb.last && a.2 < b.2)))
   (cs.zipIdx.qsort lt).map (·.1)
 
+/-- A part of a declaration or type name as written that typing reads but
+the AST does not hold, not even folded (as `ConstExpr`'s): the expression
+gives nothing to the program, and lowering drops it (#508). -/
+inductive WrittenPart where
+  /-- The size expression of a variable length array declarator of a
+  parameter in a function declarator that is not a definition's (`void g
+  (int n, int a[n++]);`, `sizeof (void (*)(int, int[n++]))`), typed and
+  not evaluated (a prototype's bounds are `[*]`, C11 6.7.6.2p5,
+  6.7.6.3p12), with the name of its hidden bound (an empty one for the
+  operand of a `typeof` of variably modified type, as
+  `ExprNode.typesCompatible`'s). -/
+  | prototypeBound (bound : String) (size : Expr)
+  /-- The argument `index` (from 0) of the GNU attribute `attr`
+  (normalised: `alloc_size`, not `__alloc_size__`) that typing types as an
+  expression, typed and not evaluated, and its value when it is an integer
+  constant: the positions of `alloc_size` and `alloc_align` and the
+  second argument of `malloc`. (The argument of `aligned` is a
+  `ConstExpr`.) -/
+  | attrExpr (attr : String) (index : Nat) (e : Expr) (value : Option Int)
+  /-- The identifier argument `index` of the GNU attribute `attr`, as
+  written (`SI`, `__SI__`), at `loc` with the span `span`: the machine mode
+  of `mode`, and the function `malloc`'s first argument names (written
+  `f`, `(f)`, `&f` or `*f`, the span the argument's). -/
+  | attrName (attr : String) (index : Nat) (name : String) (loc : SrcPos) (span : Span)
+  deriving Repr, Inhabited, BEq
+
+/-- The span of a written part (`WrittenPart`): its expression's, or its
+name's. -/
+def WrittenPart.span : WrittenPart → Span
+  | .prototypeBound _ (.mk _ _ _ _ sp) | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ sp => sp
+
+/-- `f` applied to the expression of a written part (`WrittenPart`). -/
+def WrittenPart.mapExpr (f : Expr → Expr) : WrittenPart → WrittenPart
+  | .prototypeBound b x => .prototypeBound b (f x)
+  | .attrExpr a i e v => .attrExpr a i (f e) v
+  | p@(.attrName ..) => p
+
+/-- The written parts `ps` in source order, as `ConstExpr.sourceOrder`. -/
+def WrittenPart.sourceOrder (ps : Array WrittenPart) : Array WrittenPart :=
+  let lt (a b : WrittenPart × Nat) : Bool :=
+    let (sa, sb) := (a.1.span, b.1.span)
+    sa.first < sb.first || (sa.first == sb.first &&
+      (sa.last > sb.last || (sa.last == sb.last && a.2 < b.2)))
+  (ps.zipIdx.qsort lt).map (·.1)
+
 /-- As `Ast.FunctionBody`, with a typed body, whose declarations
 (`LocalDecl`) give the automatic objects (`Ast.FunctionBody.locals`). -/
 structure FunctionBody where
@@ -1075,6 +1165,11 @@ structure FunctionBody where
   (as `typeofOperands`) whose values the AST holds folded (`ConstExpr`),
   in source order (`ConstExpr.sourceOrder`). Lowering drops them. -/
   constExprs : Array ConstExpr := #[]
+  /-- The parts of the declarations and type names written in the
+  definition's body (as `typeofOperands`) that the AST does not hold
+  (`WrittenPart`), in source order (`WrittenPart.sourceOrder`). Lowering
+  drops them. -/
+  writtenParts : Array WrittenPart := #[]
   /-- The position of the definition's first token (its declaration
   specifiers): that of the `return 0` that lowering ends `main`'s body
   with (C11 5.1.2.2.3, `FunctionBody.toAst`). -/
@@ -1180,6 +1275,10 @@ structure Program where
   whose values the AST holds folded (`ConstExpr`), in source order (as
   `FunctionBody.constExprs`). -/
   constExprs : Array ConstExpr := #[]
+  /-- The parts of the declarations and type names written outside
+  function bodies that the AST does not hold (`WrittenPart`), in source
+  order (as `FunctionBody.writtenParts`). -/
+  writtenParts : Array WrittenPart := #[]
   /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
   which lowering copies. -/
   usedExternals : Array String := #[]

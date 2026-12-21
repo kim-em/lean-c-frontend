@@ -399,6 +399,9 @@ def Expr.toAst (C : LowerCtx) : Expr → Ast.Expr
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => (v.toAst C)
   | .mk (.alignofExpr _ v) _ _ _ _ => (v.toAst C)
   | .mk (.unevaluatedBounds _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.folded _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.foldedArgs _ v) _ _ _ _ => (v.toAst C)
+  | .mk (.extension v) _ _ _ _ | .mk (.plus v) _ _ _ _ => (v.toAst C)
   | .mk (.generic _ x _ _ _) _ _ _ _ => (x.toAst C)
   | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.toAst C ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.attach.map fun ⟨x, _⟩ => x.toAst C) ty cat loc
@@ -421,6 +424,9 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .typesCompatible _ _ _ _ v => (v.toAst C).node
   | .alignofExpr _ v => (v.toAst C).node
   | .unevaluatedBounds _ v => (v.toAst C).node
+  | .folded _ v => (v.toAst C).node
+  | .foldedArgs _ v => (v.toAst C).node
+  | .extension v | .plus v => (v.toAst C).node
   | .generic _ x _ _ _ => (x.toAst C).node
   -- (`Expr.toAst` lowers it with the node's position.)
   | .builtinCall _ _ _ (.atomic a) => (a.toAst C ty default).node
@@ -774,6 +780,9 @@ partial def Expr.toAstConst : Expr → Ast.Expr
   | .mk (.typesCompatible _ _ _ _ v) _ _ _ _ => v.toAstConst
   | .mk (.alignofExpr _ v) _ _ _ _ => v.toAstConst
   | .mk (.unevaluatedBounds _ v) _ _ _ _ => v.toAstConst
+  | .mk (.folded _ v) _ _ _ _ => v.toAstConst
+  | .mk (.foldedArgs _ v) _ _ _ _ => v.toAstConst
+  | .mk (.extension v) _ _ _ _ | .mk (.plus v) _ _ _ _ => v.toAstConst
   | .mk (.generic _ x _ _ _) _ _ _ _ => x.toAstConst
   | .mk (.builtinCall _ _ _ (.atomic a)) ty _ loc _ => a.lowerWith default Expr.toAstConst ty loc
   | .mk (.builtinCall _ as _ l) ty cat loc _ => lowerBuiltin l (as.map Expr.toAstConst) ty cat loc
@@ -790,6 +799,9 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .typesCompatible _ _ _ _ v => v.toAstConst.node
   | .alignofExpr _ v => v.toAstConst.node
   | .unevaluatedBounds _ v => v.toAstConst.node
+  | .folded _ v => v.toAstConst.node
+  | .foldedArgs _ v => v.toAstConst.node
+  | .extension v | .plus v => v.toAstConst.node
   | .generic _ x _ _ _ => x.toAstConst.node
   | .builtinCall _ _ _ (.atomic a) | .atomicCompound _ _ _ a | .atomicOp a =>
     (a.lowerWith default Expr.toAstConst default default).node

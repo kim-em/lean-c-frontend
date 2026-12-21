@@ -85,6 +85,10 @@ partial def node (m : IdMap) : ExprNode → ExprNode
     .typesCompatible (m.qt a) (m.qt b) (ab.map fun (n, x) => (n, m.expr x)) (bb.map fun (n, x) => (n, m.expr x)) (m.expr v)
   | .alignofExpr o v => .alignofExpr (m.expr o) (m.expr v)
   | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, m.expr y)) (m.expr x)
+  | .folded w v => .folded (m.expr w) (m.expr v)
+  | .foldedArgs as x => .foldedArgs (as.map m.expr) (m.expr x)
+  | .extension x => .extension (m.expr x)
+  | .plus x => .plus (m.expr x)
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
   | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)
@@ -206,7 +210,8 @@ def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
            body := f.body.map fun b =>
              { b with body := m.stmt b.body, ret := m.qt b.ret,
                       typeofOperands := b.typeofOperands.map m.expr,
-                      constExprs := b.constExprs.map m.constExpr } }
+                      constExprs := b.constExprs.map m.constExpr,
+                      writtenParts := b.writtenParts.map (·.mapExpr m.expr) } }
 
 /-- The source-only storage `so` with every entry mapped. -/
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=

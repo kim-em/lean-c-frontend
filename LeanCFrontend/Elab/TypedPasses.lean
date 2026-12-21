@@ -100,6 +100,10 @@ partial def markN : ExprNode → ExprNode
   | .typesCompatible a b ab bb v => .typesCompatible a b ab bb (markE v)
   | .alignofExpr o v => .alignofExpr o (markE v)
   | .unevaluatedBounds bs x => .unevaluatedBounds bs (markE x)
+  | .folded w v => .folded w (markE v)
+  | .foldedArgs as x => .foldedArgs as (markE x)
+  | .extension x => .extension (markE x)
+  | .plus x => .plus (markE x)
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un l => .builtinCall n (as.map markE) un
     (match l with
@@ -222,6 +226,10 @@ where
     | .typesCompatible a b ab bb v => return .typesCompatible a b ab bb (← exprM g ob v)
     | .alignofExpr o v => return .alignofExpr o (← exprM g ob v)
     | .unevaluatedBounds bs x => return .unevaluatedBounds bs (← exprM g ob x)
+    | .folded w v => return .folded w (← exprM g ob v)
+    | .foldedArgs as x => return .foldedArgs as (← exprM g ob x)
+    | .extension x => return .extension (← exprM g ob x)
+    | .plus x => return .plus (← exprM g ob x)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as un l => do
       let l : TypedSource.BuiltinLowering ← match l with

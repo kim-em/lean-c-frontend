@@ -57,7 +57,8 @@ declared with, and a bit-field there as the field's value (black-box
 tests of GCC 14). -/
 def throughStmtExpr : AExpr → Bool
   | .mk (.stmtExpr ..) _ c _ _ => c == .lvalue
-  | .mk (.paren x _) _ _ _ _ | .mk (.generic _ x _ _ _) _ _ _ _ => throughStmtExpr x
+  | .mk (.paren x _) _ _ _ _ | .mk (.generic _ x _ _ _) _ _ _ _ | .mk (.extension x) _ _ _ _ =>
+    throughStmtExpr x
   | _ => false
 
 /-- Whether `e` is a bit-field lvalue other than through a statement
@@ -644,13 +645,23 @@ def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) : El
 
 /-- The value of an attribute's argument as an integer constant, if it is
 one. It is typed as GCC types it, with its effects (an undeclared name is
-an error, and an enumeration declared in it is in scope after it). -/
-def attrIntArg? (H : Hooks) (e : Syntax.Expr) : ElabM (Option Int) := do
+an error, and an enumeration declared in it is in scope after it), and
+kept as written, as the argument `index` of the attribute `attr`
+(`TypedSource.WrittenPart.attrExpr`, #508). -/
+def attrIntArg? (H : Hooks) (attr : String) (index : Nat) (e : Syntax.Expr) : ElabM (Option Int) := do
   let x ← H.rvalue e
-  if !x.ty.ty.isInteger then return none
-  match (evalIntConstExpr (← get) x.toAstConst).run false with
-  | .ok (v, _) => return some v
-  | .error _ => return none
+  let v? ← if !x.ty.ty.isInteger then pure none else
+    match (evalIntConstExpr (← get) x.toAstConst).run false with
+    | .ok (v, _) => pure (some v)
+    | .error _ => pure none
+  keepWritten (.attrExpr attr index x v?)
+  return v?
+
+/-- Keep the identifier argument `name` (at `pos`) of the attribute `attr`
+as written, the argument `e` (`TypedSource.WrittenPart.attrName`, #508). -/
+def keepAttrName (attr : String) (index : Nat) (name : String) (pos : SrcPos) (e : Syntax.Expr) :
+    ElabM Unit :=
+  keepWritten (.attrName attr index name pos (.ofPair e.loc.first e.loc.last))
 
 /-- The deallocator a `malloc` attribute's first argument names (`f`,
 `(f)`, `&f` or `*f`), as GCC 14 takes it (black-box tests): its
@@ -659,17 +670,20 @@ prototype. An argument that names no function is an error ("'malloc'
 attribute argument 1 does not name a function"), an undeclared name is
 one as in an expression; another form of argument, which GCC sometimes
 accepts (`free + 0`), is not supported. -/
-partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) :
+partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) (written : Syntax.Expr := e) :
     ElabM (Option (List QualType × Bool)) := do
   let notFunction {α} : ElabM α :=
     fail pos "attr.bad-argument" "'malloc' attribute argument 1 does not name a function"
   match e with
-  | .paren _ e' | .unary _ .addrOf e' | .unary _ .deref e' => deallocOf H pos e'
-  | .ident _ n =>
+  | .paren _ e' | .unary _ .addrOf e' | .unary _ .deref e' => deallocOf H pos e' written
+  | .ident l n =>
+    -- (The name, with the argument as written, #508.)
+    let keep : ElabM Unit := keepAttrName "malloc" 0 n l.pos written
     match ← lookupOrdinary n with
     | some (.function idx) =>
       match (← get).functions[idx]? with
       | some f =>
+        keep
         let .mk _ ps v proto := f.type
         return if proto then some (ps, v) else none
       | none => notFunction
@@ -677,6 +691,7 @@ partial def deallocOf (H : Hooks) (pos : SrcPos) (e : Syntax.Expr) :
     | none =>
       -- GCC's built-in `__builtin_free`, which glibc's headers name.
       if n == "__builtin_free" then
+        keep
         return some ([.mk (.pointer (.mk .void {} none)) {} none], false)
       if n.startsWith "__builtin_" then
         fail pos "unsupported.attribute"
@@ -784,11 +799,11 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       rival (.dealloc (dp.map (·.1)) none)
     | .exprs #[d, i] =>
       let dp ← deallocOf H pos d
-      rival (.dealloc (dp.map (·.1)) (some (← attrIntArg? H i)))
+      rival (.dealloc (dp.map (·.1)) (some (← attrIntArg? H n 1 i)))
     | _ => rival .pointer
   | "alloc_size" | "alloc_align" =>
     let es := match args with | .exprs es => es | _ => #[]
-    rival (.params (← es.mapM (attrIntArg? H)))
+    rival (.params (← es.mapIdxM fun i e => attrIntArg? H n i e))
   | "section" => return { info with sectionName := some (← strArg), sectionPos := some pos }
   | "alias" => return { info with aliasOf := some (← strArg) }
   | "weak" => return { info with weak := true }
@@ -807,10 +822,11 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     -- mode changes the type in a way this frontend does not support.
     if site != .decl && site != .member && site != .param then
       fail pos "unsupported.attribute" "attribute 'mode' is not supported here"
-    let m ← match args with
+    let (m, keep) ← match args with
       | .exprs #[e] =>
         match e.unparen with
-        | .ident _ m => pure (normAttrName m)
+        -- (The machine mode as written, with the argument, #508.)
+        | .ident l m => pure (normAttrName m, keepAttrName n 0 m l.pos e)
         | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
       | _ => fail pos "attr.bad-argument" "attribute 'mode' needs a machine mode"
     let t ← target
@@ -829,6 +845,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       | _ =>
         if ← inSystemHeader pos then fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
         failUnsupported pos .modeAttr "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
+    keep
     return { info with modes := info.modes.push (mm, m, pos) }
   | "common" | "nocommon" =>
     -- On objects (GCC manual, *Common Variable Attributes*); see
@@ -1236,6 +1253,10 @@ structure ParamInfo where
   parameter, with their size expressions, which a definition evaluates
   on entry (6.9.1p10). -/
   bounds : Array (String × AExpr × SrcPos) := #[]
+  /-- The index in `State.writtenParts` from which `bounds` are kept as a
+  prototype's (`TypedSource.WrittenPart.prototypeBound`), which a
+  definition takes back for its own parameters (#508). -/
+  keptAt : Nat := 0
   /-- The `[*]` declarators in the parameter's declaration, also in type
   names in its sizes (`sizeof (int[*])`), not in those of a nested
   parameter list. -/
@@ -1493,14 +1514,24 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       -- Only the alignment is used: the bounds of a variable length array
       -- type name here are not evaluated (GCC 14 evaluates none, as a
       -- black box), and the objects typing made in them are declared all
-      -- the same (`dropped`, #509).
+      -- the same (`dropped`, #509). The type name is kept as written, as
+      -- `_Alignof` of it (C11 6.7.5p3), with its bounds
+      -- (`ConstSite.alignasType`, #508).
       let pending0 := (← get).pendingBounds
+      let n0 := (← get).vmSizeExprs
       let t ← elabTypeName H tn
-      let bs := (← get).pendingBounds
+      let bs := (← get).pendingBounds.extract pending0.size (← get).pendingBounds.size
+      let erased := (← get).vmSizeExprs != n0
       modify fun s => { s with pendingBounds := pending0 }
-      for (_, x, _) in bs.extract pending0.size bs.size do dropped x
+      for (_, x, _) in bs do dropped x
       match qualAlign? (← get) t with
-      | some al => alignas := some (max al (alignas.getD 0))
+      | some al =>
+        alignas := some (max al (alignas.getD 0))
+        let .mk tl _ _ := tn
+        let x : AExpr := .mk (.alignofType t al erased) (← sizeTType) .rvalue tl.pos (.ofPair tl.first tl.last)
+        let x : AExpr := if bs.isEmpty then x else
+          .mk (.unevaluatedBounds (bs.map fun (n, y, _) => (n, y)) x) x.ty x.cat x.loc x.span
+        keepConst .alignasType x al
       | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
     | .alignasExpr l e =>
       let v ← keptConstInt H .alignas e "the alignment"
@@ -2592,6 +2623,11 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- definition's are evaluated on entry (`ParamInfo.bounds`).
         if (← getFn).isSome then
           for (_, x, _) in bounds do dropped x
+        -- The bounds as written, which only a definition evaluates, of its
+        -- own parameters: kept (`TypedSource.WrittenPart.prototypeBound`,
+        -- #508), and taken back by the definition (`ParamInfo.keptAt`).
+        let keptAt := (← get).writtenParts.size
+        for (b, x, _) in bounds do keepWritten (.prototypeBound b x)
         -- The GNU attributes after the declarator, with the parameter's
         -- others, as after a K&R parameter's declarator.
         let ta ← processAttrs H .param attrs { s.attrs.merge d.attrs with modes := #[] }
@@ -2640,7 +2676,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
                                      else pp.registers.erase nm } :: rest
             | [] => [] }
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
-                              register := s.storage == some .register, bounds, stars,
+                              register := s.storage == some .register, bounds, keptAt, stars,
                               outerStatic := d.arrayStatic, deprecated := ta.deprecated.map (·.1) }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
