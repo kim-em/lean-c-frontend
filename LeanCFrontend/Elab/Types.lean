@@ -369,10 +369,24 @@ def constValue (e : AExpr) (what : String) : ElabM Int := do
 def constInt (H : Hooks) (e : Syntax.Expr) (what : String) : ElabM Int := do
   constValue (← H.rvalue e) what
 
+/-- Keep the integer constant expression `e`, folded to `v`, as written at
+`site` (`State.constExprs`, `TypedSource.ConstExpr`). -/
+def keepConst (site : TypedSource.ConstSite) (e : AExpr) (v : Int) : ElabM Unit :=
+  modify fun s => { s with constExprs := s.constExprs.push { site, expr := e, value := v } }
+
+/-- `constInt`, of an expression the typed source tree keeps as written at
+`site` (`keepConst`). -/
+def keptConstInt (H : Hooks) (site : TypedSource.ConstSite) (e : Syntax.Expr) (what : String) :
+    ElabM Int := do
+  let x ← H.rvalue e
+  let v ← constValue x what
+  keepConst site x v
+  return v
+
 /-- `_Static_assert` (C11 6.7.10). -/
 def staticAssert (H : Hooks) (loc : Syntax.Loc) (cond : Syntax.Expr) (msg : Option StrLit) :
     ElabM Unit := do
-  let v ← constInt H cond "the static assertion"
+  let v ← keptConstInt H .staticAssert cond "the static assertion"
   if v == 0 then
     let text := match msg with
       | some m => ": \"" ++ String.ofList (m.elems.toList.filterMap fun (x : StrElem) => match x with
@@ -731,7 +745,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     let v ← match args with
       | .none | .exprs #[] => pure (← target).biggestAlignment
       | .exprs #[e] =>
-        let v ← constInt H e "the alignment"
+        let v ← keptConstInt H .aligned e "the alignment"
         if v ≤ 0 || !isPow2 v.toNat then
           fail pos "attr.bad-alignment" "requested alignment is not a positive power of 2"
         pure v.toNat
@@ -1485,7 +1499,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       | some al => alignas := some (max al (alignas.getD 0))
       | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
     | .alignasExpr l e =>
-      let v ← constInt H e "the alignment"
+      let v ← keptConstInt H .alignas e "the alignment"
       if v < 0 || (v > 0 && !isPow2 v.toNat) then
         error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
       else alignas := some (max v.toNat (alignas.getD 0))
@@ -2009,7 +2023,7 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
           -- type yet, so no width or signedness.
           if !(← isComplete d.type.ty) then
             fail mpos "decl.incomplete-member" s!"bit-field '{name.getD ""}' has incomplete type"
-          let w ← constInt H we "the bit-field width"
+          let w ← keptConstInt H (.bitWidth name) we "the bit-field width"
           let maxW := if k == .bool then 1 else t.intWidth k
           if w < 0 then fail mpos "decl.bitfield-width" "negative bit-field width"
           if w > maxW then fail mpos "decl.bitfield-width" "bit-field width exceeds its type"
@@ -2187,6 +2201,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
         | some e =>
           let x ← H.rvalue e
           let v ← constValue x "the enumerator value"
+          keepConst (.enumerator id name) x v
           let k := (intKindOf? (← get) x.ty.ty).getD .int
           pure (v, k)
         | none =>
@@ -2441,6 +2456,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
           -- The size gives its value only (`dropped`).
           dropped x
           recordFold x v
+          keepConst .arrayBound x v
           if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
           if v == 0 && !(← gnuOk pos) then
             error pos "decl.array-size-zero" "zero-size array"

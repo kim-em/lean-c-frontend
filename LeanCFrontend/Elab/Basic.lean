@@ -799,6 +799,11 @@ structure State where
   operand is typed, so that an operand comes before those inside it, and
   is `none` for an operand that is evaluated after all. -/
   typeofOperands : Array (Option TypedSource.Expr) := #[]
+  /-- The integer constant expressions typed so far whose values the AST
+  holds folded (`TypedSource.ConstExpr`; `keepConst`), in the order typing
+  made them: `TypedSource.FunctionBody.constExprs` and
+  `TypedSource.Program.constExprs` have them in source order. -/
+  constExprs : Array TypedSource.ConstExpr := #[]
   /-- The positions of the `[*]` array declarators elaborated so far in
   the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
   definition's own parameters may not have anywhere (6.7.6.2p4). -/
@@ -1219,15 +1224,34 @@ def checkOnly (x : ElabM α) : ElabM Unit := do
     restore (← get)
     throw e
 
+/-- The key by which references name global `idx` (or function `idx`)
+until the end of the translation unit. It starts with a NUL character,
+which no symbol contains. -/
+def linkKey (isFunction : Bool) (idx : Nat) : String :=
+  s!"\x00{if isFunction then "f" else "g"}{idx}"
+
+/-- The references to the objects with static storage that
+`State.discarding` moves from `s1` to the source-only storage (those from
+the `g0`-th on), by their symbols rather than by their keys (`linkKey`),
+which later objects of the program reuse: `none` when it moves none. -/
+def State.movedGlobals (g0 : Nat) (s1 : State) : Option TypedSource.IdMap :=
+  if s1.globals.size ≤ g0 then none else
+  let keys : Std.HashMap String String := (Array.range' g0 (s1.globals.size - g0)).foldl
+    (init := {}) fun m i => m.insert (linkKey false i) (s1.globals[i]?.map (·.symbol) |>.getD "")
+  some { comp := id, enum := id, glob := fun k => keys.getD k k }
+
 /-- The expression `r` that `typedOnly` typed from the state `s0` to the
 state `s1`, and the source-only storage with what it made
 (`TypedSource.SourceOnly`): the composites and enumerations, renumbered
 from `TypedSource.sourceIdBase` on (in `r` and in what is kept), the string
 literals, objects with static storage and functions, and the automatic
 objects of the current function. -/
-def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.SourceOnly × Array (Option AExpr) :=
-  -- The `typeof` operands typed since `s0`, kept with `r`.
+def State.keepSourceOnly (s0 s1 : State) (r : AExpr) :
+    AExpr × TypedSource.SourceOnly × Array (Option AExpr) × Array TypedSource.ConstExpr :=
+  -- The `typeof` operands and the constant expressions typed since `s0`,
+  -- kept with `r`.
   let typeofs := s1.typeofOperands.extract s0.typeofOperands.size s1.typeofOperands.size
+  let consts := s1.constExprs.extract s0.constExprs.size s1.constExprs.size
   let so := s1.sourceOnly
   let (nc0, nc1, ne0, ne1) := (s0.composites.size, s1.composites.size, s0.enums.size, s1.enums.size)
   let l0 := (s0.fn.map (·.locals.size)).getD 0
@@ -1235,12 +1259,15 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
     | some c => c.locals.extract l0 c.locals.size
     | none => #[]
   if nc1 == nc0 && ne1 == ne0 && s1.strings.size == s0.strings.size && s1.globals.size == s0.globals.size
-      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so, typeofs) else
+      && s1.functions.size == s0.functions.size && ls.isEmpty then (r, so, typeofs, consts) else
   let cb := TypedSource.sourceIdBase + so.composites.size
   let eb := TypedSource.sourceIdBase + so.enums.size
+  -- (And the objects with static storage it moves, by their symbols:
+  -- `State.movedGlobals`.)
   let m : TypedSource.IdMap :=
     { comp := fun id => if nc0 ≤ id && id < nc1 then cb + (id - nc0) else id,
-      enum := fun id => if ne0 ≤ id && id < ne1 then eb + (id - ne0) else id }
+      enum := fun id => if ne0 ≤ id && id < ne1 then eb + (id - ne0) else id,
+      glob := ((State.movedGlobals s0.globals.size s1).map (·.glob)).getD id }
   -- What was kept inside `r` since `s0` may name them too.
   let old := s0.sourceOnly
   let mapFrom {β} (a : Array β) (k : Nat) (f : β → β) : Array β := a.extract 0 k ++ (a.extract k a.size).map f
@@ -1261,7 +1288,7 @@ def State.keepSourceOnly (s0 s1 : State) (r : AExpr) : AExpr × TypedSource.Sour
       -- (With the addresses taken: all inside `r`, which declares them.)
       locals := so.locals ++ ls.map fun v =>
         m.localVar (if s1.addrTaken.contains v.name then { v with notRegisterable := true } else v) }
-  (m.expr r, so, typeofs.map (·.map m.expr))
+  (m.expr r, so, typeofs.map (·.map m.expr), consts.map m.constExpr)
 
 /-- `s0` with the numbers of the generated names of the later state `s1`
 (`State.localNames`, `fileLocalNames`, `ownedNames`): those that typing
@@ -1288,10 +1315,12 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   try
     let (r, b) ← x
     let s1 ← get
-    let (r, so, typeofs) := s.keepSourceOnly s1 r
-    -- The `typeof` operands in `r` are kept, as `r` is.
+    let (r, so, typeofs, consts) := s.keepSourceOnly s1 r
+    -- The `typeof` operands and constant expressions in `r` are kept, as
+    -- `r` is.
     let s2 := (s.withDiagnosticsOf s1).withNamesOf s1
-    set { s2 with sourceOnly := so, typeofOperands := s.typeofOperands ++ typeofs }
+    set { s2 with sourceOnly := so, typeofOperands := s.typeofOperands ++ typeofs,
+                  constExprs := s.constExprs ++ consts }
     return (r, b)
   catch e =>
     let s1 ← get
@@ -1798,12 +1827,6 @@ def mergeLinkedObjects (outer inner : Option (Array String)) : Option (Array Str
   | some o, some i => some (if i.size ≤ o.size then o ++ i else i ++ o)
   | o, _ => o
 
-/-- The key by which references name global `idx` (or function `idx`)
-until the end of the translation unit. It starts with a NUL character,
-which no symbol contains. -/
-def linkKey (isFunction : Bool) (idx : Nat) : String :=
-  s!"\x00{if isFunction then "f" else "g"}{idx}"
-
 /-- `m` without the keys `lo` to `hi`. -/
 def eraseKeys {β} (m : Std.HashMap Nat β) (lo hi : Nat) : Std.HashMap Nat β := Id.run do
   let mut m := m
@@ -1916,6 +1939,16 @@ def State.discarding (s0 : DiscardBase) (s1 : State) : State :=
              asmLabeledGlobals := eraseElems asmLabeled g0 hi, commonSeen := eraseElems commonSeen g0 hi,
              nocommonSeen := eraseElems nocommonSeen g0 hi }
 
+/-- `s` with `m` applied to the `typeof` operands and constant expressions
+typed since there were `t0` and `c0` of them: those kept of code whose
+objects `State.discarding` moved (`State.movedGlobals`). -/
+def State.mapKeptSince (s : State) (m : TypedSource.IdMap) (t0 c0 : Nat) : State :=
+  let ts := s.typeofOperands
+  let cs := s.constExprs
+  let s := { s with typeofOperands := #[], constExprs := #[] }
+  { s with typeofOperands := ts.extract 0 t0 ++ (ts.extract t0 ts.size).map (·.map m.expr),
+           constExprs := cs.extract 0 c0 ++ (cs.extract c0 cs.size).map m.constExpr }
+
 /-- `x`'s result, typed and checked in place but not evaluated (a generic
 selection's other associations, the operand of `__builtin_constant_p`, a
 type name that is not typed again), as for `State.discarding`: unlike
@@ -1924,7 +1957,7 @@ type name that is not typed again), as for `State.discarding`: unlike
 automatic objects are the program's, as those of the operand of `sizeof`
 are; its generated names are typing's own (`freshName`), so the program's
 other generated names are as without it. -/
-def discarded (x : ElabM α) : ElabM α := do
+def discardedMoving (x : ElabM α) : ElabM (α × Option TypedSource.IdMap) := do
   -- Only what `State.discarding` reads of the state before (#397), with
   -- the symbols whose entries the operand changes recorded as it changes
   -- them (`State.symbolsBefore`), from none.
@@ -1949,16 +1982,33 @@ def discarded (x : ElabM α) : ElabM α := do
   -- while `State.discarding` updates its tables; and the uses kept given
   -- to it, which it leaves as they are, so that they are computed from
   -- `s1` before it, not with `s1` kept alive until after it, #408.)
-  modify fun s1 =>
+  -- What the operand kept refers to the objects it declared, which are
+  -- moved to the source-only storage, by their symbols
+  -- (`State.movedGlobals`).
+  let (t0, c0) := (s.typeofOperands.size, s.constExprs.size)
+  let moved ← modifyGet fun s1 =>
+    let moved := State.movedGlobals s0.globals s1
     let u := s1.keepUses s0.globals none s1.extUses u0
     let s2 := State.discarding s0 { s1 with extUses := u }
-    { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore,
-              linkedObjects := mergeLinkedObjects outerLinked s2.linkedObjects }
-  return r
+    let s2 := match moved with
+      | some m => s2.mapKeptSince m t0 c0
+      | none => s2
+    (moved, { s2 with symbolsBefore := mergeSymbolsBefore outer s2.symbolsBefore,
+                      linkedObjects := mergeLinkedObjects outerLinked s2.linkedObjects })
+  return (r, moved)
 
-/-- `discarded x`, an expression, which lowering drops (`dropped`). -/
+/-- `discardedMoving`'s result. -/
+def discarded (x : ElabM α) : ElabM α := do
+  return (← discardedMoving x).1
+
+/-- `discarded x`, an expression, which lowering drops (`dropped`), its
+references to the objects it declared by their symbols
+(`State.movedGlobals`). -/
 def typedInPlace (x : ElabM TypedSource.Expr) : ElabM TypedSource.Expr := do
-  let r ← discarded x
+  let (r, moved) ← discardedMoving x
+  let r := match moved with
+    | some m => m.expr r
+    | none => r
   dropped r
   return r
 

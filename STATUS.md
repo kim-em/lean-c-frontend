@@ -864,6 +864,36 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps integer constant expressions as written**
+  (#487, milestone 18; in place in typed source tree version 1, from the
+  commit that makes it; docs/AST.md, *The typed source tree*). Each
+  integer constant expression whose value the AST holds folded is kept,
+  typed, with its span (and its `sizeof` operands and typedef names),
+  beside the folded value: enumerator values, the lengths of array
+  declarators of fixed length (in typedefs, members, parameters, casts and
+  `sizeof` too), bit-field widths, the operands of `_Alignas` and of
+  `__attribute__ ((aligned (e)))`, `_Static_assert` conditions and `case`
+  labels (each end of a GNU range). They are `TypedSource.ConstExpr`s
+  (the site, the expression and its value) in the new
+  `FunctionBody.constExprs` and `Program.constExprs`, in source order (in
+  `--emit=typed-json`, the optional member `constExprs` of a function
+  body and of the program, after `typeofOperands`, each with `kind`, the
+  site's fields, `e` and `value`). Lowering uses the folded values and
+  drops the expressions: the AST, its JSON and every other output are
+  unchanged. An enumeration constant is now the typed node `enumConst`
+  (`name`, `value`; lowered to `intConst`), and the read of a C23
+  `constexpr` object folded into its constant has the read's span (it had
+  none). What the tree keeps of code checked but not evaluated (a generic
+  selection's other association, the operand of `__builtin_constant_p`)
+  that declares an object with static storage now refers to the object by
+  its symbol in `sourceOnly` (before, by an index a later object of the
+  program could take, so the reference could name that one). Also, the type of an embedder builtin's signature that is
+  GCC's integer type of a width (`IntKind.bits`, which a Lean embedder can
+  write) was spelled `?` in every JSON encoding, which no decoder read
+  back: it is now spelled as GCC names it, `<unnamed-signed:40>` or
+  `<unnamed-unsigned:5>`, which `Ast.BuiltinType.parse?` (and so the AST,
+  typed and environment decoders) reads; one of a width no bit-field type
+  has is refused by the encoders (`encodeChecked`, `Env.toJson`).
 - **A cast of a null pointer constant is not one (#494).**
   `(void *)(void *)0`, `(void *)NULL` (with `NULL` as `((void *)0)`),
   `(V)(V)0` with `typedef void *V` and `(void *)(void *)(1-1)` were

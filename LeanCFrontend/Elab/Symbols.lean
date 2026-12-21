@@ -164,7 +164,7 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | .labelAddr fn l => .labelAddr (f.sym fn) l
-  | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
   | .conv k e c fa rp => .conv k (expr f e) c fa rp
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
@@ -552,7 +552,8 @@ def resolveSymbols : ElabM Unit := do
   functions := functions.map fun fd =>
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,
-                 typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f) } }
+                 typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f),
+                 constExprs := b.constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr } } }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)
@@ -583,7 +584,8 @@ def resolveSymbols : ElabM Unit := do
     sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
   let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
+  let constExprs := (← get).constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr }
   set { (← get) with globals, functions, strings, folds, constants, sharedGlobals, sharedFunctions,
-                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, usedExternals }
+                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, constExprs, usedExternals }
 
 end LeanCFrontend.Elab

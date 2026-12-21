@@ -106,7 +106,7 @@ partial def markN : ExprNode → ExprNode
   | .atomicCompound o l r a => .atomicCompound o l r (markA a)
   | .atomicOp a => .atomicOp (markA a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
-  | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
+  | n@(.var _) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
   | n@(.labelAddr ..) => n
   | .conv k e c fe rp => .conv k (markE e) c fe rp
@@ -229,7 +229,7 @@ where
     | .vlaSizeofExpr o sz ev => do
       let o ← if ev then exprM g ob o else pure o
       return .vlaSizeofExpr o (← exprM g ob sz) ev
-    | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
+    | n@(.var _) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
     | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
     | n@(.labelAddr ..) => pure n
     | .conv k e c fa rp => return .conv k (← exprM g ob e) c fa rp

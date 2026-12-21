@@ -268,6 +268,13 @@
         "$ref": "#/$defs/expr"
       },
       "description": "The operands of typeof written outside function bodies that are not evaluated, typed, in source order. Omitted when empty."
+    },
+    "constExprs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/constExpr"
+      },
+      "description": "The integer constant expressions written outside function bodies whose values the AST holds folded, as written, in source order. Omitted when empty."
     }
   },
   "required": [
@@ -2599,6 +2606,43 @@
             "value"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "enumConst"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "cat": {
+              "$ref": "#/$defs/valueCat"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            },
+            "name": {
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "cat",
+            "loc",
+            "span",
+            "name",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "An enumeration constant as written: its name and value, which lowering gives as an intConst."
         },
         {
           "type": "object",
@@ -5763,6 +5807,13 @@
             "type": "string"
           },
           "description": "The automatic objects whose address the source takes, by name, which lowering marks notRegisterable. Omitted when empty."
+        },
+        "constExprs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/constExpr"
+          },
+          "description": "The integer constant expressions written in the body whose values the AST holds folded, as written, in source order. Omitted when empty."
         }
       },
       "required": [
@@ -6254,7 +6305,7 @@
                 "type": "object",
                 "properties": {
                   "type": {
-                    "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
+                    "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, or GCC's integer type of a width W no C type has, <unnamed-signed:W> or <unnamed-unsigned:W>, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
                     "type": "string"
                   }
                 },
@@ -6279,7 +6330,7 @@
               "type": "object",
               "properties": {
                 "type": {
-                  "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
+                  "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, or GCC's integer type of a width W no C type has, <unnamed-signed:W> or <unnamed-unsigned:W>, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
                   "type": "string"
                 }
               },
@@ -10232,6 +10283,210 @@
       ],
       "additionalProperties": false,
       "description": "ExprNode.stmtExprValue: the value of a statement expression that lowering copies into the temporary temp at the end of its body, before the statements after, and reads."
+    },
+    "constExpr": {
+      "description": "TypedSource.ConstExpr: an integer constant expression as written, typed and not evaluated, with its span, beside the value typing folded it to (value, before any conversion its place makes), which the AST holds and lowering uses; lowering drops the expression. kind is its place: the value of the enumerator name of the enum enum, the length of an array declarator of fixed length, the width of the bit-field member (null for an unnamed one), the operand of _Alignas or of the aligned attribute, the condition of _Static_assert, or a case label's value or a GNU case range's low or high end.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "enumerator"
+            },
+            "enum": {
+              "$ref": "#/$defs/nat"
+            },
+            "name": {
+              "type": "string"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "enum",
+            "name",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "bitWidth"
+            },
+            "member": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "member",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "arrayBound"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "alignas"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "aligned"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "staticAssert"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "caseLabel"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "caseLow"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "caseHigh"
+            },
+            "e": {
+              "$ref": "#/$defs/expr"
+            },
+            "value": {
+              "$ref": "#/$defs/int"
+            }
+          },
+          "required": [
+            "kind",
+            "e",
+            "value"
+          ],
+          "additionalProperties": false
+        }
+      ]
     }
   }
 }

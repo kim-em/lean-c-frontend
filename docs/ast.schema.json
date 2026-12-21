@@ -5175,7 +5175,7 @@
                 "type": "object",
                 "properties": {
                   "type": {
-                    "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
+                    "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, or GCC's integer type of a width W no C type has, <unnamed-signed:W> or <unnamed-unsigned:W>, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
                     "type": "string"
                   }
                 },
@@ -5200,7 +5200,7 @@
               "type": "object",
               "properties": {
                 "type": {
-                  "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
+                  "description": "A C spelling: qualifiers and one of void, _Bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long, __int128, unsigned __int128, float, double, long double, float _Complex, double _Complex, long double _Complex, or GCC's integer type of a width W no C type has, <unnamed-signed:W> or <unnamed-unsigned:W>, then any number of *, each followed by the qualifiers of the pointer it forms; the type itself is unqualified.",
                   "type": "string"
                 }
               },

@@ -92,7 +92,7 @@ partial def hasSideEffects (e : AExpr) : Bool :=
   -- (Not reached: `node` looks through a builtin call.)
   | .builtinCall _ as _ _ => as.any hasSideEffects
   | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
-  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => false
   -- Taking the address of a volatile object (or its decay) does not
   -- access it.

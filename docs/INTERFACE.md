@@ -202,7 +202,8 @@ double _Complex`) result or argument is `unsupported.long-double`, except a `lon
 one on a target whose `long double` values are supported (every target:
 `x86_64-linux`, x87 extended, `aarch64-linux`, binary128, and the 64-bit
 `long double` target `x86_64-linux-ldbl64`). The
-types `t` are `Ast.BuiltinType`s: `void`, the integer, real floating and
+types `t` are `Ast.BuiltinType`s: `void`, the integer (GCC's types of a
+width, `IntKind.bits`, among them), real floating and
 complex types, and pointers to them whose pointees have C qualifiers only
 (`Ast.BuiltinQuals`: `const`, `volatile`, `restrict`; no alignment). For
 example, a
@@ -273,7 +274,10 @@ be reproduced elsewhere: `{"format":"cfrontend/env","version":1,
 where a builtin's parameter `P` is `"scalar"`, `"common"` or `{"type":S}`,
 and its result `R` `"common"` or `{"type":S}`, `S` the type's C spelling
 (`const char * const *`: qualifiers and a base type, then `*`s each
-followed by the qualifiers of the pointer it forms). Every member is
+followed by the qualifiers of the pointer it forms; GCC's integer type of
+a width that no C type has, `IntKind.bits`, is spelled as GCC names it,
+`<unnamed-signed:40>` or `<unnamed-unsigned:5>`, and one of a width no
+bit-field type has is not encoded, #487). Every member is
 required except the optional `realPath` and `timestamp` of a file,
 a builtin's `variadic` (absent, false; written only when true),
 `elementwiseBuiltins` and `minimalMath` (absent, false; they are always written),

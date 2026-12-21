@@ -4,7 +4,7 @@
 (docs/typed-source.schema.json, `--emit=typed-json`) from the AST's
 (docs/ast.schema.json): the encodings differ only as docs/AST.md, *The
 typed source tree*, says (the format name, a `span` member on every
-expression, the `paren`, `sizeofExpr` and `vlaSizeofExpr` nodes, the
+expression, the `paren`, `sizeofExpr`, `vlaSizeofExpr` and `enumConst` nodes, the
 initialisers as written (`init`, in `compoundLit` and `initObject`), the
 variably modified declarators as written (`vmTypeName`, `vlaObject`, and
 no `vlaFree`, `vlaExit` and `vmDecl` statements, which lowering makes), the
@@ -17,7 +17,7 @@ lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 optional `globalInits` and `sharedGlobalInits` (static initialisers as written),
 with every object's `init` `null`, the optional `earlyAtomics`, the
 optional `sourceOnly` storage and the optional `typeofOperands`, of the program and of a function body, that are
-not evaluated).
+not evaluated, and `constExprs`, the integer constant expressions as written whose values the AST holds folded).
 
 Usage: typed_schema.py AST_SCHEMA OUT     write the derived schema
        typed_schema.py --check AST_SCHEMA TYPED_SCHEMA
@@ -127,6 +127,20 @@ def derive(ast):
     alts.insert(0, vla)
     alts.insert(0, sizeof)
     alts.insert(0, paren)
+    # An enumeration constant as written (`ExprNode.enumConst`): an
+    # intConst with the constant's name.
+    ic_at = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "intConst")
+    enum_const = copy.deepcopy(alts[ic_at])
+    enum_const["description"] = ("An enumeration constant as written: its name and value, which lowering "
+                                 "gives as an intConst.")
+    props = list(enum_const["properties"].items())
+    vi = [k for k, _ in props].index("value")
+    props.insert(vi, ("name", {"type": "string"}))
+    enum_const["properties"] = dict(props)
+    enum_const["properties"]["kind"] = {"const": "enumConst"}
+    req = enum_const["required"]
+    req.insert(req.index("value"), "name")
+    alts.insert(ic_at + 1, enum_const)
     nat = {"$ref": "#/$defs/nat"}
     ex = {"$ref": "#/$defs/expr"}
     ini = {"$ref": "#/$defs/init"}
@@ -459,6 +473,28 @@ def derive(ast):
     se = next(a for a in alts if a["properties"]["kind"]["const"] == "stmtExpr")
     se["properties"]["value"] = {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/expr"},
                                            {"$ref": "#/$defs/stmtExprValue"}]}
+    # The integer constant expressions as written (`TypedSource.ConstExpr`).
+    const_props = {"e": ex, "value": {"$ref": "#/$defs/int"}}
+    str_or_null = {"oneOf": [{"type": "string"}, {"type": "null"}]}
+    defs["constExpr"] = {
+        "description": ("TypedSource.ConstExpr: an integer constant expression as written, typed and not "
+                        "evaluated, with its span, beside the value typing folded it to (value, before any "
+                        "conversion its place makes), which the AST holds and lowering uses; lowering drops "
+                        "the expression. kind is its place: the value of the enumerator name of the enum "
+                        "enum, the length of an array declarator of fixed length, the width of the "
+                        "bit-field member (null for an unnamed one), the operand of _Alignas or of the "
+                        "aligned attribute, the condition of _Static_assert, or a case label's value or a "
+                        "GNU case range's low or high end."),
+        "oneOf": [obj("enumerator", enum=nat, name={"type": "string"}, **const_props),
+                  obj("bitWidth", member=str_or_null, **const_props),
+                  *[obj(k, **const_props) for k in
+                    ["arrayBound", "alignas", "aligned", "staticAssert", "caseLabel", "caseLow", "caseHigh"]]]}
+    s["properties"]["constExprs"] = dict(arr("constExpr"), description=(
+        "The integer constant expressions written outside function bodies whose values the AST holds "
+        "folded, as written, in source order. Omitted when empty."))
+    defs["body"]["properties"]["constExprs"] = dict(arr("constExpr"), description=(
+        "The integer constant expressions written in the body whose values the AST holds folded, as "
+        "written, in source order. Omitted when empty."))
     defs["expr"]["description"] = (
         "An expression: its node's kind, its type, value category, position and span, then the "
         "node's fields. A paren node is parentheses as written; a sizeofExpr node is sizeof of an expression, with the operand as written and the value it lowers to; "

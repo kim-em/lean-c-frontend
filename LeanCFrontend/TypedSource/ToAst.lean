@@ -428,6 +428,7 @@ def ExprNode.toAst (C : LowerCtx) (ty : Ast.QualType) : ExprNode → Ast.ExprNod
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof (x.toAst C) (sz.toAst C) ev sz.ty sz.loc).node
   | .var v => .var v
   | .intConst value => .intConst value
+  | .enumConst _ value => .intConst value
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit symbol => .stringLit symbol
@@ -788,6 +789,7 @@ partial def ExprNode.toAstConst : ExprNode → Ast.ExprNode
   | .vlaSizeofExpr x sz ev => (lowerVlaSizeof x.toAstConst sz.toAstConst ev sz.ty sz.loc).node
   | .var v => .var v
   | .intConst value => .intConst value
+  | .enumConst _ value => .intConst value
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit symbol => .stringLit symbol

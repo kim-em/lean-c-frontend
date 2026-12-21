@@ -6639,6 +6639,11 @@ constructors, with the same fields and meaning, and in addition:
   size, an `asm` immediate) has the span of the source expression, or
   failing that the statement or declaration, it comes from (the
   `return 0` that ends `main` is lowering's, not the tree's: *Lowering*);
+- `enumConst (name value)`: an enumeration constant as written, its name
+  and its value, which lowering gives as `intConst value` (and which
+  `Expr.node` sees as that node; #487). The read of a C23 `constexpr`
+  object of arithmetic type is its constant, as in the AST, with the
+  read's span;
 - `paren (e inner)`: parentheses as written, with the span from `(` to `)`.
   Its type, category and position are `e`'s. Directly nested pairs
   (`((e))`, each pair's first and last token right inside the next's) are
@@ -6925,6 +6930,44 @@ constructors, with the same fields and meaning, and in addition:
   and its static initialiser are typed against it), and so is the
   reference to it as declared, `*(T *)&g`, which is what its name
   denotes in the function.
+- the **integer constant expressions** whose values the AST holds folded,
+  in its tables, its types and its statements (`ConstExpr`, #487): each
+  as written, typed and not evaluated, with its span, its `sizeof`
+  operands and typedef names, beside the value typing folded it to
+  (`value`, the expression's own, before any conversion its place
+  makes), which is what the AST holds and lowering uses (lowering drops
+  the expression, so the AST is as without it). `site` (`ConstSite`) is
+  its place: `enumerator enum name`, the value of an enumerator, by its
+  enumeration's id and its name; `arrayBound`, the length of an array
+  declarator of fixed length (`ArrayLen.fixed`), in any declarator or
+  type name, a typedef's, a member's, a parameter's or a cast's
+  included; `bitWidth member`, the width of a bit-field (`none` for an
+  unnamed one); `alignas`, the operand of `_Alignas`; `aligned`, the
+  argument of `__attribute__ ((aligned (e)))`; `staticAssert`, the
+  condition of `_Static_assert`, which the AST does not keep at all; and
+  `caseLabel`, `caseLow` and `caseHigh`, the value of a `case` label and
+  the ends of a GNU case range (the `case` statement's `lo` and `hi` are
+  the values converted to the promoted type of the controlling
+  expression, 6.8.4.2p5; an empty range makes no statement, but its ends
+  are kept). They are in the `constExprs` of the function body they are
+  written in, as `typeofOperands` (an old-style definition's parameter
+  declarations included), or of the program when written outside a
+  function body, in source order (`ConstExpr.sourceOrder`: by the first
+  token of the span, an expression before those inside it, so that
+  `int a[sizeof (int[2])]` has the bound `sizeof (int[2])` and then
+  `2`); those of an expression checked but not evaluated whose objects
+  typing does not keep are kept with it, renumbered as it is, and those
+  of a type name typing does not type again (a compound literal it
+  rewrites as its list, `int a[2] = (int[1 + 1]){3, 4};`) are kept too. An
+  object with static storage that code checked but not evaluated declares
+  (a generic selection's other association, `({ static int m; m; })`)
+  is in the source-only storage, and what the tree keeps of that code
+  refers to it by its symbol there. Each is
+  where its value was folded once: a typedef's bound is kept at the
+  typedef, not at each use. A constant expression elsewhere is already
+  in the tree as written: an array designator's index (`index e value`),
+  an offsetof index, an `asm` immediate, or a static initialiser's
+  scalar (`scalar e value`).
 
 `Program.globalInits` and `sharedGlobalInits`, aligned with `globals` and
 `sharedGlobals`, keep each object's static initialiser as written (the
@@ -7337,7 +7380,8 @@ which `tests/json/run.sh` checks is up to date):
   (indices below 2^32);
 - the kinds `paren` (member `e`; a run of directly nested pairs is
   written as one `paren` per pair, and read back as one node), `sizeofExpr` (members `operand` and
-  `value`) and `vlaSizeofExpr` (members `operand`, `size` and `evaluate`);
+  `value`), `vlaSizeofExpr` (members `operand`, `size` and `evaluate`)
+  and `enumConst` (members `name` and `value`);
 - the initialisers as written: `compoundLit`'s `init` is an initialiser
   object (`kind` `none`; `empty` with `key`; `expr` with `e` and `key`;
   `scalar` with `e`, `value` (an AST expression), `pointer` (omitted when
@@ -7433,6 +7477,12 @@ which `tests/json/run.sh` checks is up to date):
 - `typeofOperands`, an array of expressions, in a function body after
   `body` and in the program after the typed static initialisers, when
   not empty;
+- `constExprs`, after `typeofOperands`, when not empty: an array of
+  objects, each with `kind`, its site's (`enumerator`, with `enum` and
+  `name`; `bitWidth`, with `member`, `null` for an unnamed bit-field;
+  `arrayBound`, `alignas`, `aligned`, `staticAssert`, `caseLabel`,
+  `caseLow` or `caseHigh`), then `e`, the expression, and `value`, an
+  integer; the decoder refuses an `enum` that names no enumeration;
 - `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the

@@ -720,6 +720,28 @@ def wIntKind (w : String) (k : IntKind) : EncM Unit := do
     unless IntKind.bitsWidthOK n do
       modify fun st => if st.badWidth.isSome then st else
         { st with cold.badWidth := some s!"an integer kind of {n} bits (as \"{JsonEnum.name k}\", member \"{w}\"), a width no bit-field type has" }
+/-- The width of a `bits` kind in `t` that no bit-field type has
+(`IntKind.bitsWidthOK`), whose spelling `BuiltinType.parse?` refuses. -/
+def builtinTypeBadWidth? : BuiltinType → Option Nat
+  | .int (.bits _ n) => if IntKind.bitsWidthOK n then none else some n
+  | .pointer p _ => builtinTypeBadWidth? p
+  | _ => none
+
+/-- `builtinTypeBadWidth?`, of the signature of the embedder builtin `d`. -/
+def builtinBadWidth? (d : BuiltinDecl) : Option Nat :=
+  let tys := d.params.filterMap (fun | .typed t => some t | _ => none) ++
+    (match d.result with | .typed t => #[t] | .common => #[])
+  tys.findSome? builtinTypeBadWidth?
+
+/-- `wIntKind`'s check, of the signatures of the embedder builtins `ds`
+(`builtinToJson`): a `bits` kind of a width no bit-field type has spells a
+type the decoder refuses. -/
+def noteBuiltinWidths (ds : Array BuiltinDecl) : EncM Unit := do
+  for d in ds do
+    if let some n := builtinBadWidth? d then
+      modify fun st => if st.badWidth.isSome then st else
+        { st with cold.badWidth := some s!"an integer kind of {n} bits (in the signature of the builtin '{d.name}'), a width no bit-field type has" }
+
 def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
@@ -1673,6 +1695,7 @@ def encodeStringAux (p : Program) (caps : Array String := capabilities) : String
         openObj "template"; wStr a.template; key "loc"; wPos a.loc; wTemplateHex a.bytes; close
     -- Optional too, omitted when empty.
     if !p.builtins.isEmpty then
+      noteBuiltinWidths p.builtins
       key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
     -- Optional too, omitted when empty.
     if !p.pragmas.isEmpty then key "pragmas"; wArr p.pragmas wPragma

@@ -19,10 +19,13 @@ namespace LeanCFrontend.TypedSource
 
 open LeanCFrontend.Ast (CType QualType FunType Composite Member SubobjectStep AtomicRMWOp LocalVar)
 
-/-- A renumbering of composite and enumeration ids. -/
+/-- A renumbering of composite and enumeration ids, and a renaming of the
+references to objects with static storage (`glob`, of each
+`VarRef.global` symbol or key). -/
 structure IdMap where
   comp : Nat → Nat
   enum : Nat → Nat
+  glob : String → String := id
 
 namespace IdMap
 
@@ -88,8 +91,10 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .atomicCompound o l r a => .atomicCompound o (m.expr l) (r.map m.expr) (m.atomic a)
   | .atomicOp a => .atomicOp (m.atomic a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (m.expr o) (m.expr sz) ev
+  | .var (.global sym n) => .var (.global (m.glob sym) n)
   | .var v => .var v
   | .intConst v => .intConst v
+  | .enumConst n v => .enumConst n v
   | .floatConst v => .floatConst v
   | .complexConst re im => .complexConst re im
   | .stringLit s => .stringLit s
@@ -186,11 +191,20 @@ end
 
 def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with init := m.init oi.init }
 
+/-- A kept constant expression (`ConstExpr`), with the enumeration of an
+enumerator's value mapped too. -/
+def constExpr (m : IdMap) (c : ConstExpr) : ConstExpr :=
+  { c with expr := m.expr c.expr,
+           site := match c.site with
+             | .enumerator id n => .enumerator (m.enum id) n
+             | s => s }
+
 def functionDecl (m : IdMap) (f : FunctionDecl) : FunctionDecl :=
   { f with type := m.fun f.type,
            body := f.body.map fun b =>
              { b with body := m.stmt b.body, ret := m.qt b.ret,
-                      typeofOperands := b.typeofOperands.map m.expr } }
+                      typeofOperands := b.typeofOperands.map m.expr,
+                      constExprs := b.constExprs.map m.constExpr } }
 
 /-- The source-only storage `so` with every entry mapped. -/
 def sourceOnly (m : IdMap) (so : SourceOnly) : SourceOnly :=
