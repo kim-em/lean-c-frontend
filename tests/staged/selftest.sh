@@ -45,14 +45,14 @@ bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "  $l"; done; failed=$((fa
 # naming an absolute path, for a file that says DIAG); with -E, line
 # markers, one for a host header for a file that says HOSTHDR. STUB_MODE
 # makes it fail (as does a file named crash.c); STUB_XDG_LOG records the header directory it is given,
-# and STUB_ARGS_LOG each run's file and arguments.
+# and STUB_ARGS_LOG each run's file, header directory and arguments (by tabs).
 mkdir -p "$T/bin" "$T/corpus/tests/sub" "$T/o" "$T/o64"
 cat > "$T/bin/cf" <<'EOF'
 #!/usr/bin/env bash
 f="${@: -1}"; E=0
 for a; do [ "$a" = -E ] && E=1; done
 [ -n "${STUB_XDG_LOG:-}" ] && echo "$XDG_CACHE_HOME $(stat -c %a "$XDG_CACHE_HOME")" >> "$STUB_XDG_LOG"
-[ -n "${STUB_ARGS_LOG:-}" ] && echo "$PWD/$f: $*" >> "$STUB_ARGS_LOG"
+[ -n "${STUB_ARGS_LOG:-}" ] && printf '%s\t%s\t%s\n' "$PWD/$f" "$XDG_CACHE_HOME" "$*" >> "$STUB_ARGS_LOG"
 case ${STUB_MODE:-good} in
   segv) kill -SEGV $$ ;;
   exit2) exit 2 ;;
@@ -304,44 +304,67 @@ else bad "the real code's hashing fails on a failed run, and hashes the others" 
 # The declared flags (#488): -fpermissive from the first line of a file of
 # tests/elab/fail or tests/elab/warn (tests/elab/run.sh's reading), with
 # the dialect; not from another corpus's `expect:` line (tests/parse/run.sh
-# gives no -fpermissive), nor where the line lacks it. On both targets,
-# when recording (each run: the hash, -E and the second header directory)
-# and when checking.
+# gives no -fpermissive), nor where the line lacks it or has only GCC's
+# gcc=-fpermissive. On both targets, when recording (each run: the hash,
+# -E and the second header directory) and when checking.
 F="$T/fcorpus/tests"
 mkdir -p "$F/elab/fail" "$F/elab/warn" "$F/parse/fail" "$T/fo" "$T/fo64"
 echo '/* expect: e.x -std=c23 -fpermissive at 1:2 */' > "$F/elab/fail/p.c"
 echo '/* expect: w.x -fpermissive */' > "$F/elab/warn/p.c"
 echo '/* expect: w.x -std=c17 */' > "$F/elab/warn/q.c"
+echo '/* expect: e.x gcc=-fpermissive */' > "$F/elab/fail/g.c"
 echo '/* expect: parse.x -fpermissive */' > "$F/parse/fail/p.c"
 fl() {
   STAGED_CORPUS_ROOT="$T/fcorpus" STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
     AARCH64_CC="$T/bin/xcc" STUB_ARGS_LOG="$T/args" run "$@"
 }
-# flagged FILE WANT: every run of FILE (by its path under the corpus) had
-# the arguments WANT (a fixed string), or, with WANT `!-fpermissive`, none
-# had -fpermissive; and FILE was run.
+# runs FILE [TARGET]: the arguments of each run of FILE (by its path under
+# the corpus), for the default target, or with TARGET `aarch64` the
+# second; with a third argument `alt`, only the runs with the second
+# header directory (STAGED_ALT).
+runs() {
+  awk -F '\t' -v p="$T/fcorpus/tests/$1" -v t="${2:-}" -v alt="${3:-}" '
+    $1 == p && (index($3, "--target=aarch64-linux") > 0) == (t == "aarch64") &&
+      (alt == "" || $2 ~ /\/cfrontend-staged-alt\.[A-Za-z0-9]+$/) { print $3 }' "$T/args"
+}
+# flagged FILE WANT [TARGET [alt]]: FILE was run (`runs`), and every run
+# had the arguments WANT (a fixed string), or, with WANT `!-fpermissive`,
+# no run had the argument -fpermissive.
 flagged() {
-  local l; l=$(grep -F -- "$T/fcorpus/tests/$1: " "$T/args")
+  local l; l=$(runs "$1" "${3:-}" "${4:-}")
   [ -n "$l" ] || return 1
   case $2 in
-    '!-fpermissive') ! grep -q -e '-fpermissive' <<< "$l" ;;
+    '!-fpermissive') ! tr ' ' '\n' <<< "$l" | grep -q -x -e '-fpermissive' ;;
     *) ! grep -v -F -e "$2" <<< "$l" | grep -q . ;;
   esac
 }
 flagok() {
-  flagged elab/fail/p.c '-std=c23 -fpermissive ' && flagged elab/warn/p.c '-std=gnu17 -fpermissive ' &&
-    flagged elab/warn/q.c '!-fpermissive' && flagged parse/fail/p.c '!-fpermissive' &&
-    flagged elab/warn/q.c '-std=c17 ' && grep -q -F -- "--target=aarch64-linux" "$T/args"
+  local t
+  for t in "" aarch64; do
+    flagged elab/fail/p.c '-std=c23 -fpermissive ' $t && flagged elab/warn/p.c '-std=gnu17 -fpermissive ' $t &&
+      flagged elab/warn/q.c '!-fpermissive' $t && flagged parse/fail/p.c '!-fpermissive' $t &&
+      flagged elab/fail/g.c '!-fpermissive' $t && flagged elab/warn/q.c '-std=c17 ' $t || return 1
+  done
+}
+# recflagok: in a recording, the -E run and the run with the second header
+# directory had the flags too, on both targets.
+recflagok() {
+  local t
+  for t in "" aarch64; do
+    [ "$(runs elab/warn/p.c $t | grep -c -e ' -E ')" = 1 ] &&
+      flagged elab/warn/p.c '-std=gnu17 -fpermissive ' $t alt &&
+      flagged elab/fail/g.c '!-fpermissive' $t alt || return 1
+  done
 }
 : > "$T/args"
 fl --update "$T/bin/cf" 0000000; r1=$rc
 fl --update-aarch64 "$T/bin/cf" 0000000
-if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && [ "$(grep -F -- "$T/fcorpus/tests/elab/warn/p.c: " "$T/args" | grep -c -e ' -E ')" = 2 ]; then
+if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && recflagok; then
   ok "a recording runs each file with the flags its first line declares"
 else bad "a recording runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 : > "$T/args"
 LEAN_CFRONT="$T/bin/cf" fl
-if [ $rc = 0 ] && has "4 files compared, 0 different" && flagok; then
+if [ $rc = 0 ] && has "5 files compared, 0 different" && flagok; then
   ok "the check runs each file with the flags its first line declares"
 else bad "the check runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 

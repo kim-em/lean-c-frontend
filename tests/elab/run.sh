@@ -9,7 +9,8 @@
 #            `/* expect: ID [-std=STD] [-fpermissive] [gcc=FLAG] [gcc13]
 #            [at LINE:COL] [count N] [gcc-c] [ub] */`: at LINE:COL, the diagnostic must be
 #            reported there; with count N, exactly N errors are reported (so
-#            recovery adds none of its own); -fpermissive is passed to
+#            recovery adds none of its own); -fpermissive (a word of its
+#            own, not gcc=-fpermissive, which is GCC's) is passed to
 #            lean-cfront. Unless the ID is `unsupported.*`, GCC must also
 #            reject the program with -pedantic-errors (and FLAG, for a GCC
 #            warning that the frontend treats as an error, such as
@@ -119,7 +120,7 @@ for f in "$DIR"/fail/*.c; do
   gflag=$(echo "$first" | sed -n 's|.*gcc=\([^ ]*\).*|\1|p')
   gcc13=no; case $first in *" gcc13"*) [ "$gccmajor" -lt 13 ] && gcc13=yes ;; esac
   ub=no; case $first in *" ub "*) ub=yes ;; esac
-  extra=(); case $first in *-fpermissive*) extra=(-fpermissive) ;; esac
+  extra=(); case " $first " in *" -fpermissive "*) extra=(-fpermissive) ;; esac
   out=$("$BIN" -std="$std" "${extra[@]}" --emit=summary "$f" 2>&1); code=$?
   if [ $code -ne 1 ] || ! echo "$out" | grep -qF "[$id]"; then
     echo "FAIL $(basename "$f"): expected [$id] (exit 1), got exit $code:"; echo "$out" | head -5; fail=1; continue
@@ -151,7 +152,7 @@ for f in "$DIR"/warn/*.c; do
   first=$(head -1 "$f")
   id=$(echo "$first" | sed -n 's|.*expect: \([a-z0-9.-]*\).*|\1|p')
   std=$(echo "$first" | sed -n 's|.*-std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
-  extra=(); case $first in *-fpermissive*) extra=(-fpermissive) ;; esac
+  extra=(); case " $first " in *" -fpermissive "*) extra=(-fpermissive) ;; esac
   gmode=(-fsyntax-only); case $first in *gcc-c*) gmode=(-c -o /dev/null) ;; esac
   out=$("$BIN" -std="$std" "${extra[@]}" --emit=summary "$f" 2>&1 >/dev/null); code=$?
   if [ $code -ne 0 ] || ! echo "$out" | grep -F "[$id]" | grep -qF ': warning: ' \
@@ -181,7 +182,7 @@ locals_check() {
   first=$(head -1 "$f")
   std=$(echo "$first" | grep -o -- '-std=[a-z0-9]*' | head -1)
   [ -z "$std" ] && std=$(sed -n 's|^/\* dialects: \([a-z0-9]*\).*\*/$|-std=\1|p' "$f" | head -1)
-  case $first in *-fpermissive*) flags+=(-fpermissive) ;; esac
+  case " $first " in *" -fpermissive "*) flags+=(-fpermissive) ;; esac
   case $f in */permissive/*) flags+=(-fpermissive) ;; esac
   case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
   case $f in */elementwise/*) flags+=(--elementwise-builtins) ;; esac

@@ -325,8 +325,9 @@ export -f frontend_ok
 # Each file is run with the flags its first line declares, read as the
 # suite that owns it reads them: the dialect (-std=STD, default gnu17);
 # in tests/elab/fail and tests/elab/warn, -fpermissive when that line,
-# `/* expect: ID ... */`, has it (tests/elab/run.sh, which passes it to
-# lean-cfront; #488: before, the oracle ran them without it). No other
+# `/* expect: ID ... */`, has it as a word of its own (tests/elab/run.sh,
+# which passes it to lean-cfront; gcc=-fpermissive is GCC's alone; #488:
+# before, the oracle ran them without it). No other
 # corpus's `expect:` line declares a flag lean-cfront is given (those of
 # tests/parse, tests/profile, tests/asm, tests/ldbl64 and tests/ldbl128
 # name a diagnostic and, at most, the dialect; `gcc=FLAG` is GCC's).
@@ -337,7 +338,7 @@ one() {
   std=$(printf '%s\n' "$first" | grep -o -- '-std=[a-z0-9]*' | head -1 | sed 's/-std=//')
   case ${f#"$CROOT"/} in
     tests/elab/fail/*|tests/elab/warn/*)
-      case $first in *-fpermissive*) flags+=(-fpermissive) ;; esac ;;
+      case " $first " in *" -fpermissive "*) flags+=(-fpermissive) ;; esac ;;
   esac
   case $f in */ldbl64/*) flags+=(-mlong-double-64) ;; esac
   local o d b h host="" st
