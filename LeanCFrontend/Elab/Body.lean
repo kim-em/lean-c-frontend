@@ -1265,6 +1265,9 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
           fail pos "unsupported.builtin-expect"
             "__builtin_expect with a hint that has side effects, of a value GCC may fold to a constant (and then not evaluate the hint), is not supported"
         let hint := hint && !ice
+        -- The sequenced call is a statement expression in the AST.
+        if hint || hasSideEffects a then
+          profileCheck pos .stmtExpr "a __builtin_expect whose operands have side effects (a statement expression in the AST)"
         -- (Lowering drops an expected value it does not evaluate, `dropped`.)
         if !hint then dropped b
         return expectCall n a b bv v (hasSideEffects a) hint
