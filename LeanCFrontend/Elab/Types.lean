@@ -1491,10 +1491,14 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | .func _ .noreturn => noreturn := true
     | .alignasType l tn =>
       -- Only the alignment is used: the bounds of a variable length array
-      -- type name here are not evaluated.
+      -- type name here are not evaluated (GCC 14 evaluates none, as a
+      -- black box), and the objects typing made in them are declared all
+      -- the same (`dropped`, #509).
       let pending0 := (← get).pendingBounds
       let t ← elabTypeName H tn
+      let bs := (← get).pendingBounds
       modify fun s => { s with pendingBounds := pending0 }
+      for (_, x, _) in bs.extract pending0.size bs.size do dropped x
       match qualAlign? (← get) t with
       | some al => alignas := some (max al (alignas.getD 0))
       | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
@@ -2581,6 +2585,13 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         let bounds := (← get).pendingBounds
         let stars := (← get).starUses
         modify fun s => { s with pendingBounds := pending0, starUses := stars0 }
+        -- Inside a function, the prototype is not a definition's: its size
+        -- expressions are treated as `*` (6.7.6.2p5) and not evaluated
+        -- (GCC 14 evaluates none, as a black box), and the objects typing
+        -- made in them are declared all the same (`dropped`, #509). A
+        -- definition's are evaluated on entry (`ParamInfo.bounds`).
+        if (← getFn).isSome then
+          for (_, x, _) in bounds do dropped x
         -- The GNU attributes after the declarator, with the parameter's
         -- others, as after a K&R parameter's declarator.
         let ta ← processAttrs H .param attrs { s.attrs.merge d.attrs with modes := #[] }

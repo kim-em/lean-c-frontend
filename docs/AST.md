@@ -1681,7 +1681,11 @@ A defined function's `FunctionBody` has:
   a`, its bound set by `p`'s) has none, and so has the second of two K&R
   parameters declared with one specifier that sets their outermost bound
   (`__typeof__ (int[n]) a, b;`): a bound is one parameter's;
-- `locals`: every other automatic object of the function, each with a name
+- `locals`: every other automatic object of the function, those made in
+  code that is not evaluated included (a compound literal in the operand
+  of `sizeof`, `sizeof ((int){n})`, or in a size expression that is not
+  evaluated, `sizeof (int (*)[(int){n}])`, `int (*fp)(int
+  (*)[(int){n}]);`, #509: never initialised nor used), each with a name
   unique within the function (shadowing is resolved: a second `x` is
   `x.N`, numbered within the function, an opaque key, *What typing
   makes*), its type and alignment, `explicitAlign` (optional), the
@@ -6855,7 +6859,13 @@ constructors, with the same fields and meaning, and in addition:
   copy): it is one object. An object made in code that typing drops (a
   constant expression, `int a[sizeof (int){1}];`, the operand of `sizeof`
   or `__alignof__`, an unevaluated `typeof` operand, a generic
-  selection's controlling expression, an initialiser that a later
+  selection's controlling expression, the size expressions of a type
+  name that are not evaluated, kept as written (`unevaluatedBounds`: the
+  type name of a `sizeof` or `_Alignof` that is not a variable length
+  array, `sizeof (int (*)[(int){n}])`, and of a cast in a static
+  initialiser, as those of `__builtin_types_compatible_p`), those of the
+  type name of `_Alignas` and of a parameter's declarator in a prototype
+  that is not a definition's (`int (*fp)(int (*)[(int){n}]);`, #509), an initialiser that a later
   designator overrides, a range temporary whose range is overridden
   entirely) is declared by a `declare` statement at the end of the scope
   it was made in, as the AST lists it there; when that scope is in the

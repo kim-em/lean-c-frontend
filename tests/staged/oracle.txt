@@ -110,6 +110,7 @@
 # #491 (Codex review): tests/elementwise/progs/lean_h.c re-recorded with main's binary at 194d8913, the Lean toolchain's headers now given through a link of one length (the code units of __FILE__ in mimalloc.h's asserts named the toolchain's path); its output is still a7f1831's with the same flags but for the changes the #491 note lists
 # #502: tests/embed/fixture/c/src/main.c and chains.c re-recorded with main's binary at 194d8913, now run as tests/embed/run.sh elaborates them, in their manifest's pinned environment (the manifest rule of STAGED_FLAG_TABLE: in tests/embed/fixture/c, as src/NAME.c, in gnu17, with -Iinc2 -Iinc), so main.c finds its headers (it was cpp.include-not-found) and both have their logical names (src/main.c, inc/a.h). Each output equals a7f1831's with the same flags but for #386 (capabilities), #420 (the align of the va_list composite's members), #402 (positions, sections) and decision 77d's renaming (tests/staged/bijection.py): 0 unexplained
 # #503: tests/json/as_written.c, new in #503, added with main's binary at 4bc7ef66 (the branch's gives the same output)
+# #509: tests/interp/progs/unevaluated_bound_objects.c, new in #509, added with the branch's binary (on b93fd1e9; main's lists none of the objects of its unevaluated size expressions, which is #509)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -1791,6 +1792,7 @@ tests/interp/progs/subarrays.c f3bbc97a2abff7b07ea119db4879eb8a7c4d6c02ef784de8b
 tests/interp/progs/switch_odd.c 4cd1f1a37d2d79db4bf2469a2fd14fba817673f81fc4762bc7e8692108c2c3df host
 tests/interp/progs/typeof_vla_no_declarator.c 19ae0ee5fecdfb521bad18a7763ada1211fa6db27d8b640c689da231ae212eca host
 tests/interp/progs/types_compatible_arrays.c 6fe5a938408f9e3ecfc00dbd6f65af40bd4b5a9cd5f0c52a905f1e2363bf1f5c host
+tests/interp/progs/unevaluated_bound_objects.c 10e3f1bcfacb6de45b6d28947e796108e1080acbfedaf4211ea20aa0f5d433f6 host
 tests/interp/progs/unions.c b3536e87e981e4fdc7f2896262d420ecdac677d1b03d4b49578c43bf759bfb2c host
 tests/interp/progs/unseq_bitfield_orders.c 4ea6e99e9ecad839bbffd8856df5e23872df531a957628ab78bee5d3f8ed3100
 tests/interp/progs/unseq_complex_zero_large.c 6ed83dedd693b2503e8f605dd1cfbd04267333a4abadadfe2fdc1de8d22e3567

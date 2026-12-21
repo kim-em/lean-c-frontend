@@ -219,10 +219,16 @@ def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) 
 
 /-- `e` with the bounds `bs` (`withBounds`) of a type name written in it
 that are not evaluated, as written (`TypedSource.ExprNode.unevaluatedBounds`,
-#503): lowering drops them, as before. -/
-def keepBounds (bs : Array (String × AExpr × SrcPos)) (e : AExpr) : AExpr :=
-  if bs.isEmpty then e else
-  .mk (.unevaluatedBounds (bs.map fun (n, x, _) => (n, x)) e) e.ty e.cat e.loc e.span
+#503): lowering drops them, as before, and the objects typing made in them
+(compound literals, the objects of statement expressions, hidden bounds of
+type names inside) are declared all the same (`dropped`), as those of any
+other operand typing drops (`sizeof (int (*)[(int){n}])` lists the
+literal, as `sizeof ((int){n})` and `__builtin_types_compatible_p` do,
+#509). -/
+def keepBounds (bs : Array (String × AExpr × SrcPos)) (e : AExpr) : ElabM AExpr := do
+  if bs.isEmpty then return e
+  for (_, x, _) in bs do dropped x
+  return .mk (.unevaluatedBounds (bs.map fun (n, x, _) => (n, x)) e) e.ty e.cat e.loc e.span
 
 /-- The span of the tokens of `l`. -/
 def spanOf (l : Syntax.Loc) : TypedSource.Span := .ofPair l.first l.last
@@ -932,7 +938,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     let erased := (← get).vmSizeExprs != n0
     let n ← sizeOfType t l.pos "sizeof"
     -- (The size expressions are kept as written, not evaluated, #503.)
-    return keepBounds bs (← sizeConstE (.sizeofType · · erased) t n l.pos)
+    keepBounds bs (← sizeConstE (.sizeofType · · erased) t n l.pos)
   | .alignofType l _ tn =>
     -- The result is an integer constant: nothing in the type name is a
     -- use (C11 6.9p5).
@@ -943,7 +949,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- as `sizeof`'s is, and the size expressions are kept as written
     -- (#503).
     let erased := (← get).vmSizeExprs != n0
-    return keepBounds bs (← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos)
+    keepBounds bs (← sizeConstE (.alignofType · · erased) t (← alignOfType t l.pos) l.pos)
   | .alignofExpr l x =>
     -- GNU `__alignof__` of an expression: an integer constant too.
     exemptUses (exempt := fun _ => return true) do
@@ -1894,9 +1900,9 @@ partial def cast (pos : SrcPos) (tn : TypeName) (x : Syntax.Expr) : ElabM AExpr 
   -- (The bounds, not evaluated, are kept as written, #503.)
   if (← isVMM t.ty) && inStatic then
     match staticVMType? t.ty with
-    | some t' => return keepBounds bs (inside (← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)))
+    | some t' => return ← keepBounds bs (inside (← noteMA (← castTo pos (.mk t' t.quals none) (← elabRValue x) true)))
     -- Otherwise (`int (*)[2][n]`), to the type with every bound `[*]`.
-    | none => return keepBounds bs (inside (← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)))
+    | none => return ← keepBounds bs (inside (← noteMA (← castTo pos (.mk (eraseBoundsT t.ty) t.quals none) (← elabRValue x) true)))
   -- The bounds of a variably modified type name are evaluated with the
   -- cast (6.7.6.2p5), before its operand (the order is unspecified).
   let pre ← if (← isVMM t.ty) then boundStmts bs pos else pure #[]
