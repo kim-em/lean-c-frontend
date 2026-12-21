@@ -1639,6 +1639,8 @@ partial def params : P Params := do
         let mut names := #[]
         repeat
           let (l, n) ← expectIdent "in identifier list"
+          if gccBuiltinKeywords.contains n then
+            fail "parse.expected" s!"expected a parameter name, found '{n}', a keyword in GCC"
           names := names.push (l, n)
           if !(← tryPunct .comma) then break
         return .identList names

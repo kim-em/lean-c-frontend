@@ -219,7 +219,14 @@ def finish : ElabM Unit := do
   for f in functions do
     if f.attrs.weak && f.linkage == .internal then
       error f.loc "decl.weak-internal" s!"weak declaration of '{f.name}' must be public"
-    if let some t := f.attrs.aliasOf then checkAlias f.name f.symbol f.loc t
+    if let some t := f.attrs.aliasOf then
+      checkAlias f.name f.symbol f.loc t
+      -- An alias defines the function: as a definition of a builtin's
+      -- name with external linkage (`elabFunctionDef`, #477), whose calls
+      -- GCC 14 compiles as the builtin's or as the alias target's.
+      if f.linkage == .external && builtinSpelling st.opts f.name then
+        error f.loc "unsupported.builtin-redeclaration"
+          s!"an alias '{f.name}' with external linkage is not supported (GCC 14 calls the built-in function '{f.name}' or the alias's target, depending on the call and the optimisation level)"
   for g in globals do
     if g.attrs.weak && g.linkage == .internal then
       error g.loc "decl.weak-internal" s!"weak declaration of '{g.name}' must be public"

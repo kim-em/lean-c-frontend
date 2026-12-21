@@ -428,9 +428,10 @@ def objectLines (ext : Std.HashMap String String) (strs : Strings) (g : GlobalVa
   return out
 
 /-- A name (an `asm` operand's, or a C name of a symbol) without
-`--emit=c`'s `__lcf_kw_` prefix. -/
+`--emit=c`'s `__lcf_kw_` prefix, or its `__lcf` prefix before a builtin's
+spelling (`unBuiltinSafe`). -/
 def unKw (n : String) : String :=
-  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else n
+  if n.startsWith "__lcf_kw_" then (n.drop 9).toString else unBuiltinSafe n
 
 def functionLine (ext : Std.HashMap String String) (f : FunctionDecl) : N String := do
   let link := match f.linkage with

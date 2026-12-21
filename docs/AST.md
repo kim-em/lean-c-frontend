@@ -3741,7 +3741,7 @@ GCC's namespaces `__builtin_`, `__sync_` and `__atomic_`, or one of
 Clang's builtins the frontend accepts: `__c11_atomic_`, and the
 elementwise ones with `--elementwise-builtins`; `Elab.builtinSpelling`)
 is not supported: a use of it, as a call or otherwise, and a definition
-of it, before or after the builtin's calls, are
+of it (a GNU `alias` too), before or after the builtin's calls, are
 `unsupported.builtin-redeclaration`. GCC 14 calls the builtin or the
 declared function depending on the declaration's type (`int
 __builtin_strlen (const char *)` calls the function, `long` the builtin),
@@ -3754,7 +3754,8 @@ for any built-in function, *Attributes*). The builtins that GCC parses as
 keywords (`__builtin_complex`, `__builtin_choose_expr`,
 `__builtin_shuffle`, `__builtin_tgmath`, `__builtin_has_attribute`, the
 `__builtin_stdc_` bit functions and others, `Syntax.gccBuiltinKeywords`)
-cannot be declared at all: a declarator or enumerator of one is
+cannot be declared at all: a declarator, enumerator or old-style
+parameter name of one is
 `parse.expected`, as in GCC.
 
 **The libc string and memory builtins** are not `Builtin` nodes:
@@ -4970,8 +4971,8 @@ names*, below).
   printed before the call, would make GCC call the symbol). So a local,
   an enumerator or a lifted object of such a name `n` is named `__lcfn`
   (with a suffix if that is taken), and an object with linkage or a
-  function is declared as `__lcfn` with an `__asm__` label that keeps its
-  symbol (`static int __lcf__builtin_ctzl(unsigned long)
+  function, another name of a symbol among them, as `__lcfn` (likewise)
+  with an `__asm__` label that keeps its symbol (`static int __lcf__builtin_ctzl(unsigned long)
   __asm__("__builtin_ctzl");`).
 - Tags: the first composite or enum with a given tag keeps it; later ones
   (block-scope tags that shadow) and untagged block-scope ones get
