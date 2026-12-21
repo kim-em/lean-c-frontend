@@ -21,6 +21,10 @@
 #  - The header directory is a fresh private one of one length, removed
 #    at the end.
 #  - A Clang host compiler is told apart by its version.
+#  - Each file is run with the flags its first line declares, as its
+#    suite reads them: -fpermissive from the `expect:` line of
+#    tests/elab/fail and tests/elab/warn only, on both targets, in the
+#    check and in a recording's every run (#488).
 #  - The real code's hashing (tests/realcode/lib.sh) fails on a failed run,
 #    hashes the other units, and hashes the bytes the shell pipeline did.
 #  - With STAGED_DUMP, both keep the bytes they hash (for
@@ -40,13 +44,15 @@ bad() { echo "FAIL $1"; shift; for l in "$@"; do echo "  $l"; done; failed=$((fa
 # The stub frontend: the file as its output (exit 1, with a diagnostic
 # naming an absolute path, for a file that says DIAG); with -E, line
 # markers, one for a host header for a file that says HOSTHDR. STUB_MODE
-# makes it fail (as does a file named crash.c); STUB_XDG_LOG records the header directory it is given.
+# makes it fail (as does a file named crash.c); STUB_XDG_LOG records the header directory it is given,
+# and STUB_ARGS_LOG each run's file and arguments.
 mkdir -p "$T/bin" "$T/corpus/tests/sub" "$T/o" "$T/o64"
 cat > "$T/bin/cf" <<'EOF'
 #!/usr/bin/env bash
 f="${@: -1}"; E=0
 for a; do [ "$a" = -E ] && E=1; done
 [ -n "${STUB_XDG_LOG:-}" ] && echo "$XDG_CACHE_HOME $(stat -c %a "$XDG_CACHE_HOME")" >> "$STUB_XDG_LOG"
+[ -n "${STUB_ARGS_LOG:-}" ] && echo "$PWD/$f: $*" >> "$STUB_ARGS_LOG"
 case ${STUB_MODE:-good} in
   segv) kill -SEGV $$ ;;
   exit2) exit 2 ;;
@@ -294,6 +300,50 @@ else bad "a Clang host compiler is fingerprinted by its version" "$(cat "$T/out"
 r=$?
 if [ $r = 0 ]; then ok "the real code's hashing fails on a failed run, and hashes the others"
 else bad "the real code's hashing fails on a failed run, and hashes the others" "case $r"; fi
+
+# The declared flags (#488): -fpermissive from the first line of a file of
+# tests/elab/fail or tests/elab/warn (tests/elab/run.sh's reading), with
+# the dialect; not from another corpus's `expect:` line (tests/parse/run.sh
+# gives no -fpermissive), nor where the line lacks it. On both targets,
+# when recording (each run: the hash, -E and the second header directory)
+# and when checking.
+F="$T/fcorpus/tests"
+mkdir -p "$F/elab/fail" "$F/elab/warn" "$F/parse/fail" "$T/fo" "$T/fo64"
+echo '/* expect: e.x -std=c23 -fpermissive at 1:2 */' > "$F/elab/fail/p.c"
+echo '/* expect: w.x -fpermissive */' > "$F/elab/warn/p.c"
+echo '/* expect: w.x -std=c17 */' > "$F/elab/warn/q.c"
+echo '/* expect: parse.x -fpermissive */' > "$F/parse/fail/p.c"
+fl() {
+  STAGED_CORPUS_ROOT="$T/fcorpus" STAGED_ORACLE="$T/fo/oracle.txt" STAGED_ORACLE64="$T/fo64/oracle-aarch64.txt" \
+    AARCH64_CC="$T/bin/xcc" STUB_ARGS_LOG="$T/args" run "$@"
+}
+# flagged FILE WANT: every run of FILE (by its path under the corpus) had
+# the arguments WANT (a fixed string), or, with WANT `!-fpermissive`, none
+# had -fpermissive; and FILE was run.
+flagged() {
+  local l; l=$(grep -F -- "$T/fcorpus/tests/$1: " "$T/args")
+  [ -n "$l" ] || return 1
+  case $2 in
+    '!-fpermissive') ! grep -q -e '-fpermissive' <<< "$l" ;;
+    *) ! grep -v -F -e "$2" <<< "$l" | grep -q . ;;
+  esac
+}
+flagok() {
+  flagged elab/fail/p.c '-std=c23 -fpermissive ' && flagged elab/warn/p.c '-std=gnu17 -fpermissive ' &&
+    flagged elab/warn/q.c '!-fpermissive' && flagged parse/fail/p.c '!-fpermissive' &&
+    flagged elab/warn/q.c '-std=c17 ' && grep -q -F -- "--target=aarch64-linux" "$T/args"
+}
+: > "$T/args"
+fl --update "$T/bin/cf" 0000000; r1=$rc
+fl --update-aarch64 "$T/bin/cf" 0000000
+if [ $r1 = 0 ] && [ $rc = 0 ] && flagok && [ "$(grep -F -- "$T/fcorpus/tests/elab/warn/p.c: " "$T/args" | grep -c -e ' -E ')" = 2 ]; then
+  ok "a recording runs each file with the flags its first line declares"
+else bad "a recording runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
+: > "$T/args"
+LEAN_CFRONT="$T/bin/cf" fl
+if [ $rc = 0 ] && has "4 files compared, 0 different" && flagok; then
+  ok "the check runs each file with the flags its first line declares"
+else bad "the check runs each file with the flags its first line declares" "$(cat "$T/out")" "$(cat "$T/args")"; fi
 
 # STAGED_DUMP (tests/staged/bijection.sh): the check keeps each output it
 # hashes, by entry (`/` as `%2F`, `%` as `%25`), and the kept bytes are
