@@ -120,17 +120,8 @@ theorem isNullPtrConst_eraseEnums (x : Expr) :
   cases n with
   | conv k y fc fe =>
     cases k
-    case cast =>
-      simp only [Expr.eraseEnums_mk, ExprNode.eraseEnums_conv, CType.erase_eraseEnums, CType.eraseEnums_eq_ptrVoid,
-        Expr.eraseEnums_ty, QualType.eraseEnums_ty, CType.eraseEnums_eq_nullptr]
-      by_cases h : T.ty.erase = .pointer (.mk .void {} none)
-      · simp only [h, CType.eraseEnums_eq_ptrVoid, CType.eraseEnums_pointer, QualType.eraseEnums_mk,
-          CType.eraseEnums_void, isNullPtrConst_eraseEnums y]
-      · simp [h]
     all_goals (simp [CType.erase_eraseEnums, isIntegerTy_pe, iceVal_eraseEnums]; try rfl)
   | _ => (simp; try rfl)
-termination_by sizeOf x
-decreasing_by simp_wf; omega
 
 @[simp] theorem StaticInit.eraseEnumsList_eq {es : Array EnumInfo} (l : List StaticInit) :
     StaticInit.eraseEnumsList es l = l.map (StaticInit.eraseEnums es) := by
