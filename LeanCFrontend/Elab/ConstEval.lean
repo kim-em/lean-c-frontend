@@ -341,13 +341,15 @@ def evalIntConstExpr (s : State) (e : Expr) : CEval Int := do
   | .error err => throw err
 
 /-- Refuse, at `pos`, an operand `x` of `sizeof` or `typeof` (`what`)
-whose type has a hidden bound that a size expression sets in an arm of a
+whose type has a hidden bound (one that `reads`: for `sizeof`, one its
+size reads, not the bound of an array a pointer in it points to) that a size expression sets in an arm of a
 conditional that its constant condition does not select: `sizeof *(0 ?
 (int (*)[++n])0 : 0)`, `typeof (*(1 ? 0 : (int (*)[++n])0))`. Nothing sets
 the bound, which GCC computes there (14, as a black box: the size is `4 *
 (n + 1)`, and `n` is incremented; #400). -/
-def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String) : ElabM Unit := do
-  let bs := TypedSource.typeBounds x.ty.ty
+def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String)
+    (reads : String → Bool := fun _ => true) : ElabM Unit := do
+  let bs := (TypedSource.typeBounds x.ty.ty).filter reads
   if bs.isEmpty then return
   let s ← get
   -- The declarations in the arms that constant conditions do not select.

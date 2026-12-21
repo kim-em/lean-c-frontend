@@ -10,6 +10,9 @@ long arr[3] = { 1, 2, 3 }, *pj = &j;
 long v(void) { return 1; }
 long mark(long x) { order[n++] = x; return x; }
 long (*fp)(void) = v;
+/* A value whose side effect a constant leaves unevaluated stays a constant
+   (Codex review). */
+long folded = __builtin_expect(0 && k++, 0);
 int main(void) {
   /* The issue's case: the hint's side effect happens. */
   long r = __builtin_expect(v(), (hint = 1, 1L));
@@ -58,9 +61,14 @@ int main(void) {
   r = __builtin_expect(j, vj);
   r += __builtin_expect(x, j);
   printf("%ld\n", r);
+  /* sizeof reads the bound of the dead arm's array of pointers only, not
+     that of what they point to (Codex review): n is not incremented. */
+  int m = 2, nn = 3;
+  int (*pa[m])[nn];
+  printf("%d %d\n", (int)sizeof *(0 ? (int (* (*)[])[++nn])0 : &pa), nn);
   /* In a condition. */
   k = 0;
   if (__builtin_expect(v(), k++)) k += 10;
   printf("%ld\n", k);
-  return (int)(hint + x);
+  return (int)(hint + x + folded);
 }

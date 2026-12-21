@@ -1980,8 +1980,10 @@ evaluates the size expression for the `sizeof` (`sizeof *(0 ? (int
 (*)[++n])0 : 0)` is `4 * (n + 1)` in GCC 14, as a black box at `-O0` and
 `-O2`, and increments `n`; also through a `typeof` of such an operand,
 whose declaration GCC gives that size), where nothing in the AST would set
-the bound. So the operand of a `sizeof` of variable length array type, and
-of a `typeof`, whose type has a bound that a size expression sets in an
+the bound. So the operand of a `sizeof` of variable length array type whose
+size reads a bound (not the bound of an array that a pointer in it points
+to: `sizeof *(0 ? (int (* (*)[])[++n])0 : &a)` is kept), and of a
+`typeof`, whose type has a bound that a size expression sets in an
 arm that a constant condition (an integer constant the elaborator folds:
 `0`, `1 - 1`) does not select, anywhere in the operand, is refused
 (`unsupported.vla-dead-arm`, `Elab.refuseUnsetBound`; #400), whether or
@@ -4002,7 +4004,8 @@ k++)` leaves `k`, even at run time). So the call is:
   value GCC folds differently at different optimisation levels): `c` is
   dropped, unevaluated;
 - `({ e; })` (`e` converted), a statement expression with no objects, when
-  `e` has side effects and `c` has none: the call's sequence points, so
+  `e` has side effects that a constant does not leave unevaluated (`0 &&
+  k++` folds, and stays a constant) and `c` has none: the call's sequence points, so
   that `x = __builtin_expect (x++, 1L)` is defined, as it is in GCC (which
   gives `x` its old value), where `x = x++` would not be;
 - `({ (void) c; e; })` (`c` converted to `long` too), when `c` has side
@@ -4010,7 +4013,9 @@ k++)` leaves `k`, even at run time). So the call is:
   read of an object whose type is not `const`, an assignment, an increment
   or a decrement, a call with such arguments only of a function that is not
   one of GCC's built-in functions (whose calls GCC may fold, `abs (-3)`)
-  or through such a read, or a conversion, `-`, `~`, `!` or comma of one;
+  or through such a read, or a conversion, `-`, `~`, `!` or comma of one,
+  never a builtin call the AST has as another node (`__builtin_expect
+  (__builtin_expect (j, 0), k++)` is refused: GCC folds it, and leaves `k`);
   `__builtin_expect (v (), (hint = 1, 1L))` sets `hint`, and
   `__builtin_expect (j++, j++)` gives `j`'s value after one increment;
 - refused otherwise (`unsupported.builtin-expect`): a hint with side
