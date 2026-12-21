@@ -18,7 +18,10 @@ type (#350, #356). The rule, found by black-box tests of GCC (docs/AST.md,
   alignment of functions (`Ast.Function.align`);
 - a member (`x.m`, `p->m`, whatever `x` and `p` are): the alignment the
   member was placed at (`Member.align`);
-- an indirection `*P` (also `P[i]`, which is `*(P + i)`): GCC strips from
+- a subscript of an array (`a[i]`, `(*pa)[i]`): the alignment of the
+  element type (#459);
+- an indirection `*P` (also `P[i]` for a pointer `P`, which is `*(P +
+  i)`): GCC strips from
   `P` the conversions that do not change the value (between pointer types,
   and through integer types as wide as a pointer or wider), the runs of
   pointer additions whose offsets add up to 0 (GCC 14 also merges constant
@@ -128,13 +131,17 @@ inductive PtrStep where
   /-- The decay of an array `*Q`, which is `Q` converted. -/
   | decay
   /-- `&*Q`, which is `Q`: GCC's folding passes it; for the alignment of a
-  pointer that does not fold, the address of an element (`&a[i]`, a
-  subscript) is the address of an object of the element's type. -/
+  pointer that does not fold, the address of an element of an array
+  (`&a[i]`, a subscript of an array, `arraySubscript`) is the address of an
+  object of the element's type. (A subscript of a pointer, `&q[i]`, is
+  `q + i`, as in GCC: `*(char *)&(0, a)[0]` is 1, #458.) -/
   | amp (subscript : Bool)
   /-- A pointer addition: its offset in bytes, modulo 2^64, when it is an
-  integer constant expression, and whether it is one GCC may fold to a
-  constant (`i & 0`) when it is not. -/
-  | add (bytes : Option Int) (mayFold : Bool)
+  integer constant expression, whether it is one GCC may fold to a
+  constant (`i & 0`) when it is not, and whether GCC moves a side effect
+  of the offset out of the addition (`offsetHoists`: `some true` for
+  `(i++, 0)`, `none` where the frontend cannot tell). -/
+  | add (bytes : Option Int) (mayFold : Bool) (hoists : Option Bool := some false)
   deriving Inhabited, BEq
 
 /-- The width of the integer type `t` on the target, if it is one. -/
@@ -174,6 +181,141 @@ partial def stripParens (e : AExpr) : AExpr :=
   | .paren x _ | .generic _ x _ _ _ => stripParens x
   | _ => e
 
+/-- Whether the integer offset `e` of a pointer addition is a comma
+expression, converted or with arithmetic applied: GCC never folds it to a
+constant there (black-box tests of GCC 14, #458: `*(char *)(a + (i, 0))`
+and `*(char *)(a + (0, 0))` are 1 for an array `a`, as `a + 1` is, and
+`*(&x + (0, 0))` is not `x`). -/
+partial def offsetComma (e : AExpr) : Bool :=
+  match (stripParens e).unparen.rawNode with
+  | .comma .. => true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => offsetComma x
+  | .arith _ _ a b _ | .cmp _ _ a b _ => offsetComma a || offsetComma b
+  | _ => false
+
+/-- Whether the expression `e` has side effects as GCC 14 counts them for
+the comma rules of `__alignof__` (`offsetHoists`, `ptrAlignAt`), where
+`hasSideEffects` may say so for an expression GCC finds none in
+(black-box tests, Codex review of #457): a call of a function whose
+first attribute among those conflicting with `noreturn` is `pure` or
+`const` (`FunAux.noreturnFirst`, also GCC's own for a library function)
+has none, and `none` is returned for one with another such attribute,
+which a later `pure` or `const` might join; a statement expression has
+those of its expression statements and value (`({ 0; })` has none, `({
+i++; })` some; `none` for one with other statements). Otherwise as
+`hasSideEffects`. -/
+partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
+  if !hasSideEffects e then some false else
+  if e.ty.quals.volatile then some true else
+  let all (xs : List AExpr) : Option Bool :=
+    let rs := xs.map (gccEffects st)
+    if rs.any (· == some true) then some true
+    else if rs.all (· == some false) then some false else none
+  match (stripParens e).unparen.rawNode with
+  | .conv .lvalue .. => some true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => gccEffects st x
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .comma a b | .logAnd a b | .logOr a b => all [a, b]
+  | .cond c a b => all [c, a, b]
+  | .call f args _ _ =>
+    let callee : Option Bool := match (stripParens f).unparen.rawNode with
+      | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
+        | .var (.global sym _) =>
+          let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+          let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
+          match i?.bind (st.funAux[·]?) |>.bind (·.noreturnFirst) with
+          | some (some r) => if r == "pure" || r == "const" then some false else none
+          | _ => some true
+        | _ => some true
+      | _ => some true
+    if callee == some true then some true else
+    match all args.toList with
+    | some false => callee
+    | r => if r == some true then some true else none
+  | .stmtExpr _ body v =>
+    let stmts : Option (List AExpr) := body.toList.foldr (init := some []) fun st acc =>
+      acc.bind fun l => match st with
+        | .expr x => some (x :: l)
+        | .null => some l
+        | _ => none
+    match stmts with
+    | some l => all (l ++ v.toList)
+    | none => none
+  | _ => some true
+
+/-- Whether GCC 14 moves a side effect of the integer offset `e` of a
+pointer addition out of the addition, as a comma expression around it,
+which makes the alignment of what the pointer points to 1, as for `(f (),
+p)` (black-box tests, #458; `ptrAlignAt`): `some true` for a comma
+expression whose left operand has side effects (`p + (i++, 0)`, `p + (f (),
+i)`; or whose right operand is one, `(0, (i++, 0))`), an assignment of an
+integer constant expression (`p + (i = 0)`; not `p + (i = j)`; `none` for
+another value of a type other than an integer type, `p + (i = 3.0)`,
+which GCC moves out), and a conditional whose condition has side effects and whose arms are
+the same integer constant (`p + (i++ ? 0 : 0)`), each converted or not;
+`some false` for an offset without side effects, the value of an object
+(`vi`, a volatile one), an increment, a compound assignment, a call, a
+statement expression, and a product, quotient, left shift, inclusive or,
+negation, complement or `&&` of operands with side effects (`p + i++ * 0`
+is 8 for `long *p`); `none` for the other operators with operands that have
+side effects, which GCC folds in ways the frontend does not follow (`p +
+((i++, 0) + 1)` and `p + (i++ & 0)` are 1, `p + (1 + (i++, 0))` and `p +
+(i++ & 1)` are 8). -/
+partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
+  if !hasSideEffects e then some false else
+  let ice (x : AExpr) : Option Int := ((evalIntConstExpr st x.toAstConst).run false).toOption.map (·.1)
+  match (stripParens e).unparen.rawNode with
+  | .conv .lvalue .. => some false
+  | .conv _ x _ _ _ => offsetHoists st x
+  | .comma l r =>
+    match gccEffects st l with
+    | some true => some true
+    | some false => offsetHoists st r
+    | none => none
+  -- (A store to a bit-field is not moved out: `p + (s.f = 1)` is 8.)
+  | .assign l r =>
+    if (stripParens l).unparen.rawNode matches .bitField .. then some false
+    else if (ice r).isSome then some true
+    else if (match (stripParens r).unparen.rawNode with
+        | .conv _ x _ _ _ => !x.ty.ty.isInteger
+        | _ => !r.ty.ty.isInteger) then none
+    else some false
+  | .cond c a b =>
+    if gccEffects st c != some false then
+      if gccEffects st c == none then none else
+      match ice a, ice b with
+      | some u, some v => if u == v then some true else some false
+      | _, _ => none
+    else if offsetHoists st a == some false && offsetHoists st b == some false then some false
+    else none
+  | .incDec .. | .compoundAssign .. | .call .. | .stmtExpr .. | .stmtExprValue .. => some false
+  | .arith .mul .. | .arith .div .. | .arith .shl .. | .arith .bitOr .. | .unary .. | .logAnd .. =>
+    some false
+  | _ => none
+
+/-- Whether the address of the subscript of a pointer whose pointer operand
+is `q` (a `ptrAdd`) is taken as the pointer plus the index (#458): when the
+index has a side effect GCC moves out of the addition, or may have one
+(`offsetHoists`), or is a comma expression (`offsetComma`), or the pointer
+is a comma expression (`&(0, a)[0]` is 1). Otherwise it is the address of
+an object of the element's type, whatever the pointer (`&(p++)[i]` and
+`&(c ? p : q)[i]` are 8 for `long *p, *q`). -/
+def opensSubscript (s : State) (q : AExpr) : Bool :=
+  match (stripParens q).unparen.rawNode with
+  | .ptrAdd b i _ _ =>
+    offsetHoists s i != some false || offsetComma i ||
+      ((stripParens b).unparen.rawNode matches .comma ..)
+  | _ => false
+
+/-- Whether the subscript whose pointer operand is `q` (a `ptrAdd`) is a
+subscript of an array (`a[i]`, `s.a[i]`, `(*pa)[i]`): GCC keeps the
+address of its element as such, where the address of a subscript of a
+pointer (`q[i]`, `(0, a)[i]`) is the pointer plus the index (#458). -/
+def arraySubscript (q : AExpr) : Bool :=
+  match (stripParens q).unparen.rawNode with
+  | .ptrAdd b _ _ _ | .vmPtrAdd b _ _ _ =>
+    ((stripParens b).unparen.rawNode matches .conv .arrayDecay ..)
+  | _ => false
+
 /-- The pointer operand `p` of an indirection, as GCC folds it: the steps
 from the top (each with the expression it is), and what remains below them.
 GCC looks through `__builtin_expect` of an address constant (`(long) &x`),
@@ -203,14 +345,20 @@ partial def ptrWalk (s : State) (p : AExpr) (acc : Array (PtrStep × AExpr) := #
           | _ => (acc, p)
         else (acc, p)
       | .ptrAdd q i sz sub =>
-        let bytes := match (evalIntConstExpr s i.toAstConst).run false with
+        -- (An offset that is a comma expression is never a constant, nor
+        -- one GCC folds, `offsetComma`; nor is one GCC moves a side effect
+        -- out of, `offsetHoists`.)
+        let comma := offsetComma i
+        let hoists := offsetHoists s i
+        let bytes := if comma then none else match (evalIntConstExpr s i.toAstConst).run false with
           | .ok (v, _) => some ((if sub then -v else v) * sz % 2 ^ 64)
           | .error _ => none
-        ptrWalk s q (acc.push (.add bytes (!offsetReadsObject i), p))
+        let mayFold := !offsetReadsObject i && !comma && hoists != some true
+        ptrWalk s q (acc.push (.add bytes mayFold hoists, p))
       -- `&*Q` is `Q`.
       | .addrOf x =>
         match (stripParens x).unparen.rawNode with
-        | .deref q sub => ptrWalk s q (acc.push (.amp sub, p))
+        | .deref q sub => ptrWalk s q (acc.push (.amp (sub && (arraySubscript q || !opensSubscript s q)), p))
         | _ => (acc, p)
       -- What remains: also an addition to a pointer to a variable length
       -- array, which GCC does not fold (`*(&a + 0)` is not `a`), and a cast to
@@ -229,13 +377,22 @@ def passes (forAlign : Bool) : PtrStep → Bool
 /-- The number of additions at the head of `l` (a run), the sum of those
 that are constants (`none` if one is not), and whether one that is not
 may be folded (by GCC, to any constant, `(i ? 1 : 1)`). -/
-def addRun : List PtrStep → Nat × Option Int × Bool
-  | .add b m :: r =>
-    let (n, t, w) := addRun r
-    -- Two that are not may also cancel (`+ i - i`).
-    let w' := w || (b.isNone && (m || (r.takeWhile (· matches .add ..)).any (· matches .add none _)))
+def addRun₀ : List PtrStep → Nat × Option Int × Bool
+  | .add b m h :: r =>
+    let (n, t, w) := addRun₀ r
+    -- Two that are not may also cancel (`+ i - i`), but not one GCC moves
+    -- a side effect out of (`offsetHoists`), which it never folds.
+    let other (k : PtrStep) : Bool := k matches .add none _ (some false) | .add none _ none
+    let w' := w || (b.isNone && h != some true && (m || (r.takeWhile (· matches .add ..)).any other))
     (n + 1, t.bind fun a => b.map (a + ·), w')
   | _ => (0, some 0, false)
+
+/-- `addRun₀`, but a run with an offset GCC moves a side effect out of
+(`offsetHoists`) never cancels, whatever its other offsets (`p + (i++, 0)
++ i + j` is 1): GCC makes the run a comma expression. -/
+def addRun (l : List PtrStep) : Nat × Option Int × Bool :=
+  let (n, t, w) := addRun₀ l
+  (n, t, w && !(l.take n).any (· matches .add _ _ (some true)))
 
 /-- Whether some run of additions of `l` has an offset GCC may fold
 (`addRun`). -/
@@ -388,7 +545,15 @@ partial def alignofCandidates (x : AExpr) (pos : SrcPos) : ElabM (Array Nat) := 
   let st ← get
   if let some a := declaredAlign? st x then return #[a]
   match x.rawNode with
-  | .deref p _ => derefCandidates p x.ty pos
+  -- A subscript of an array (`a[i]`, `(*pa)[0]`, `s.m[0]`) has the
+  -- alignment of its element type, as GCC 14 gives an element of an array
+  -- (black-box tests, #459: `(*pa)[0]` is 8 for `A16 *pa`, with `typedef long
+  -- A16[2] __attribute__ ((aligned (16)))`, where `**pa` is 16, and
+  -- `(*(char (*)[8]) p)[0]` is 1 for `long *p`); the element of a pointer
+  -- (`q[i]`) is an indirection.
+  | .deref p sub =>
+    if sub && arraySubscript p then return #[← typeAlignment x.ty pos]
+    derefCandidates p x.ty pos
   | _ => return #[← typeAlignment x.ty pos]
 
 /-- The values GCC may give `__alignof__ *p`, of type `ety`. -/
@@ -443,7 +608,8 @@ value it may be (1, or the alignment of the target of the pointer's type):
   is 8 for `long *p`, `*(char *)((char *)p + 1)` is 1);
 - the address of an object or an element, `&x`, `&a[i]`: the alignment of
   its type (`&g` is 8 for `_Alignas(32) long g`); an array or a function
-  decayed, that of its element or the function's;
+  decayed, that of the array's type (its element's, with the alignment of
+  an aligned array type, #459) or the function's;
 - an array decayed plus an offset that does not fold (`a + 1`, `s.a + i`):
   1;
 - an assignment, a compound assignment: the alignment of the target of
@@ -452,7 +618,14 @@ value it may be (1, or the alignment of the target of the pointer's type):
 - a comma expression whose left operand has side effects or whose right
   operand is an address constant, a null
   pointer, an integer converted, `__builtin_expect` of a value that is not
-  an address constant: 1. -/
+  an address constant: 1;
+- a pointer whose walk below `j` (through conversions, decays, additions
+  and `&*`, but not the address of an element of an array) has an
+  offset GCC moves a side effect out of (`offsetHoists`: `p + (i++, 0)`,
+  `&q[i = 0]`, `(char *)(p + (f (), 0)) + 1`), or ends at a comma
+  expression whose left operand has side effects (`&(i++, q)[0] + 1`): 1,
+  as GCC makes it such a comma expression (#458; but `&a[(i++, 0)]` is
+  the address of an element). -/
 partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Nat) (pos : SrcPos) :
     ElabM (Array Nat) := do
   let st ← get
@@ -461,6 +634,30 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | .pointer t => pointeeAlign st t
     | _ => 1
   let unsure : Array Nat := if target == 1 then #[1] else #[1, target]
+  -- A side effect GCC moves out of an offset below (#458).
+  let mut hoisted : Option Bool := some false
+  let mut reachesBase := true
+  for k in [j:steps.size] do
+    match steps[k]!.1 with
+    | .amp true =>
+      reachesBase := false
+      break
+    | .add _ _ hs =>
+      if hs == some true then
+        hoisted := some true
+        break
+      if hs.isNone then hoisted := none
+    | _ => pure ()
+  if hoisted != some true && reachesBase then
+    if let .comma l _ := (stripParens base).unparen.rawNode then
+      match gccEffects st l with
+      | some true => hoisted := some true
+      | none => hoisted := none
+      | some false => pure ()
+  match hoisted with
+  | some true => return #[1]
+  | none => return unsure
+  | some false => pure ()
   if h : j < steps.size then
     match steps[j].1 with
     | .amp _ =>
@@ -490,7 +687,12 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     | .builtinCall .. => return unsure
     | _ =>
     match e.unparen.rawNode with
-    | .conv .lvalue .. | .call .. | .conv .arrayDecay .. | .conv .functionDecay .. | .vmTypeName ..
+    -- An array decayed: the alignment of the array's type, with that of an
+    -- aligned array type (`*a` is 16 for `A16 a`, `typedef long A16[2]
+    -- __attribute__ ((aligned (16)))`, as `*s.m` for a member `A16 m`,
+    -- #459), not of the type of the pointer, `long *`.
+    | .conv .arrayDecay y _ _ _ => return #[max target (pointeeAlign st y.ty)]
+    | .conv .lvalue .. | .call .. | .conv .functionDecay .. | .vmTypeName ..
     | .ptrIncDec .. | .vmPtrIncDec .. | .vmPtrAdd .. => return #[target]
     | .addrOf x => return #[← typeAlignment x.ty pos]
     -- An assignment: as the object assigned, unless what it assigns is a
@@ -512,7 +714,8 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
     -- Otherwise it is its right operand: `(0, p)` is `p`, `(0, p = q)` is
     -- `p = q`, `(0, p + 1)` is `p + 1`, `(0, (f (), p))` is `(f (), p)`.
     | .comma l r =>
-      if hasSideEffects l || assignedConstant? st r == some true then return #[1]
+      if gccEffects st l == some true || assignedConstant? st r == some true then return #[1]
+      if gccEffects st l == none then return unsure
       match (stripParens r).unparen.rawNode with
       | .conv .lvalue .. | .call .. => return #[target]
       | .assign .. | .ptrCompoundAssign .. | .vmPtrCompoundAssign .. | .comma .. =>
