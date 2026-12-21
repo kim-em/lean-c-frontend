@@ -350,18 +350,25 @@ are visited, and the operand of `sizeof` (`sizeofExpr`, `vlaSizeofExpr`)
 and of `__alignof__` (`alignofExpr`), but not the value or size that
 typing computed for it; and a type name's bounds that are not evaluated
 (`unevaluatedBounds`), which `Expr.rawNode` looks through, so the node
-itself is matched (`Expr.ownNode`). `foldE` is the evaluation traversal. -/
-partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+itself is matched (`Expr.ownNode`); and the string literal of a string
+initialiser (`Init.string`). With `kept := false`, the elaborator's
+traversal, those three (what typing keeps only for the readers of the
+tree, #503) are not visited: the elaborator's queries (`hasConstantP`,
+`rvalueMayAlias`, `refuseUnsetBound`) see what they saw before the tree
+kept them. `foldE` is the evaluation traversal. -/
+partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr)
+    (kept : Bool := true) : σ :=
   let acc := f acc e
-  let r := foldSrcE f g
+  let r := fun acc x => foldSrcE f g acc x kept
   match e.ownNode with
-  | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ | .alignofExpr x _ => r acc x
+  | .paren x _ | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => r acc x
+  | .alignofExpr x _ => if kept then r acc x else acc
   | .offsetof _ _ xs _ => xs.foldl r acc
   | .typesCompatible _ _ ab bb _ => bb.foldl (fun acc (_, x) => r acc x) (ab.foldl (fun acc (_, x) => r acc x) acc)
   -- (The bounds as written, then the expression they are written in: the
   -- `sizeof` or `_Alignof`, a leaf, or the cast, whose operand follows
   -- its type name.)
-  | .unevaluatedBounds bs x => r (bs.foldl (fun acc (_, y) => r acc y) acc) x
+  | .unevaluatedBounds bs x => r (if kept then bs.foldl (fun acc (_, y) => r acc y) acc else acc) x
   | .generic c x _ os i => (os.extract i os.size).foldl r (r ((os.extract 0 i).foldl r (r acc c)) x)
   -- An atomic builtin has its operands in the operation typing resolved
   -- alone (its `args` are empty, `Elab.atomicCallE`), as an `atomicOp`
@@ -385,46 +392,53 @@ partial def foldSrcE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
   | .call fn args _ _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
-  | .compoundLit _ init _ => foldSrcInit f g acc init
-  | .vmTypeName pre x => r (pre.foldl (foldSrcS f g) acc) x
+  | .compoundLit _ init _ => foldSrcInit f g acc init kept
+  | .vmTypeName pre x => r (pre.foldl (foldSrcS f g · · kept) acc) x
   | .stmtExpr _ body v =>
-    let acc := body.foldl (foldSrcS f g) acc
+    let acc := body.foldl (foldSrcS f g · · kept) acc
     match v with
     | some v => r acc v
     | none => acc
-  | .stmtExprValue x _ after => after.foldl (foldSrcS f g) (r acc x)
+  | .stmtExprValue x _ after => after.foldl (foldSrcS f g · · kept) (r acc x)
   | .vaListCopy x _ => r acc x
   | .atomicFence _ | .atomicSignalFence _ => acc
   | .atomicLoad x _ _ => r acc x
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
   | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
 
-partial def foldSrcI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
-  | .store _ v => foldSrcE f g acc v
+partial def foldSrcI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (i : InitStep)
+    (kept : Bool := true) : σ :=
+  match i with
+  | .store _ v => foldSrcE f g acc v kept
   | _ => acc
 
 /-- (Every item, those later ones override included, and its designators'
 expressions, before its initialiser.) -/
-partial def foldSrcInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : Init → σ
-  | .expr e _ | .scalar e _ _ _ | .rangeValue _ e _ => foldSrcE f g acc e
-  | .steps ss => ss.foldl (foldSrcI f g) acc
-  | .compound _ _ _ i => foldSrcInit f g acc i
+partial def foldSrcInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (i : Init)
+    (kept : Bool := true) : σ :=
+  match i with
+  | .expr e _ | .scalar e _ _ _ | .rangeValue _ e _ => foldSrcE f g acc e kept
+  | .steps ss => ss.foldl (foldSrcI f g · · kept) acc
+  | .compound _ _ _ i => foldSrcInit f g acc i kept
   | .list items _ _ => items.foldl (init := acc) fun acc it =>
     let acc := it.designators.foldl (init := acc) fun acc d => match d with
       | .member .. => acc
-      | .index e _ => foldSrcE f g acc e
-      | .range lo hi _ _ => foldSrcE f g (foldSrcE f g acc lo) hi
-    foldSrcInit f g acc it.init
-  | .none | .empty .. | .string .. => acc
+      | .index e _ => foldSrcE f g acc e kept
+      | .range lo hi _ _ => foldSrcE f g (foldSrcE f g acc lo kept) hi kept
+    foldSrcInit f g acc it.init kept
+  -- (The literal as written, kept for the readers of the source, #503.)
+  | .string e _ _ => if kept then foldSrcE f g acc e kept else acc
+  | .none | .empty .. => acc
 
-partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt)
+    (kept : Bool := true) : σ :=
   let acc := g acc s
-  let e := foldSrcE f g
-  let st := foldSrcS f g
+  let e := fun acc x => foldSrcE f g acc x kept
+  let st := fun acc x => foldSrcS f g acc x kept
   match s with
   | .expr x => e acc x
-  | .init _ steps => steps.foldl (foldSrcI f g) acc
-  | .initObject _ _ init => foldSrcInit f g acc init
+  | .init _ steps => steps.foldl (foldSrcI f g · · kept) acc
+  | .initObject _ _ init => foldSrcInit f g acc init kept
   | .block _ body | .seq body => body.foldl st acc
   | .ite c t el => st (st (e acc c) t) el
   | .while c b | .doWhile b c => st (e acc c) b

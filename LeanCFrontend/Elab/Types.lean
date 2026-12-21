@@ -193,7 +193,7 @@ partial def rvalueMayAlias (s : State) (e : AExpr) : Option Bool :=
   | _ =>
     let risky := TypedSource.foldSrcE (fun acc e => acc || e.ty.quals.mayAlias ||
         e.ty.written.any s.mayAliasTypedefs.contains || s.mayAliasRvals.contains e.loc)
-      (fun acc _ => acc) false e
+      (fun acc _ => acc) false e (kept := false)
     if risky then none else some false
 
 /-- Whether GCC gives the type of the operand `x` of `typeof` or

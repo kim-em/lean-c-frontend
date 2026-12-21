@@ -192,7 +192,7 @@ where
 at one optimisation level and not at another. -/
 def hasConstantP (e : AExpr) : Bool :=
   TypedSource.foldSrcE (fun acc x => acc || x.rawNode matches .builtinCall "__builtin_constant_p" ..)
-    (fun acc _ => acc) false e
+    (fun acc _ => acc) false e (kept := false)
 
 /-- A builtin `n` that is a call, with the arguments `xs`, of the library
 function `name` with the prototype `ft` (`externFunction`), at `pos`. -/

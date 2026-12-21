@@ -2068,6 +2068,46 @@ def stringInitsWritten : TestCase := keptLowered "#503: a string initialiser is 
   else if progStrings != 0 then some s!"{progStrings} program strings"
   else none
 
+/-- What the tree keeps only for its readers (#503) changes none of the
+elaborator's decisions (the Codex review of #503): a `__builtin_constant_p`
+in `__alignof__`'s operand or in an unevaluated bound does not make
+`__builtin_expect`'s hint unsupported, and a `may_alias` typedef there
+does not make the `sizeof` or `__alignof__` around it may-alias. -/
+def keptNotDecisive : TestCase := keptLowered "#503: what typing keeps for readers decides nothing"
+    ("typedef int __attribute__((may_alias)) A;\n" ++
+     "long f(int n, A m) {\n" ++
+     "  long r = __builtin_expect(__alignof__(__builtin_constant_p(n)), n++);\n" ++
+     "  long s = __builtin_expect(sizeof(int (*)[__builtin_constant_p(n) + n]), n++);\n" ++
+     "  __auto_type a = sizeof(sizeof(int (*)[m]));\n" ++
+     "  __auto_type b = sizeof(__alignof__(m));\n" ++
+     "  return r + s + a + b;\n}\n") fun j =>
+  if (ofKind j "alignofExpr").size != 2 || (ofKind j "unevaluatedBounds").size != 2 then
+    some "the operands and bounds are not kept"
+  else none
+
+/-- The source traversal (`foldSrcE`) visits the string literal of a
+string initialiser, with its parentheses; the elaborator's (`kept :=
+false`) and the evaluation traversal do not. -/
+def stringInitTraversal : TestCase :=
+  { name := "#503: the source traversal visits a string initialiser's literal", run := pure <|
+      match typeSource env "int f(void) { char s[] = ((\"ab\")); return s[0]; }\n" with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t =>
+        let body := (t.program.functions.filterMap (·.body)).map (·.body)
+        let kinds (kept : Bool) := body.foldl (init := #[]) fun acc st =>
+          TypedSource.foldSrcS (fun acc e => match e.ownNode with
+              | .stringLit _ => acc.push ("stringLit", e.span.first, e.span.last)
+              | .paren .. => acc.push ("paren", e.span.first, e.span.last)
+              | _ => acc) (fun acc _ => acc) acc st kept
+        let evals := body.foldl (init := 0) fun n st =>
+          TypedSource.foldS (fun n e => if e.node matches .stringLit _ then n + 1 else n) (fun n _ => n) n st
+        -- int0 f1 (2 void3 )4 {5 char6 s7 [8 ]9 =10 (11 (12 "ab"13 )14 )15 ;16
+        let want : Array (String × Nat × Nat) := #[("paren", 11, 15), ("stringLit", 13, 13)]
+        if kinds true != want then some s!"the source traversal saw {kinds true}"
+        else if kinds false != #[] then some s!"the elaborator's traversal saw {kinds false}"
+        else if evals != 0 then some s!"the evaluation traversal saw {evals} string literals"
+        else none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -2080,6 +2120,6 @@ def suites : List (String × List TestCase) :=
       localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
-      unevaluatedBoundsCast, stringInitsWritten] ++ bitsBuiltins)]
+      unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -360,7 +360,7 @@ def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String)
         | .ok (v, _) => acc ++ (if v == 0 then a else b).decls
         | .error _ => acc
       | _ => acc)
-    (fun acc _ => acc) #[] x
+    (fun acc _ => acc) #[] x (kept := false)
   if dead.any (fun d => bs.contains d.var.name) then
     fail pos "unsupported.vla-dead-arm"
       s!"{what} of a variable length array type whose size expression is in the arm of a conditional that its constant condition does not select is not supported"
