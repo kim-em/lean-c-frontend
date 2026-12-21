@@ -6720,7 +6720,9 @@ constructors, with the same fields and meaning, and in addition:
 - `foldedArgs (args e)`: the arguments as written that typing folded into
   a builtin's call `e`, typed, not evaluated, in source order (#508): a
   constant memory order (`__atomic_load_n (p, 2 + 3)`) and a constant weak
-  flag of the `__atomic` builtins, the size and the pointer of
+  flag of the `__atomic` builtins, the weak flag that the generic
+  `__atomic_compare_exchange` of an object of a size with no sized
+  operation drops (GCC does not evaluate it), the size and the pointer of
   `__atomic_always_lock_free` and `__atomic_is_lock_free` when they fold
   to a constant (and those `__c11_atomic_is_lock_free` folds), the type
   selector of `__builtin_object_size` and

@@ -2367,6 +2367,23 @@ def compoundTypeNameStrings : TestCase := keptLowered "#508: a compound literal'
     | _ => #[]
   if refs.size != 1 || !refs.all so.contains then some s!"strings {refs}, source-only {so}" else none
 
+/-- The `weak` argument that the generic compare-exchange drops (an
+object of a size with no sized operation; GCC does not evaluate it) is
+kept, with the constant orders (#508, the Codex review). -/
+def droppedWeakKept : TestCase := keptLowered "#508: a generic compare-exchange's dropped weak argument is kept"
+    ("struct T { char c[3]; };
+struct T t, e, d;
+" ++
+     "int f(int n) { return __atomic_compare_exchange(&t, &e, &d, n++, 5, 5); }
+") fun j =>
+  -- struct0 T1 {2 char3 c4 [5 3 6 ]7 ;8 }9 ;10 struct11 T12 t13 ,14 e15 ,16 d17 ;18 int19 f20 (21
+  -- int22 n23 )24 {25 return26 __atomic_compare_exchange27 (28 &29 t30 ,31 &32 e33 ,34 &35 d36 ,37
+  -- n38 ++39 ,40 5 41 ,42 5 43 )44 ;45 }46
+  let got := foldedArgsIn j
+  if got != #[(some (27, 44), #[some ("incDec", some (38, 39)), some ("conv", some (41, 41)),
+      some ("conv", some (43, 43))], some "builtinCall")] then some s!"kept {got}"
+  else none
+
 /-- `j` with the arguments of each `foldedArgs` node emptied. -/
 partial def emptyFoldedArgs : Json → Json
   | .obj fs =>
@@ -2404,6 +2421,6 @@ def suites : List (String × List TestCase) :=
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
-      compoundTypeNameStrings, foldedArgsNonEmpty] ++ bitsBuiltins)]
+      compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

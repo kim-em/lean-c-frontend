@@ -3250,7 +3250,10 @@ partial def atomicBuiltin (pos : SrcPos) (n : String) (args : Array Syntax.Expr)
     -- has no `weak` parameter, and drops the argument, side effects
     -- included (black-box tests). So does this lowering. (The standard
     -- compare-exchange functions have no `weak` argument.)
-    let pre := if [1, 2, 4, 8, 16].contains size then pre else none
+    -- (The argument dropped is kept as written, #508.)
+    let pre ← if [1, 2, 4, 8, 16].contains size then pure pre else do
+      if let some x := pre then keepFoldedArg x
+      pure none
     let (pre, p, obj, e, d, s, f) ← unseqCas pos pre p obj e d s f
     if let (true, true, true, .const s, .const f) := (lf, typedBuf e vt, typedBuf d vt, s, f) then
       return some (withPre pre

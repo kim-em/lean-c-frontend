@@ -2433,7 +2433,7 @@
             "e"
           ],
           "additionalProperties": false,
-          "description": "ExprNode.foldedArgs: the arguments as written that typing folded into a builtin's call (constant memory orders and weak flags, the lock-free queries' operands, __builtin_object_size's type, __builtin_alloca_with_align's alignment, va_start's parameter), in source order, not evaluated, and the call, which lowering gives."
+          "description": "ExprNode.foldedArgs: the arguments as written that typing folded into a builtin's call or dropped (constant memory orders and weak flags, the weak flag of a generic compare-exchange, the lock-free queries' operands, __builtin_object_size's type, __builtin_alloca_with_align's alignment, va_start's parameter), in source order, not evaluated, and the call, which lowering gives."
         },
         {
           "type": "object",

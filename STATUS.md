@@ -875,7 +875,8 @@ requirement `hardwarefloat`).
   value GCC folds to an lvalue, `({ (0, y); })`, which kept only the
   `var`); `foldedArgs` (`args`, `e`), the arguments typing folded into a
   builtin's call, which the tree dropped (constant memory orders and weak
-  flags, both operands of `__atomic_always_lock_free` and
+  flags, the `weak` flag the generic `__atomic_compare_exchange` drops,
+  both operands of `__atomic_always_lock_free` and
   `__atomic_is_lock_free` folded to a constant, the type selector of
   `__builtin_object_size` and `__builtin_dynamic_object_size`, the
   alignment of `__builtin_alloca_with_align`, `va_start`'s parameter

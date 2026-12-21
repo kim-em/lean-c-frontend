@@ -367,7 +367,8 @@ def derive(ast):
                                      "lowering gives; the written one is not evaluated.")))
     alts.insert(9, dict(expr_alt("foldedArgs", args={"type": "array", "items": ex, "minItems": 1}, e=ex),
                         description=("ExprNode.foldedArgs: the arguments as written that typing folded "
-                                     "into a builtin's call (constant memory orders and weak flags, the "
+                                     "into a builtin's call or dropped (constant memory orders and weak "
+                                     "flags, the weak flag of a generic compare-exchange, the "
                                      "lock-free queries' operands, __builtin_object_size's type, "
                                      "__builtin_alloca_with_align's alignment, va_start's parameter), "
                                      "in source order, not evaluated, and the call, which lowering gives.")))
