@@ -690,7 +690,9 @@ agree as 6.7.6.3p15 requires: with both prototyped, the same number of
 parameters, each pair compatible (unqualified), and the same variadicness;
 with one prototyped, that one not variadic and each of its parameter types
 compatible with its default promotion (`SelfPromoting`); with neither,
-nothing more; and atomic versions of compatible types. "Identically
+nothing more; atomic versions of compatible types; and, in a linked
+program, the entries of a structure or union that separate translation
+units declare with the same tag, one only incomplete (`linkedTag`). "Identically
 qualified" compares the C qualifiers alone (`Quals.cvr`): the alignment of
 an aligned typedef (`Quals.align`) does not affect compatibility, as in
 GCC. -/
@@ -717,6 +719,14 @@ inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   structure or union GCC lays out before and after its completion do,
   which GCC treats as compatible (docs/AST.md, *Atomic types*). -/
   | atomic : Compatible t p a b → Compatible t p (.atomic a sz al) (.atomic b sz al')
+  /-- In a linked program, an entry standing for the forward declarations
+  of units linked with several completions of its tag, and one of those
+  completions (6.2.7p1, across translation units; `Program.linkedTagCompat`). -/
+  | linkedTag : p.linkedTagCompat i j = true → Compatible t p (.composite i) (.composite j)
+  /-- Their atomic versions, whatever their sizes: the atomic version of
+  the incomplete entry has size 0 (docs/AST.md, *Atomic types*). -/
+  | atomicLinkedTag : p.linkedTagCompat i j = true →
+      Compatible t p (.atomic (.composite i) sz al) (.atomic (.composite j) sz' al')
 
 /-- Parameter lists of equal length whose types are pairwise compatible,
 qualifiers aside (6.7.6.3p15). -/

@@ -658,4 +658,20 @@ def sectionsError? (secs : Array (String × Nat)) : Option String := Id.run do
 /-- The index of the program's sections (`Program.sections`). -/
 def Program.sectionIndex (p : Program) : SectionIndex := .of p.sections
 
+/-- Whether the composite entries `i` and `j` of a linked program are
+compatible as types of separate translation units although they are not
+the same entry: one stands for forward declarations linked with several
+completions of its tag (`Composite.linkedForward`), the other is one of
+those completions (`Composite.linkedTagWith`). Always false for a program
+of one translation unit, which has no `linkedForward` entry. -/
+def Program.linkedTagCompat (p : Program) (i j : Nat) : Bool :=
+  match p.composites[i]?, p.composites[j]? with
+  | some c, some d => c.linkedTagWith d || d.linkedTagWith c
+  | _, _ => false
+
+/-- `linkedTagCompat` of two types: of two composite types. -/
+def Program.linkedTagCompatTy (p : Program) : CType → CType → Bool
+  | .composite i, .composite j => p.linkedTagCompat i j
+  | _, _ => false
+
 end LeanCFrontend.Ast

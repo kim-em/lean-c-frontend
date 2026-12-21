@@ -197,6 +197,8 @@ theorem Compatible.withTypes {t : Target} {p : Program} (q : Program) :
   | _, _, .funProtoOld h c hs => .funProtoOld h (Compatible.withTypes q c) hs
   | _, _, .funOldProto h c hs => .funOldProto h (Compatible.withTypes q c) hs
   | _, _, .atomic c => .atomic (Compatible.withTypes q c)
+  | _, _, .linkedTag h => .linkedTag h
+  | _, _, .atomicLinkedTag h => .atomicLinkedTag h
 theorem ParamsCompatible.withTypes {t : Target} {p : Program} (q : Program) :
     ∀ {a b : List QualType}, ParamsCompatible t p a b → ParamsCompatible t (withTypes q p) a b
   | _, _, .nil => .nil

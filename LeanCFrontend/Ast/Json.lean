@@ -1517,6 +1517,7 @@ def wComposite (c : Composite) : EncM Unit := do
   if let some r := c.defRange then key "defRange"; wRange r
   if c.transparentUnion then key "transparentUnion"; wBool true
   if c.mayAlias then key "mayAlias"; wBool true
+  if c.linkedForward then key "linkedForward"; wBool true
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
@@ -2537,8 +2538,9 @@ def decMember (j : Json) : DecM Member := do
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion", "mayAlias"]
-  return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion", "mayAlias", "linkedForward"]
+  let c : Composite :=
+         { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
@@ -2547,7 +2549,12 @@ def decComposite (j : Json) : DecM Composite := do
            inFunction := ← fld fs "inFunction" decBool,
            defRange := ← fldD fs "defRange" none (some <$> decRange ·),
            transparentUnion := ← fldD fs "transparentUnion" false decBool,
-           mayAlias := ← fldD fs "mayAlias" false decBool }
+           mayAlias := ← fldD fs "mayAlias" false decBool,
+           linkedForward := ← fldD fs "linkedForward" false decBool }
+  -- Linking's entry of forward declarations is incomplete and tagged.
+  if c.linkedForward && (c.complete || c.tag.isNone) then
+    fail "a composite marked linkedForward is complete or untagged"
+  return c
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]

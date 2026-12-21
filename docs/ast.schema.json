@@ -999,6 +999,10 @@
         "mayAlias": {
           "description": "GCC's may_alias on the definition (docs/AST.md, May-alias types); optional, absent when false.",
           "type": "boolean"
+        },
+        "linkedForward": {
+          "description": "Set by linking only: an incomplete tagged entry standing for the forward declarations of units linked with several different completions of the tag, compatible with each (docs/AST.md, The composite table); optional, absent when false.",
+          "type": "boolean"
         }
       },
       "required": [

@@ -703,6 +703,13 @@ theorem SelfPromoting_eraseEnums (ty : CType) :
     SelfPromoting t p (ty.eraseEnums p.enums) ↔ SelfPromoting t p ty := by
   simp only [SelfPromoting, atomicBase_eraseEnums, ne_eq, CType.eraseEnums_eq_float, intKindOf_eraseEnums]
 
+/-- Erasing the enumerated types keeps what `linkedTagCompat` reads of the
+composites: their kinds, tags, completeness and flags. -/
+theorem Program.linkedTagCompat_eraseEnums (i j : Nat) :
+    p.eraseEnums.linkedTagCompat i j = p.linkedTagCompat i j := by
+  simp only [Program.linkedTagCompat, Program.eraseEnums_composites, Array.getElem?_map]
+  cases p.composites[i]? <;> cases p.composites[j]? <;> rfl
+
 mutual
 theorem Compatible.eraseEnums : ∀ {a b : CType}, Compatible t p a b →
     Compatible t p.eraseEnums (a.eraseEnums p.enums) (b.eraseEnums p.enums)
@@ -746,6 +753,12 @@ theorem Compatible.eraseEnums : ∀ {a b : CType}, Compatible t p a b →
   | _, _, .atomic c => by
     simp only [CType.eraseEnums_atomic]
     exact .atomic (Compatible.eraseEnums c)
+  | _, _, .linkedTag h => by
+    simp only [CType.eraseEnums_composite]
+    exact .linkedTag (by rw [Program.linkedTagCompat_eraseEnums]; exact h)
+  | _, _, .atomicLinkedTag h => by
+    simp only [CType.eraseEnums_atomic, CType.eraseEnums_composite]
+    exact .atomicLinkedTag (by rw [Program.linkedTagCompat_eraseEnums]; exact h)
 theorem ParamsCompatible.eraseEnums : ∀ {a b : List QualType}, ParamsCompatible t p a b →
     ParamsCompatible t p.eraseEnums (a.map (QualType.eraseEnums p.enums)) (b.map (QualType.eraseEnums p.enums))
   | _, _, .nil => .nil

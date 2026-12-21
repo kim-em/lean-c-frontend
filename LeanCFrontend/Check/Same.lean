@@ -1559,7 +1559,8 @@ def Composite.same (a b : Composite) : Bool :=
     decide (a.inFunction = b.inFunction) &&
     decide (a.defRange = b.defRange) &&
     decide (a.transparentUnion = b.transparentUnion) &&
-    decide (a.mayAlias = b.mayAlias)
+    decide (a.mayAlias = b.mayAlias) &&
+    decide (a.linkedForward = b.linkedForward)
 
 theorem Composite.same_sound (a b : Composite) (h : Composite.same a b = true) : a = b := by
   cases a; cases b

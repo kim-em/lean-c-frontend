@@ -564,6 +564,11 @@ edit 'd["types"][0]["kind"] = "complex"' "$WORK/kind.json"; refuse "unknown kind
 edit 'd["types"].insert(0, {"kind": "pointer", "pointee": 0, "quals": {"const": False, "volatile": False, "restrict": False}, "written": None})' \
   "$WORK/fwd.json"; refuse "forward type reference" json.decode "$WORK/fwd.json"
 edit 'd["target"] = "vax-vms"' "$WORK/target.json"; refuse "unknown target" json.target "$WORK/target.json"
+# Linking's entry of forward declarations (`linkedForward`, #474) is
+# incomplete and tagged: the decoder refuses the mark on a complete entry.
+edit 'c = next(c for c in d["composites"] if c["complete"]); c["linkedForward"] = True' "$WORK/linkedfwd.json"
+refuse "linkedForward on a complete composite" json.decode "$WORK/linkedfwd.json"
+grep -qF "a composite marked linkedForward is complete or untagged" "$WORK/err" || bad "linkedForward: unclear message"
 printf '{"format": "cfrontend/ast", "version": 1, ' > "$WORK/trunc.json"; refuse "truncated" json.parse "$WORK/trunc.json"
 printf '\xff\xfe' > "$WORK/binary.json"; refuse "binary" json.parse "$WORK/binary.json"
 python3 -c "import sys; sys.stdout.write('[' * 1000000)" > "$WORK/deep.json"; refuse "a million brackets" json.parse "$WORK/deep.json"

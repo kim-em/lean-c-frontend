@@ -74,17 +74,29 @@ their objects:
   compared with its own members) is the same table entry, so effective
   types and calls through function types compare as within one unit. A
   forward declaration (`struct S;`, `enum E;`, C23 `enum E : T;`) is the
-  definition of its tag; when units define the tag differently, the one
-  that the declarations of a shared external object or function connect it
-  to, whatever the order of the files. Types that are not compatible stay
-  distinct: an access or call that relies on them is reported as
-  undefined, as in one unit.
+  definition of its tag, when one unit defines it or all define it alike.
+  When units define a structure or union tag differently, the forward
+  declarations of the other units are one incomplete entry
+  (`Composite.linkedForward`) that is compatible with each of the
+  definitions (C11 6.2.7p1: compatibility across units is not
+  transitive): a call is compared with the definition it reaches pairwise,
+  as C requires, so a unit that only declares `struct H` may call
+  functions of two units that complete it differently. For an enum tag,
+  the forward declaration is the definition that the declarations of a
+  shared external object or function connect it to, whatever the order of
+  the files. Types that are not compatible stay distinct: an access or
+  call that relies on them (such as a call between two units whose
+  definitions of the tag differ) is reported as undefined, as in one
+  unit.
 
 With `--time-phases`, each unit's elaboration and check, the link and the
 run are timed. As with one file, `-o` may not name any of the inputs.
 
 `tests/emitc/run.sh` runs the multi-file programs of `tests/emitc/multi`
-this way, on the original files and on their `--emit=c` outputs.
+this way, on the original files and on their `--emit=c` outputs;
+`tests/interp/run.sh` those of `tests/interp/multi`, which include
+undefined ones (`expect-ub`), such as a call between two units that
+complete a tag differently.
 
 ### The report
 

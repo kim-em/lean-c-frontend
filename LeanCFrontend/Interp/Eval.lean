@@ -1759,7 +1759,9 @@ def promotionInvariant (p : Program) : CType → Bool
     | none => true
 
 mutual
-/-- Type compatibility (C11 6.2.7), within one translation unit: the
+/-- Type compatibility (C11 6.2.7), within one translation unit, and of
+the entries of a linked program that stand for a tag's forward declarations
+and its completions in separate units (`Program.linkedTagCompat`): the
 specification, by structural recursion. -/
 def compatSpecC (p : Program) : CType → CType → Bool
   | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
@@ -1771,7 +1773,13 @@ def compatSpecC (p : Program) : CType → CType → Bool
   -- Atomic versions of compatible types of the same size, whatever their
   -- alignments (`Check.Compatible`): those of a structure formed before
   -- and after its completion are compatible, as in GCC.
-  | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatSpecC p a b
+  -- (Of the entry of forward declarations of a linked program, below, and
+  -- one of the completions, whatever their sizes: 0 for the incomplete one.)
+  | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatSpecC p a b || p.linkedTagCompatTy a b
+  -- In a linked program, the entry of forward declarations linked with
+  -- several completions of the tag and each of them (C11 6.2.7p1, across
+  -- units; `Program.linkedTagCompat`).
+  | .composite i, .composite j => i == j || p.linkedTagCompat i j
   | a, b => a.same b
 termination_by structural a => a
 def compatSpecQ (p : Program) : QualType → QualType → Bool
@@ -1801,8 +1809,9 @@ end
 
 mutual
 theorem compatSpecC_refl (p : Program) : ∀ t : CType, compatSpecC p t t = true
-  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .nullptr => by
     simp [compatSpecC, CType.same_refl]
+  | .composite _ => by simp [compatSpecC]
   | .pointer a => by simp [compatSpecC, compatSpecQ_refl p a]
   | .array a n => by simp [compatSpecC, compatSpecQ_refl p a]
   | .function f => by simp [compatSpecC, compatSpecF_refl p f]
@@ -1853,8 +1862,8 @@ partial def compatCM (p : Program) (S : Squash (CompatMemo p)) (a b : CType) :
     | .atomic x sz _, .atomic y sz' _ =>
       if hsz : (sz == sz') = true then
         let r := compatCM p S x y
-        ⟨r.1, by simp only [compatSpecC, r.2, hsz, Bool.true_and]⟩
-      else ⟨(S, false), by simp only [compatSpecC]; simp [hsz]⟩
+        ⟨(r.1.1, r.1.2 || p.linkedTagCompatTy x y), by simp only [compatSpecC, r.2, hsz, Bool.true_and]⟩
+      else ⟨(S, p.linkedTagCompatTy x y), by simp only [compatSpecC]; simp [hsz]⟩
     | a, b => ⟨(S, compatSpecC p a b), rfl⟩
 
 /-- Two function types, the nodes `a` and `b`, through the memo. -/

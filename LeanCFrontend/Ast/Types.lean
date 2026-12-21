@@ -853,7 +853,23 @@ structure Composite where
   types*): an access through an lvalue of this type, or of a member of
   one, may access an object of any type (C11 6.5p7 does not apply). -/
   mayAlias : Bool := false
+  /-- Set by linking only (`Link.link`; docs/AST.md, *The composite
+  table*): an incomplete tagged entry that stands for the forward
+  declarations of units linked with several different completions of the
+  tag. It is compatible with each of them (C11 6.2.7p1: compatibility
+  across translation units is not transitive; `Composite.linkedTagWith`).
+  False in the table of one translation unit. -/
+  linkedForward : Bool := false
   deriving Repr, Inhabited, BEq
+
+/-- Whether `c`, an entry of a linked composite table standing for forward
+declarations (`linkedForward`), is compatible with the complete entry `d`:
+the same kind and tag, `d` complete and not local to a function (C11
+6.2.7p1, of two types declared in separate translation units: the same tag,
+and members that correspond only if both are complete). -/
+def Composite.linkedTagWith (c d : Composite) : Bool :=
+  c.linkedForward && d.complete && !d.inFunction && c.isUnion == d.isUnion && c.tag.isSome &&
+    c.tag == d.tag
 
 /-- An entry of the enum table. -/
 structure EnumInfo where
