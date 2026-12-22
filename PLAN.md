@@ -1775,7 +1775,9 @@ work in other repositories, so they take priority within its plan.
     Lean API, and a theorem states, for every elaboration entry point,
     that a successful result's program `p` satisfies `lower t = .ok p`
     for the `t` that `typeSource` gives on the same input, with the
-    diagnostics as described in *Staged elaboration*.
+    diagnostics as described in *Staged elaboration* for the entry points
+    that return diagnostics (`elaborateOpts` returns only the program,
+    docs/INTERFACE.md).
 
 ## Definition of done
 
