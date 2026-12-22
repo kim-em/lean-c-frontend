@@ -7883,31 +7883,39 @@ same kind otherwise), and with the qualifiers the function type drops
 (the specifiers', or those of the pointer or in the brackets of the array
 declarator nearest the identifier) after the adjustment.
 The initialisers and statements are checked too (#527): each braced list
-must have, in the tree's list with its span, as many items, and each
-item its designators, each with its span, its kind (`.name` with the
-member's name, `[e]`, `[lo ... hi]`) and the spans of its expressions,
-and its initialiser at its span (an expression's, or, for a compound
-literal or a string the tree keeps as a list or a string, that inside
-the parentheses around it; a list's braces); so must the designators of
-`__builtin_offsetof`, in its node. Statements have no spans in the tree,
-so each is found by the span of its expression: an `if` by its
-condition's, with an `else` if one is written (`else ;` too: the tree's
-`ite` has `none` for an omitted `else`, and a null statement for `else
-;`), a `while`, `do` and `switch` by their controlling expression's, a
-`for` by its condition's or else its step's, a `return` with an
-expression, an expression statement (a `for` statement's first clause
-too, and the last of a statement expression, its value) and a computed
-`goto` by their expression's, each of which must be a statement of that
-kind (`Stmt.ite`, `while`, `doWhile`, `switch`, `for`, `ret`, `expr` or
-`vlaBound`, `computedGoto`) with that expression; `return e;` of a
-`void` expression in a function returning `void` is kept as a `ret`,
-which lowering makes `e; return;`. A sole `void` parameter, `(void)` or
-`(V)`, must have its `voidParam`, which tells it from C23's `()`. The
-statements without an expression (a label, `case` and `default`, a
-compound or null statement, `goto`, `break`, `continue`, `return;`, a
-`for` with neither a condition nor a step) are counted as left out: their
-kinds are implied by the tree's statements, which have no spans to find
-them by.
+(empty braces too) must have one list of the tree with its span with as
+many items (of several, the one that keeps the most is compared), each
+item with its designators, no more, each with its span, its kind
+(`.name` with the member's name, `[e]`, `[lo ... hi]`) and the spans of
+its expressions, and with its initialiser at its span (an expression's,
+or, for a compound literal or a string the tree keeps as a list or a
+string, that inside the parentheses around it; a list's braces; the
+split read of a literal, `{ .s = ((struct W){ ... }).i, .s.a = 3 }`, has
+the read's); so must the designators of `__builtin_offsetof`, in its
+node. Statements have no spans in the tree, so each is found by the span
+of its expression: an `if` by its condition's, with an `else` if one is
+written (`else ;` too: the tree's `ite` has `none` for an omitted `else`,
+and a null statement for `else ;`), a `while`, `do` and `switch` by their
+controlling expression's, a `for` by its condition's or else its step's
+(with the kind of its first clause, whether it has a condition, and its
+step's span), a `return` with an expression, an expression statement (a
+`for` statement's first clause too, the last of a statement expression,
+its value, and an assignment to a `__vla_bound` object of the `--emit=c`
+output, which must be the `vlaBound` statement of that bound) and a
+computed `goto` by their expression's, each of which must be a statement
+of that kind (`Stmt.ite`, `while`, `doWhile`, `switch`, `for`, `ret`,
+`expr` or `vlaBound`, `computedGoto`) with that expression, whose
+branches and body are null statements if and only if those written are;
+`return e;` of a `void` expression in a function returning `void` is kept
+as a `ret`, which lowering makes `e; return;`. An `asm` statement must be
+one of the tree at its position, with as many outputs and inputs, and
+basic if it is; a `#pragma` statement one with its position and text. A
+sole `void` parameter, `(void)` or `(V)`, must have its `voidParam` of
+type `void`, and C23's `()` none, which tells them apart. The statements
+without an expression (a label, `case` and `default`, a compound or null
+statement, `goto`, `break`, `continue`, `return;`, a `for` with neither a
+condition nor a step) are counted as left out: their kinds are implied by
+the tree's statements, which have no spans to find them by.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing
 keeps them (a standard `deprecated` or `nodiscard` message, a GNU

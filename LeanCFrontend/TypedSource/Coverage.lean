@@ -81,19 +81,26 @@ declarator's derivation, the type the adjustment gives, and the
 qualifiers the function type drops (`paramDecl`).
 
 The initialisers and statements are checked too (#527): each braced list
-must have, in the tree's list with its span (`Index.lists`), as many items,
-each with its designators (`DesigKey`: each designator's span, its kind,
-a member's name, the spans of its expressions) and its initialiser at its
-span (`ItemKey`); so must `__builtin_offsetof`'s designators in its node.
-The tree's statements have no spans, so each statement with an expression
-is found by that expression's span (`stmtKind`): an `if` by its
-condition's, with its `else` if one is written (`Stmt.ite`'s `none`, or a
-`null` statement for `else ;`), `while`, `do`, `switch`, `for` (its
-condition, or else its step), `return e;`, an expression statement and a
-computed `goto`; each must be a statement of that kind with that
-expression. A sole `void` parameter, `(void)` or `(V)`, must have its
-`WrittenPart.voidParam` (C23's `()` has none). A statement without an
-expression is counted as left out (`noSpan`).
+(empty braces too) must have a list of the tree with its span
+(`Index.lists`) with as many items, the one that keeps the most being
+compared, each item with its designators, no more (`DesigKey`: each
+designator's span, its kind, a member's name, the spans of its
+expressions), and its initialiser at its span (`ItemKey`); so must
+`__builtin_offsetof`'s designators, in its node. The tree's statements
+have no spans, so each statement with an expression is found by that
+expression's span (`stmtKind`): an `if` by its condition's, with its
+`else` if one is written (`Stmt.ite`'s `none`, or a `null` statement for
+`else ;`), `while`, `do`, `switch`, `for` (its condition, or else its
+step, with its first clause's kind and its step's span), `return e;`, an
+expression statement (an assignment to a `__vla_bound` object, the
+`Stmt.vlaBound` of that bound) and a computed `goto`; each must be a
+statement of that kind with that expression, whose branches and body are
+null statements if and only if those written are (`nullBranch`). An
+`asm` statement must be one at its position, with its operand counts, and
+a `#pragma` one with its position and text. A sole `void` parameter,
+`(void)` or `(V)`, must have its `WrittenPart.voidParam` of type `void`,
+and C23's `()` none. A statement without an expression is counted as left
+out (`noSpan`).
 
 What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not

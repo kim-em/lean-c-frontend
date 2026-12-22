@@ -881,16 +881,23 @@ requirement `hardwarefloat`).
   `return e;` of an expression of type `void` in a function returning
   `void` (GNU) is a `ret` with that expression, not a `seq` of `e;` and
   `return;` (lowering still makes those two statements, in a block
-  without objects). `--emit=typed-coverage` now requires, of each braced
-  list, the tree's list at its span to have as many items, each item its
-  designators (span, kind, member name, the spans of their expressions)
-  and its initialiser at its span; offsetof's designators in its node; a
-  sole `void` parameter's `voidParam`; and each statement with an
-  expression to be a statement of its kind with that expression (an `if`
-  with or without its `else`, `while`, `do`, `switch`, `for` by its
-  condition or step, `return e;`, an expression statement, a computed
-  `goto`). Statements without an expression are counted as left out:
-  the tree's statements have no spans. The typed-tree JSON codec,
+  without objects). The read of a compound literal that a later
+  designator splits (`{ .s = (struct S){ v, 2 }, .s.a = 3 }` with a
+  volatile member) is a `list` with the read's span, no longer an empty
+  one. `--emit=typed-coverage` now requires, of each braced list (empty
+  braces too), a list of the tree at its span with as many items, each
+  item with exactly its designators (span, kind, member name, the spans of
+  their expressions) and its initialiser at its span; offsetof's
+  designators in its node; a sole `void` parameter's `voidParam`, of type
+  `void`, and none inside C23's `()`; each statement with an expression to
+  be a statement of its kind with that expression (an `if` with or
+  without its `else`, `while`, `do`, `switch`, `for` by its condition or
+  step with its clauses, `return e;`, an expression statement, a
+  `__vla_bound` assignment's `vlaBound`, a computed `goto`), with null
+  branches and bodies where those written are; an `asm` statement at its
+  position, and a `#pragma` statement with its text. Statements without
+  an expression are counted as left out: the tree's statements have no
+  spans. The typed-tree JSON codec,
   `tests/json/typed_schema.py` and docs/typed-source.schema.json have the
   new fields. The AST, its JSON and every other output are unchanged;
   WellTyped and the proofs are not touched.
