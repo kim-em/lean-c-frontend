@@ -2730,7 +2730,11 @@ def declaratorsKept : TestCase :=
       let asm := "int x asm(\"y\" \"z\"); int f(void) __asm__(\"g\");\n" ++
         "void h(void) { register int r asm(\"rbx\") = 1; (void)r; }\n"
       let quals := "void q(const int, int *const, int [const 2], volatile int v, int *restrict);\n" ++
-        "int n = sizeof(void (*)(const int, int [restrict]));\n"
+        "int n = sizeof(void (*)(const int, int [restrict]));\n" ++
+        -- (The qualifiers of a type of array or function type written as a
+        -- typedef name or `typeof`, which the elements or the function type
+        -- have.)
+        "typedef int FT(void); typedef int A[2]; void g(const FT q, const A a, const __typeof__(int[3]) b);\n"
       -- The frontend's own trees.
       for own in #[issue, objects, parens, params, quals, asm] ++ contexts.map (·.1) do
         match coverageGaps own own with

@@ -736,6 +736,13 @@ where
     | .array _ inner qs _ _ _ => (go inner).orElse fun _ => some qs
     | .func _ inner _ _ => (go inner).orElse fun _ => some #[]
 
+/-- The qualifiers of the type `q`, or of its innermost element, for an
+array (whose qualifiers are its elements'). -/
+partial def declaredQuals (q : QualType) : Ast.Quals :=
+  match q.ty with
+  | .array e _ => declaredQuals e
+  | _ => q.quals
+
 /-- The derivation of the type `q` (`outerDerivation`), with `isStatic`
 for an array; none for a type of another kind, and for a type written as
 a typedef name (whose derivations its declaration wrote). -/
@@ -937,7 +944,11 @@ partial def paramDecl (pl : Loc) (specs : Array Syntax.DeclSpec) (decl : Syntax.
   let qualified := qs.any (· != Syntax.TypeQual.atomic)
   if name.isNone && !adjusts && !qualified then return
   count
-  let ok := own.any fun p => p.name == name && qs.all (has p.quals) &&
+  -- (The specifiers' qualifiers of a parameter of array or function type
+  -- written as a typedef name or `typeof`, `const A a`, are its
+  -- elements' or the function type's, `declaredQuals`.)
+  let ok := own.any fun p => p.name == name &&
+    qs.all (fun q => has p.quals q || (dv.isNone && has (declaredQuals p.type) q)) &&
     match dv with
     | some d => typeDerivation p.type p.isStatic == some d
     | none => !p.isStatic
