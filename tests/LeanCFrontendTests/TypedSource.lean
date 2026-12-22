@@ -1436,7 +1436,7 @@ def unmadeKindsRoundTrip : TestCase :=
       let int : Ast.QualType := .ofType (.int .int)
       let v : TypedSource.Expr := .mk (.intConst 1) int .rvalue default {}
       let steps : TypedSource.Init :=
-        .steps #[.store #[.element 0] v, .zero #[.element 1], .string #[] #[97, 0] 2]
+        .steps #[.store #[.member 0 0, .element 0] v, .zero #[.element 1], .string #[] #[97, 0] 2]
       let alloc (b : TypedSource.FunctionBody) : TypedSource.FunctionBody :=
         match b.body with
         | .block sc ss => { b with body := .block sc (#[.vlaAlloc "v" v 4] ++ ss) }
@@ -1451,9 +1451,22 @@ def unmadeKindsRoundTrip : TestCase :=
         let s := TypedSource.JsonCodec.encodeString p
         if TypedSource.JsonCodec.encodeString q != s then return some "decoding gives another tree"
         for k in ["\"kind\":\"steps\"", "\"kind\":\"store\"", "\"kind\":\"zero\"", "\"kind\":\"string\"",
-            "\"kind\":\"vlaAlloc\""] do
+            "\"kind\":\"vlaAlloc\"", "\"kind\":\"member\"", "\"kind\":\"element\""] do
           unless (s.splitOn k).length > 1 do return some s!"no {k} in the encoding"
         return none }
+
+/-- A call of an embedder's builtin, which the command line cannot declare
+(tests/json/typed_kinds.py), round-trips in the typed JSON (#533). -/
+def embedderRoundTrip : TestCase :=
+  let int : Ast.BuiltinParam := .typed (.int .int)
+  let b : Ast.BuiltinDecl := { name := "__my_add", params := #[int, int], result := .typed (.int .int) }
+  { name := "a call of an embedder's builtin round-trips in the typed JSON",
+    run := pure <|
+      match typeSource { env with builtins := #[b] } "int f(int x) { return __my_add(x, 1); }\n" with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t => match TypedSource.JsonCodec.roundTrip t.program with
+        | .error e => some e
+        | .ok s => if (s.splitOn "\"b\":{\"kind\":\"embedder\"}").length == 2 then none else some s }
 
 /-- An `initObject` with the `temps` it had before decision 56 is refused
 by the decoder, not decoded without them. -/
@@ -3631,7 +3644,7 @@ def suites : List (String × List TestCase) :=
       lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
-      localsChecked, staticRangeBounds, treeGlobalInitNull, unmadeKindsRoundTrip, staticPointerRequired, initObjectTempsRefused,
+      localsChecked, staticRangeBounds, treeGlobalInitNull, unmadeKindsRoundTrip, embedderRoundTrip, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,

@@ -12,7 +12,16 @@ and, under the constructor that writes them, the kinds of the objects
 inside one (a builtin call's lowering, an offsetof designator, a for
 statement's first clause, ...), with those whose kind the tree holds as a
 string (the wrappers of a callee or of an attribute's name, the written
-constructs of a bound's assignment), which the decoder lists.
+constructs of a bound's assignment), which the decoder lists. And the
+kinds of the AST's encoding functions the typed encoder calls, directly
+or through another (LeanCFrontend/Ast/Json.lean: a builtin's, a type's,
+an arithmetic or comparison kind's, an array length's, a variable
+reference's, an atomic operation's, an `asm` place's, a subobject
+step's; `shared_kinds`), found by following the calls, so that a kind of
+a part the typed tree shares with the AST is not missed either; but for
+the AST's own expressions (the AST value of a scalar initialiser), whose
+kinds are the AST's encoding's, which tests/json checks, and the AST's
+functions the typed encoder never runs (`AST_UNRUN`, with why).
 
 The inputs (`INPUTS`) are small programs, each with its frontend flags.
 For each, `--emit=typed-json-roundtrip` must pass and the `--emit=typed-json`
@@ -22,7 +31,8 @@ have, where the schema has them, and every kind of the encoder must be
 among them, at its place (`PLACES`), or the check fails, naming it. The
 few kinds typing does not make (`NOT_MADE`, each with why) are made by a
 document crafted from an input's instead, which must validate (their round
-trip is a unit test); an input that makes one fails the check. The inputs
+trip is a unit test: `unmadeKindsRoundTrip`, `embedderRoundTrip`); an
+input that makes one fails the check. The inputs
 for the second target need its cross compiler ($AARCH64_CC, default
 aarch64-linux-gnu-gcc): without it they are skipped, and the kinds only
 they make (`SKIPPED_MAKE`) are said to be unchecked (scripts/typed-roundtrip.sh
@@ -35,6 +45,7 @@ Usage: typed_kinds.py LEAN_CFRONT      run the inputs and check
                                        (scripts/typed-roundtrip.sh's report of the
                                        kinds a whole corpus makes)
 """
+import copy
 import json
 import os
 import re
@@ -119,6 +130,7 @@ def codec_kinds(path=CODEC):
             raise SystemExit(f"FAIL typed_kinds.py: the kinds {cat} writes are held as strings, "
                              "and the decoder does not list them")
         out |= {(cat, k) for k in held[cat]}
+    out |= shared_kinds(enc)
     for cat in PLACES:
         if not any(c == cat for c, _ in out):
             raise SystemExit(f"FAIL typed_kinds.py: the encoder has no kinds of {cat}: "
@@ -126,8 +138,95 @@ def codec_kinds(path=CODEC):
     return out
 
 
+# The AST's encoding functions the typed encoder shares
+# (LeanCFrontend/Ast/Json.lean, `Ast.JsonCodec`): each one that writes a
+# kind, and that the typed encoder calls, directly or through another, is
+# the category `Ast.<name>` (a builtin's kind `Ast.wBuiltin`, a type's
+# `Ast.internIdx`, ...). The AST's own expression and statement encoders,
+# which the typed encoder calls only for the AST value of a scalar
+# initialiser (`astExpr`), are not followed: their kinds are the AST's,
+# whose encoding tests/json checks (`AST_OWN`).
+AST_CODEC = os.path.join(ROOT, "LeanCFrontend", "Ast", "Json.lean")
+AST_OWN = {"wExpr", "wNode", "wInitStep", "wStmt", "nodeKind"}
+# The AST's functions the typed encoder reaches but never runs, and why.
+AST_UNRUN = {
+    "wGlobalInit": "an object of the typed tree has a null init (its initialiser is in "
+                   "globalInits, and the decoder refuses another)",
+}
+# The AST's functions that write the kind their caller names (`wWidthKind
+# "ctz" w`): the kinds are the caller's.
+AST_KIND_FNS = {"wWidthKind"}
+
+
+def ast_defs(path=AST_CODEC):
+    """The AST encoder's definitions, by name: their text."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r"^/-! ## Encoding", text, re.M)
+    enc = text[m.start():text.index("/-! ## Decoding -/")]
+    defs, name = {}, None
+    for line in enc.splitlines():
+        m = re.match(r"^(?:@\[[^\]]*\] )?(?:private )?(?:partial )?def (\w+)", line)
+        if m:
+            name = m.group(1)
+            defs[name] = []
+        elif re.match(r"^\S", line) and not line.startswith(("--", "/-", "end", "mutual")):
+            name = None
+        if name:
+            defs[name].append(line)
+    return {k: "\n".join(v) for k, v in defs.items()}
+
+
+def shared_kinds(typed_enc):
+    """The kinds of the AST's encoding functions the typed encoder
+    `typed_enc` reaches (`Ast.<name>`, kind)."""
+    defs = ast_defs()
+    ident = re.compile(r"(?<![\w.])(?:Ast\.JsonCodec\.)?(\w+)")
+    def refs(text):
+        return {m.group(1) for m in ident.finditer(text)} & defs.keys()
+    # (The typed encoder's own definitions hide the AST's of the same name.)
+    own = set(re.findall(r"^(?:partial )?def (\w+)", typed_enc, re.M))
+    todo = [d for d in refs(typed_enc) if d not in own or f"Ast.JsonCodec.{d}" in typed_enc]
+    seen = set()
+    out = set()
+    while todo:
+        d = todo.pop()
+        if d in seen or d in AST_OWN or d in AST_UNRUN or d in AST_KIND_FNS:
+            continue
+        seen.add(d)
+        body = defs[d]
+        for m in re.finditer(r"kind(?:Obj|Only) ", body):
+            rest = body[m.end():]
+            if not re.match(r'"\w+"', rest) and d not in ("kindObj", "kindOnly"):
+                raise SystemExit(f"FAIL typed_kinds.py: Ast.{d} writes a kind as "
+                                 f"{rest.splitlines()[0].strip()}, which codec_kinds does not read")
+        ks = set(re.findall(r'(?:kind(?:Obj|Only)|' + "|".join(AST_KIND_FNS) + r') "(\w+)"', body))
+        if ks:
+            out |= {(f"Ast.{d}", k) for k in ks}
+        todo.extend(refs(body) - {d})
+    for d in AST_UNRUN:
+        if d not in defs:
+            raise SystemExit(f"FAIL typed_kinds.py: AST_UNRUN lists Ast.{d}, which the AST encoder does not have")
+    for c, _ in out:
+        if c not in PLACES:
+            raise SystemExit(f"FAIL typed_kinds.py: the typed encoder reaches {c}, which writes kinds, "
+                             "with no place in the schema (add it to PLACES)")
+    return out
+
+
 # Where the schema has each category's kinds (schema.py --kinds places).
 PLACES = {
+    "Ast.internPointer": ["type"],
+    "Ast.internArray": ["type"],
+    "Ast.internIdx": ["type"],
+    "Ast.wArrayLen": ["arrayLen"],
+    "Ast.wArithKind": ["arithKind"],
+    "Ast.wCmpKind": ["cmpKind"],
+    "Ast.wVarRef": ["varRef"],
+    "Ast.wStep": ["step"],
+    "Ast.wBuiltin": ["builtin"],
+    "Ast.wRMWOp": ["rmwOp"],
+    "Ast.wAsmPlace": ["asmPlace"],
     "nodeKind": ["expr", "stmtExprValue"],
     "wNode/offsetof": ["expr/designators"],
     "wNode/builtinCall": ["expr/lowering"],
@@ -409,6 +508,39 @@ int f(int n) {
 """),
     ("int-ptr-add", ["-std=gnu17", "-fpermissive"], """\
 int f(int i, char *p) { i += p; return i; }
+int h(char *p) { _Atomic int a = 0; a += p; return a; }
+"""),
+    # The kinds of the AST's parts (Ast.<name>) the others do not make.
+    ("shared", ["-std=gnu17"], """\
+typedef __builtin_va_list va_list;
+int g(int, ...);
+extern inline __attribute__((always_inline, gnu_inline)) int fw(int a, ...) {
+  return g(a, __builtin_va_arg_pack()) + __builtin_va_arg_pack_len();
+}
+int f(int x, unsigned u, float fl, double d, long double ld, _Complex float cf, char *p) {
+  int r = 0;
+  fl = fl + fl; ld = ld * ld; cf = cf + cf;
+  r += fl < fl; r += d < d; r += ld < ld; r += cf == cf;
+  int m; __asm__ ("" : "=r" (r), "=m" (m) : "i" (1), "n" (2), "0" (x));
+  r += __builtin_bswap32(u) + __builtin_clz(u) + __builtin_ctz(u);
+  d = __builtin_copysign(d, 1.0) + __builtin_floor(d);
+  __builtin_memcpy(&r, &x, sizeof r);
+  r += __builtin_object_size(p, 0) + __builtin_dynamic_object_size(p, 0);
+  int o;
+  r += __builtin_add_overflow(x, 1, &o) + __builtin_add_overflow_p(x, 1, (int) 0);
+  if (x == 7) __builtin_trap();
+  if (x == 8) __builtin_unreachable();
+  _Atomic int ai = 0;
+  r += __atomic_nand_fetch(&r, 1, 5);
+  return r + fw(1, 2);
+}
+"""),
+    ("c23", ["-std=gnu23"], """\
+enum E : long { A } e;
+typeof (nullptr) np = nullptr;
+"""),
+    ("elementwise", ["-std=gnu17", "--elementwise-builtins"], """\
+double f(double a, double b) { return __builtin_elementwise_maximum(a, b); }
 """),
     ("vla-compound", ["-std=gnu17"], """\
 int f(int n, int (*a)[n]) {
@@ -436,31 +568,48 @@ NOT_MADE = {
     ("wInitStep", "store"): "only in Init.steps",
     ("wInitStep", "zero"): "only in Init.steps",
     ("wInitStep", "string"): "only in Init.steps",
+    ("Ast.wStep", "member"): "only in the paths of Init.steps",
+    ("Ast.wStep", "element"): "only in the paths of Init.steps",
+    ("Ast.wBuiltin", "embedder"): "only a call of an embedder's builtin (Env.builtins, of the API: "
+                                  "the command line declares none)",
     ("wStmt", "vlaAlloc"): "only in a block read back from the AST (Stmt.ofAst); typing gives vlaObject",
 }
 
 
-def craft(doc):
+def first(v, pred):
+    """The first part of the JSON value `v` (depth first) that is `pred`'s."""
+    if pred(v):
+        return v
+    for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else []):
+        r = first(x, pred)
+        if r is not None:
+            return r
+    return None
+
+
+def first_node(doc, kind):
+    """The first expression node of `doc` of the kind `kind`."""
+    return first(doc, lambda v: isinstance(v, dict) and v.get("kind") == kind and "span" in v)
+
+
+def craft(doc, builtin):
     """`doc` (a typed source tree with an object with an initialiser and a
     function with a body) with the kinds of NOT_MADE: the first object's
-    initialiser steps already made, and a vlaAlloc first in the body."""
-    def first(v, pred):
-        if pred(v):
-            return v
-        for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else []):
-            r = first(x, pred)
-            if r is not None:
-                return r
-        return None
-    e = first(doc, lambda v: isinstance(v, dict) and v.get("kind") == "intConst" and "span" in v)
+    initialiser steps already made, and a vlaAlloc first in the body,
+    whose size is the node `builtin` (a builtin call) made an embedder's."""
+    e = first_node(doc, "intConst")
     inits = doc.get("globalInits", [])
     k = next(i for i, x in enumerate(inits) if x is not None)
     inits[k]["init"] = {"kind": "steps", "steps": [
-        {"kind": "store", "path": [{"kind": "element", "index": 0}], "value": e},
+        {"kind": "store", "path": [{"kind": "member", "composite": 0, "index": 0},
+                                   {"kind": "element", "index": 0}], "value": e},
         {"kind": "zero", "path": [{"kind": "element", "index": 1}]},
         {"kind": "string", "path": [], "units": [97, 0], "count": 2}]}
     f = next(f for f in doc["functions"] if f["body"] is not None)
-    f["body"]["body"]["body"].insert(0, {"kind": "vlaAlloc", "name": "v", "size": e, "align": 4})
+    # (Its size an embedder's builtin call: a builtin call of `builtin`'s.)
+    call = copy.deepcopy(builtin)
+    call["b"] = {"kind": "embedder"}
+    f["body"]["body"]["body"].insert(0, {"kind": "vlaAlloc", "name": "v", "size": call, "align": 4})
     return doc
 
 
@@ -500,9 +649,16 @@ def run(bin_):
             docs.append(j)
         out = os.path.join(d, "kinds.txt")
         crafted = os.path.join(d, "crafted.json")
-        # (From the initialisers', which has both.)
+        # (From the initialisers', which has both, and a builtin call of the
+        # builtins'.)
+        for name in ("initialisers", "builtins"):
+            if os.path.join(d, name + ".json") not in docs:
+                print(f"FAIL the crafted document is made from the input {name}'s, which failed")
+                return 1
+        with open(os.path.join(d, "builtins.json"), encoding="utf-8") as f:
+            builtin = first_node(json.load(f), "builtin")
         with open(os.path.join(d, "initialisers.json"), encoding="utf-8") as f:
-            doc = craft(json.load(f))
+            doc = craft(json.load(f), builtin)
         with open(crafted, "w", encoding="utf-8") as f:
             json.dump(doc, f)
         r = subprocess.run([sys.executable, "-I", VALIDATOR, "--kinds", out, SCHEMA, *docs, crafted],

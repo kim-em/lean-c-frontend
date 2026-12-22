@@ -7813,16 +7813,24 @@ and `roundTrip` (`TypedSource/Json.lean`) are the codec;
 encoding again gives the same text (`internal.typed-json-roundtrip`
 otherwise; a `Target` has no `BEq`, so the comparison is of the
 encodings). Typing with `--emit=typed-json` runs neither lowering nor
-the checker. Every tree typing makes round-trips, and its encoding
-validates against the schema (#533): `scripts/typed-roundtrip.sh` checks
-both on every configuration of the staged oracle's corpus, on both
+the checker. For a built-in target (`Target.byName?`, those
+`--target=` names), every tree typing makes round-trips, and its
+encoding validates against the schema (#533); the encoder refuses a
+target of the caller's that is not one in every fact (`encodeChecked`:
+`cannot encode the target`), though typing types the program. `scripts/typed-roundtrip.sh`
+checks both on every configuration of the staged oracle's corpus, on both
 targets, and with `--realcode` on the real code, and
 `tests/json/typed_kinds.py` (in `tests/json/run.sh`) on small generated
-inputs that make every kind the encoder writes (read from
-`TypedSource/Json.lean`), but for those typing does not make, which only
-what it reads back from the AST has (`Init.steps`, with its steps, and
-`vlaAlloc`): a document crafted with them validates, and a unit test
-round-trips them.
+inputs that make every kind the encoder writes: those of
+`TypedSource/Json.lean`, and those of the AST's encoding functions it
+shares (`Ast/Json.lean`: a builtin's, a type's, an arithmetic kind's, an
+`asm` place's, ...), each found from the calls of the typed encoder, but
+for the AST's own expressions, in the AST value of a scalar initialiser,
+whose kinds the AST's tests check. The kinds typing does not make (those
+only what it reads back from the AST has: `Init.steps`, with its steps
+and their paths' steps, and `vlaAlloc`; and a call of an embedder's
+builtin, which the command line cannot declare) are in a document crafted
+with them, which validates, and unit tests round-trip them.
 
 ### The coverage check
 

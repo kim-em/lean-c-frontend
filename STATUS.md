@@ -877,12 +877,17 @@ requirement `hardwarefloat`).
   there must read `empty` too. `scripts/typed-roundtrip.sh` runs
   `--emit=typed-json-roundtrip` and the schema on every configuration of
   the staged oracle (`tests/staged/run.sh --list`), on both targets, and
-  with `--realcode` on the real code; `tests/json/typed_kinds.py` (in
-  tests/json/run.sh) makes every kind of the encoder, read from
-  `TypedSource/Json.lean`, from a small generated input, but for the five
-  typing does not make (`Init.steps` and its three steps, `vlaAlloc`:
-  only what typing reads back from the AST has them), which a crafted
-  document makes and a unit test round-trips. tests/json/permissive is
+  with `--realcode` on the real code (refusing the oracle's recording
+  modes; a real-code check the oracle skips fails);
+  `tests/json/typed_kinds.py` (in tests/json/run.sh) makes every kind of
+  the encoder, read from `TypedSource/Json.lean` and the AST encoding
+  functions it calls (builtins, types, arithmetic kinds, `asm` places,
+  ...), from a small generated input, but for the eight typing does not
+  make (`Init.steps`, its three steps and their paths' two, `vlaAlloc`:
+  only what typing reads back from the AST has them; the `embedder`
+  builtin, which only an embedder declares), which a crafted document
+  makes and unit tests round-trip. The guarantee is for a built-in
+  target: the encoder refuses a target of the caller's that is not one. tests/json/permissive is
   round-tripped too. The staged oracle now hashes
   `tests/aarch64/guest_preload.c` (tests/cpp/agree.sh elaborates it), whose
   output is a7f1831's on both targets. The AST, its JSON and every other
