@@ -623,6 +623,9 @@ def run(bin_):
     bad = 0
     skipped = []
     with tempfile.TemporaryDirectory() as d:
+        # (The frontend's own headers in a directory of the check's, as
+        # tests/staged/run.sh has them: $HOME may not be writable.)
+        env = dict(os.environ, XDG_CACHE_HOME=os.path.join(d, "cache"))
         docs = []
         for name, flags, src in INPUTS:
             if "--target=aarch64-linux" in flags:
@@ -634,14 +637,14 @@ def run(bin_):
             with open(c, "w", encoding="utf-8") as f:
                 f.write(src)
             r = subprocess.run([bin_, *flags, "-w", "--emit=typed-json-roundtrip", c],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=env)
             if r.returncode != 0:
                 print(f"FAIL {name}: --emit=typed-json-roundtrip: {(r.stderr or r.stdout).strip()[:400]}")
                 bad += 1
                 continue
             j = os.path.join(d, name + ".json")
             r = subprocess.run([bin_, *flags, "-w", "--emit=typed-json", "-o", j, c],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=env)
             if r.returncode != 0:
                 print(f"FAIL {name}: --emit=typed-json: {r.stderr.strip()[:400]}")
                 bad += 1
