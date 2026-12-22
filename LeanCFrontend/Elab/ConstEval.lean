@@ -353,8 +353,6 @@ def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String)
   -- decides a deep type once, where `typeBounds` walks it at each operand
   -- (quadratic in a chain of `typeof (*x)`, #485, #539).
   if !(← isVMM x.ty.ty) then return
-  let bs := (TypedSource.typeBounds x.ty.ty).filter reads
-  if bs.isEmpty then return
   let s ← get
   -- The declarations in the arms that constant conditions do not select.
   let dead := TypedSource.foldSrcE (fun acc e =>
@@ -365,7 +363,12 @@ def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String)
         | .error _ => acc
       | _ => acc)
     (fun acc _ => acc) #[] x (kept := false)
-  if dead.any (fun d => bs.contains d.var.name) then
+  -- Almost always none: the type's bounds are then not walked, and else
+  -- they are looked up in a set, and `reads` asked of the declarations in
+  -- the arms only (#539).
+  if dead.isEmpty then return
+  let bs := Std.HashSet.ofList (TypedSource.typeBounds x.ty.ty)
+  if dead.any (fun d => bs.contains d.var.name && reads d.var.name) then
     fail pos "unsupported.vla-dead-arm"
       s!"{what} of a variable length array type whose size expression is in the arm of a conditional that its constant condition does not select is not supported"
 

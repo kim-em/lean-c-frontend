@@ -2885,9 +2885,25 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       -- Any other parameter's type is kept as it is, shared with the
       -- type it was written with (`eraseBounds` would copy it along its
       -- pointers and return types; issue #19).
-      let ps ← infos.toList.mapM fun i => do
+      -- (Parameters of one variably modified type, as through one
+      -- typedef, share its erased type: erased once, not once for each,
+      -- #539.)
+      let mut psA : Array QualType := #[]
+      let mut prev : Option (QualType × QualType) := none
+      for i in infos do
         let q := i.adjusted.unqual.withWritten i.adjusted.written
-        return if (← isVMM q.ty) then eraseBounds q else q
+        if (← isVMM q.ty) then
+          let e := match prev with
+            | some (pq, pe) =>
+              if q.quals == pq.quals && q.written == pq.written &&
+                  withPtrEq q.ty pq.ty (fun _ => CType.beqS q.ty pq.ty)
+                    (fun h => h ▸ (Ast.CType.beqS_iff _ _).2 rfl) then pe
+              else eraseBounds q
+            | none => eraseBounds q
+          prev := some (q, e)
+          psA := psA.push e
+        else psA := psA.push q
+      let ps := psA.toList
       let ft : FunType := .mk ret ps variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true

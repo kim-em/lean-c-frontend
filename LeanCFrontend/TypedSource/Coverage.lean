@@ -397,10 +397,12 @@ partial def namesLM (M : Squash NamesMemo) (acc : Array String × Std.HashSet St
         Squash NamesMemo × { ns : Array String // ns = typedefNamesL acc (p :: ps) }))
 end
 
-/-- The typedef names a type was written with (the section's doc), each
-once, appended to `acc`. -/
-def writtenNames (acc : Array String) (q : QualType) : Array String :=
-  acc ++ (namesQM {} q).2.1
+/-- `typedefNamesQ q`, through the memo `M` (`namesQM`): one memo for every
+type of the program (`Index.namesOf`), so that a function type shared by
+several declarations' types is walked once, not once for each (#539). -/
+def namesQS (M : Squash NamesMemo) (q : QualType) :
+    Squash NamesMemo × { ns : Array String // ns = typedefNamesQ q } :=
+  Squash.lift M fun M0 => namesQM M0 q
 
 /-! ## The types at the places of the types the source writes
 
@@ -674,6 +676,9 @@ structure Index where
   /-- The spans of the sizes of the `Stmt.vlaBound` statements, by bound
   (the statement a `WrittenPart.boundAssign` is, #527). -/
   vlaBounds : Std.HashMap String (Array Span) := {}
+  /-- The memo of the typedef names of the function types met so far
+  (`namesQS`). -/
+  namesMemo : Squash NamesMemo := Squash.mk {}
   /-- The texts of the `pragma` statements, and the operand counts (outputs
   and inputs) and whether basic, of the `asm` statements, by position
   (#527). -/
@@ -696,7 +701,17 @@ def addNames (ix : Index) (ns : Array String) : Index :=
   let ix := { ix with names := {} }
   { ix with names := ns.foldl (·.insert ·) s }
 
-def addType (ix : Index) (q : QualType) : Index := ix.addNames (writtenNames #[] q)
+/-- The typedef names a type was written with (`typedefNamesQ`, through
+the index's memo, `namesQS`), each once. -/
+def namesOf (ix : Index) (q : QualType) : Index × Array String :=
+  let M := ix.namesMemo
+  let ix := { ix with namesMemo := Squash.mk {} }
+  let (M', r) := namesQS M q
+  ({ ix with namesMemo := M' }, r.1)
+
+def addType (ix : Index) (q : QualType) : Index :=
+  let (ix, ns) := ix.namesOf q
+  ix.addNames ns
 
 /-- The types `vs` of the entity declared at `pos` (`atPos`). -/
 def addAt (ix : Index) (pos : SrcPos) (vs : Array View) : Index :=
@@ -721,7 +736,9 @@ have typedef names, or `always`, for a node or a part that a type name
 types to, whose declarator's derivations are checked against them
 (`derive`, #524). -/
 def addTypes (ix : Index) (sp : Span) (qs : Array QualType) (always : Bool := false) : Index :=
-  let ns := qs.foldl writtenNames #[]
+  let (ix, ns) := qs.foldl (init := (ix, #[])) fun (ix, acc) q =>
+    let (ix, ns) := ix.namesOf q
+    (ix, acc ++ ns)
   if ns.isEmpty && !always then ix else
   let ix := ix.addNames ns
   let m := ix.types
@@ -905,10 +922,11 @@ def part (ix : Index) : WrittenPart → Index
       { ix with voidParams := s.insert sp.first }
     else (ix.addTypes sp #[q] (always := true)).addTag sp "voidParam (not void)"
   | .modeBase q pos sp =>
-    let ix := (ix.addType q).addTag sp "modeBase"
+    let (ix, ns) := ix.namesOf q
+    let ix := (ix.addNames ns).addTag sp "modeBase"
     let m := ix.modes
     let ix := { ix with modes := {} }
-    { ix with modes := appendAt m pos (writtenNames #[] q) }
+    { ix with modes := appendAt m pos ns }
   | .text owner i _ _ sp =>
     -- (And by its owner and index: `textTag`.)
     (ix.addTag sp "text").addTag sp (textTag owner i)
