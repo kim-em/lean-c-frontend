@@ -435,27 +435,25 @@ program, whose uses and declarations are then not looked up (#539). -/
 @[inline] def Deprecations.noOrdinary (ds : Deprecations) : Bool :=
   ds.globals.isEmpty && ds.functions.isEmpty && ds.locals.isEmpty && ds.byScope.isEmpty
 
-structure State where
+/-- The parts of the elaboration `State` set when it starts and only read after. -/
+structure StateConfig where
   target : Target
   dialect : Dialect
   opts : Options
-  composites : Array Composite := #[]
-  enums : Array EnumInfo := #[]
-  /-- Innermost last; index 0 is file scope. -/
-  scopes : Array Scope := #[{ kind := .file }]
-  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
-  ordinary : ScopedMap OrdBinding := {}
-  tags : ScopedMap TagBinding := {}
-  globals : Array GlobalVar := #[]
-  functions : Array TypedSource.FunctionDecl := #[]
-  strings : Array StringData := #[]
+  /-- The type `__builtin_va_list`. -/
+  vaList : QualType := default
+  /-- Files that the preprocessor marked as system headers; warnings in
+  them are not reported. -/
+  systemFiles : Std.HashSet String := {}
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` about the translation unit as a whole
+(its symbols, sections and file-scope entities), seldom changed. -/
+structure StateLinkage where
   /-- The other names of the symbols of `globals` and `functions`
   (`Program.sharedGlobals`, `Program.sharedFunctions`), set by
   `resolveSymbols` at the end. -/
   sharedGlobals : Array GlobalVar := #[]
-  /-- The typed initialiser of each object of `globals` that has one, by
-  index (`TypedSource.Program.globalInits`). -/
-  typedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   /-- The typed initialisers of `sharedGlobals`, by index. -/
   sharedTypedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
   sharedFunctions : Array TypedSource.FunctionDecl := #[]
@@ -468,9 +466,6 @@ structure State where
   /-- The number of redeclarations of objects and functions so far, each
   a position added to `declLocs` (`State.withDiagnosticsOf`). -/
   redeclarations : Nat := 0
-  /-- Every identifier with external or internal linkage declared so far,
-  including at block scope (C11 6.2.2p4 refers to these). -/
-  linked : Std.HashMap String OrdBinding := {}
   /-- The identifiers whose latest declaration with linkage is an implicit
   declaration of a function (`implicitDeclaration`), with its type. Each
   is bound in the block it is made in only (`implicitDepth`), but a later
@@ -495,25 +490,6 @@ structure State where
   first atomic variant with them was formed while the composite was
   incomplete (`atomicVariant`). -/
   atomicVariantsCV : Std.HashMap (Nat × Bool × Bool) Bool := {}
-  /-- The first entity of each symbol in `globals`, `functions` and
-  `strings`. Several C names may share a symbol through assembler names;
-  `resolveSymbols` makes them one entity at the end. -/
-  symbols : Std.HashMap String SymOwner := {}
-  /-- While an operand that `discarded` discards is typed, for each symbol
-  whose entry in `symbols` the operand changed, whether `symbols` had it
-  before the operand (`noteSymbol`): what `State.discarding` asks of the
-  state before it, which `discarded` therefore does not keep (#397); `none`
-  outside every such operand. -/
-  symbolsBefore : Option (Std.HashMap String Bool) := none
-  /-- While an operand that `discarded` discards is typed, the names whose
-  entry in `linked` the operand set to an object (`noteLinked`): those
-  `State.discarding` may erase, so that it need not go through every name
-  of the translation unit (#408); `none` outside every such operand. -/
-  linkedObjects : Option (Array String) := none
-  diags : Array Diagnostic := #[]
-  errors : Nat := 0
-  /-- The type `__builtin_va_list`. -/
-  vaList : QualType := default
   /-- The pointer types a parameter adjusted from a typedef of array or
   function type gets (`adjustParam`), by the typedef name and the
   pointee's unqualified type (`adjustedKey`), for the typedefs declared at
@@ -527,32 +503,11 @@ structure State where
   looks here only when the typedef in scope does not decide (issue
   #234). -/
   adjustedNames : Std.HashMap String (Array CType) := {}
-  /-- The generated names (issue #405): for each role (the base of the
-  name, `x`, `__compound_literal`, `__vla_bound`, and whether it is in
-  code checked but not evaluated, `sourceDepth`), the next number of the
-  automatic objects and temporaries of the function definition being
-  elaborated, from its declarator on (`State.definition`); outside one,
-  `fileLocalNames`'s (`freshLocalSlot`). -/
-  localNames : Std.HashMap String Nat := {}
   /-- `localNames` outside every function definition: of the prototype
   scopes of declarations, which the AST does not keep. -/
   fileLocalNames : Std.HashMap String Nat := {}
-  /-- The function definition being elaborated, from its declarator on:
-  the owner it is of the strings, lifted objects and compound literals
-  made in it (`freshOwned`, `State.owner`), and its place among the unit's
-  definitions (from 1; `freshTemp`). -/
-  definition : Option (String × Nat) := none
   /-- The number of function definitions begun. -/
   definitions : Nat := 0
-  /-- Outside a function definition, the owner (`State.owner`) that the
-  file-scope declarator being elaborated is (`declOne`), or else the
-  first of its declaration, of the strings and compound literals made
-  there (`freshOwned`). -/
-  declOwner : Option String := none
-  /-- Whether `declOwner` is already the first declarator's, which the
-  declaration's specifiers were elaborated with, for `declOne` not to
-  count that declarator again. -/
-  declOwnerFirst : Bool := false
   /-- For each name and kind of owner (`State.owner`), how many
   definitions, or declarations, of the name have begun. -/
   ownerUses : Std.HashMap String Nat := {}
@@ -566,18 +521,131 @@ structure State where
   redeclared with a qualified function type, for a probe to tell whether
   it declared anything (`compoundAsList?`). -/
   tableEdits : Nat := 0
-  /-- How many expressions checked but not evaluated (`typedOnly`) are
-  being typed: inside one, generated names are typing's own (numbered
-  `sN`, `freshLocalSlot`, `freshOwned`), and what it makes goes to
-  `sourceOnly`. -/
-  sourceDepth : Nat := 0
-  /-- Whether the statement expression about to be elaborated is an `asm`
-  output or memory operand (through parentheses), whose lvalue GCC takes
-  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
-  asmStmtExprOperand : Bool := false
-  /-- What `typedOnly` kept of the expressions it typed
-  (`TypedSource.Program.sourceOnly`). -/
-  sourceOnly : TypedSource.SourceOnly := {}
+  /-- The prototypes of the libc builtins called so far, by C name: a
+  declaration of the name must be compatible with it (`externCall`). -/
+  builtinProtos : Std.HashMap String Ast.FunType := {}
+  /-- The functions the frontend declared on first use (`externFunction`),
+  by C name, which no declaration of the program has declared since: the
+  index into `functions`, what calls it and the identifier of the
+  refusals of its use (`externFunction`'s `what` and `inUseId`). The
+  program's first declaration of the name declares that function
+  (`declareFunction`), as in GCC, where the call and the declaration name
+  one function (#389). -/
+  madeFunctions : Std.HashMap String (Nat × String × String) := {}
+  /-- The source regions written under `__extension__`. -/
+  extRegions : Array (SrcPos × SrcPos) := #[]
+  /-- The order of the translation unit's positions (`Ast.Program.sections`),
+  from the tokens of `DeclSource`, for `SrcPos.within`. -/
+  order : Ast.SectionIndex := {}
+  /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
+  sorted: set at the end of the translation unit (`resolveSymbols`). -/
+  usedExternals : Array String := #[]
+  /-- Typing the argument of an `assume` attribute (`keepAssumeArg`), whose
+  declarations of objects and functions the entities do not get: the type
+  each declares is kept as written whatever its typedef names
+  (`TypedSource.WrittenPart.declaredType`, #524). -/
+  declaredTypesAll : Bool := false
+  /-- The `gnu_inline` definitions a later definition replaced
+  (`TypedSource.Program.replacedFunctions`), each as it was before the
+  later one was declared, with the index of the first token of its body,
+  by which they are put in source order at the end. -/
+  replacedFunctions : Array (Nat × TypedSource.FunctionDecl) := #[]
+  /-- The index of the first token of the body of each function defined
+  so far (by its index in `functions`), for `replacedFunctions`. -/
+  definedAt : Std.HashMap Nat Nat := {}
+  /-- The system headers (by file) and profile diagnostics already reported
+  in them: in a system header only the first use of each rejected class is
+  reported (`profileCheck`), so that including `<stdatomic.h>` gives one
+  diagnostic rather than one per declaration. -/
+  profileReported : Std.HashSet (String × String) := {}
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` about particular kinds of declarations
+and types, seldom changed. -/
+structure StateDecls where
+  /-- With `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #460),
+  the functions (by name: every function has linkage, so a name with
+  linkage is one function in the translation unit) whose last definition
+  so far has an empty `()` (a `gnu_inline` definition may be replaced). Their type is C17's, without a prototype; a call
+  with arguments of one of them is refused (`expr.call-args`). -/
+  emptyParamDefs : Std.HashSet String := {}
+  /-- Whether `#pragma STDC FENV_ACCESS ON` is in effect here (C11 7.6.1):
+  the state the last such pragma of the file, or of the enclosing compound
+  statements, set (`docs/AST.md`, *The floating-point environment*). -/
+  fenvOn : Bool := false
+  /-- Whether C23's `#pragma STDC FENV_ROUND FE_TONEAREST` is in effect
+  here (C23 7.6.2), which `FENV_ACCESS ON` may not accompany (a constant
+  rounding mode is not supported). -/
+  fenvRoundNearest : Bool := false
+  /-- For each function defined old-style (an identifier list, or `()`
+  before C23) (by index), the promoted types of its parameters, against
+  which a prototype is checked (C11 6.7.6.3p15). -/
+  krDefs : Std.HashMap Nat (Array QualType) := {}
+  /-- The functions defined old-style whose parameters GCC forgets, as the
+  first declaration of one of its built-in library functions
+  (`oldStyleBuiltin`, #389), by index: the composite of the types of the
+  definition and the later declarations, which those must be compatible
+  with. The function keeps the definition's type (without a prototype),
+  which its parameters agree with (6.9.1), and the references made after a
+  prototype have that prototype's composite (C11 6.2.7p4). -/
+  krForgotten : Std.HashMap Nat FunType := {}
+  /-- The functions defined old-style, as the first declaration of one of
+  GCC's built-in library functions with a prototype that GCC keeps for the
+  later declarations (`oldStyleBuiltin`, #389), by index: a later
+  prototype is not supported. -/
+  krBuiltinProto : Std.HashSet Nat := {}
+  /-- The structures, unions and enums whose definitions are being
+  elaborated (their member or enumerator lists are open), so that a nested
+  definition of the same tag is rejected rather than taken for a
+  completion of a forward declaration. -/
+  definingComposites : Std.HashSet CompositeId := {}
+  /-- With `Options.recordFolds`, the integer constant expressions folded
+  so far (array sizes, enumerator values, case labels, bit-field widths,
+  alignments, designators, static assertions), with their values. -/
+  folds : Array (Ast.Expr × Int) := #[]
+  definingEnums : Std.HashSet EnumId := {}
+  /-- The composites with an atomic part (`containsAtomic`), recorded when
+  each is completed (`noteAtomicContaining`). -/
+  atomicContaining : Std.HashSet CompositeId := {}
+  /-- The completed structures with a flexible array member, and the
+  completed unions that contain one (through unions), computed once when
+  each is completed (`containsFlexibleArray`). -/
+  flexContaining : Std.HashSet CompositeId := {}
+  /-- The objects (by index into `globals`) that some declaration gave an
+  assembler name, even one equal to the C name. -/
+  asmLabeledGlobals : Std.HashSet Nat := {}
+  /-- The objects (by index into `globals`) whose alignment is at least
+  their final type's (`Decl.finish`): some declaration of them has no
+  `aligned` attribute, or has one where their type is incomplete. GCC
+  lowers the alignment of the others to their `aligned` attributes'
+  (#350): `long a __attribute__((aligned(4)));` is aligned to 4, while
+  `struct S s __attribute__((aligned(2))); struct S { double d; };` is
+  aligned to 8. -/
+  typeAlignedGlobals : Std.HashSet Nat := {}
+  /-- The objects (by index into `globals`) that some declaration gave the
+  `common` attribute, and those it gave `nocommon`, each when it was not
+  ignored for conflicting with the other (`declCommon`). -/
+  commonSeen : Std.HashSet Nat := {}
+  nocommonSeen : Std.HashSet Nat := {}
+  /-- The hidden bounds of variable length array type names inside the
+  size expressions of a parameter declarator (`int (*a)[sizeof (int[n])]`),
+  elaborated before the function's context exists: the definition's body
+  declares those its parameters' bounds evaluate (`Elab/Body.lean`,
+  `functionBody`). -/
+  protoLocals : Array Ast.LocalVar := #[]
+  /-- The deprecated members of the structure or union whose members are
+  being elaborated, by name (`structSpec` records them in
+  `Deprecations.members`). -/
+  pendingMemberDeps : Array (String × DeprecatedInfo) := #[]
+  /-- The deprecated enumeration constants of the parameter list typed
+  last (`funParams`): a function definition's body sees them again, with
+  their deprecation (`elabFunctionDef`). -/
+  paramScopeDeps : Array (String × DeprecatedInfo) := #[]
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` about initialisers and particular
+expressions, seldom changed. -/
+structure StateInits where
   /-- The next key of an initialiser (`ITree.expr`): keys increase in the
   order initialisers are elaborated, which is initialiser-list order. -/
   initKey : Nat := 0
@@ -611,19 +679,6 @@ structure State where
   (`InitMarks.symbolFree`), by their first key (`TypedSource.Init.firstKey?`),
   which renaming leaves as they are (`resolveSymbols`). -/
   symbolFreeInits : Std.HashSet Nat := {}
-  /-- Per function (by index), what its declarations so far say
-  (`FunAux`). -/
-  funAux : Std.HashMap Nat FunAux := {}
-  /-- The functions whose bodies use `__builtin_va_arg_pack` or
-  `__builtin_va_arg_pack_len`, with the first use: each must end up an
-  inline definition only (`finish`). -/
-  vaArgPackUses : Array (String × String × SrcPos) := #[]
-  /-- With `--empty-params-as-void` (`Options.emptyParamsAsVoid`, #460),
-  the functions (by name: every function has linkage, so a name with
-  linkage is one function in the translation unit) whose last definition
-  so far has an empty `()` (a `gnu_inline` definition may be replaced). Their type is C17's, without a prototype; a call
-  with arguments of one of them is refused (`expr.call-args`). -/
-  emptyParamDefs : Std.HashSet String := {}
   /-- With `--empty-params-as-void`, the calls with arguments whose callee
   designates a function (but those the prototype `(void)` refuses
   already): its name, the call's position and its number of arguments.
@@ -683,89 +738,97 @@ structure State where
   type as declared, so a call whose result type is one of them may have a
   `may_alias` type (`Elab.rvalueMayAlias`). -/
   mayAliasResults : Array CType := #[]
-  /-- Files that the preprocessor marked as system headers; warnings in
-  them are not reported. -/
-  systemFiles : Std.HashSet String := {}
+  /-- In the initialiser of a `constexpr` object (`constexprObject`), which is
+  constant like a static one, whatever the object's storage
+  (`compoundAsList?`), and where, the declaration being underspecified, no
+  tag may be declared (C23 6.7.1p12, 6.7.2.3;
+  `decl.constexpr-tag-definition`). -/
+  inConstexprInit : Bool := false
+  deriving Inhabited
+
+/-- The state of elaboration. The fields changed while most declarations and
+expressions are elaborated are its own; the others are in the parent
+structures, so that each change of the state copies fewer fields (#539). -/
+structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
+  composites : Array Composite := #[]
+  enums : Array EnumInfo := #[]
+  /-- Innermost last; index 0 is file scope. -/
+  scopes : Array Scope := #[{ kind := .file }]
+  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
+  ordinary : ScopedMap OrdBinding := {}
+  tags : ScopedMap TagBinding := {}
+  globals : Array GlobalVar := #[]
+  functions : Array TypedSource.FunctionDecl := #[]
+  strings : Array StringData := #[]
+  /-- The typed initialiser of each object of `globals` that has one, by
+  index (`TypedSource.Program.globalInits`). -/
+  typedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
+  /-- Every identifier with external or internal linkage declared so far,
+  including at block scope (C11 6.2.2p4 refers to these). -/
+  linked : Std.HashMap String OrdBinding := {}
+  /-- The first entity of each symbol in `globals`, `functions` and
+  `strings`. Several C names may share a symbol through assembler names;
+  `resolveSymbols` makes them one entity at the end. -/
+  symbols : Std.HashMap String SymOwner := {}
+  /-- While an operand that `discarded` discards is typed, for each symbol
+  whose entry in `symbols` the operand changed, whether `symbols` had it
+  before the operand (`noteSymbol`): what `State.discarding` asks of the
+  state before it, which `discarded` therefore does not keep (#397); `none`
+  outside every such operand. -/
+  symbolsBefore : Option (Std.HashMap String Bool) := none
+  /-- While an operand that `discarded` discards is typed, the names whose
+  entry in `linked` the operand set to an object (`noteLinked`): those
+  `State.discarding` may erase, so that it need not go through every name
+  of the translation unit (#408); `none` outside every such operand. -/
+  linkedObjects : Option (Array String) := none
+  diags : Array Diagnostic := #[]
+  errors : Nat := 0
+  /-- The generated names (issue #405): for each role (the base of the
+  name, `x`, `__compound_literal`, `__vla_bound`, and whether it is in
+  code checked but not evaluated, `sourceDepth`), the next number of the
+  automatic objects and temporaries of the function definition being
+  elaborated, from its declarator on (`State.definition`); outside one,
+  `fileLocalNames`'s (`freshLocalSlot`). -/
+  localNames : Std.HashMap String Nat := {}
+  /-- The function definition being elaborated, from its declarator on:
+  the owner it is of the strings, lifted objects and compound literals
+  made in it (`freshOwned`, `State.owner`), and its place among the unit's
+  definitions (from 1; `freshTemp`). -/
+  definition : Option (String × Nat) := none
+  /-- Outside a function definition, the owner (`State.owner`) that the
+  file-scope declarator being elaborated is (`declOne`), or else the
+  first of its declaration, of the strings and compound literals made
+  there (`freshOwned`). -/
+  declOwner : Option String := none
+  /-- Whether `declOwner` is already the first declarator's, which the
+  declaration's specifiers were elaborated with, for `declOne` not to
+  count that declarator again. -/
+  declOwnerFirst : Bool := false
+  /-- How many expressions checked but not evaluated (`typedOnly`) are
+  being typed: inside one, generated names are typing's own (numbered
+  `sN`, `freshLocalSlot`, `freshOwned`), and what it makes goes to
+  `sourceOnly`. -/
+  sourceDepth : Nat := 0
+  /-- Whether the statement expression about to be elaborated is an `asm`
+  output or memory operand (through parentheses), whose lvalue GCC takes
+  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
+  asmStmtExprOperand : Bool := false
+  /-- What `typedOnly` kept of the expressions it typed
+  (`TypedSource.Program.sourceOnly`). -/
+  sourceOnly : TypedSource.SourceOnly := {}
+  /-- Per function (by index), what its declarations so far say
+  (`FunAux`). -/
+  funAux : Std.HashMap Nat FunAux := {}
+  /-- The functions whose bodies use `__builtin_va_arg_pack` or
+  `__builtin_va_arg_pack_len`, with the first use: each must end up an
+  inline definition only (`finish`). -/
+  vaArgPackUses : Array (String × String × SrcPos) := #[]
   /-- The function definition being elaborated, if any. -/
   fn : Option FnCtx := none
-  /-- Whether `#pragma STDC FENV_ACCESS ON` is in effect here (C11 7.6.1):
-  the state the last such pragma of the file, or of the enclosing compound
-  statements, set (`docs/AST.md`, *The floating-point environment*). -/
-  fenvOn : Bool := false
-  /-- Whether C23's `#pragma STDC FENV_ROUND FE_TONEAREST` is in effect
-  here (C23 7.6.2), which `FENV_ACCESS ON` may not accompany (a constant
-  rounding mode is not supported). -/
-  fenvRoundNearest : Bool := false
   /-- The values of the `constexpr` objects with static storage, by
   reference key (`linkKey`) (C23 6.7.1); they are named constants in
   constant expressions (6.6). -/
   constants : Std.HashMap String StaticInit := {}
-  /-- For each function defined old-style (an identifier list, or `()`
-  before C23) (by index), the promoted types of its parameters, against
-  which a prototype is checked (C11 6.7.6.3p15). -/
-  krDefs : Std.HashMap Nat (Array QualType) := {}
-  /-- The functions defined old-style whose parameters GCC forgets, as the
-  first declaration of one of its built-in library functions
-  (`oldStyleBuiltin`, #389), by index: the composite of the types of the
-  definition and the later declarations, which those must be compatible
-  with. The function keeps the definition's type (without a prototype),
-  which its parameters agree with (6.9.1), and the references made after a
-  prototype have that prototype's composite (C11 6.2.7p4). -/
-  krForgotten : Std.HashMap Nat FunType := {}
-  /-- The functions defined old-style, as the first declaration of one of
-  GCC's built-in library functions with a prototype that GCC keeps for the
-  later declarations (`oldStyleBuiltin`, #389), by index: a later
-  prototype is not supported. -/
-  krBuiltinProto : Std.HashSet Nat := {}
-  /-- The structures, unions and enums whose definitions are being
-  elaborated (their member or enumerator lists are open), so that a nested
-  definition of the same tag is rejected rather than taken for a
-  completion of a forward declaration. -/
-  definingComposites : Std.HashSet CompositeId := {}
-  /-- With `Options.recordFolds`, the integer constant expressions folded
-  so far (array sizes, enumerator values, case labels, bit-field widths,
-  alignments, designators, static assertions), with their values. -/
-  folds : Array (Ast.Expr × Int) := #[]
-  definingEnums : Std.HashSet EnumId := {}
-  /-- The composites with an atomic part (`containsAtomic`), recorded when
-  each is completed (`noteAtomicContaining`). -/
-  atomicContaining : Std.HashSet CompositeId := {}
-  /-- The completed structures with a flexible array member, and the
-  completed unions that contain one (through unions), computed once when
-  each is completed (`containsFlexibleArray`). -/
-  flexContaining : Std.HashSet CompositeId := {}
-  /-- The objects (by index into `globals`) that some declaration gave an
-  assembler name, even one equal to the C name. -/
-  asmLabeledGlobals : Std.HashSet Nat := {}
-  /-- The objects (by index into `globals`) whose alignment is at least
-  their final type's (`Decl.finish`): some declaration of them has no
-  `aligned` attribute, or has one where their type is incomplete. GCC
-  lowers the alignment of the others to their `aligned` attributes'
-  (#350): `long a __attribute__((aligned(4)));` is aligned to 4, while
-  `struct S s __attribute__((aligned(2))); struct S { double d; };` is
-  aligned to 8. -/
-  typeAlignedGlobals : Std.HashSet Nat := {}
-  /-- The prototypes of the libc builtins called so far, by C name: a
-  declaration of the name must be compatible with it (`externCall`). -/
-  builtinProtos : Std.HashMap String Ast.FunType := {}
-  /-- The functions the frontend declared on first use (`externFunction`),
-  by C name, which no declaration of the program has declared since: the
-  index into `functions`, what calls it and the identifier of the
-  refusals of its use (`externFunction`'s `what` and `inUseId`). The
-  program's first declaration of the name declares that function
-  (`declareFunction`), as in GCC, where the call and the declaration name
-  one function (#389). -/
-  madeFunctions : Std.HashMap String (Nat × String × String) := {}
-  /-- The objects (by index into `globals`) that some declaration gave the
-  `common` attribute, and those it gave `nocommon`, each when it was not
-  ignored for conflicting with the other (`declCommon`). -/
-  commonSeen : Std.HashSet Nat := {}
-  nocommonSeen : Std.HashSet Nat := {}
-  /-- The source regions written under `__extension__`. -/
-  extRegions : Array (SrcPos × SrcPos) := #[]
-  /-- The order of the translation unit's positions (`Ast.Program.sections`),
-  from the tokens of `DeclSource`, for `SrcPos.within`. -/
-  order : Ast.SectionIndex := {}
   /-- The size expressions of the variable length array declarators
   elaborated so far whose hidden bounds are not yet set by a statement:
   each bound's name, its (rvalue) size expression and position. The
@@ -796,9 +859,6 @@ structure State where
   of the entities with external linkage become `usedExternals`
   (`resolveSymbols`). -/
   extUses : Std.HashSet String := {}
-  /-- The external symbols the unit uses (`Ast.Program.usedExternals`),
-  sorted: set at the end of the translation unit (`resolveSymbols`). -/
-  usedExternals : Array String := #[]
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
   `TypedSource.Program.typeofOperands`): each entry is reserved before its
@@ -814,19 +874,6 @@ structure State where
   does not hold (`TypedSource.WrittenPart`), in the order typing made
   them, as `constExprs`. -/
   writtenParts : Array TypedSource.WrittenPart := #[]
-  /-- Typing the argument of an `assume` attribute (`keepAssumeArg`), whose
-  declarations of objects and functions the entities do not get: the type
-  each declares is kept as written whatever its typedef names
-  (`TypedSource.WrittenPart.declaredType`, #524). -/
-  declaredTypesAll : Bool := false
-  /-- The `gnu_inline` definitions a later definition replaced
-  (`TypedSource.Program.replacedFunctions`), each as it was before the
-  later one was declared, with the index of the first token of its body,
-  by which they are put in source order at the end. -/
-  replacedFunctions : Array (Nat × TypedSource.FunctionDecl) := #[]
-  /-- The index of the first token of the body of each function defined
-  so far (by its index in `functions`), for `replacedFunctions`. -/
-  definedAt : Std.HashMap Nat Nat := {}
   /-- The arguments as written of the builtin call being typed that typing
   folded into it (`TypedSource.ExprNode.foldedArgs`), in order: each call
   takes those it pushed (`withFoldedArgs`). -/
@@ -844,12 +891,6 @@ structure State where
   it is lifted to, without the bounds of its declared type
   (`FnCtx.staticViews`). Only its address can be used there. -/
   inStaticInit : Bool := false
-  /-- In the initialiser of a `constexpr` object (`constexprObject`), which is
-  constant like a static one, whatever the object's storage
-  (`compoundAsList?`), and where, the declaration being underspecified, no
-  tag may be declared (C23 6.7.1p12, 6.7.2.3;
-  `decl.constexpr-tag-definition`). -/
-  inConstexprInit : Bool := false
   /-- While a static initialiser of a structure with a flexible array
   member is resolved (`elabStaticInit`): the structure's composite and its
   members with that member as an array long enough for any initialiser.
@@ -857,12 +898,6 @@ structure State where
   inside it are elaborated without them (`withoutInitFlex`), so that they
   see the member's declared, incomplete type. -/
   initFlex : Option (Nat × Array Member) := none
-  /-- The hidden bounds of variable length array type names inside the
-  size expressions of a parameter declarator (`int (*a)[sizeof (int[n])]`),
-  elaborated before the function's context exists: the definition's body
-  declares those its parameters' bounds evaluate (`Elab/Body.lean`,
-  `functionBody`). -/
-  protoLocals : Array Ast.LocalVar := #[]
   /-- The automatic objects of the current function, by unique name, that
   could not have been declared `register` because the source takes their
   address (`LocalVar.notRegisterable`, `noteAddress`). Kept by every
@@ -872,11 +907,6 @@ structure State where
   addrTaken : Std.HashSet String := {}
   /-- The prototype scopes open, innermost first (`ProtoParams`). -/
   protoParams : List ProtoParams := []
-  /-- The system headers (by file) and profile diagnostics already reported
-  in them: in a system header only the first use of each rejected class is
-  reported (`profileCheck`), so that including `<stdatomic.h>` gives one
-  diagnostic rather than one per declaration. -/
-  profileReported : Std.HashSet (String × String) := {}
   /-- The nodes of types decided variably modified or not (`isVMM`). -/
   nonVM : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
   /-- The array types formed by declarators, with their `chainInfo`
@@ -888,18 +918,10 @@ structure State where
   declScopes : DeclScopes := {}
   /-- The entities declared `deprecated` (#473). -/
   deprecations : Deprecations := {}
-  /-- The deprecated members of the structure or union whose members are
-  being elaborated, by name (`structSpec` records them in
-  `Deprecations.members`). -/
-  pendingMemberDeps : Array (String × DeprecatedInfo) := #[]
   /-- The name, position and deprecation (`noteDeclaration`) of the
   ordinary declaration being elaborated, until it binds the name
   (`bindOrdinaryIn`) or ends. -/
   pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
-  /-- The deprecated enumeration constants of the parameter list typed
-  last (`funParams`): a function definition's body sees them again, with
-  their deprecation (`elabFunctionDef`). -/
-  paramScopeDeps : Array (String × DeprecatedInfo) := #[]
   deriving Inhabited
 
 /-- `noteDeclaration`, for the entity `b` that `name` is bound to at `depth`. -/
