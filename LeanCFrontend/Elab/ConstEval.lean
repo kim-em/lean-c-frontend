@@ -349,6 +349,10 @@ the bound, which GCC computes there (14, as a black box: the size is `4 *
 (n + 1)`, and `n` is incremented; #400). -/
 def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String)
     (reads : String → Bool := fun _ => true) : ElabM Unit := do
+  -- A type that is not variably modified has no hidden bound; `isVMM`
+  -- decides a deep type once, where `typeBounds` walks it at each operand
+  -- (quadratic in a chain of `typeof (*x)`, #485, #539).
+  if !(← isVMM x.ty.ty) then return
   let bs := (TypedSource.typeBounds x.ty.ty).filter reads
   if bs.isEmpty then return
   let s ← get
