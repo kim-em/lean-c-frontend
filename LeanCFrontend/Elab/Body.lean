@@ -2490,8 +2490,10 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     -- before C23, can only pass: `int f(...)`, #389).
     if !(← isC23) then
       let last ← elabRaw args[1]!
-      -- (Checked, not passed: kept as written, #508.)
+      -- (Checked, not passed: kept as written, #508; the objects it makes
+      -- are the function's all the same, `dropped`, #501.)
       keepFoldedArg last
+      dropped last
       if ← isZeroScalarConstant last then return some (mk .vaStart #[ap] voidT)
       match last.node, c.lastParam with
       | .var (.local x), some p => if x != p then warn last.loc "expr.va-start-last" "second argument to va_start is not the last named parameter"

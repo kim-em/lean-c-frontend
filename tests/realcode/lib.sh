@@ -286,6 +286,17 @@ staged_hash_excluded() {
     >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the excluded files"; fail=1; }
 }
 
+# staged_hash_config LABEL DIR STD FLAGS... -- FILES...: the staged oracle's
+# lines for units that the runner also elaborates in a configuration other
+# than the project's (#501), keyed `LABEL/FILE@-std=STD,FLAG,...`
+# (staged_hash.py, STAGED_CONFIG).
+staged_hash_config() {
+  local label=$1
+  staged_wanted "$label" || return 0
+  STAGED_CONFIG=1 staged_hash "$@" \
+    >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the units in another configuration"; fail=1; }
+}
+
 # staged_finish NAME: the end of a runner's staged collection.
 staged_finish() {
   if [ "$fail" = 0 ]; then echo "$1" >> "$STAGED_HASHES.done"; fi

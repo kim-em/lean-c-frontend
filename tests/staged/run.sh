@@ -5,7 +5,10 @@
 # dialect and flags each file's suite gives it: STAGED_FLAG_TABLE, `one`),
 # must hash to what the elaborator before the split gave:
 #  - on every C file of the corpus (tests/**/*.c but tests/aarch64 and
-#    tests/realcode), for the default target, as recorded in
+#    tests/realcode), for the default target, in its base configuration
+#    (the entry `PATH`) and in each other configuration some suite runs it
+#    in (the entry `PATH@OPTS`, #501: tests/staged/configs.py, `one`), as
+#    recorded in
 #    tests/staged/oracle.txt, whose header records the host compiler and C
 #    library (with others, only the entries that depend on no header of
 #    the host are compared, and the run says so: an entry that includes a
@@ -22,10 +25,15 @@
 #  - with --realcode, on every translation unit of the real code
 #    (tests/realcode/run.sh, musl.sh and valkey.sh, each unit with its
 #    project's flags, and the projects' excluded files: c-testsuite's
-#    since #502; sqlite3.c, which run.sh also elaborates under
-#    --reject=atomics, with and without -DSQLITE_MEMORY_BARRIER=, in its
-#    project's configuration only, as a corpus file run in several,
-#    below), as recorded in tests/staged/oracle-realcode.txt. The real code includes the host's
+#    since #502; and, since #501, the units some suite elaborates in
+#    another configuration again in it, as the entry LABEL/FILE@OPTS:
+#    sqlite3.c in the two of tests/realcode/run.sh, under
+#    --reject=atomics, with and without -DSQLITE_MEMORY_BARRIER=, such as
+#    `SQLite/sqlite3.c@-std=gnu17,--reject=atomics`, and SQLite's and
+#    Lua's units as tests/cpp/agree.sh elaborates them, with
+#    -DSQLITE_THREADSAFE=0 and -DLUA_USE_JUMPTABLE=0; its other projects'
+#    flags are their runners'), as recorded in
+#    tests/staged/oracle-realcode.txt. The real code includes the host's
 #    system headers, so these hashes hold on a host with the same ones: the
 #    file records the host's GCC and C library, and on another host the
 #    check is skipped (and says so) before any project is run. Every
@@ -60,7 +68,10 @@
 #                                 with the built lean-cfront (or
 #                                 $LEAN_CFRONT): a corpus file (its path,
 #                                 from the repository's root or absolute,
-#                                 such as tests/elab/ok/vla.c) in oracle.txt
+#                                 such as tests/elab/ok/vla.c: its entry
+#                                 and those of its other configurations
+#                                 recorded; or one of these, PATH@OPTS,
+#                                 alone) in oracle.txt
 #                                 and oracle-aarch64.txt, where it is
 #                                 recorded and this host has the compiler
 #                                 the header records (each other skipped,
@@ -80,7 +91,13 @@
 #                                 header records)
 #        run.sh --record-new NOTE ENTRY...  add entries for corpus files
 #                                 that the oracle does not record yet
-#                                 (newer than the oracle), with the built
+#                                 (newer than the oracle: a path, the
+#                                 entries of all the file's configurations,
+#                                 none recorded yet), or for a configuration
+#                                 of a file it records that it does not
+#                                 record yet (PATH@OPTS, added where the
+#                                 target has that configuration and
+#                                 records the file), with the built
 #                                 lean-cfront (or $LEAN_CFRONT): in
 #                                 oracle.txt and oracle-aarch64.txt, for
 #                                 each target whose corpus has the file
@@ -113,9 +130,14 @@
 #                                 interface, kept)
 #        run.sh --fingerprints          print the compiler and C library
 #                                 fingerprints the headers compare
-# STAGED_ORACLE, STAGED_ORACLE64 and STAGED_ORACLERC (the oracle files)
-# and STAGED_CORPUS_ROOT (the directory whose tests/ is the corpus) are
-# for the self-test.
+#        run.sh --list            print every corpus entry a check computes,
+#                                 and its options, without running the
+#                                 frontend (the second target's after
+#                                 `aarch64-linux `, with the cross compiler)
+# STAGED_ORACLE, STAGED_ORACLE64 and STAGED_ORACLERC (the oracle files),
+# STAGED_CORPUS_ROOT (the directory whose tests/ is the corpus) and
+# STAGED_CONFIGS (the script that gives the other configurations, `one`)
+# are for the self-test.
 # An intended change of output re-records the oracle with --update, in a
 # commit that lists the files whose hashes change and why; for an AST
 # change made on purpose, only the affected entries are re-recorded (with
@@ -148,6 +170,7 @@ case "${1:-}" in
   --record-new-aarch64) mode=rerecord; RNEW=1; RTARGETS=aarch64; NOTE=${2:-}; RENTRIES=("${@:3}") ;;
   --update-realcode-entries) mode=rerecord; RTARGETS=all; BIN=${2:-}; NOTE=${3:-}; RENTRIES=("${@:4}") ;;
   --fingerprints) mode=fingerprints ;;
+  --list) mode=list ;;
 esac
 work="$(mktemp -d)" || { echo "FAIL: no temporary directory"; exit 1; }
 # The frontend's own headers go into a private directory of one length
@@ -263,27 +286,38 @@ if [ $mode = rerecord ]; then
   for e in "${RENTRIES[@]}"; do
     e=${e#"$CROOT"/}; while [ "${e#./}" != "$e" ]; do e=${e#./}; done
     # A corpus file by its key: its path from the root, `..` and `.`
-    # resolved (without following links), so that each is named once.
+    # resolved (without following links), so that each is named once; and
+    # after it, for another configuration of the file, `@OPTS` (#501).
     case $e in
       tests/*)
-        e=$(realpath -m -s --relative-to="$CROOT" "$CROOT/$e") || { echo "FAIL $ropt: cannot resolve $e"; exit 1; } ;;
+        ecfg=; case $e in *@*) ecfg=@${e#*@}; e=${e%%@*} ;; esac
+        e=$(realpath -m -s --relative-to="$CROOT" "$CROOT/$e")$ecfg || { echo "FAIL $ropt: cannot resolve $e"; exit 1; } ;;
     esac
     [ -n "${rseen[$e]:-}" ] && continue
     rseen[$e]=1
     case $e in
       tests/*)
-        [ -f "$CROOT/$e" ] || { echo "FAIL $ropt: no file $e"; exit 1; }
+        [ -f "$CROOT/${e%%@*}" ] || { echo "FAIL $ropt: no file ${e%%@*}"; exit 1; }
         if [ $RTARGETS = aarch64 ]; then ros=("$ORACLE64"); else ros=("$ORACLE" "$ORACLE64"); fi
         if [ -n "$RNEW" ]; then
           # A file of the corpus (`files`; for the second target only,
-          # `files64`), recorded in no oracle concerned.
-          grep -q -x -F -- "$e" "$work/keys" ||
-            { echo "FAIL $ropt: $e is not a file of the corpus the oracle records"; exit 1; }
+          # `files64`), recorded in no oracle concerned: a file, in no
+          # configuration (none of its entries); another configuration of
+          # one, that entry (whether the file has it on a target is known
+          # once it has run, below).
+          grep -q -x -F -- "${e%%@*}" "$work/keys" ||
+            { echo "FAIL $ropt: ${e%%@*} is not a file of the corpus the oracle records"; exit 1; }
           for o in "${ros[@]}"; do
             [ -e "$o" ] || continue
-            awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "$o" &&
+            awk -v e="$e" '!/^#/ && ($1 == e || (e !~ /@/ && index($1, e "@") == 1)) { found = 1 } END { exit !found }' "$o" &&
               { echo "FAIL $ropt: $e is already recorded in $(basename "$o")"; exit 1; }
           done
+          # (Another configuration, of a file recorded: a file not yet
+          # recorded is added by its path, with all its configurations.)
+          if [ "$e" != "${e%%@*}" ]; then
+            awk -v e="${e%%@*}" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "${ros[@]}" 2>/dev/null ||
+              { echo "FAIL $ropt: ${e%%@*} is not recorded: add it by its path, with all its configurations"; exit 1; }
+          fi
         else
           awk -v e="$e" '!/^#/ && $1 == e { found = 1 } END { exit !found }' "${ros[@]}" 2>/dev/null ||
             { echo "FAIL --rerecord: $e is not recorded"; exit 1; }
@@ -353,6 +387,10 @@ export STAGED_LEANINC
 # directories, C_INCLUDE_PATH as system ones), are in no suite's
 # configuration the oracle records: unset for every run (#502).
 unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH
+# Nor do the caller's STAGED_LIST (--list's, `one`) and STAGED_CONFIG
+# (tests/realcode/staged_hash.py's, for another configuration's entries)
+# choose what a run computes (#501).
+unset STAGED_LIST STAGED_CONFIG
 hdrcache() {
   local base=${XDG_CACHE_HOME:-${HOME:-}/.cache}
   base=$(printf '%s' "$base" | sed 's/[][\\.*^$#+?(){}|]/\\&/g')
@@ -377,10 +415,12 @@ export -f leanpath
 # frontend_ok STATUS OUTPUT: the run ended as the frontend ends (0, or 1
 # with its diagnostics), not with a failure to launch it (126, 127), a
 # timeout (124), a crash or a kill (a signal, 128 and above), nor an
-# uncaught exception or a panic.
+# uncaught exception or a panic; nor a command line the frontend refuses
+# (`lean-cfront: error: `, such as an option or a class a binary has not,
+# #501), which is no hash of the file.
 frontend_ok() {
   case $1 in 0|1) ;; *) return 1 ;; esac
-  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC)' "$2"
+  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC|lean-cfront: error: )' "$2"
 }
 export -f frontend_ok
 # The frontend flags each corpus file is run with: those its owning suite
@@ -434,13 +474,14 @@ export -f frontend_ok
 #          too, with the same flags. lean-cfront makes no record.
 # Every suite whose corpus the oracle covers was read for the flags it
 # gives (#488, #491, #502); the others give none but the dialect (read
-# below) and the four the first sentence leaves out. And where a suite
-# runs a file in several configurations, the oracle runs one, the one
-# without a profile or an option where there is such a run:
-# tests/profile/fail (which tests/profile/run.sh also runs with the
-# --reject= its `expect:` line names, and --reject=all, and checks the
-# diagnostic each gives), and tests/interp/multi (also run with
-# --erase-enums).
+# below) and the four the first sentence leaves out. This is each file's
+# base configuration, its entry `PATH`. Where a suite (or another suite,
+# or a Lean test) runs the file in other configurations, each is an entry
+# of its own (#501), `PATH@OPTS`: tests/staged/configs.py says which, and
+# why (tests/profile/fail with the --reject= its `expect:` line names,
+# --reject=all and the others; tests/eraseenums and tests/interp/multi
+# with --erase-enums; the dialects of tests/layout, tests/json and
+# tests/staticdata; and the rest).
 STAGED_FLAG_TABLE='
 tests/elab/fail/*.c        word1  -fpermissive            tests/elab/run.sh
 tests/elab/warn/*.c        word1  -fpermissive            tests/elab/run.sh
@@ -482,8 +523,10 @@ one() {
     ds=$(sed -n 's|^/\* dialects: \([a-z0-9 ]*[a-z0-9]\) *\*/$|\1|p' "$f" | head -1)
     case " $ds " in "  ") ;; *" gnu17 "*) std=gnu17 ;; *) std=${ds%% *} ;; esac
   fi
-  local o d b h host="" st
-  failed() { echo "$key FAILED exit $st"; [ -z "${o:-}" ] || rm -f "$o" "$o.raw"; }
+  local d b ekey st o=""
+  # (A failed run: its entry's line; the temporary files stay for the next
+  # configuration, and are removed at the end.)
+  failed() { echo "${ekey:-$key} FAILED exit $st"; }
   while read -r pat when flag suite; do
     case $pat in ''|'#'*) continue ;; esac
     # shellcheck disable=SC2254
@@ -524,52 +567,110 @@ one() {
   # (The `manifest` rule: run in the manifest's directory, on the file's
   # path from there.)
   [ -z "$md" ] || { d=$md; b=$mb; }
+  # The configurations (#501): the base one, above, as the entry `PATH`;
+  # then each other one some suite runs the file in, on this target
+  # (tests/staged/configs.py, one a line, the dialect and the flags by
+  # tabs), as the entry `PATH@OPTS`, OPTS the options (-std=STD and the
+  # flags, in order) joined by commas. A configuration whose options are
+  # the base's, or an earlier one's, is that entry.
+  local opts=() bopts v vo a target=x86_64-linux
+  [ -n "$x64" ] || target=aarch64-linux
+  # (Kept with the options joined by tabs: a flag may hold a comma.)
+  # (And with the `lean` rule's directory as configs.py names it.)
+  bopts="-std=${std:-gnu17}"; for a in "${flags[@]}"; do bopts+=$'\t'"${a//"${leaninc:-@LEANINC@}"/@LEANINC@}"; done
+  opts=("$bopts")
+  ekey=$key
+  # (STAGED_CONFIGS, the script, is for the self-test; empty, there are
+  # none.)
+  local cs=${STAGED_CONFIGS-$ROOT/tests/staged/configs.py}
+  vo=
+  if [ -n "$cs" ]; then
+    vo=$(python3 -I "$cs" "$CROOT" "$target" "$key" 2>&1) ||
+      { st="? (tests/staged/configs.py: $(printf '%s' "$vo" | tail -1))"; failed; return 0; }
+  fi
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    v=-std=$v
+    for a in "${opts[@]}"; do [ "$a" != "$v" ] || continue 2; done
+    opts+=("$v")
+  done <<< "$vo"
+  local o h host st
   o=$(mktemp) || { echo "$key FAILED mktemp"; return 0; }
   # run1 [-E] FLAG...: the output in $o.raw, normalised (with the exit
   # status, `exit N`) in $o, the status in st.
+  # (--erase-enums, which applies to the emitted AST and is refused with
+  # -E, is left out of the -E run, #501: the text is the same.)
   run1() {
-    local e=(--emit=json --diagnostics=json)
-    [ "${1:-}" = -E ] && { e=(-E); shift; }
-    (cd "$d" && exec timeout 120 "$BIN" -std="${std:-gnu17}" "${flags[@]}" "$@" --cpp=internal "${e[@]}" "$b") \
+    local e=(--emit=json --diagnostics=json) fl=("${flags[@]}")
+    [ "${1:-}" = -E ] && { e=(-E); shift; fl=(); for a in "${flags[@]}"; do [ "$a" = --erase-enums ] || fl+=("$a"); done; }
+    (cd "$d" && exec timeout 120 "$BIN" -std="${std:-gnu17}" "${fl[@]}" "$@" --cpp=internal "${e[@]}" "$b") \
       > "$o.raw" 2>&1
     st=$?
     { cat "$o.raw"; [ "${e[0]}" = -E ] || echo "exit $st"; } | hdrcache | leanpath "$leaninc" > "$o"
   }
-  run1 "$@"
-  frontend_ok "$st" "$o.raw" || { failed; return 0; }
-  h=$(sha256sum < "$o" | cut -c1-64)
-  # (With STAGED_DUMP, a directory, the output hashed is kept there too,
-  # named by the entry's path, after `aarch64-linux/` for the second
-  # target, with each `%` `%25` and then each `/` `%2F`, which is
-  # reversible, for tests/staged/bijection.sh.)
-  if [ -n "${STAGED_DUMP:-}" ]; then
-    local key=${f#"$CROOT"/}
-    case " $* " in *" --target=aarch64-linux "*) key="aarch64-linux/$key" ;; esac
-    key=${key//\%/%25}; key=${key//\//%2F}
-    cp "$o" "$STAGED_DUMP/$key" || { st="? (cannot keep the output in STAGED_DUMP)"; failed; return 0; }
-  fi
-  # When recording (STAGED_FLAGCHECK), the evidence that the entry depends
-  # on a header of the host: its preprocessed text names one, by its
-  # absolute path, in a line marker (the frontend's own are <cfrontend-include>/NAME).
-  # That covers a header the output does not name, because it declares
-  # nothing there (<stdbool.h>), or that one of the frontend's own headers
-  # includes (their <stdarg.h> does the compiler's), whose path's length
-  # moves the offsets after it. And, to be safe, an output that changes
-  # with the length of the frontend's header directory.
-  if [ -n "${STAGED_FLAGCHECK:-}" ]; then
-    run1 -E "$@"
-    frontend_ok "$st" "$o.raw" || { failed; return 0; }
-    grep -q -E '^# [0-9]+ "/' "$o" && host=" host"
-    if [ -z "$host" ]; then
-      local h2
-      h2=$(XDG_CACHE_HOME=$STAGED_ALT; export XDG_CACHE_HOME; run1 "$@"
-           frontend_ok "$st" "$o.raw" && sha256sum < "$o" | cut -c1-64)
-      [ -n "$h2" ] || { st="? (with the second header directory)"; failed; return 0; }
-      [ "$h2" = "$h" ] || host=" host"
+  local i
+  for i in "${!opts[@]}"; do
+    if [ "$i" -gt 0 ]; then
+      # (Another configuration: its own dialect and flags, in the file's
+      # directory, on its name, as the base one but for the `manifest`
+      # rule; -I@LEANINC@ is the `lean` rule's directory, as there.)
+      ekey="$key@${opts[$i]//$'\t'/,}"
+      IFS=$'\t' read -r -a flags <<< "${opts[$i]}"
+      std=${flags[0]#-std=}; flags=("${flags[@]:1}")
+      d=$(dirname "$f"); b=$(basename "$f")
+      case ${opts[$i]} in *@LEANINC@*)
+        leaninc=$STAGED_LEANINC
+        [ -n "$leaninc" ] ||
+          { st="? (no Lean toolchain's lean/lean.h: lean --print-prefix, or STAGED_LEAN_INCLUDE)"; failed; continue; }
+        flags=("${flags[@]//@LEANINC@/$leaninc}") ;;
+      esac
     fi
-  fi
+    # (--list: the entry and its options, by a tab, without a run.)
+    if [ -n "${STAGED_LIST:-}" ]; then printf '%s\t%s\n' "$ekey" "${opts[$i]//$'\t'/ }"; continue; fi
+    host=""
+    run1 "$@"
+    frontend_ok "$st" "$o.raw" || { failed; continue; }
+    h=$(sha256sum < "$o" | cut -c1-64)
+    # (With STAGED_DUMP, a directory, the output hashed is kept there too,
+    # named by the entry's key, after `aarch64-linux/` for the second
+    # target, with each `%` `%25` and then each `/` `%2F`, which is
+    # reversible, for tests/staged/bijection.sh; a name longer than 200
+    # bytes is cut there, and ends with `#` and the first 16 digits of the
+    # key's sha256, the same for every binary.)
+    if [ -n "${STAGED_DUMP:-}" ]; then
+      local dk=$ekey
+      case " $* " in *" --target=aarch64-linux "*) dk="aarch64-linux/$dk" ;; esac
+      dk=${dk//\%/%25}; dk=${dk//\//%2F}
+      [ ${#dk} -le 200 ] || dk="${dk:0:183}#$(printf '%s' "$dk" | sha256sum | cut -c1-16)"
+      cp "$o" "$STAGED_DUMP/$dk" || { st="? (cannot keep the output in STAGED_DUMP)"; failed; continue; }
+    fi
+    # When recording (STAGED_FLAGCHECK), the evidence that the entry depends
+    # on a header of the host: its preprocessed text names one, by its
+    # absolute path, in a line marker (the frontend's own are <cfrontend-include>/NAME).
+    # That covers a header the output does not name, because it declares
+    # nothing there (<stdbool.h>), or that one of the frontend's own headers
+    # includes (their <stdarg.h> does the compiler's), whose path's length
+    # moves the offsets after it. And, to be safe, an output that changes
+    # with the length of the frontend's header directory.
+    if [ -n "${STAGED_FLAGCHECK:-}" ]; then
+      local est=$st
+      run1 -E "$@"
+      frontend_ok "$st" "$o.raw" || { failed; continue; }
+      # (A file that elaborates preprocesses: else the -E run, refused,
+      # would be no evidence.)
+      [ "$est" != 0 ] || [ "$st" = 0 ] || { st="? (the -E run exits $st: $(head -c 200 "$o.raw"))"; failed; continue; }
+      grep -q -E '^# [0-9]+ "/' "$o" && host=" host"
+      if [ -z "$host" ]; then
+        local h2
+        h2=$(XDG_CACHE_HOME=$STAGED_ALT; export XDG_CACHE_HOME; run1 "$@"
+             frontend_ok "$st" "$o.raw" && sha256sum < "$o" | cut -c1-64)
+        [ -n "$h2" ] || { st="? (with the second header directory)"; failed; continue; }
+        [ "$h2" = "$h" ] || host=" host"
+      fi
+    fi
+    echo "$ekey $h$host"
+  done
   rm -f "$o" "$o.raw"
-  echo "${f#"$CROOT"/} $h$host"
 }
 export -f one
 export ROOT CROOT
@@ -606,10 +707,12 @@ compare() {
   if [ -n "$diffs" ]; then
     echo "FAIL $name: the output differs from the pre-split elaborator's on:"; echo "$diffs" | head -20; fail=1
   fi
-  local n; n=$(echo -n "$both" | grep -c .)
+  local n nc; n=$(echo -n "$both" | grep -c .); nc=$(echo -n "$both" | grep -c '^[^ ]*@')
   # An oracle with entries compares some.
   if [ -s "$want" ] && [ "$n" = 0 ]; then echo "FAIL $name: no recorded file compared"; fail=1; fi
-  echo "$name: $n files compared, $(echo -n "$diffs" | grep -c . ) different, $(echo -n "$new" | grep -c .) newer than the oracle"
+  # (Entries: of files, `PATH`, and of their other configurations,
+  # `PATH@OPTS`, #501.)
+  echo "$name: $n entries compared ($((n - nc)) files, $nc other configurations), $(echo -n "$diffs" | grep -c . ) different, $(echo -n "$new" | grep -c .) newer than the oracle"
 }
 
 # compare_independent NAME WANT NOW: compare, on the entries that the
@@ -717,7 +820,8 @@ record() {
   $list > "$work/list" || return 1
   xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c "$2"' "$1"' _ {} < "$work/list" | sort > "$3" || return 1
   failures "$1" "$3" || return 1
-  [ "$(wc -l < "$3")" = "$(wc -l < "$work/list")" ] || { echo "FAIL $1: not every file was hashed"; return 1; }
+  # (Each file has its base entry, `PATH`, and maybe others, `PATH@OPTS`.)
+  [ "$(awk '$1 !~ /@/' "$3" | wc -l)" = "$(wc -l < "$work/list")" ] || { echo "FAIL $1: not every file was hashed"; return 1; }
 }
 if [ $mode = update ]; then
   record "the default target" one "$work/now" || { echo "FAIL oracle: not recorded"; exit 1; }
@@ -744,24 +848,60 @@ if [ $mode = rerecord ]; then
   # order, and the result is checked to be the oracle as it was, with the
   # note and those entries only.
   rerecord() {
-    local oracle=$1 fn=$2 how=$3 f e s n=0
+    local oracle=$1 fn=$2 how=$3 f e s n=0 p k ks
+    declare -A rdk=() rlines=()
     stage "$oracle" || return 1
     s=$STAGEFILE
     : > "$work/added"
+    # (Each file named run once, however many of its entries are named,
+    # the files in parallel, as a check runs them.)
+    : > "$work/plist"
     for f in "${RFILES[@]}"; do
+      p=${f%%@*}
+      [ -z "${rlines[$p]:-}" ] || continue
+      rlines[$p]="$work/lines.${#rlines[@]}"
+      printf '%s\0%s\0' "$CROOT/$p" "${rlines[$p]}" >> "$work/plist"
+    done
+    xargs -0 -r -n 2 -P "${CFRONTEND_JOBS:-16}" bash -c '"$0" "$1" > "$2"' "$fn" < "$work/plist" || return 1
+    for f in "${RFILES[@]}"; do
+      p=${f%%@*}
       if [ -n "$RNEW" ]; then
-        case $fn,/$f in one64,*/ldbl64/*) continue ;; esac
+        case $fn,/$p in one64,*/ldbl64/*) continue ;; esac
       else
         awk -v f="$f" '!/^#/ && $1 == f { found = 1 } END { exit !found }' "$oracle" || continue
       fi
-      e=$("$fn" "$CROOT/$f")
-      case $e in *" FAILED "*) echo "FAIL $how: the run of the frontend failed: $e"; return 1 ;; esac
-      printf '%s\n' "$e" | grep -q -x -E "$(printf '%s' "$f" | sed 's/[][\\.*^$+?(){}|]/\\&/g') [0-9a-f]{64}( host)?" ||
-        { echo "FAIL $how: no entry for $f: $e"; return 1; }
-      if [ -n "$RNEW" ]; then printf '%s\n' "$e" >> "$work/added" || return 1
-      else put_entry "$s" "$e" || return 1
+      # (Every entry of the file, $fn's lines; the ones wanted: for a file,
+      # its entry and, re-recording, its other configurations recorded
+      # here, or, adding, all it has; for another configuration, its
+      # entry, which, adding, this target may not have.)
+      cp "${rlines[$p]}" "$work/lines" || return 1
+      if [ "$f" != "$p" ]; then
+        ks=("$f")
+        # (A file whose configurations could not be listed fails: it is not
+        # one this target lacks.)
+        e=$(awk -v p="$p" '$1 == p && $2 == "FAILED"' "$work/lines")
+        [ -z "$e" ] || { echo "FAIL $how: the run of the frontend failed: $e"; return 1; }
+        if [ -n "$RNEW" ] && { ! awk -v f="$f" '$1 == f { found = 1 } END { exit !found }' "$work/lines" ||
+             ! awk -v p="$p" '!/^#/ && $1 == p { found = 1 } END { exit !found }' "$oracle"; }; then continue; fi
+      elif [ -n "$RNEW" ]; then
+        mapfile -t ks < <(cut -d' ' -f1 "$work/lines")
+      else
+        mapfile -t ks < <(awk -v p="$p" '!/^#/ && ($1 == p || index($1, p "@") == 1) { print $1 }' "$oracle")
       fi
-      redone[$f]=1; n=$((n + 1))
+      for k in "${ks[@]}"; do
+        # (Each entry once, a file and one of its configurations both named.)
+        [ -z "${rdk[$k]:-}" ] || continue
+        rdk[$k]=1
+        e=$(awk -v k="$k" '$1 == k' "$work/lines")
+        case $e in *" FAILED "*) echo "FAIL $how: the run of the frontend failed: $e"; return 1 ;; esac
+        printf '%s\n' "$e" | grep -q -x -E "$(printf '%s' "$k" | sed 's/[][\\.*^$+?(){}|]/\\&/g') [0-9a-f]{64}( host)?" ||
+          { echo "FAIL $how: no entry for $k: $e"; return 1; }
+        if [ -n "$RNEW" ]; then printf '%s\n' "$e" >> "$work/added" || return 1
+        else put_entry "$s" "$e" || return 1
+        fi
+        n=$((n + 1))
+      done
+      redone[$f]=1
     done
     [ $n = 0 ] && return 0
     if [ -n "$RNEW" ]; then
@@ -808,8 +948,10 @@ if [ $mode = rerecord ]; then
     # Every file named is re-recorded somewhere.
     for f in "${RFILES[@]}"; do
       if [ -n "$RNEW" ]; then
-        [ -n "${redone[$f]:-}" ] ||
-          { echo "FAIL $ropt: $f would be recorded only with compilers this host does not have: nothing added"; exit 1; }
+        [ -n "${redone[$f]:-}" ] || case $f in
+          *@*) echo "FAIL $ropt: $f is a configuration of no target this host records the file for: nothing added"; exit 1 ;;
+          *) echo "FAIL $ropt: $f would be recorded only with compilers this host does not have: nothing added"; exit 1 ;;
+        esac
       else
         [ -n "${redone[$f]:-}" ] ||
           { echo "FAIL --rerecord: $f is recorded only with compilers this host does not have: nothing re-recorded"; exit 1; }
@@ -818,6 +960,25 @@ if [ $mode = rerecord ]; then
   fi
   publish || { echo "FAIL $ropt: not published"; exit 1; }
   printf '%s\n' "${rdone[@]}"
+  exit 0
+fi
+if [ $mode = list ]; then
+  # Every entry a check computes, with its options, without running the
+  # frontend: the default target's, then (with the cross compiler) the
+  # second's, after `aarch64-linux `.
+  # A file whose configurations cannot be listed (its `FAILED` line) fails
+  # the listing, which would be incomplete.
+  export STAGED_LIST=1
+  files | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one "$1"' _ {} | sort > "$work/list" || exit 1
+  if command -v "$AARCH64_CC" > /dev/null; then
+    export AARCH64_CC
+    files64 | xargs -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'one64 "$1"' _ {} | sort | sed 's/^/aarch64-linux /' >> "$work/list" || exit 1
+  fi
+  if grep -q -E '^(aarch64-linux )?[^ 	]+ FAILED ' "$work/list"; then
+    echo "FAIL --list: the configurations of some files cannot be listed:"
+    grep -E '^(aarch64-linux )?[^ 	]+ FAILED ' "$work/list" | head -20; exit 1
+  fi
+  cat "$work/list"
   exit 0
 fi
 recn=$(head -1 "$ORACLE" | sed -n -E 's/^# recorded by lean-cfront built at [0-9a-f]+, before the split; (native: .+); path sha256$/\1/p')

@@ -41,7 +41,7 @@ for side in old new; do
   if [ -n "$bad" ]; then
     echo "FAIL: the $side run did not hash every entry (see $DIR/$side.log):"; echo "$bad" | head -5; st=1
   fi
-  grep -q ' files compared, ' "$DIR/$side.log" || { echo "FAIL: the $side run compared no file"; st=1; }
+  grep -q ' entries compared (' "$DIR/$side.log" || { echo "FAIL: the $side run compared no file"; st=1; }
 done
 echo "== the outputs: $(ls "$DIR/old" | wc -l) of the old binary, $(ls "$DIR/new" | wc -l) of the new"
 python3 -I "$ROOT/tests/staged/bijection.py" --dirs "$DIR/old" "$DIR/new" || st=1

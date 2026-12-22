@@ -19,7 +19,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/tests/staged" "$t/tests/x" "$t/bin"
-cp "$HERE/run.sh" "$t/tests/staged/run.sh"
+cp "$HERE/run.sh" "$HERE/configs.py" "$t/tests/staged/"
 # The fake frontend: its output depends on $FAKE_TAG and the file; a file
 # saying CRASH dies of a signal, TIMEOUT exits as `timeout` does, DIAG
 # exits 1 with a diagnostic.
@@ -57,7 +57,7 @@ FAKE_TAG=2 AARCH64_CC=none bash "$R" > "$t/check" 2>&1
 if [ $st = 0 ] && [ "$(hash_of "$O" tests/x/a.c)" != "$(hash_of "$t/before" tests/x/a.c)" ] &&
    [ "$(hash_of "$O" tests/x/B.c)" = "$(hash_of "$t/before" tests/x/B.c)" ] &&
    grep -qx '# the note' "$O" && head -1 "$O" | grep -q '^# recorded by' &&
-   grep -q '6 files compared, 5 different' "$t/check" && ! grep -qx 'tests/x/a.c' "$t/check"; then
+   grep -q '6 entries compared (6 files, 0 other configurations), 5 different' "$t/check" && ! grep -qx 'tests/x/a.c' "$t/check"; then
   ok "the entry named is re-recorded as a check expects it, the others are kept"
 else no "the entry named is not re-recorded as expected"; cat "$t/out" "$t/check"; fi
 # --rerecord re-records the file on both targets, --rerecord-aarch64 on the

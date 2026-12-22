@@ -8,7 +8,8 @@ runs, in DIR,
   timeout 600 $BIN --cc=$GCC -std=STD FLAG... --cpp=internal --emit=json --diagnostics=json FILE
 
 with standard output and standard error together, and prints `LABEL/FILE
-SHA256`: the SHA-256 of that output followed by `exit N` (N the exit
+SHA256` (`LABEL/FILE@-std=STD,FLAG,...` with STAGED_CONFIG=1, for a
+configuration other than the project's, #501): the SHA-256 of that output followed by `exit N` (N the exit
 status) and a newline, with, on each line, the directory a source archive
 is unpacked into (`STAGED_WORK/src.XXXXXX/`) replaced with `@SRC@/`, the
 rest of the temporary directory (`STAGED_WORK/`) with `@WORK@/`, and the
@@ -16,7 +17,8 @@ directory of the frontend's own headers
 (`${XDG_CACHE_HOME:-$HOME/.cache}/cfrontend/include-...`) with
 `@HDRCACHE@`. A run that does not end as the frontend ends (0, or 1 with
 its diagnostics: not a failure to launch it, a timeout, a crash, an
-uncaught exception or a panic, as tests/staged/run.sh's `frontend_ok`)
+uncaught exception, a panic or a refused command line, as
+tests/staged/run.sh's `frontend_ok`)
 gives no line, says so on standard error, and makes the exit status 1.
 
 Up to JOBS units run at once, so that each unit starts only `timeout` and
@@ -36,7 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 # The starts of the lines of a failed run (`frontend_ok`). GNU grep, on
 # output with a NUL byte (binary), takes NUL as a line boundary too.
-FAILED_RUN = (b"uncaught exception: ", b"PANIC at ", b"INTERNAL PANIC")
+FAILED_RUN = (b"uncaught exception: ", b"PANIC at ", b"INTERNAL PANIC", b"lean-cfront: error: ")
 
 
 def failed_line(line):
@@ -97,8 +99,14 @@ def main():
             + head + b"\n")
         return False
 
+    # (With STAGED_CONFIG=1, an entry of another configuration of the units,
+    # #501: `LABEL/FILE@-std=STD,FLAG,...`, the options as given, joined by
+    # commas, as tests/staged/run.sh names a corpus file's.)
+    suffix = (b"@" + b",".join([b"-std=" + std] + [os.fsencode(a) for a in flags])
+              if os.environ.get("STAGED_CONFIG") == "1" else b"")
+
     def one(f):
-        name = label + b"/" + f
+        name = label + b"/" + f + suffix
         if not os.path.isdir(d):
             say(sys.stderr, b"FAIL " + name + b": no directory " + d + b"\n")
             return False

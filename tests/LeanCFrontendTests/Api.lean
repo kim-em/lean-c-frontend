@@ -837,6 +837,9 @@ def completeness : TestCase :=
       -- (tests/elab/ok/non-utf8-*.c, with such bytes in comments and in
       -- tokens that do not reach the output); one of those must be scanned.
       let mut nonUtf8Found : List ProfileFeature := []
+      -- Each program's classes, as tests/staged/profile-classes.txt lists
+      -- them (#501).
+      let mut classLines : Array String := #[]
       for f in files do
         let src ← IO.FS.readBinFile f
         let d := (dialectOf (String.fromUTF8Lossy src)).getD Dialect.default
@@ -859,6 +862,8 @@ def completeness : TestCase :=
           (if preL.ok && libcBuiltinsIn preL.text then [.libcBuiltin] else [])
         found := found ++ fs
         if (String.fromUTF8? src).isNone then nonUtf8Found := nonUtf8Found ++ fs
+        let cs := ProfileFeature.all.filter fs.contains
+        if !cs.isEmpty then classLines := classLines.push s!"{f} {",".intercalate (cs.toList.map (·.name))}"
         for c in fs do
           match elaborateBytes { env' with profile := Profile.ofList [c] } src f.toString with
           | .ok _ => problems := problems.push s!"{f}: {c} is not rejected"
@@ -872,6 +877,35 @@ def completeness : TestCase :=
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
       if !nonUtf8Found.contains .threadLocal then
         problems := problems.push "tests/elab/ok/non-utf8-not-output.c (thread-local) was not scanned"
+      -- The staged oracle records each program again under each class
+      -- found in it, as this test elaborates it (tests/staged/configs.py
+      -- reads the classes from tests/staged/profile-classes.txt, #501),
+      -- so the list must be the classes found here. They depend on the
+      -- host's headers, as the oracle's entries do: the list's first line
+      -- is the host's fingerprint (tests/staged/run.sh --fingerprints), and
+      -- on another host it is not compared. With
+      -- CFRONTEND_RECORD_PROFILE_CLASSES=1, this test writes it.
+      let listed := "tests/staged/profile-classes.txt"
+      let fp ← try
+          let o ← IO.Process.output { cmd := "bash", args := #["tests/staged/run.sh", "--fingerprints"] }
+          pure (if o.exitCode == 0 then (o.stdout.splitOn "\n").headD "" else "")
+        catch _ => pure ""
+      let want := String.join (classLines.toList.map (· ++ "\n"))
+      if !fp.startsWith "native: " then
+        problems := problems.push s!"no fingerprint of the host for {listed} (tests/staged/run.sh --fingerprints)"
+      else if (← IO.getEnv "CFRONTEND_RECORD_PROFILE_CLASSES") == some "1" then
+        IO.FS.writeFile listed s!"# {fp}\n{want}"
+      else
+        let cur ← try IO.FS.readFile listed catch _ => pure ""
+        let (head, rest) := match cur.splitOn "\n" with
+          | h :: r => (h, "\n".intercalate r)
+          | [] => ("", "")
+        if head == s!"# {fp}" && rest != want then
+          let hs := rest.splitOn "\n"; let ws := want.splitOn "\n"
+          let extra := hs.filter (!ws.contains ·); let lacking := ws.filter (!hs.contains ·)
+          problems := problems.push s!"{listed} is not the classes found (CFRONTEND_RECORD_PROFILE_CLASSES=1 writes it, and the staged oracle then records the new entries): it lacks {lacking.take 3}, and has {extra.take 3}"
+        else if !head.startsWith "# native: " then
+          problems := problems.push s!"{listed} has no recording header"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
 
 /-- Run `x` in a fresh temporary directory (under `TMPDIR`, else the
