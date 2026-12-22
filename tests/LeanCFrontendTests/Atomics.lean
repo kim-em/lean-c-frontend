@@ -28,7 +28,7 @@ mutual
 /-- Every expression in an expression, in pre-order. -/
 partial def exprs (x : Expr) : List Expr :=
   let kids : List Expr := match x.node with
-    | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
     | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ | .atomicLoad a _ _ => [a]
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
@@ -36,7 +36,7 @@ partial def exprs (x : Expr) : List Expr :=
     | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => [a, b]
     | .cond a b c | .atomicCompareExchange a b c .. | .vmPtrAdd a b c _ | .vmPtrDiff a b c
     | .vmPtrCompoundAssign a b c _ => [a, b, c]
-    | .call f args _ => f :: args.toList
+    | .call f args _ _ => f :: args.toList
     | .builtin _ args _ _ => args.toList
     | .stmtExpr _ body v => body.toList.flatMap stmtExprs ++ v.toList
     | _ => []
@@ -127,7 +127,7 @@ def sharedComposites : String :=
 /-- A call of the function `f`. -/
 def calls (f : String) (x : Expr) : Bool :=
   match x.node with
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) _ _ => g == f
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _ _) _ _ _) _ _ _ => g == f
   | _ => false
 
 /-- A comma expression whose left operand is a call. -/
@@ -139,7 +139,7 @@ def callFirst (x : Expr) : Bool :=
 /-- A call of the generic `__atomic_compare_exchange` whose orders are not
 both constants. -/
 def casRuntimeOrders : ExprNode → Bool
-  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _) _ _ _) args _ =>
+  | .call (.mk (.conv .functionDecay (.mk (.var (.global g _)) _ _ _) _ _ _) _ _ _) args _ _ =>
     g == "__atomic_compare_exchange" &&
       !(args[4]?.any (·.node matches .intConst _)) && !(args[5]?.any (·.node matches .intConst _))
   | _ => false
@@ -181,6 +181,44 @@ def linkedParamMetadata : TestCase :=
       else match Link.link #[a, b] with
         | .error e => some s!"link: {e}"
         | .ok p => if md p == md a then none else some s!"linked metadata {md p}" }
+
+/-- A forward declaration linked with two different completions of its tag
+(#474): one incomplete entry listing them (`linkedForward`), compatible with each
+completion (and so are their atomic versions, whatever the sizes), the two
+completions incompatible with each other; the linked program passes the
+checker, and its JSON encoding round-trips. -/
+def linkedForwardTwoCompletions : TestCase :=
+  { name := "a forward declaration linked with two completions is compatible with each, not they with each other",
+    run := pure <|
+      let (a, da) := elabSrc "struct H; int f(struct H *); int g(struct H *); _Atomic struct H *h(void);
+int main(void) { return f(0) + g(0) + (h() == 0); }
+"
+      let (b, db) := elabSrc "struct H { int a; }; int f(struct H *p) { return p ? p->a : 2; }
+"
+      let (c, dc) := elabSrc "struct H { long b; }; int g(struct H *p) { return p ? (int)p->b : 3; }
+_Atomic struct H *h(void) { return 0; }
+"
+      if !(da ++ db ++ dc).isEmpty then some s!"diagnostics: {(da ++ db ++ dc).toList.map (·.message)}"
+      else match Link.link #[a, b, c] with
+        | .error e => some s!"link: {e}"
+        | .ok p =>
+          let ids := (List.range p.composites.size).filter fun i => p.composites[i]!.tag == some "H"
+          let fwd := ids.filter fun i => !p.composites[i]!.linkedForward.isEmpty
+          let full := ids.filter fun i => p.composites[i]!.complete
+          let t := Target.x86_64_linux
+          match fwd, full with
+          | [x], [y, z] =>
+            if !(compatB t p (.composite x) (.composite y) && compatB t p (.composite z) (.composite x)) then
+              some "the forward declaration is not compatible with each completion"
+            else if compatB t p (.composite y) (.composite z) then some "the two completions are compatible"
+            else if !compatB t p (.atomic (.composite x) 0 0) (.atomic (.composite z) 8 8) then
+              some "the atomic versions are not compatible"
+            else if p.linkedTagCompat y z || a.composites.any (!·.linkedForward.isEmpty) then
+              some "linkedTagCompat holds outside a linked forward declaration"
+            else match checkWellTyped t p with
+              | .error err => some s!"checker: {err}"
+              | .ok () => if (JsonCodec.roundTrip p).toOption.isSome then none else some "the JSON round trip fails"
+          | _, _ => some s!"expected one forward entry and two completions of H, got {fwd} and {full}" }
 
 /-- Atomic versions of one structure laid out before and after its
 completion (alignments 4 and 8) are compatible, as in GCC: assignments,
@@ -307,7 +345,7 @@ partial def rewriteIn (g : Expr → Option Expr) (p : Program) (f : String) : Pr
   let rec re (x : Expr) : Expr := match g x with
     | some y => y
     | none => match x with
-      | .mk (.conv k a c fa) t cat l => .mk (.conv k (re a) c fa) t cat l
+      | .mk (.conv k a c fa _) t cat l => .mk (.conv k (re a) c fa []) t cat l
       | .mk (.assign a b) t cat l => .mk (.assign a (re b)) t cat l
       | _ => x
   let rec rs : Stmt → Stmt
@@ -325,7 +363,7 @@ compare-exchange converted to `void` and back: no longer the pattern
 def unpattern (x : Expr) : Option Expr :=
   match x with
   | .mk (.comma a@(.mk (.atomicCompareExchange _ _ _ _ _ _ _ true) _ _ _) b) t cat l =>
-    some (.mk (.comma (.mk (.conv .toVoid a false false) (ty .void) .rvalue a.loc) b) t cat l)
+    some (.mk (.comma (.mk (.conv .toVoid a false false []) (ty .void) .rvalue a.loc) b) t cat l)
   | _ => none
 
 /-- The write-back fallback evaluates `desired` before it reads `expected`,
@@ -342,7 +380,7 @@ def writeBackEmitOrder : TestCase :=
       let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
       let d := e (.comma (e (.assign xL (ic 5)) intT) (ic 6)) intT
       let cas := e (.conv .assign
-        (e (.atomicCompareExchange yL xL d false .seqCst .seqCst false true) boolT) false false) intT
+        (e (.atomicCompareExchange yL xL d false .seqCst .seqCst false true) boolT) false false []) intT
       let add (a b : Expr) : Expr := e (.arith .add (.signed 32) a b false) intT
       let mul (a : Expr) (k : Int) : Expr := e (.arith .mul (.signed 32) a (ic k) false) intT
       emitAgrees (prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "z" intT]
@@ -376,7 +414,7 @@ def writeBackEmitNames : TestCase :=
       let cas := e (.atomicCompareExchange yL xL (rd pL) false .seqCst .seqCst false true) boolT
       emitAgrees (prog #[fn "main" (.mk intT [] false true) #[] #[var "y" intT, var "x" intT, var "__lcf_cas_p" intT]
         (some (.block #["y", "x", "__lcf_cas_p"] #[set yL (ic 5), set xL (ic 5), set pL (ic 3),
-          .expr (e (.conv .toVoid cas false false) (ty .void)), .ret (some (rd yL))]))]) "exit 3" }
+          .expr (e (.conv .toVoid cas false false []) (ty .void)), .ret (some (rd yL))]))]) "exit 3" }
 
 /-- `__sync_val_compare_and_swap`'s comma `(cas, lit)` as `((cas, lit),
 lit)`: the literal is read again, so `--emit=c` must declare it, and
@@ -413,7 +451,7 @@ def writeBackEmit : TestCase :=
       let xL := local_ "x" intT
       let zL := local_ "z" intT
       let cas (d : Int) : Expr := e (.conv .assign
-        (e (.atomicCompareExchange yL xL (ic d) false .seqCst .seqCst false true) boolT) false false) intT
+        (e (.atomicCompareExchange yL xL (ic d) false .seqCst .seqCst false true) boolT) false false []) intT
       let set (l : Expr) (v : Expr) : Stmt := .expr (e (.assign l v) intT)
       let add (a b : Expr) : Expr := e (.arith .add (.signed 32) a b false) intT
       let mul (a : Expr) (k : Int) : Expr := e (.arith .mul (.signed 32) a (ic k) false) intT
@@ -471,7 +509,28 @@ def knrIncoming (name src f : String) (want : List CType) : TestCase :=
             if got == want then none else some s!"incoming types {repr got}"
           | none => some "no body" }
 
+/-- `__sync_val_compare_and_swap` on an object that is not lock-free
+(`syncValCasLoop`) evaluates its operands before the loop's statement
+expression, in the enclosing expression's scope (#163 review): a compound
+literal operand lives on after the call, also in the `--emit=c` output,
+and an operand's side effect is unsequenced with a sibling's read. -/
+def syncValCasScope : List TestCase :=
+  [{ name := "a compound literal operand of __sync_val_compare_and_swap on a packed member outlives the call",
+     run := do
+      let (p, ds) := elabSrc ("struct __attribute__((packed)) s { char c; const int *v; } s;\n" ++
+        "int main(void) { __sync_val_compare_and_swap(&s.v, 0, &(const int){42}); return *s.v; }")
+      if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
+      return emitAgrees p "exit 42" },
+   { name := "an operand's side effect in __sync_val_compare_and_swap on a packed member is unsequenced with a sibling read",
+     run := do
+      let (p, ds) := elabSrc ("struct __attribute__((packed)) s { char c; long l; } s;\n" ++
+        "int main(void) { long old = 0; return (int)(__sync_val_compare_and_swap(&s.l, old++, 1) + old); }")
+      if !ds.isEmpty then return some s!"diagnostics: {ds.toList.map (·.message)}"
+      let r := runOne p
+      return if r.startsWith "ub unsequenced" then none else some s!"the program gives {r}" }]
+
 def elabTests : List TestCase :=
+  syncValCasScope ++
   [shape "__atomic_fetch_or on a packed int computes new |= val in unsigned int, converting as if by assignment"
      "struct __attribute__((packed)) p { char c; int i; } s; void f(unsigned v) { __atomic_fetch_or(&s.i, v, 5); }" "f"
      (· matches .compoundAssign ..)
@@ -521,13 +580,13 @@ def elabTests : List TestCase :=
      (fun _ => false),
    shape "a side-effect-free run-time order of a fetch builtin is still evaluated (#152)"
      "int x; int f(int p) { return __atomic_fetch_add(&x, 1, p); }" "f"
-     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _ _) ..) _) (fun _ => true),
    shape "a side-effect-free run-time order of a fence is still evaluated (#152)"
      "void f(int p) { __atomic_thread_fence(p); }" "f"
      (· matches .comma (.mk (.conv .toVoid ..) ..) (.mk (.atomicFence .seqCst) ..)) (fun _ => true),
    shape "a side-effect-free run-time weak argument is still evaluated (#158)"
      "int x, w; _Bool f(int *e) { return __atomic_compare_exchange_n(&x, e, 1, w, 5, 5); }" "f"
-     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _ _) ..) _) (fun _ => true),
    noNode "the weak argument of a 24-byte generic compare-exchange is dropped, as GCC (#160)"
      "struct s { char b[24]; } o, e, d; int f(int n) { return __atomic_compare_exchange(&o, &e, &d, n++, 5, 5); }" "f"
      (· matches .incDec ..),
@@ -561,11 +620,11 @@ def elabTests : List TestCase :=
      "unsigned __int128 X; void f(int mo) { __atomic_fetch_add(&X, 1, mo); }" "f" casRuntimeOrders (fun _ => true),
    shape "an order with side effects is evaluated unsequenced with the object's address (a sum)"
      "int a[2], i; int o(void); int f(void) { return __atomic_fetch_add(&a[i++], 1, o()); }" "f"
-     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _) ..) _) (fun _ => true),
+     (· matches .comma (.mk (.conv .toVoid (.mk (.arith .add ..) ..) _ _ _) ..) _) (fun _ => true),
    shape "a va_arg order is evaluated (it has side effects)"
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
-   linkedAtomicLayout, linkedParamMetadata,
+   linkedAtomicLayout, linkedParamMetadata, linkedForwardTwoCompletions,
    atomicVariantsCompatible,
    scaledAddressLoop,
    crossUnitAtomicCall,
@@ -643,8 +702,8 @@ def elabTests : List TestCase :=
    shape "a 3-byte atomic structure is read through __atomic_load"
      "struct S { char c[3]; }; _Atomic struct S s; struct S f(void) { return s; }" "f" isCall fun x =>
        match x.node with
-       | .call fe args _ => (match fe.node with
-           | .conv .functionDecay v _ _ => v.node == .var (.global "__atomic_load")
+       | .call fe args _ _ => (match fe.node with
+           | .conv .functionDecay v _ _ _ => v.node == .var (.global "__atomic_load")
            | _ => false) && args.size == 4 && args[0]!.node == .intConst 3 && args[3]!.node == .intConst 5
        | _ => false,
    shape "__atomic_fetch_add on int computes in unsigned int"
@@ -732,8 +791,8 @@ def checkTests : List TestCase :=
        (e (.atomicLoad (lv (.member (ga (ty (.composite 0))) 0 1) intT) .seqCst false) intT) intT
        #[alignedP]),
    pass "atomic load" (withA aInt (e (.atomicLoad (ga) .seqCst false) intT)),
-   reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga) false false) intT)),
-   reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga) false false) aInt)),
+   reject "plain read of an atomic object" (withA aInt (e (.conv .lvalue (ga) false false []) intT)),
+   reject "plain read of an atomic object, typed atomic" (withA aInt (e (.conv .lvalue (ga) false false []) aInt)),
    reject "atomic load with a release order" (withA aInt (e (.atomicLoad (ga) .release false) intT)),
    reject "atomic load of the wrong type" (withA aInt (e (.atomicLoad (ga) .seqCst false) longT) longT),
    reject "atomic type with the wrong alignment"
@@ -760,17 +819,17 @@ def checkTests : List TestCase :=
    pass "compare-exchange"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .seqCst .acquire false false) (ty (.int .bool))) false false [])
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with a failure order stronger than the success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .relaxed .seqCst false false) (ty (.int .bool))) false false [])
          intT))]))] #[gvar "a" aInt none]),
    reject "compare-exchange with an acquire failure order after a consume success order"
      (prog #[fn "f" (.mk intT [] false true) #[] #[var "x" intT]
        (some (.block #["x"] #[.ret (some (e (.conv .assign
-         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false false) (ty (.int .bool))) false false)
+         (e (.atomicCompareExchange (ga) (local_ "x" intT) (ic 2) false .consume .acquire false false) (ty (.int .bool))) false false [])
          intT))]))] #[gvar "a" aInt none]),
    reject "a pointer to an atomic void"
      (withGlobals #[gvar "p" (ptr (ty (.atomic .void 4 4))) none]),
@@ -782,7 +841,7 @@ def checkTests : List TestCase :=
      (withA aInt (e (.atomicRMW (.arith .shr (.unsigned 32) uintT .assign .assign) (ga) (ic 1) false .seqCst) intT)),
    reject "compare-exchange with an rvalue expected value"
      (withA aInt (e (.conv .assign
-       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false false) (ty (.int .bool))) false false) intT)),
+       (e (.atomicCompareExchange (ga) (ic 1) (ic 2) false .seqCst .seqCst false false) (ty (.int .bool))) false false []) intT)),
    pass "fence" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
      (some (.block #[] #[.expr (e (.atomicFence .seqCst) voidT), .ret none]))]),
    reject "fence of a non-void type" (prog #[fn "f" (.mk voidT [] false true) #[] #[]
@@ -795,7 +854,184 @@ def checkTests : List TestCase :=
    reject "TLS model on an object that is not thread-local"
      (withGlobals #[{ gvar "t" intT none with tlsModel := some .localExec }])]
 
+/-! ## The calls the lowering generates (#228) -/
+
+def helperEnv : LeanCFrontend.Env := LeanCFrontend.Env.x86_64LinuxGlibc #[]
+
+/-- A generic `__atomic_load` of a 24-byte structure, which the lowering
+makes a call of the libatomic `__atomic_load`. -/
+def load24 : String :=
+  "struct S { long a, b, c; } x, out;\nvoid f(void) { __atomic_load(&x, &out, 5); }\n"
+
+/-- A call of `__atomic_load` the program writes, through a declaration
+with that assembler name. -/
+def handLoad : String :=
+  "typedef unsigned long size_t;\n" ++
+  "extern void ld(size_t, void *, void *, int) __asm__(\"__atomic_load\");\n" ++
+  "struct S { long a, b, c; } x, out;\nvoid g(void) { ld(sizeof x, &x, &out, 5); }\n"
+
+/-- The helper sites of `src`, elaborated (and so checked), or none. -/
+def sitesOf (src : String) : Option (Array (String × String × Nat)) :=
+  match elaborate helperEnv src with
+  | .ok e => some (e.program.helperSites.map fun s => (s.function, s.helper, s.loc.line))
+  | .error _ => none
+
+/-- `x` with the `generated` flag of its calls set to `g`, in the
+expressions the tests have (calls, commas). -/
+partial def setGeneratedE (g : Bool) : Expr → Expr
+  | .mk (.call fn args ft _) t c l => .mk (.call (setGeneratedE g fn) (args.map (setGeneratedE g)) ft g) t c l
+  | .mk (.comma a b) t c l => .mk (.comma (setGeneratedE g a) (setGeneratedE g b)) t c l
+  | x => x
+
+/-- `setGeneratedE` on the expression statements of blocks. -/
+partial def setGeneratedS (g : Bool) : Stmt → Stmt
+  | .expr x => .expr (setGeneratedE g x)
+  | .block ls ss => .block ls (ss.map (setGeneratedS g))
+  | s => s
+
+/-- `p` with the `generated` flag of its calls set to `g` (`setGeneratedS`). -/
+def setGenerated (g : Bool) (p : Program) : Program :=
+  { p with functions := p.functions.map fun f =>
+      { f with body := f.body.map fun b => { b with body := setGeneratedS g b.body } } }
+
+/-- Every object in `j`, as its members, outermost first. -/
+partial def jsonObjects (j : Json) : Array (Array (String × Json)) :=
+  match j with
+  | .obj fs => fs.foldl (fun acc (_, v) => acc ++ jsonObjects v) #[fs]
+  | .arr xs => xs.foldl (fun acc v => acc ++ jsonObjects v) #[]
+  | _ => #[]
+
+def helperSiteTests : List TestCase :=
+  let flagged (p : Program) : Nat := (JsonCodec.encodeString p).splitOn "\"generated\":true" |>.length |> (· - 1)
+  [checkEq "a builtin __atomic_load of a 24-byte structure is one site"
+     (sitesOf load24) (some #[("f", "__atomic_load", 2)]),
+   checkEq "a call of __atomic_load written through an asm label is none" (sitesOf handLoad) (some #[]),
+   checkEq "both in one unit: only the lowering's call"
+     (sitesOf (handLoad ++ "void f(void) { __atomic_load(&x, &out, 5); }\n")) (some #[("f", "__atomic_load", 5)]),
+   checkEq "every generic helper the lowering calls is a site; __atomic_is_lock_free is not"
+     (sitesOf ("struct S { long a, b, c; } x, y, z;\n" ++
+        "_Bool f(void) { __atomic_load(&x, &y, 5); __atomic_store(&x, &y, 5); __atomic_exchange(&x, &y, &z, 5);\n" ++
+        "  return __atomic_compare_exchange(&x, &y, &z, 0, 5, 5) + __atomic_is_lock_free(sizeof x, &x); }\n")
+      |>.map (·.map (·.2.1)))
+     (some #["__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange"]),
+   check "the sites' calls pass generatedCallOK; another helper or type fails it"
+     (match elaborate helperEnv load24 with
+      | .ok e =>
+        let calls := (e.program.functions.toList.filterMap (·.body)).flatMap fun b =>
+          foldS (fun acc x => match x.node with
+            | .call fn _ ft true => acc ++ [(fn, ft)]
+            | _ => acc) (fun acc _ => acc) [] b.body
+        let sz := Target.x86_64_linux.sizeT
+        calls.length == 1 && calls.all (fun (fn, ft) => generatedCallOK sz fn ft true) &&
+          calls.all (fun (fn, ft) => generatedCallOK sz fn ft false) &&
+          calls.all (fun (fn, _) => !generatedCallOK sz fn ((libatomicType sz "__atomic_exchange").getD default) true) &&
+          calls.all (fun (_, ft) => !generatedCallOK sz (ic 0) ft true)
+      | .error _ => false),
+   check "the checker refuses the flag on a call of a function other than the helpers"
+     (match elaborate helperEnv (handLoad.replace "__asm__(\"__atomic_load\")" "__asm__(\"my_load\")") with
+      | .ok e => (Check.checkWellTyped Target.x86_64_linux e.program).toOption.isSome &&
+          (Check.checkWellTyped Target.x86_64_linux (setGenerated true e.program)).toOption.isNone
+      | .error _ => false),
+   check "the JSON and typed-JSON encodings carry the flag exactly"
+     (match elaborate helperEnv load24, typeSource helperEnv load24 with
+      | .ok e, .ok t =>
+        let p := e.program
+        flagged p == 1 && flagged (setGenerated false p) == 0 &&
+          JsonCodec.encodeString p != JsonCodec.encodeString (setGenerated false p) &&
+          (JsonCodec.roundTrip p).toOption.isSome && (JsonCodec.roundTrip (setGenerated false p)).toOption.isSome &&
+          ((TypedSource.JsonCodec.encodeString t.program).splitOn "\"generated\":true").length == 2 &&
+          (TypedSource.JsonCodec.roundTrip t.program).toOption.isSome
+      | _, _ => false),
+   -- Codex review of #228: the inline definition under another name of a
+   -- symbol keeps its body in `sharedFunctions`.
+   checkEq "a site in a shared inline definition"
+     (sitesOf ("struct S { long a, b, c; } x, out;\nvoid f(void) { }\n" ++
+        "inline void g(void) __asm__(\"f\");\ninline void g(void) { __atomic_load(&x, &out, 5); }\n"))
+     (some #[("f", "__atomic_load", 4)]),
+   -- The linker renames a unit's internal symbol `__atomic_load` (a
+   -- `static` function so named by an `asm` label, which the lowering
+   -- calls) `__atomic_load@0`: the checker reads it as the helper.
+   check "a generated call of a renamed internal helper passes the checker after linking"
+     (let st := "typedef unsigned long size_t;\n" ++
+        "static void my(size_t n, void *a, void *b, int o) __asm__(\"__atomic_load\");\n" ++
+        "static void my(size_t n, void *a, void *b, int o) { (void)n; (void)a; (void)b; (void)o; }\n" ++
+        "struct S { long a, b, c; } x, out;\nvoid f(void) { __atomic_load(&x, &out, 5); }\n"
+      match elaborate helperEnv st, elaborate helperEnv "int main(void) { return 0; }\n" with
+      | .ok a, .ok b =>
+        (Check.checkWellTyped Target.x86_64_linux a.program).toOption.isSome &&
+        match Link.link #[a.program, b.program] with
+        | .ok l =>
+          l.functions.any (·.symbol == "__atomic_load@0") &&
+            (Check.checkWellTyped Target.x86_64_linux l).toOption.isSome &&
+            l.helperSites.map (·.helper) == #["__atomic_load"]
+        | .error _ => false
+      | _, _ => false),
+   check "the link names of the helpers"
+     (generatedHelperOf? "__atomic_load@0" == some "__atomic_load" &&
+      generatedHelperOf? "__atomic_store@12" == some "__atomic_store" &&
+      generatedHelperOf? "__atomic_load@" == none && generatedHelperOf? "__atomic_load@x" == none &&
+      generatedHelperOf? "__atomic_load_n" == none && generatedHelperOf? "__atomic_is_lock_free" == none),
+   -- Through a pointer conversion, only a function declared without a
+   -- prototype, as the lowering calls one (`externCall`).
+   check "a generated call through a converted callee: only from an unprototyped declaration"
+     (let sz := Target.x86_64_linux.sizeT
+      let ht := (libatomicType sz "__atomic_load").getD default
+      let callee (f : FunType) : Expr :=
+        let fty : QualType := .ofType (.function f)
+        e (.conv .pointerToPointer
+            (e (.conv .functionDecay (lv (.var (.global "__atomic_load")) fty) false false []) (ptr fty))
+            true false []) (ptr (.ofType (.function ht)))
+      (libatomicType sz "__atomic_load").isSome &&
+      generatedCallOK sz (callee (.mk voidT [] false false)) ht true &&
+        !generatedCallOK sz (callee (.mk voidT [] false true)) ht true),
+   check "the checker refuses a generated call through a prototyped declaration converted to the helper's type"
+     (let src := "typedef unsigned long size_t;\n" ++
+        "extern void ld(void) __asm__(\"__atomic_load\");\n" ++
+        "struct S { long a, b, c; } x, out;\n" ++
+        "void g(void) { ((void (*)(size_t, void *, void *, int))ld)(sizeof x, &x, &out, 5); }\n"
+      match elaborate helperEnv src with
+      | .ok e =>
+        (Check.checkWellTyped Target.x86_64_linux e.program).toOption.isSome &&
+          (Check.checkWellTyped Target.x86_64_linux (setGenerated true e.program)).toOption.isNone
+      | .error _ => false),
+   -- Milestone 18 phase 3 (#280): typing records an atomic builtin as a
+   -- `builtinCall` whose lowering is its expansion, which has the
+   -- generated call; a libc builtin's lowering (`libCall`) makes none.
+   check "the typed tree's builtinCall of __atomic_load expands to the generated call"
+     (match typeSource helperEnv load24 with
+      | .ok t =>
+        match Json.parse (TypedSource.JsonCodec.encodeString t.program) with
+        | .ok j =>
+          let calls := jsonObjects j |>.filter fun fs =>
+            fs.any (· == ("kind", .str "builtinCall")) && fs.any (· == ("name", .str "__atomic_load"))
+          calls.size == 1 && calls.all fun fs =>
+            ((Json.obj fs).render.splitOn "\"generated\":true").length == 2
+        | .error _ => false
+      | .error _ => false),
+   checkEq "a libc builtin whose declaration is named __atomic_load by an asm label is no site"
+     (match elaborate helperEnv ("typedef unsigned long size_t;\n" ++
+        "void *memmove(void *, const void *, size_t) __asm__(\"__atomic_load\");\n" ++
+        "char a[4], b[4];\nvoid f(void) { __builtin_memmove(a, b, 4); }\n") with
+      | .ok e =>
+        let callees := (e.program.functions.toList.filterMap (·.body)).flatMap fun b =>
+          foldS (fun acc x => match x.node with
+            | .call fn _ _ g => acc ++ [(fn.directCallee?, g)]
+            | _ => acc) (fun acc _ => acc) [] b.body
+        some (e.program.helperSites.size, callees)
+      | .error _ => none)
+     (some (0, [(some "__atomic_load", false)])),
+   check "--emit=c erases the flag: its output elaborates to no sites"
+     (match elaborate helperEnv load24 with
+      | .ok e =>
+        let out := Emit.emitC Target.x86_64_linux Dialect.default e.program
+        e.program.helperSites.size == 1 &&
+          (match elaborate helperEnv out with
+           | .ok e' => e'.program.helperSites.isEmpty
+           | .error _ => false)
+      | .error _ => false)]
+
 def suites : List (String × List TestCase) :=
-  [("atomic elaboration", elabTests), ("atomic checker", checkTests)]
+  [("atomic elaboration", elabTests), ("atomic checker", checkTests),
+   ("generated libatomic calls", helperSiteTests)]
 
 end LeanCFrontendTests.AtomicTests

@@ -59,17 +59,17 @@ private theorem liftTri_some (g : Bits Format.x87 → Bits Format.x87 → Bits F
 
 /-- The value of a canonical encoding is itself. -/
 private theorem value?_ofCanon (v : Bits Format.x87) :
-    value? (X86Float.X87.ofCanon v) = some v := by
-  have e : value? (X86Float.X87.ofCanon v) =
-      Option.map Prod.fst (XBits.operand (XBits.ofCanon v)) := rfl
-  rewrite [e, XBits.operand_ofCanon]; exact rfl
+    value? (.ofBits (X86Float.X87.ofCanon v)) = some v := by
+  have e : value? (.ofBits (X86Float.X87.ofCanon v)) =
+      Option.map Prod.fst (XBits.operand (X86Float.X87.Ext.ofBits (XBits.ofCanon v)).toBits) := rfl
+  rewrite [e, X86Float.X87.Ext.toBits_ofBits, XBits.operand_ofCanon]; exact rfl
 
 /-- A canonical encoding that `x87.isNaN` says is not a NaN has a value that
 is not a NaN. -/
 private theorem not_nan_ofCanon {v : Bits Format.x87}
     (h : x87.isNaN (X86Float.X87.ofCanon v) = false) : v.isNaN = false := by
   have e : x87.isNaN (X86Float.X87.ofCanon v) =
-      (value? (X86Float.X87.ofCanon v)).all (Bits.isNaN (f := Format.x87)) := rfl
+      (value? (.ofBits (X86Float.X87.ofCanon v))).all (Bits.isNaN (f := Format.x87)) := rfl
   rewrite [e, value?_ofCanon, Option.all_some] at h
   exact h
 
@@ -77,7 +77,9 @@ private theorem not_nan_ofCanon {v : Bits Format.x87}
 NaN. -/
 private theorem operand_of_isSNaN {x : X87Bits} (h : x87.isSNaN x = false) :
     ∃ a d, XBits.operand x = some (a, d) ∧ a.isSNaN = false := by
-  have h' : (Option.map Prod.fst (XBits.operand x)).all (Bits.isSNaN (f := Format.x87)) = false := h
+  have h' : (Option.map Prod.fst (XBits.operand (X86Float.X87.Ext.ofBits x).toBits)).all
+      (Bits.isSNaN (f := Format.x87)) = false := h
+  rewrite [X86Float.X87.Ext.toBits_ofBits] at h'
   generalize XBits.operand x = o at h' ⊢
   rcases o with _ | ⟨a, d⟩
   · cases h'
@@ -93,8 +95,8 @@ private theorem valueOf_iff {p : Bits Format.x87 → Prop} {e : Bits Format.x87}
   · simp [ValueOf, hp]
 
 private theorem valueWith_iff {p : Bits Format.x87 → Prop} {e : Bits Format.x87}
-    (hp : ∀ c, p c ↔ c = e) (r : X87Bits) : ValueWith false p r ↔ value? r = some e :=
-  valueOf_iff hp (XBits.operand r)
+    (hp : ∀ c, p c ↔ c = e) (r : X87Bits) : ValueWith false p (.ofBits r) ↔ value? (.ofBits r) = some e :=
+  valueOf_iff hp (XBits.operand (X86Float.X87.Ext.ofBits r).toBits)
 
 /-- `fma`'s form of `binOp_forced`. -/
 private theorem fma_forced {f : Format} {a b c e : Bits f} (he : FmaPermitted a b c e)
@@ -109,7 +111,13 @@ private theorem fma_forced {f : Format} {a b c e : Bits f} (he : FmaPermitted a 
 private theorem arithBits_x87 (a64 : Bool) (op : BinOp) (hop : isArith op = true) (x y : X87Bits) :
     arithBits a64 op (.x87Extended x) (.x87Extended y) =
       .x87Extended (liftBin (X86Float.C.LongDouble.BinOp.eval87 op) (XBits.operand x) (XBits.operand y)) := by
-  cases op <;> simp [isArith] at hop <;> exact rfl
+  cases op <;> simp [isArith] at hop <;>
+    (show FloatBits.x87Extended (X86Float.X87.Ext.ofBits (liftBin _
+        (XBits.operand (X86Float.X87.Ext.ofBits x).toBits)
+        (XBits.operand (X86Float.X87.Ext.ofBits y).toBits))).toBits = _
+     rewrite [X86Float.X87.Ext.toBits_ofBits, X86Float.X87.Ext.toBits_ofBits,
+       X86Float.X87.Ext.toBits_ofBits]
+     exact rfl)
 
 /-- **`+ - * /` on an x87 `long double`**: when the interpreter does not
 report the operation free, a result is permitted exactly when it has the
@@ -118,21 +126,24 @@ theorem arith80_forced (a64 : Bool) (op : BinOp) (hop : isArith op = true) (x y 
     (h : FloatBits.isFree false [.x87Extended x, .x87Extended y]
       [arithBits a64 op (.x87Extended x) (.x87Extended y)] = false) :
     ∃ e, arithBits a64 op (.x87Extended x) (.x87Extended y) = .x87Extended e ∧
-      ∀ r, BinPermitted op x y r ↔ value? r = value? e := by
-  obtain ⟨hs, hn⟩ := isFree_false.mp h
+      ∀ r : X87Bits, BinPermitted op (.ofBits x) (.ofBits y) (.ofBits r) ↔
+        value? (.ofBits r) = value? (.ofBits e) := by
+  obtain ⟨hs, hn⟩ := isFree_false.mp h rfl
   obtain ⟨a, da, hxa, hsa⟩ := operand_of_isSNaN (hs _ (List.mem_cons_self ..))
   obtain ⟨b, db, hyb, hsb⟩ := operand_of_isSNaN (hs _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
   have hl := arithBits_x87 a64 op hop x y
   rewrite [hxa, hyb, liftBin_some] at hl
   refine ⟨_, hl, fun r => ?_⟩
-  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hn := hn _ (List.mem_singleton_self _)
   rewrite [hl] at hn
   have hvn := not_nan_ofCanon hn
   rewrite [value?_ofCanon]
-  have hp : BinPermitted op x y r = OnOperand2
-      (fun a b => ValueWith (a.isSNaN || b.isSNaN) (BinOp.Permitted op a b) r)
-      (XBits.operand x) (XBits.operand y) := rfl
-  rewrite [hp, hxa, hyb, onOperand2_some, hsa, hsb]
+  have hp : BinPermitted op (.ofBits x) (.ofBits y) (.ofBits r) = OnOperand2
+      (fun a b => ValueWith (a.isSNaN || b.isSNaN) (BinOp.Permitted op a b) (.ofBits r))
+      (XBits.operand (X86Float.X87.Ext.ofBits x).toBits)
+      (XBits.operand (X86Float.X87.Ext.ofBits y).toBits) := rfl
+  rewrite [hp, X86Float.X87.Ext.toBits_ofBits, X86Float.X87.Ext.toBits_ofBits, hxa, hyb,
+    onOperand2_some, hsa, hsb]
   exact valueWith_iff (binOp_forced (X86Float.C.LongDouble.BinOp.eval87_permitted op a b)
     (zeroTie_arith hop a b) (by simp [hsa, hsb]) hvn) r
 
@@ -140,21 +151,26 @@ theorem arith80_forced (a64 : Bool) (op : BinOp) (hop : isArith op = true) (x y 
 theorem sqrt80_forced (a64 : Bool) (x : X87Bits)
     (h : FloatBits.isFree false [.x87Extended x] [FloatBits.sqrt a64 (.x87Extended x)] = false) :
     ∃ e, FloatBits.sqrt a64 (.x87Extended x) = .x87Extended e ∧
-      ∀ r, UnPermitted .sqrt x r ↔ value? r = value? e := by
-  obtain ⟨hs, hn⟩ := isFree_false.mp h
+      ∀ r : X87Bits, UnPermitted .sqrt (.ofBits x) (.ofBits r) ↔ value? (.ofBits r) = value? (.ofBits e) := by
+  obtain ⟨hs, hn⟩ := isFree_false.mp h rfl
   obtain ⟨a, da, hxa, hsa⟩ := operand_of_isSNaN (hs _ (List.mem_singleton_self _))
   have hl : FloatBits.sqrt a64 (.x87Extended x) = .x87Extended (liftUn
       (fun b => (IEEEFloat.Spec.sqrt X86Float.x87Policy X86Float.X87.fmt .nearestEven b).1)
-      (XBits.operand x)) := rfl
+      (XBits.operand x)) := by
+    show FloatBits.x87Extended (X86Float.X87.Ext.ofBits (liftUn _
+      (XBits.operand (X86Float.X87.Ext.ofBits x).toBits))).toBits = _
+    rewrite [X86Float.X87.Ext.toBits_ofBits, X86Float.X87.Ext.toBits_ofBits]
+    exact rfl
   rewrite [hxa, liftUn_some] at hl
   refine ⟨_, hl, fun r => ?_⟩
-  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hn := hn _ (List.mem_singleton_self _)
   rewrite [hl] at hn
   have hvn := not_nan_ofCanon hn
   rewrite [value?_ofCanon]
-  have hp : UnPermitted .sqrt x r = OnOperand
-      (fun a => ValueWith a.isSNaN (UnOp.Permitted .sqrt a) r) (XBits.operand x) := rfl
-  rewrite [hp, hxa, onOperand_some, hsa]
+  have hp : UnPermitted .sqrt (.ofBits x) (.ofBits r) = OnOperand
+      (fun a => ValueWith a.isSNaN (UnOp.Permitted .sqrt a) (.ofBits r))
+      (XBits.operand (X86Float.X87.Ext.ofBits x).toBits) := rfl
+  rewrite [hp, X86Float.X87.Ext.toBits_ofBits, hxa, onOperand_some, hsa]
   exact valueWith_iff (unOp_forced (X86Float.C.LongDouble.UnOp.eval87_permitted .sqrt a) hsa hvn) r
 
 /-- **`fma` of x87 `long double`s** (one rounding): as `arith80_forced`. -/
@@ -162,8 +178,9 @@ theorem fma80_forced (a64 : Bool) (x y z : X87Bits)
     (h : FloatBits.isFree false [.x87Extended x, .x87Extended y, .x87Extended z]
       [FloatBits.fma a64 (.x87Extended x) (.x87Extended y) (.x87Extended z)] = false) :
     ∃ e, FloatBits.fma a64 (.x87Extended x) (.x87Extended y) (.x87Extended z) = .x87Extended e ∧
-      ∀ r, X86Float.C.LongDouble.FmaPermitted x y z r ↔ value? r = value? e := by
-  obtain ⟨hs, hn⟩ := isFree_false.mp h
+      ∀ r : X87Bits, X86Float.C.LongDouble.FmaPermitted (.ofBits x) (.ofBits y) (.ofBits z) (.ofBits r) ↔
+        value? (.ofBits r) = value? (.ofBits e) := by
+  obtain ⟨hs, hn⟩ := isFree_false.mp h rfl
   obtain ⟨a, da, hxa, hsa⟩ := operand_of_isSNaN (hs _ (List.mem_cons_self ..))
   obtain ⟨b, db, hyb, hsb⟩ := operand_of_isSNaN (hs _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
   obtain ⟨c, dc, hzc, hsc⟩ := operand_of_isSNaN
@@ -171,17 +188,26 @@ theorem fma80_forced (a64 : Bool) (x y z : X87Bits)
   have hl : FloatBits.fma a64 (.x87Extended x) (.x87Extended y) (.x87Extended z) =
       .x87Extended (liftTri
         (fun a b c => (IEEEFloat.Spec.fma X86Float.x87Policy X86Float.X87.fmt .nearestEven a b c).1)
-        (XBits.operand x) (XBits.operand y) (XBits.operand z)) := rfl
+        (XBits.operand x) (XBits.operand y) (XBits.operand z)) := by
+    show FloatBits.x87Extended (X86Float.X87.Ext.ofBits (liftTri _
+      (XBits.operand (X86Float.X87.Ext.ofBits x).toBits) (XBits.operand (X86Float.X87.Ext.ofBits y).toBits)
+      (XBits.operand (X86Float.X87.Ext.ofBits z).toBits))).toBits = _
+    rewrite [X86Float.X87.Ext.toBits_ofBits, X86Float.X87.Ext.toBits_ofBits,
+      X86Float.X87.Ext.toBits_ofBits, X86Float.X87.Ext.toBits_ofBits]
+    exact rfl
   rewrite [hxa, hyb, hzc, liftTri_some] at hl
   refine ⟨_, hl, fun r => ?_⟩
-  have hn := hn rfl _ (List.mem_singleton_self _)
+  have hn := hn _ (List.mem_singleton_self _)
   rewrite [hl] at hn
   have hvn := not_nan_ofCanon hn
   rewrite [value?_ofCanon]
-  have hp : X86Float.C.LongDouble.FmaPermitted x y z r = OnOperand3
-      (fun a b c => ValueWith (a.isSNaN || b.isSNaN || c.isSNaN) (FmaPermitted a b c) r)
-      (XBits.operand x) (XBits.operand y) (XBits.operand z) := rfl
-  rewrite [hp, hxa, hyb, hzc, onOperand3_some, hsa, hsb, hsc]
+  have hp : X86Float.C.LongDouble.FmaPermitted (.ofBits x) (.ofBits y) (.ofBits z) (.ofBits r) =
+      OnOperand3
+        (fun a b c => ValueWith (a.isSNaN || b.isSNaN || c.isSNaN) (FmaPermitted a b c) (.ofBits r))
+        (XBits.operand (X86Float.X87.Ext.ofBits x).toBits) (XBits.operand (X86Float.X87.Ext.ofBits y).toBits)
+        (XBits.operand (X86Float.X87.Ext.ofBits z).toBits) := rfl
+  rewrite [hp, X86Float.X87.Ext.toBits_ofBits, X86Float.X87.Ext.toBits_ofBits,
+    X86Float.X87.Ext.toBits_ofBits, hxa, hyb, hzc, onOperand3_some, hsa, hsb, hsc]
   exact valueWith_iff (fma_forced (X86Float.C.LongDouble.fma87_permitted a b c)
     (by simp [hsa, hsb, hsc]) hvn) r
 

@@ -42,7 +42,9 @@
 #            rejects their class (and the frontend's own
 #            __LEAN_C_FRONTEND_NO_LONG_DOUBLE__ for long-double, and
 #            __LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ for libc-builtin, with
-#            __has_builtin 0 for the libc builtins then and 1 otherwise),
+#            __has_builtin 0 for the libc builtins then and 1 otherwise;
+#            __has_builtin is 0 for the alloca builtins exactly when alloca
+#            is rejected, whatever the user's -D and -U of the private flag),
 #            __GCC_IEC_559_COMPLEX is 0 exactly when
 #            complex types or Annex F are rejected (2 otherwise),
 #            __STDC_IEC_559__ is 1 and __GCC_IEC_559 2 unless Annex F is
@@ -50,8 +52,18 @@
 #            __STDC_IEC_60559_BFP__ and __STDC_IEC_60559_COMPLEX__ are never
 #            defined, nor in any dialect __STDC_IEC_559_COMPLEX__, even after
 #            an explicit #include <stdc-predef.h>), and
-#            __STDC_NO_THREADS__ is never defined. Each preprocessor run must
-#            succeed.
+#            __STDC_NO_THREADS__ is never defined; __has_extension(c_atomic)
+#            is 0 and GCC's __GCC_ATOMIC_*_LOCK_FREE,
+#            __GCC_ATOMIC_TEST_AND_SET_TRUEVAL and
+#            __GCC_HAVE_SYNC_COMPARE_AND_SWAP_N are undefined exactly when
+#            atomics are rejected (1 and defined otherwise; __has_feature
+#            (c_atomic) is always 0, and the memory orders, __ATOMIC_RELAXED
+#            and the rest, are always defined), from the class alone,
+#            whatever the user's -D and -U, and after an explicit #include
+#            of the frontend's features header; the frontend's private flag
+#            (__lean_cfront_no_atomics) is never defined in the source, even
+#            after the user's -D of it, and the frontend's own -D does not
+#            redefine the user's. Each preprocessor run must succeed.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -63,7 +75,8 @@ fail=0; pass=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $*"; fail=1; }
 ALL="stmt-expr switch vla atomics thread-local complex int128 long-double bitint memcpy asm-label
-register-variable nonscalar-cast bit-field-type mode machine-constraint libc-builtin annex-f"
+register-variable nonscalar-cast bit-field-type mode machine-constraint libc-builtin annex-f
+nested-tag-body array-self-init alloca alignof-expr"
 
 nd=0
 for f in "$DIR"/fail/*.c; do
@@ -235,7 +248,7 @@ profile_headers() {  # profile_headers TARGET CC
       for cpp in $cpps; do
         out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=all "$WORK/header.c" 2>&1 >/dev/null); code=$?
         n=$(echo "$out" | grep ': error: ' | grep -vcF "[profile.$cls]")
-        if [ $code != 1 ] || ! echo "$out" | grep -qF "[profile.$cls]" || [ "$n" != 0 ]; then
+        if [ $code != 1 ] || ! grep -qF -- "[profile.$cls]" <<< "$out" || [ "$n" != 0 ]; then
           bad "<$h> [$target -std=$std --cpp=$cpp --reject=all]: exit $code, expected only [profile.$cls]:"; echo "$out" | head -5
         else ok; fi
         out=$("$BIN" --target=$target --cc="$cc" --cpp=$cpp -std=$std --reject=$others "$WORK/header.c" 2>&1 >/dev/null); code=$?
@@ -289,6 +302,18 @@ has_builtin_wrong
 #endif
 #if __GCC_IEC_559_COMPLEX != 2
 iec_559_complex __GCC_IEC_559_COMPLEX
+#endif
+#if __has_extension(c_atomic) == defined __STDC_NO_ATOMICS__ || __has_feature(c_atomic)
+c_atomic_wrong
+#endif
+#if defined __GCC_ATOMIC_BOOL_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR16_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_CHAR32_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_WCHAR_T_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_SHORT_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_INT_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_LONG_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_LLONG_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_POINTER_LOCK_FREE == defined __STDC_NO_ATOMICS__ || defined __GCC_ATOMIC_TEST_AND_SET_TRUEVAL == defined __STDC_NO_ATOMICS__
+gcc_atomic_wrong
+#endif
+#if defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_1 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_2 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 == defined __STDC_NO_ATOMICS__ || defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_8 == defined __STDC_NO_ATOMICS__ || (defined __STDC_NO_ATOMICS__ && defined __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
+gcc_sync_wrong
+#endif
+#if !defined __ATOMIC_RELAXED || !defined __ATOMIC_SEQ_CST
+no_memory_orders
 #endif
 #ifndef __STDC_IEC_559__
 no_iec_559
@@ -351,6 +376,42 @@ for cpp in internal external; do
   [ "$got" = "" ] && ok || bad "-U__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__ after --reject=libc-builtin [--cpp=$cpp]: got '$got'"
   got=$("$BIN" --cpp=$cpp -E "$WORK/hb.c" 2>&1 | grep -v '^#' | tr -d ' \n')
   [ "$got" = "has_strlen" ] && ok || bad "__has_builtin(__builtin_strlen) without a profile [--cpp=$cpp]: got '$got'"
+done
+# __has_builtin follows the alloca class (#365) for the three alloca
+# builtins, whatever the user's -D and -U of the private flag, with both
+# preprocessors; the flag is never in the source's macro table.
+printf '#if __has_builtin(__builtin_alloca)\nha\n#endif\n#if __has_builtin(__builtin_alloca_with_align)\nhw\n#endif\n#if __has_builtin(__builtin_alloca_with_align_and_max)\nhm\n#endif\n#ifdef __lean_cfront_no_alloca\nflag_seen\n#endif\n' > "$WORK/hal.c"
+for cpp in internal external; do
+  for opt in "" --reject=alloca --reject=all; do
+    want=hahwhm; [ -n "$opt" ] && want=""
+    for user in "" -D__lean_cfront_no_alloca -U__lean_cfront_no_alloca; do
+      got=$("$BIN" --cpp=$cpp $opt $user -E "$WORK/hal.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+      [ "$got" = "$want" ] && ok || bad "__has_builtin of the alloca builtins ${opt:-without a profile} $user [--cpp=$cpp]: got '$got', expected '$want'"
+    done
+  done
+done
+# __has_extension(c_atomic) follows the atomics class alone (#330), not
+# __STDC_NO_ATOMICS__ nor the features header's macros, which the user may
+# define or undefine: 0 under the profile and 1 without it, with both
+# preprocessors.
+# The frontend's private flag is never in the source's macro table, and
+# the frontend's own -D of it does not redefine the user's (no warning).
+# An explicit #include of the features header keeps the answers.
+printf '#if __has_extension(c_atomic)\nhas_c_atomic\n#endif\n#ifdef __lean_cfront_no_atomics\nflag_seen\n#endif\n' > "$WORK/he.c"
+{ echo '#include <__lean_cfront_features.h>'; cat "$WORK/he.c"; } > "$WORK/he-inc.c"
+for cpp in internal external; do
+  got=$("$BIN" --cpp=$cpp --reject=atomics -U__STDC_NO_ATOMICS__ -U__lean_cfront_no_atomics \
+    -D__lean_cfront_has_extension_c_atomic=1 -E "$WORK/he.c" 2>&1 | grep -v '^#' | grep -v 'warning: .*undefining' | tr -d ' \n')
+  [ "$got" = "" ] && ok || bad "__has_extension(c_atomic) with --reject=atomics and the user's -D and -U [--cpp=$cpp]: got '$got'"
+  got=$("$BIN" --cpp=$cpp -D__lean_cfront_no_atomics -D__STDC_NO_ATOMICS__ -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+  [ "$got" = "has_c_atomic" ] && ok || bad "__has_extension(c_atomic) without a profile [--cpp=$cpp]: got '$got'"
+  for opt in "" --reject=atomics; do
+    got=$("$BIN" --cpp=$cpp $opt -D__lean_cfront_no_atomics=0 -E "$WORK/he.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+    want=has_c_atomic; [ -n "$opt" ] && want=""
+    [ "$got" = "$want" ] && ok || bad "-D__lean_cfront_no_atomics=0 ${opt:-without a profile} [--cpp=$cpp]: got '$got', expected '$want'"
+    got=$("$BIN" --cpp=$cpp $opt -E "$WORK/he-inc.c" 2>&1 | grep -v '^#' | tr -d ' \n')
+    [ "$got" = "$want" ] && ok || bad "#include <__lean_cfront_features.h> ${opt:-without a profile} [--cpp=$cpp]: got '$got', expected '$want'"
+  done
 done
 # An unknown class is a usage error.
 if "$BIN" --reject=vla,bogus "$WORK/macros.c" > /dev/null 2>&1; then bad "--reject=bogus accepted"; else ok; fi

@@ -11,7 +11,8 @@ The nodes that are floating-point operations, which carry the `fenvAccess`
 flag in the pragma's scope (`docs/AST.md`, *The floating-point
 environment*): the arithmetic, comparison, compound assignment and
 increment nodes of a floating kind, the value conversions to or from a
-floating type, and `__builtin_sqrt`.
+floating type, `__builtin_sqrt` and the elementwise minimum and maximum
+(`Builtin.floatingOp`).
 -/
 
 namespace LeanCFrontend.Ast.Fenv

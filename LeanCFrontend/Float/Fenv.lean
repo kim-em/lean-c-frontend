@@ -12,8 +12,8 @@ The operations of `#pragma STDC FENV_ACCESS ON` code (`docs/INTERP.md`,
 gives the exceptions it raises (C11 7.6, F.3), through `lean-hardware-float`'s
 instructions with an explicit environment: the SSE ones (`X86Float.F32`,
 `F64`, `…With rm`) on x86-64, and the A64 ones (`AArch64Float.F32`, `F64`,
-`…With env`, with an FPCR whose only non-zero field is the rounding mode) on
-AArch64. In the mode `.nearestEven` each gives the value of the
+`…With rm`, under an FPCR whose only non-zero field is the rounding mode,
+`(a64Env rm).mode`) on AArch64. In the mode `.nearestEven` each gives the value of the
 default-environment operation of `LeanCFrontend.Float.CView` (the C view is the
 projection of the same instruction), so that the same code computes the
 values outside the pragma's scope and inside it.
@@ -70,6 +70,9 @@ private def r32 (p : BitVec 32 × Flags) : FloatBits × Exc := (binary32 p.1, of
 private def r64 (p : BitVec 64 × Flags) : FloatBits × Exc := (binary64 p.1, ofFlags p.2)
 private def r128 (p : BitVec 128 × Flags) : FloatBits × Exc := (FloatBits.binary128 p.1, ofFlags p.2)
 private def r80 (p : BitVec 80 × Flags) : FloatBits × Exc := (FloatBits.x87Extended p.1, ofFlags p.2)
+/-- The same, for a result of the library's value-level API (`IEEEFloat.F32`, `F64`). -/
+private def v32 (p : IEEEFloat.F32 × Flags) : FloatBits × Exc := r32 (p.1.toBits, p.2)
+private def v64 (p : IEEEFloat.F64 × Flags) : FloatBits × Exc := r64 (p.1.toBits, p.2)
 
 /-- The policy of binary128 arithmetic. -/
 private abbrev P128 : IEEEFloat.Policy := FloatBits.softFloat128Policy
@@ -83,31 +86,31 @@ inductive Op where
 /-- `x op y` rounded in `rm`, and its exceptions. -/
 def binop (a64 : Bool) (rm : RoundingMode) (op : Op) : FloatBits → FloatBits → Option (FloatBits × Exc)
   | binary32 x, binary32 y =>
-    some <| r32 <| if a64 then
-      let env := a64Env rm
+    some <| v32 <| if a64 then
+      let rm := (a64Env rm).mode
       match op with
-      | .add => AArch64Float.F32.addWith env x y
-      | .sub => AArch64Float.F32.subWith env x y
-      | .mul => AArch64Float.F32.mulWith env x y
-      | .div => AArch64Float.F32.divWith env x y
+      | .add => AArch64Float.F32.addWith rm (.ofBits x) (.ofBits y)
+      | .sub => AArch64Float.F32.subWith rm (.ofBits x) (.ofBits y)
+      | .mul => AArch64Float.F32.mulWith rm (.ofBits x) (.ofBits y)
+      | .div => AArch64Float.F32.divWith rm (.ofBits x) (.ofBits y)
     else match op with
-      | .add => X86Float.F32.addWith rm x y
-      | .sub => X86Float.F32.subWith rm x y
-      | .mul => X86Float.F32.mulWith rm x y
-      | .div => X86Float.F32.divWith rm x y
+      | .add => X86Float.F32.addWith rm (.ofBits x) (.ofBits y)
+      | .sub => X86Float.F32.subWith rm (.ofBits x) (.ofBits y)
+      | .mul => X86Float.F32.mulWith rm (.ofBits x) (.ofBits y)
+      | .div => X86Float.F32.divWith rm (.ofBits x) (.ofBits y)
   | binary64 x, binary64 y =>
-    some <| r64 <| if a64 then
-      let env := a64Env rm
+    some <| v64 <| if a64 then
+      let rm := (a64Env rm).mode
       match op with
-      | .add => AArch64Float.F64.addWith env x y
-      | .sub => AArch64Float.F64.subWith env x y
-      | .mul => AArch64Float.F64.mulWith env x y
-      | .div => AArch64Float.F64.divWith env x y
+      | .add => AArch64Float.F64.addWith rm (.ofBits x) (.ofBits y)
+      | .sub => AArch64Float.F64.subWith rm (.ofBits x) (.ofBits y)
+      | .mul => AArch64Float.F64.mulWith rm (.ofBits x) (.ofBits y)
+      | .div => AArch64Float.F64.divWith rm (.ofBits x) (.ofBits y)
     else match op with
-      | .add => X86Float.F64.addWith rm x y
-      | .sub => X86Float.F64.subWith rm x y
-      | .mul => X86Float.F64.mulWith rm x y
-      | .div => X86Float.F64.divWith rm x y
+      | .add => X86Float.F64.addWith rm (.ofBits x) (.ofBits y)
+      | .sub => X86Float.F64.subWith rm (.ofBits x) (.ofBits y)
+      | .mul => X86Float.F64.mulWith rm (.ofBits x) (.ofBits y)
+      | .div => X86Float.F64.divWith rm (.ofBits x) (.ofBits y)
   | .binary128 x, .binary128 y =>
     some <| r128 <| match op with
       | .add => IEEEFloat.Ref.add P128 q rm x y
@@ -122,9 +125,11 @@ def binop (a64 : Bool) (rm : RoundingMode) (op : Op) : FloatBits → FloatBits �
 /-- `x × y + z` rounded once in `rm`, and its exceptions. -/
 def fma (a64 : Bool) (rm : RoundingMode) : FloatBits → FloatBits → FloatBits → Option (FloatBits × Exc)
   | binary32 x, binary32 y, binary32 z =>
-    some (r32 (if a64 then AArch64Float.F32.maddWith (a64Env rm) x y z else X86Float.F32.fmaWith rm x y z))
+    some (v32 (if a64 then AArch64Float.F32.maddWith (a64Env rm).mode (.ofBits x) (.ofBits y) (.ofBits z)
+      else X86Float.F32.fmaWith rm (.ofBits x) (.ofBits y) (.ofBits z)))
   | binary64 x, binary64 y, binary64 z =>
-    some (r64 (if a64 then AArch64Float.F64.maddWith (a64Env rm) x y z else X86Float.F64.fmaWith rm x y z))
+    some (v64 (if a64 then AArch64Float.F64.maddWith (a64Env rm).mode (.ofBits x) (.ofBits y) (.ofBits z)
+      else X86Float.F64.fmaWith rm (.ofBits x) (.ofBits y) (.ofBits z)))
   | .binary128 x, .binary128 y, .binary128 z => some (r128 (IEEEFloat.Ref.fma P128 q rm x y z))
   | .x87Extended x, .x87Extended y, .x87Extended z => some (r80 (x87FmaWith rm x y z))
   | _, _, _ => none
@@ -132,9 +137,11 @@ def fma (a64 : Bool) (rm : RoundingMode) : FloatBits → FloatBits → FloatBits
 /-- `sqrt(x)` rounded in `rm`, and its exceptions. -/
 def sqrt (a64 : Bool) (rm : RoundingMode) : FloatBits → Option (FloatBits × Exc)
   | binary32 x =>
-    some (r32 (if a64 then AArch64Float.F32.sqrtWith (a64Env rm) x else X86Float.F32.sqrtWith rm x))
+    some (v32 (if a64 then AArch64Float.F32.sqrtWith (a64Env rm).mode (.ofBits x)
+      else X86Float.F32.sqrtWith rm (.ofBits x)))
   | binary64 x =>
-    some (r64 (if a64 then AArch64Float.F64.sqrtWith (a64Env rm) x else X86Float.F64.sqrtWith rm x))
+    some (v64 (if a64 then AArch64Float.F64.sqrtWith (a64Env rm).mode (.ofBits x)
+      else X86Float.F64.sqrtWith rm (.ofBits x)))
   | .binary128 x => some (r128 (IEEEFloat.Ref.sqrt P128 q rm x))
   | .x87Extended x => some (r80 (x87SqrtWith rm x))
 
@@ -144,9 +151,10 @@ def convert (a64 : Bool) (rm : RoundingMode) (fmt : FloatFormat) (v : FloatBits)
     Option (FloatBits × Exc) :=
   match fmt, v with
   | .binary32, binary64 b =>
-    some (r32 (if a64 then AArch64Float.F64.toF32With (a64Env rm) b else X86Float.F64.toF32With rm b))
+    some (v32 (if a64 then AArch64Float.F64.toF32With (a64Env rm).mode (.ofBits b)
+      else X86Float.F64.toF32With rm (.ofBits b)))
   | .binary64, binary32 b =>
-    some (r64 (if a64 then AArch64Float.F32.toF64With (a64Env rm) b else X86Float.F32.toF64With b))
+    some (v64 (if a64 then AArch64Float.F32.toF64With (.ofBits b) else X86Float.F32.toF64With (.ofBits b)))
   | .binary32, binary32 _ | .binary64, binary64 _ | .binary128, .binary128 _
   | .x87Extended, .x87Extended _ => some (v, 0)
   | .binary128, binary32 b => some (r128 (IEEEFloat.Ref.convert P128 rm IEEEFloat.Format.binary32 q b))
@@ -181,14 +189,37 @@ def ofInt (a64 : Bool) (rm : RoundingMode) (fmt : FloatFormat) (n : Int) : Optio
   let b := BitVec.ofInt 64 n
   match fmt with
   | .binary32 =>
-    some <| r32 <| if a64 then
-      if signed then AArch64Float.F32.ofInt64With (a64Env rm) b else AArch64Float.F32.ofUInt64With (a64Env rm) b
-    else if signed then X86Float.F32.ofInt64With rm b else X86Float.F32.ofUInt64With rm b
+    some <| v32 <| if a64 then
+      if signed then AArch64Float.F32.ofInt64With (a64Env rm).mode (.ofBitVec b)
+      else AArch64Float.F32.ofUInt64With (a64Env rm).mode (.ofBitVec b)
+    else if signed then X86Float.F32.ofInt64With rm (.ofBitVec b)
+      else X86Float.F32.ofUInt64With rm (.ofBitVec b)
   | .binary64 =>
-    some <| r64 <| if a64 then
-      if signed then AArch64Float.F64.ofInt64With (a64Env rm) b else AArch64Float.F64.ofUInt64With (a64Env rm) b
-    else if signed then X86Float.F64.ofInt64With rm b else X86Float.F64.ofUInt64With rm b
+    some <| v64 <| if a64 then
+      if signed then AArch64Float.F64.ofInt64With (a64Env rm).mode (.ofBitVec b)
+      else AArch64Float.F64.ofUInt64With (a64Env rm).mode (.ofBitVec b)
+    else if signed then X86Float.F64.ofInt64With rm (.ofBitVec b)
+      else X86Float.F64.ofUInt64With rm (.ofBitVec b)
   | _ => none
+
+/-- IEEE 754-2019's `minimum` and `maximum` (`number = false`) or
+`minimumNumber` and `maximumNumber` (`number = true`) of `x` and `y`, the
+lesser one, or the greater one with `max` (§9.6, `IEEEFloat.Spec.minimum`
+and the others), at the target's policy, with its exceptions: invalid for a
+signalling NaN operand, nothing else (the x86 denormal flag is dropped).
+They do not round, so no mode is given. `float` and `double` only: these
+are Clang's elementwise builtins on scalars (`Ast.Builtin.elementwise`). -/
+def minMax (a64 : Bool) (number max : Bool) : FloatBits → FloatBits → Option (FloatBits × Exc)
+  | binary32 x, binary32 y =>
+    some (r32 (if a64 then op (AArch64Float.aarch64Policy {}) IEEEFloat.Format.binary32 x y
+      else op X86Float.x86Policy IEEEFloat.Format.binary32 x y))
+  | binary64 x, binary64 y =>
+    some (r64 (if a64 then op (AArch64Float.aarch64Policy {}) IEEEFloat.Format.binary64 x y
+      else op X86Float.x86Policy IEEEFloat.Format.binary64 x y))
+  | _, _ => none
+where
+  op (P : IEEEFloat.Policy) (f : IEEEFloat.Format) (a b : IEEEFloat.Bits f) : IEEEFloat.Bits f × Flags :=
+    if number then IEEEFloat.Spec.minMaxNumber754 P f max a b else IEEEFloat.Spec.minMax754 P f max a b
 
 /-- The exceptions of a comparison of `x` and `y` (C11 F.3, F.9.3,
 7.12.14): invalid for a NaN operand when `signalling` (the relational

@@ -1,0 +1,4 @@
+The --emit=c output of a.c gives the second struct H of prototype scope
+another tag (H_1: the printer keeps a tag for the first composite that has
+it, docs/AST.md, Names), which is not compatible with c.c's struct H across
+units, so the interpreter rightly reports the linked outputs as undefined.

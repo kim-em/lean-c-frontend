@@ -41,16 +41,32 @@ ALLOWLIST = {
     "pinned.equivalence": "elaborateBytes on a pinned run's recorded environment disagreeing with the run (LeanCFrontend.Pinned.checked)",
     "internal.cpp": "the built-in preprocessor failing with an exception",
     "internal.declare-object": "declareObject is only called on objects with linkage",
+    "internal.fold-written": "the error by which typing's list-order folding of a static initialiser "
+                             "gives way to the resolved one (foldWrittenFallback), always caught",
     "internal.flexible-array": "a flexible array member that is not last is rejected first (decl.flexible-not-last)",
     "internal.json-roundtrip": "the JSON encoding of an elaborated program not decoding to itself",
+    "internal.typed-json-roundtrip": "the JSON encoding of a typed program not decoding to itself",
+    "internal.init-string": "stringWritten given an initialiser that is not a string literal "
+                             "(through parentheses and __extension__): it is called only where "
+                             "stringInitFor? found one (Syntax.Expr.initString?)",
+    "internal.locals": "a typed function body not declaring the automatic objects typing made (--emit=locals-check only)",
+    "internal.json-width": "--emit=json given an integer kind of a width no bit-field type has "
+                           "(the elaborator makes IntKind.bits only of widths bitsWidthOK allows; "
+                           "JsonCodec.encodeChecked's refusal is unit-tested in "
+                           "tests/LeanCFrontendTests/Json.lean)",
     "internal.json-float": "--emit=json given an elaborated floating constant whose bit pattern "
                            "is not in its type's format (Float.literalConst and the folding give "
                            "every constant its type's format; JsonCodec.encodeChecked's refusal is "
                            "unit-tested in tests/LeanCFrontendTests/Json.lean)",
+    "internal.lower": "lowering failing on a typed program (it is total today; LowerError is reserved)",
     "internal.libatomic": "a libatomic call the elaborator generates having no signature",
     "internal.parse-roundtrip": "the printed syntax tree not parsing back to itself",
     "internal.stmt": "a statement elaborated outside a function",
     "internal.vla": "a variably modified type without a size or a layout",
+    "internal.declarator": "directDecl given a DirectPre (the declarator's parts elaborated "
+                           "first, in source order, #347) of another shape than its declarator, "
+                           "or an array size expression left untyped: the pre-pass builds it "
+                           "from the same declarator",
     # Defensive checks that the checks before them make unreachable.
     "init.incomplete": "an object or compound literal of incomplete type is rejected before its "
                        "initializer is elaborated (decl.incomplete-object, decl.void-object, "
@@ -68,6 +84,11 @@ ALLOWLIST = {
     "profile.annex-f": "--reject=annex-f only withdraws the Annex F macros (__STDC_IEC_559__, "
                        "__GCC_IEC_559); no construct is rejected under it, which "
                        "tests/profile/run.sh checks with the macros",
+    "profile.array-self-init": "--reject=array-self-init rejects nothing since #347 (#371) put "
+                               "the declarations of an initialiser in scope in source order; the "
+                               "class stays so that existing profiles parse, and "
+                               "tests/LeanCFrontendTests/Api.lean checks that the cases it rejected "
+                               "elaborate under it",
     # Not reachable from text at all.
     "lex.bad-utf8": "the lexer reads a Lean String, which is always valid UTF-8",
     "unsupported.json-depth": "the parser's nesting bound keeps the JSON of every elaborated "
@@ -155,7 +176,9 @@ def tested(ids):
     tests = os.path.join(ROOT, "tests")
     for pattern in CORPORA:
         for path in glob.glob(os.path.join(tests, pattern, "*.c")):
-            with open(path, encoding="utf-8") as h:
+            # A program may have bytes that are not UTF-8 after its first
+            # line (tests/elab/fail/non-utf8-*.c).
+            with open(path, encoding="utf-8", errors="replace") as h:
                 found.update(EXPECT.findall(h.readline()))
     for path in glob.glob(os.path.join(tests, "LeanCFrontendTests", "*.lean")):
         with open(path, encoding="utf-8") as h:

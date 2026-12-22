@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Expr
+import Std.Data.HashMap
 
 /-!
 # Programs of the elaborated AST
@@ -81,6 +82,42 @@ def ofFunction (ft : FunType) (written : Option String := none) : Spelling :=
   { type := written, ret := ft.ret.written, params := if ps.all (·.isNone) then #[] else ps }
 end Spelling
 
+/-- How a declaration's system-header context was decided
+(`DeclProvenance.system`). -/
+inductive SysOrigin where
+  /-- By the built-in preprocessor, from the include context of the file
+  being read at the identifier's expansion site. -/
+  | «include»
+  /-- From the line markers of the preprocessed text (the external
+  preprocessor). -/
+  | marker
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- Where one declaration of an object or function comes from (#194;
+`docs/AST.md`, *Declaration provenance*). Its presumed file and line are
+those of `DeclLoc.loc`, the position of its identifier; for an identifier
+produced by macro replacement, that of the outermost invocation, its
+*expansion site*. -/
+structure DeclProvenance where
+  /-- The expansion site is in system-header context. With the built-in
+  preprocessor (`origin` `include`), the file being read there is a system
+  header by its include context: found through a system directory of the
+  search list, a quoted include of a sibling of a system header, or after
+  `#pragma GCC system_header` or a line marker with flag 3 in it; a header
+  found through `-I` is not one otherwise. With the external one (`origin`
+  `marker`), the last line marker before the identifier has flag 3. This is
+  not the token's own system-header flag, which follows its spelling: an
+  identifier spelled in a system header's macro and expanded in a program's
+  file is not in system-header context on the built-in route. -/
+  system : Bool
+  origin : SysOrigin
+  /-- The SHA-256 of the bytes of the physical file being read at the
+  expansion site, whatever `#line` says, as 64 lower-case hexadecimal
+  digits; none when the route has no bytes for it (the external
+  preprocessor, the standard input). -/
+  sha256 : Option String := none
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
 /-- One declaration of an object or function (`GlobalVar.declLocs`,
 `FunctionDecl.declLocs`), with the facts that decide its linkage and
 definition status (C11 6.2.2, 6.9.2). -/
@@ -121,6 +158,36 @@ structure DeclLoc where
   declaration keeps its own; the entity's type has those of its definition,
   or else of its first declaration (`docs/AST.md`, *Typedef names*). -/
   spelling : Spelling := {}
+  /-- Where this declaration comes from (#194): set by typing as it
+  declares it, from the preprocessor's record of the identifier's token
+  (`Elab.DeclSource`, which the frontend's entry points give); none where
+  no token gave it (an elaborator run on a tree without the tokens). -/
+  provenance : Option DeclProvenance := none
+  /-- Where its identifier's scope begins (C11 6.2.1p7, #117): the
+  position of the last token of the declarator that declares it (the
+  whole declarator, of an init-declarator or of a function definition);
+  the scope begins just after it, so in `extern int x[sizeof x];` the `x`
+  of `sizeof x` is not in this declaration's scope. None for an implicit
+  declaration (no declarator declares it), and where no token gave it (an
+  elaborator run on a tree without the tokens). Set by typing as it
+  declares it (`Elab.declaredAt`). -/
+  scopeStart : Option SrcPos := none
+  /-- For a declaration at block scope, where its identifier's scope ends
+  (C11 6.2.1p4, #117): the position of the last token of the innermost
+  block that contains the identifier (6.8.2p2, 6.8.4p3, 6.8.5p5), the `}`
+  of a compound statement, or the last token of a selection or iteration
+  statement or of one of their sub-statements. A reference (an expression)
+  whose `loc` is after `scopeStart` and not after this one, in the order
+  of the translation unit (`SectionIndex.key`, which compares offsets in
+  one file), is in the declaration's scope, unless an inner declaration
+  hides it. So
+  a reference after the block to an object that a block-scope `extern`
+  redeclares resolves to another declaration again. Set by typing as it
+  declares it, from the block being typed (`Elab.Scope.blockLast`);
+  always none at file scope and for an implicit declaration of a
+  function, whose binding is at file scope as in GCC (`implicit`; its
+  scope begins at the call), and none where no token gave it. -/
+  scopeEnd : Option SrcPos := none
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 /-- What a translation unit provides for a function (C11 6.7.4). -/
@@ -174,6 +241,16 @@ inductive StaticInit where
   | zero
   deriving Repr, Inhabited, BEq
 
+/-- The functions, by symbol, whose labels a static initialiser takes the
+address of (`ExprNode.labelAddr`), onto `acc`, each once. -/
+partial def StaticInit.labelFunctions (acc : Array String) : StaticInit → Array String
+  | .scalar e => foldE (fun a x => match x.node with
+      | .labelAddr f _ => if a.contains f then a else a.push f
+      | _ => a) (fun a _ => a) acc e
+  | .array es | .struct es => es.foldl StaticInit.labelFunctions acc
+  | .union _ v => StaticInit.labelFunctions acc v
+  | _ => acc
+
 /-- One item of a flattened static initialiser. Items are laid out
 consecutively from offset 0, and together cover the object exactly,
 padding included. -/
@@ -196,6 +273,9 @@ inductive DataItem where
   | float128 (bits : BitVec 128)
   /-- The address of `symbol` plus `offset` bytes, as an 8-byte pointer. -/
   | addr (symbol : String) (offset : Int)
+  /-- The address of the label `label` of the function whose symbol is
+  `function` (`ExprNode.labelAddr`), as an 8-byte pointer. -/
+  | labelAddr (function : String) (label : String)
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- The initialiser of a defined object, in both forms; the checker
@@ -205,12 +285,21 @@ structure GlobalInit where
   flat : Array DataItem
   /-- Where the folding of the initialiser first evaluated a floating
   operation whose result C does not fix (more than one result permitted:
-  an operand that is a signalling NaN, or a NaN result of an operation
-  that is not exact, `FloatBits.isFree`), as in `static double x = 0.0 /
+  an operation that is not exact with an operand that is a signalling NaN
+  or a NaN result, `FloatBits.isFree`), as in `static double x = 0.0 /
   0.0;`; `none` if it evaluated none. The folded value is the one GCC's
   folding gives, but a compiler may give another (`docs/INTERP.md`, *Free
   floating results*). -/
   freeFloat : Option SrcPos := none
+  /-- The number of elements of the object's flexible array member that
+  the initialiser gives (GCC's static initialisation of a flexible array
+  member, a GNU extension, #214): 0 for every other object. When it is
+  nonzero, the object is a structure whose last member is a flexible array
+  member `T m[]`, `typed` gives that member as an array or string of
+  exactly `flexCount` elements, and the object's extent, which `flat`
+  covers, is `sizeof` the structure plus `flexCount * sizeof(T)`, as GCC
+  lays it out (the size of its symbol), not `sizeof` the type. -/
+  flexCount : Nat := 0
   deriving Repr, Inhabited, BEq
 
 /-- An object with static or thread storage duration. -/
@@ -260,11 +349,23 @@ structure GlobalVar where
   /-- Whether the object is a common symbol (GCC's `common` attribute; GCC
   manual, *Common Variable Attributes*): an external tentative definition
   (`status = .tentative`), not thread-local, weak or in a named section,
-  whose last tentative definition has the attribute. The linker merges
-  the common symbols of one name with each other, keeping the largest
-  size and alignment, and with a definition of it, which prevails. A
-  tentative definition without the attribute is an ordinary definition. -/
+  whose last tentative definition has the attribute, or, with `-fcommon`
+  (`Options.fcommon`), does not have `nocommon`. The linker merges the
+  common symbols of one name with each other, keeping the largest size and
+  alignment, and with a definition of it, which prevails. Any other
+  tentative definition is an ordinary definition. -/
   common : Bool := false
+  /-- Whether the object is an external tentative definition, not
+  thread-local, weak or in a named section, whose last tentative
+  definition has the attribute `nocommon` (not ignored): an ordinary
+  definition with and without `-fcommon`. Never with `common`. -/
+  nocommon : Bool := false
+  /-- For an object whose initialiser takes the address of a label
+  (`ExprNode.labelAddr`, GNU `&&L`; `docs/AST.md`, *Labels as values*): the
+  C name (`FunctionDecl.name`) of the function definition whose block
+  declares it, a lifted block-scope `static` (no linkage); none for every
+  other object. -/
+  labelOwner : Option String := none
   /-- The symbol attributes of this C identifier's own declarations, when
   they are not `attrs`. An entry of `Program.globals` whose symbol other C
   identifiers share (`Program.sharedGlobals`) has the symbol's attributes
@@ -358,6 +459,14 @@ structure FunctionDecl where
   /-- As `GlobalVar.ownAttrs`: this C identifier's own symbol attributes,
   when they are not `attrs`, the symbol's (`Program.sharedFunctions`). -/
   ownAttrs : Option SymbolAttrs := none
+  /-- The qualifiers (`const`, `volatile`) of the function type the function
+  is declared with, merged over its declarations (`const FT f;`, with `FT`
+  a typedef of a function type, or `const __typeof__(g) f;`): C17 6.7.3p9
+  leaves such a type undefined; GCC reads `const` as
+  `__attribute__((const))` and `volatile` as `__attribute__((noreturn))`.
+  `type` is the unqualified function type (docs/AST.md, *Qualified
+  function types*; #384). -/
+  typeQuals : Quals := {}
   deriving Repr, Inhabited, BEq
 
 /-- An anonymous read-only array object holding a string literal. -/
@@ -373,7 +482,7 @@ structure StringData where
   `static const char __func__[] = "name";`, one per function that uses
   it. Every `stringLit` of this symbol is a use of `__func__`. -/
   func : Bool := false
-  deriving Repr, Inhabited, BEq
+  deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- A file-scope basic `asm` (GNU extension): assembler text emitted at
 file scope, passed through as written. -/
@@ -426,6 +535,143 @@ structure Program where
   6.7.4p7), while the entry of `functions` is the symbol's external
   definition. -/
   sharedFunctions : Array FunctionDecl := #[]
+  /-- The symbol of every object and function with external linkage that
+  the unit uses in the sense of C11 6.9p5 (C23 6.9.1p5), each once, sorted
+  (by code point): what the program must define exactly once somewhere
+  (`docs/AST.md`, *Used external identifiers*). A use is the identifier
+  in an expression, whether or not the AST keeps the reference: constant
+  folding drops some (`0 && &x` in a static initialiser), and so do the
+  operands that are typed but not evaluated (a generic selection's
+  controlling expression and other associations, the operand of
+  `__builtin_constant_p`, the types of `__builtin_types_compatible_p`).
+  Not uses: what is part of the operand of `sizeof` or `_Alignof` (and
+  GNU `__alignof__`) whose result is an integer constant, or of `typeof`
+  (and GNU `__typeof__`, in every dialect) whose result is not variably
+  modified; and in C23 (`c23`, `gnu23`), what is part of a generic
+  selection's controlling expression or of the expression of one of its
+  associations other than the selected one (not its type name). Functions the frontend calls on the program's
+  behalf, which no identifier names (the `libatomic` functions, the C
+  library functions of builtins), are not listed unless the program
+  names them too. The link check reads it (`Link.checkUses`). -/
+  usedExternals : Array String := #[]
+  /-- The order of the translation unit's positions (#402): its runs of
+  consecutive tokens of one presumed file, in order, each as the file and
+  the offset (`SrcPos.offset`) of its first token. A position's offset
+  counts bytes of its file's text only, so it orders the positions of one
+  file; positions of different files are ordered by their sections
+  (`SectionIndex.key`). Lexing gives them (`Syntax.sectionsOf`); a program
+  elaborated without its tokens has none, and its positions are then
+  ordered by offset alone. Nothing else depends on them: `WellTyped` and
+  the checker do not read them, and a program extends another
+  (`Check.Extends`) whatever their sections. -/
+  sections : Array (String × Nat) := #[]
   deriving Repr, Inhabited, BEq
+
+/-- The sections of a program (`Program.sections`) by file, to order its
+positions: for each file, its sections' first offsets and indices, in
+order. -/
+structure SectionIndex where
+  byFile : Std.HashMap String (Array (Nat × Nat)) := {}
+  deriving Inhabited
+
+/-- The index of the sections `secs`. -/
+def SectionIndex.of (secs : Array (String × Nat)) : SectionIndex := Id.run do
+  let mut m : Std.HashMap String (Array (Nat × Nat)) := {}
+  for h : k in [0:secs.size] do
+    let (f, o) := secs[k]
+    let a := (m.get? f).getD #[]
+    m := m.erase f
+    m := m.insert f (a.push (o, k))
+  return { byFile := m }
+
+/-- The section of the position `p`: the last section of its file that
+starts at or before its offset (or the file's first section, for an
+offset before it); none when its file has none. -/
+def SectionIndex.section? (x : SectionIndex) (p : SrcPos) : Option Nat := do
+  let a ← x.byFile.get? p.file
+  -- The number of sections of the file that start at or before the offset:
+  -- `lo`, with `a[i].1 ≤ p.offset` for `i < lo` and not for `i ≥ hi`.
+  let (lo, _) := Id.run do
+    let mut lo := 0
+    let mut hi := a.size
+    for _ in [0:a.size.log2 + 2] do
+      if lo < hi then
+        let mid := (lo + hi) / 2
+        if (a[mid]?.map (·.1)).getD 0 ≤ p.offset then lo := mid + 1 else hi := mid
+    return (lo, hi)
+  return (a[lo - 1]?.map (·.2)).getD ((a[0]?.map (·.2)).getD 0)
+
+/-- The section of the position `p` (`SectionIndex.section?`), 0 when its
+file has none. -/
+def SectionIndex.section (x : SectionIndex) (p : SrcPos) : Nat := (x.section? p).getD 0
+
+/-- A place in the order of a translation unit (`SectionIndex.key`): a
+section, then an offset, compared in that order. -/
+structure UnitPlace where
+  sec : Nat := 0
+  offset : Nat := 0
+  deriving BEq, Ord, Inhabited, Repr
+
+instance : LT UnitPlace := ltOfOrd
+instance : LE UnitPlace := leOfOrd
+
+/-- The place of the position `p` in the order of the translation unit:
+its section (`SectionIndex.section`), then its offset. The positions of
+one file compare as their offsets; those of tokens compare as the tokens'
+places in the preprocessed unit. -/
+def SectionIndex.key (x : SectionIndex) (p : SrcPos) : UnitPlace :=
+  { sec := x.section p, offset := p.offset }
+
+/-- Whether the positions `a` and `b` have an order in the unit: in one
+file, by their offsets; in two, when both files have sections. A program
+without sections, as after linking (`Link.link`), orders only the
+positions of one file. -/
+def SectionIndex.ordered (x : SectionIndex) (a b : SrcPos) : Bool :=
+  a.file == b.file || (x.byFile.contains a.file && x.byFile.contains b.file)
+
+/-- `a` is at or before `b` in the order of the unit (`SectionIndex.key`;
+in one file, by offset). -/
+def SectionIndex.le (x : SectionIndex) (a b : SrcPos) : Bool :=
+  if a.file == b.file then a.offset ≤ b.offset else decide (x.key a ≤ x.key b)
+
+/-- `a` is before `b` in the order of the unit (`SectionIndex.key`; in one
+file, by offset). -/
+def SectionIndex.lt (x : SectionIndex) (a b : SrcPos) : Bool :=
+  if a.file == b.file then a.offset < b.offset else decide (x.key a < x.key b)
+
+/-- Why `secs` are not the sections of a unit, if they are not: the starts
+of each file's sections increase strictly (its offsets do, through the
+unit), and two consecutive sections are of two files. -/
+def sectionsError? (secs : Array (String × Nat)) : Option String := Id.run do
+  let mut last : Std.HashMap String Nat := {}
+  for h : k in [0:secs.size] do
+    let (f, o) := secs[k]
+    if let some (g, _) := secs[k - 1]? then
+      if 0 < k && g == f then
+        return some s!"sections {k - 1} and {k} are of the same file"
+    if let some o' := last.get? f then
+      if o ≤ o' then
+        return some s!"section {k} starts at offset {o}, not after the start {o'} of an earlier section of its file"
+    last := last.insert f o
+  return none
+
+/-- The index of the program's sections (`Program.sections`). -/
+def Program.sectionIndex (p : Program) : SectionIndex := .of p.sections
+
+/-- Whether the composite entries `i` and `j` of a linked program are
+compatible as types of separate translation units although they are not
+the same entry: one stands for forward declarations linked with several
+completions of its tag in other units, and the other is one of those
+completions (`Composite.linkedForward`). Always false for a program of one
+translation unit, whose `linkedForward` lists are empty. -/
+def Program.linkedTagCompat (p : Program) (i j : Nat) : Bool :=
+  match p.composites[i]?, p.composites[j]? with
+  | some c, some d => c.linkedForward.contains j || d.linkedForward.contains i
+  | _, _ => false
+
+/-- `linkedTagCompat` of two types: of two composite types. -/
+def Program.linkedTagCompatTy (p : Program) : CType → CType → Bool
+  | .composite i, .composite j => p.linkedTagCompat i j
+  | _, _ => false
 
 end LeanCFrontend.Ast

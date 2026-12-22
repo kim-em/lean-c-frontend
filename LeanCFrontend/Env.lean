@@ -64,7 +64,7 @@ abbrev FileMap := Std.HashMap String FileEntry
 /-- The directory under which the frontend's own headers are found in an
 environment built without probing a host compiler. No file on the disk has
 this name. -/
-def defaultFrontendIncludeDir : String := "<cfrontend-include>"
+def defaultFrontendIncludeDir : String := Headers.presumedDir
 
 /-- Everything that determines the result of elaborating a source text,
 apart from the text itself. -/
@@ -104,6 +104,26 @@ structure Env where
   them (`Program.builtins`). A frontend builtin of the same name is
   replaced. -/
   builtins : Array Ast.BuiltinDecl := #[]
+  /-- Clang's elementwise minimum and maximum builtins are accepted
+  (`Options.elementwiseBuiltins`): the elaborator elaborates them, and
+  `__has_builtin` is 1 for them in both preprocessors (0 when this is
+  false). -/
+  elementwiseBuiltins : Bool := false
+  /-- The minimal `<math.h>` (`Options.minimalMath`, `Headers.mathMinimal`):
+  the frontend's headers are `Headers.headersFor true`, whose `<math.h>`
+  defines only `isnan` and `signbit`, on functions that test the bits, with
+  no pragma and no builtin, and leaves glibc's definitions of the other
+  macros; `__LEAN_C_FRONTEND_MINIMAL_MATH__` is predefined (1). -/
+  minimalMath : Bool := false
+  /-- `-fcommon` (`Options.fcommon`): external tentative definitions are
+  common symbols unless their last tentative definition has `nocommon`. -/
+  fcommon : Bool := false
+  /-- `--empty-params-as-void` (`Options.emptyParamsAsVoid`): a call with
+  arguments of a function whose definition has an empty identifier list is
+  refused; the definition's type is unchanged. -/
+  emptyParamsAsVoid : Bool := false
+  /-- The warning options (`Options.warnings`), in order. -/
+  warnings : Array WarningOption := #[]
   deriving Inhabited
 
 namespace Env
@@ -133,14 +153,17 @@ def aarch64LinuxGlibc (systemIncludeDirs : Array String) (includeDirs : Array St
 
 /-- The environment of the options `opts` without a host compiler
 (`forTarget` with no system directories): the options' target, dialect,
-profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`
-and output limit. `cpp`, `hostCC`, `maxDiagnosticBytes` and `recordFolds`
-are not part of an environment. -/
+profile, macros, `-include` files, `-I` directories, `-fpermissive`, `-w`,
+output limit, embedder builtins, elementwise builtins, minimal `<math.h>`, `-fcommon`,
+`--empty-params-as-void` and the warning options. `cpp`, `hostCC`,
+`maxDiagnosticBytes`, `recordFolds` and `checkLocals` are not part of an environment. -/
 def ofOptions (opts : Options) : Env :=
   { forTarget opts.target #[] opts.includeDirs with
     dialect := opts.dialect, profile := opts.profile, macros := opts.macros,
     preIncludes := opts.preIncludes, permissive := opts.permissive, noWarnings := opts.noWarnings,
-    maxPreprocessedBytes := opts.maxPreprocessedBytes, builtins := opts.builtins }
+    maxPreprocessedBytes := opts.maxPreprocessedBytes, builtins := opts.builtins,
+    elementwiseBuiltins := opts.elementwiseBuiltins, minimalMath := opts.minimalMath,
+    fcommon := opts.fcommon, emptyParamsAsVoid := opts.emptyParamsAsVoid, warnings := opts.warnings }
 
 /-- Add (or replace) the file `path`. -/
 def addFile (env : Env) (path : String) (contents : ByteArray) : Env :=
@@ -155,30 +178,99 @@ fields that the preprocessors and the elaborator read are set; `cpp`,
 def toOptions (env : Env) : Options :=
   { target := env.target, dialect := env.dialect, profile := env.profile, macros := env.macros,
     preIncludes := env.preIncludes, permissive := env.permissive, noWarnings := env.noWarnings,
-    maxPreprocessedBytes := env.maxPreprocessedBytes, builtins := env.builtins }
+    maxPreprocessedBytes := env.maxPreprocessedBytes, builtins := env.builtins,
+    elementwiseBuiltins := env.elementwiseBuiltins, minimalMath := env.minimalMath,
+    fcommon := env.fcommon, emptyParamsAsVoid := env.emptyParamsAsVoid, warnings := env.warnings }
 
 /-- The predefined macros, standard ones first (as both preprocessors
 define them). -/
 def predefined (env : Env) : List MacroDef :=
-  standardMacros env.dialect ++ predefinedMacros env.target env.dialect (p := env.profile)
+  standardMacros env.dialect ++
+    predefinedMacros env.target env.dialect (p := env.profile) (minimalMath := env.minimalMath)
+
+/-- What the path `path` names in the directory of the frontend's own
+headers (#243): none when it is not in that directory, and otherwise the
+name of the bundled header it names, after `.` and empty components are
+dropped and `..` taken back (`dir/./stddef.h` is `stddef.h`), or none for
+a path that names no bundled header (`dir/site-length.h`, `dir/host/x.h`)
+or leaves the directory. The directory is exclusive: only the bundled
+headers are found in it, by their names, whatever else the disk holds
+there, so a file placed in the cache that `Headers.materialise` writes is
+never found through the search list. -/
+def frontendPath? (env : Env) (path : String) : Option (Option String) :=
+  let d := env.frontendIncludeDir
+  if d.isEmpty then none
+  else
+    let pre := if d.endsWith "/" then d else d ++ "/"
+    if !path.startsWith pre then none
+    else
+      let rest := ((path.drop pre.length).toString.splitOn "/")
+      let rec norm (acc : List String) : List String → Option (List String)
+        | [] => some acc.reverse
+        | "" :: r | "." :: r => norm acc r
+        | ".." :: r => match acc with
+          | _ :: acc => norm acc r
+          | [] => none
+        | c :: r => norm (c :: acc) r
+      some ((norm [] rest).bind fun parts =>
+        let n := "/".intercalate parts
+        if Headers.headers.any (·.1 == n) then some n else none)
+
+/-- Whether a file at `path` may be read from the disk by an IO host
+(`InternalCpp.ioHost`): every path but those in the frontend's directory
+(`frontendPath?`), which only the bundled headers answer. -/
+def onDisk (env : Env) (path : String) : Bool := (env.frontendPath? path).isNone
+
+/-- `onDisk`, and also by the resolved location (#243): false for a path
+that reaches the directory of the frontend's headers through another
+spelling, a relative search directory or a symbolic link, by the real path
+of the path, or of its nearest ancestor that exists, which is in the real
+directory. Virtual lookups stay lexical (`frontendPath?`); this guards only
+the fallback to the disk (`InternalCpp.ioHost`). -/
+def onDiskIO (env : Env) (path : String) : IO Bool := do
+  if !env.onDisk path then return false
+  let d := env.frontendIncludeDir
+  if d.isEmpty then return true
+  let real (p : System.FilePath) : IO (Option String) :=
+    try some <$> (·.toString) <$> IO.FS.realPath p catch _ => pure none
+  -- A directory that does not exist holds nothing to keep out.
+  let some rd ← real d | return true
+  let inside (r : String) : Bool := r == rd || r.startsWith (if rd.endsWith "/" then rd else rd ++ "/")
+  let mut q : System.FilePath := path
+  for _ in [0:4096] do
+    if let some r ← real (if q.toString.isEmpty then "." else q) then return !inside r
+    match q.parent with
+    | some p => if p == q then return true else q := p
+    | none => q := "."
+  return true
 
 /-- The file at `path`: one of `files`, or one of the frontend's own
-headers. -/
+headers, by its name in `frontendIncludeDir` (`frontendPath?`; under
+another spelling than its own, with its own as its canonical name). -/
 def lookup (env : Env) (path : String) : Option FileEntry :=
   match env.files.get? path with
   | some e => some e
   | none =>
-    if path.startsWith env.frontendIncludeDir then
-      Headers.headers.findSome? fun (n, text) =>
-        if InternalCpp.joinPath env.frontendIncludeDir n == path then some { contents := text.toUTF8 }
+    match env.frontendPath? path with
+    | some (some n) =>
+      (Headers.headersFor env.minimalMath).findSome? fun (h, text) =>
+        if h == n then
+          let canon := InternalCpp.joinPath env.frontendIncludeDir n
+          some { contents := text.toUTF8, realPath := if canon == path then none else some canon }
         else none
-    else none
+    | _ => none
 
 /-- The built-in preprocessor's configuration. -/
-def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {}) :
-    InternalCpp.Config :=
+def config (env : Env) (track collect : Bool) (limits : InternalCpp.Limits := {})
+    (history := false) : InternalCpp.Config :=
   { dialect := env.dialect, target := env.target, dirs := env.searchDirs, date := env.date,
-    time := env.time, collect, track, noLibcBuiltins := env.profile.rejects .libcBuiltin,
+    time := env.time, collect, track, history := track && history, noLibcBuiltins := env.profile.rejects .libcBuiltin,
+    noAllocaBuiltins := env.profile.rejects .alloca,
+    noAtomics := env.profile.rejects .atomics,
+    featuresKey := if env.frontendIncludeDir.isEmpty then ""
+      else InternalCpp.joinPath env.frontendIncludeDir Headers.featuresName,
+    frontendDir := env.frontendIncludeDir, frontendName := Headers.presumedDir,
+    elementwiseBuiltins := env.elementwiseBuiltins,
     limits := { limits with maxOutputBytes := env.maxPreprocessedBytes } }
 
 /-- The host that reads `lookup` and nothing else. Its actions use no
@@ -223,12 +315,17 @@ otherwise; a file that is not `readable` has `"readable": false` and no
 contents. The target is written by name, so only the built-in targets
 (`Target.all`) can be written: an environment whose target is not one of
 them in every fact (`Target.sameFacts`), even under a built-in name, is
-refused. -/
+refused, as is a builtin whose signature has an integer type of a width no
+bit-field type has (`Ast.JsonCodec.builtinBadWidth?`), which
+`Ast.BuiltinType.parse?` would not read back. -/
 def toJson (env : Env) : Except String Json := do
   match Target.byName? env.target.name with
   | some t => unless t.sameFacts env.target do
       throw s!"the target '{env.target.name}' differs from the built-in target of that name; only built-in targets can be written"
   | none => throw s!"the target '{env.target.name}' is not a built-in target; only built-in targets can be written"
+  for d in env.builtins do
+    if let some n := Ast.JsonCodec.builtinBadWidth? d then
+      throw s!"the builtin '{d.name}' has an integer type of {n} bits, a width no bit-field type has"
   let str (s : String) := Json.str s
   let arr (xs : Array String) := Json.arr (xs.map str)
   let macros := env.macros.map fun
@@ -244,7 +341,7 @@ def toJson (env : Env) : Except String Json := do
     Json.obj (#[("path", str p)] ++ contents ++
       (match e.realPath with | some r => #[("realPath", str r)] | none => #[]) ++
       (match e.timestamp with | some t => #[("timestamp", str t)] | none => #[]))
-  return .obj #[("format", str jsonFormat), ("version", .num jsonVersion),
+  return .obj (#[("format", str jsonFormat), ("version", .num jsonVersion),
     ("target", str env.target.name), ("dialect", str env.dialect.name),
     ("reject", arr (env.profile.rejected.map (·.name))),
     ("macros", .arr macros), ("preIncludes", arr env.preIncludes),
@@ -252,7 +349,13 @@ def toJson (env : Env) : Except String Json := do
     ("date", str env.date), ("time", str env.time),
     ("permissive", .bool env.permissive), ("noWarnings", .bool env.noWarnings),
     ("maxPreprocessedBytes", .num env.maxPreprocessedBytes),
-    ("files", .arr files), ("builtins", .arr (env.builtins.map Ast.JsonCodec.builtinToJson))]
+    ("files", .arr files), ("builtins", .arr (env.builtins.map Ast.JsonCodec.builtinToJson)),
+    ("elementwiseBuiltins", .bool env.elementwiseBuiltins), ("minimalMath", .bool env.minimalMath)] ++
+    -- Written only when true, so that the documents without it read the same.
+    (if env.fcommon then #[("fcommon", Json.bool true)] else #[]) ++
+    (if env.emptyParamsAsVoid then #[("emptyParamsAsVoid", Json.bool true)] else #[]) ++
+    -- Written only when there are some, as on the command line.
+    (if env.warnings.isEmpty then #[] else #[("warnings", arr (env.warnings.map (·.spelling)))]))
 
 /-- The members of the object `j` are among `known`. -/
 private def onlyMembers (what : String) (known : List String) (j : Json) : Except String Unit := do
@@ -265,7 +368,8 @@ newer form is not misread. -/
 def ofJson (j : Json) : Except String Env := do
   onlyMembers "an environment" ["format", "version", "target", "dialect", "reject", "macros",
     "preIncludes", "searchDirs", "frontendIncludeDir", "date", "time", "permissive", "noWarnings",
-    "maxPreprocessedBytes", "files", "builtins"] j
+    "maxPreprocessedBytes", "files", "builtins", "elementwiseBuiltins", "minimalMath", "fcommon",
+    "emptyParamsAsVoid", "warnings"] j
   let get (k : String) : Except String Json := match j.get? k with
     | some v => pure v
     | none => throw s!"missing member '{k}' in an environment"
@@ -338,7 +442,38 @@ def ofJson (j : Json) : Except String Env := do
     | none => pure #[]
     | some (.arr bs) => bs.mapM Ast.JsonCodec.builtinOfJson
     | some _ => throw "member 'builtins' must be an array"
-  return { target, dialect, profile := Profile.ofList rejected.toList, macros, builtins,
+  -- Absent in the documents written before the elementwise builtins.
+  let elementwiseBuiltins ← match j.get? "elementwiseBuiltins" with
+    | none => pure false
+    | some (.bool b) => pure b
+    | some _ => throw "member 'elementwiseBuiltins' must be true or false"
+  -- Absent in the documents written before the minimal `<math.h>`.
+  let minimalMath ← match j.get? "minimalMath" with
+    | none => pure false
+    | some (.bool b) => pure b
+    | some _ => throw "member 'minimalMath' must be true or false"
+  -- Written only when true (`-fcommon`).
+  let fcommon ← match j.get? "fcommon" with
+    | none => pure false
+    | some (.bool b) => pure b
+    | some _ => throw "member 'fcommon' must be true or false"
+  -- Written only when true (`--empty-params-as-void`).
+  let emptyParamsAsVoid ← match j.get? "emptyParamsAsVoid" with
+    | none => pure false
+    | some (.bool b) => pure b
+    | some _ => throw "member 'emptyParamsAsVoid' must be true or false"
+  -- Written only when there are some (the warning options).
+  let warnings ← match j.get? "warnings" with
+    | none => pure #[]
+    | some (.arr ws) => ws.mapM fun
+      | .str w => match WarningOption.parse? w with
+        | some o => pure o
+        | none => throw s!"'{w}' is not a warning option"
+      | _ => throw "the elements of 'warnings' must be strings"
+    | some _ => throw "member 'warnings' must be an array"
+
+  return { target, dialect, profile := Profile.ofList rejected.toList, macros, builtins, elementwiseBuiltins,
+           minimalMath, fcommon, emptyParamsAsVoid, warnings,
            preIncludes := ← strs "preIncludes", searchDirs,
            frontendIncludeDir := ← getStr j "frontendIncludeDir", files,
            date := ← getStr j "date", time := ← getStr j "time",

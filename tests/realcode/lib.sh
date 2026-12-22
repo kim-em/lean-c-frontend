@@ -18,6 +18,25 @@
 #                   project compiles only for a GCC version later than the
 #                   one the frontend presents itself as (4.2.1). Each must
 #                   be defined by the one and not by the other.
+#
+# With STAGED_HASHES set (tests/staged/run.sh --realcode), `units` only
+# appends to that file, for each unit, `LABEL/FILE SHA256` of its
+# `--emit=json --diagnostics=json` output (with the built-in preprocessor
+# and the project's flags) and exit status, and sets units_ok=0, so that
+# the project's own tests are skipped; `staged_hash_excluded` hashes a
+# project's excluded files the same way. A runner that has hashed all its
+# units calls `staged_finish NAME`, which, when nothing failed, records NAME
+# in `$STAGED_HASHES.done` and exits (tests/staged/run.sh requires every
+# runner there). The output names this run's temporary directory (the
+# sources are unpacked there, and musl's generated headers are made
+# there): the directory a source archive is unpacked into is replaced with
+# `@SRC@` and the rest of the temporary directory with `@WORK@`, as literal
+# paths followed by `/`, and the directory of the frontend's own headers
+# with `@HDRCACHE@`, before hashing (the frontend names those headers
+# `<cfrontend-include>/NAME`, #290, and offsets count each file's own
+# text, #402, so that directory should be in no output; tests/staged/run.sh
+# still pins it, XDG_CACHE_HOME, and keeps the downloads in
+# CFRONTEND_REALCODE_CACHE); each unit has 600 seconds.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -29,10 +48,45 @@ mkdir -p "$CACHE"
 fail=0
 export BIN GCC NM
 
+# backoff DESC CMD...: runs CMD until it succeeds, up to
+# $CFRONTEND_FETCH_TRIES times (default 6), waiting between attempts
+# $CFRONTEND_FETCH_DELAY seconds (default 20), doubled after each: about 10
+# minutes in all, so that a server that is unreachable for a few minutes
+# (musl.libc.org, nightly run 49966678754: four attempts over 9 minutes
+# each timed out connecting) does not fail the run. Both must be integers,
+# the count positive.
+backoff() {
+  local desc=$1 tries=${CFRONTEND_FETCH_TRIES:-6} delay=${CFRONTEND_FETCH_DELAY:-20} i; shift
+  if ! [[ $tries =~ ^[1-9][0-9]*$ && $delay =~ ^[0-9]+$ ]]; then
+    echo "$desc: CFRONTEND_FETCH_TRIES ($tries) must be a positive integer and CFRONTEND_FETCH_DELAY ($delay) an integer" >&2
+    return 1
+  fi
+  for ((i = 1; ; i++)); do
+    "$@" && return 0
+    if [ "$i" -ge "$tries" ]; then echo "$desc: attempt $i of $tries failed, giving up" >&2; return 1; fi
+    echo "$desc: attempt $i of $tries failed, retrying in $delay s" >&2
+    sleep "$delay"; delay=$((delay * 2))
+  done
+}
+export -f backoff
+
+# fetch_once FILE URL SHA256: one download of URL to FILE, which must have
+# the SHA-256 (removed otherwise).
+fetch_once() {
+  curl -sSfL --connect-timeout 30 --max-time 900 -o "$1" "$2" &&
+    echo "$3  $1" | sha256sum -c --quiet - 2>/dev/null || { rm -f "$1"; return 1; }
+}
+
+# fetch NAME URL SHA256: the cached CACHE/NAME, downloaded from URL when it
+# is missing or does not have the pinned SHA-256 (with retries, `backoff`;
+# a download with another hash is an attempt that failed). The hash is
+# checked in every case.
 fetch() { # name url sha256
   local f="$CACHE/$1"
   if [ ! -f "$f" ] || ! echo "$3  $f" | sha256sum -c --quiet - 2>/dev/null; then
-    curl -sSfL --retry 3 -o "$f.tmp" "$2" || { echo "FAIL fetching $2"; return 1; }
+    # (Each attempt fails fast when the server does not answer: curl's own
+    # retries, a second apart, did not outlast an outage.)
+    backoff "fetching $2" fetch_once "$f.tmp" "$2" "$3" || { echo "FAIL fetching $2"; return 1; }
     mv "$f.tmp" "$f"
   fi
   echo "$3  $f" | sha256sum -c --quiet - || { echo "FAIL checksum of $1"; rm -f "$f"; return 1; }
@@ -48,6 +102,57 @@ unpack() {
   esac || return 1
   echo "$d"
 }
+
+# recon_report_ok FILE: FILE is one valid report of `--emit=reconstruct`,
+# one line with every count a number (0 nodes too, for an empty unit).
+recon_report_ok() {
+  [ -f "$1" ] && [ "$(wc -l < "$1")" = 1 ] &&
+    grep -qE '^reconstruction ok: [0-9]+ nodes \([0-9]+ of several pieces, [0-9]+ with a macro invocation, [0-9]+ from several files\), [0-9]+ exact, [0-9]+ re-parsed$' "$1"
+}
+export -f recon_report_ok
+
+# recon_totals OUT CPP FILES...: the nodes checked and re-parsed with --cpp=CPP
+# over the reports OUT/NAME.recon-CPP of FILES (named as `unit` names its
+# outputs), as `NODES REPARSED`; fails, naming the file, if one is missing
+# or not a valid report.
+recon_totals() {
+  local out=$1 cpp=$2 f b n=0 r=0 x; shift 2
+  for f in "$@"; do
+    b=$(basename "$f" .c); [ "${UNIT_KEEP_DIRS:-0}" = 1 ] && b=${f%.c}
+    recon_report_ok "$out/$b.recon-$cpp" || { echo "no valid report for $f"; return 1; }
+    x=$(sed -E 's/^reconstruction ok: ([0-9]+) nodes .*, ([0-9]+) re-parsed$/\1 \2/' "$out/$b.recon-$cpp")
+    n=$((n + ${x% *})); r=$((r + ${x#* }))
+  done
+  echo "$n $r"
+}
+
+# Self-test of the reports (lib.sh is sourced by each real-code script): two
+# units, one with zero nodes, total 5 and 1; a missing report, a second
+# report and a blank count fail.
+recon_selftest() {
+  local d; d=$(mktemp -d) || return 1
+  local good='reconstruction ok: 5 nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 5 exact, 1 re-parsed'
+  local zero='reconstruction ok: 0 nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 0 exact, 0 re-parsed'
+  echo "$good" > "$d/a.recon-internal"; echo "$zero" > "$d/b.recon-internal"
+  local res bad=""
+  # (Each case in a subshell of its own, so that one cannot stop the others.)
+  res=$( (recon_totals "$d" internal a.c b.c) 2>&1) && [ "$res" = "5 1" ] || bad+=" valid($res)"
+  recon_report_ok "$d/a.recon-internal" && recon_report_ok "$d/b.recon-internal" || bad+=" valid-report"
+  recon_report_ok "$d/c.recon-internal" && bad+=" missing-report"
+  (recon_totals "$d" internal a.c b.c c.c) > /dev/null 2>&1 && bad+=" missing"
+  printf '%s\n%s\n' "$good" "$good" > "$d/c.recon-internal"
+  recon_report_ok "$d/c.recon-internal" && bad+=" two-reports-report"
+  (recon_totals "$d" internal a.c c.c) > /dev/null 2>&1 && bad+=" two-reports"
+  echo "${good/5 nodes/ nodes}" > "$d/c.recon-internal"
+  recon_report_ok "$d/c.recon-internal" && bad+=" blank-count-report"
+  (recon_totals "$d" internal a.c c.c) > /dev/null 2>&1 && bad+=" blank-count"
+  : > "$d/c.recon-internal"
+  recon_report_ok "$d/c.recon-internal" && bad+=" empty-report"
+  (recon_totals "$d" internal a.c c.c) > /dev/null 2>&1 && bad+=" empty"
+  rm -rf "$d"
+  [ -z "$bad" ] || { echo "FAIL the self-test of the reconstruction reports (lib.sh):$bad"; return 1; }
+}
+recon_selftest || fail=1
 
 # unit LABEL DIR OUT STD KIND FILE FLAGS...: the checks of one translation unit
 # FILE (relative to DIR), with its outputs in OUT: OUT/NAME.c (the --emit=c
@@ -73,6 +178,15 @@ unit() {
   # The JSON encoding decodes to the same program (PLAN.md, Testing 6).
   "$BIN" --cc="$GCC" -std="$std" "$@" -w --emit=json-roundtrip "$f" > /dev/null 2> "$e.err" ||
     { bad "JSON round trip" "$e.err"; return 1; }
+  # The reconstruction test (PLAN.md, Source fidelity), with both
+  # preprocessors; its statistics (OUT/NAME.recon-CPP) are summed by `units`.
+  local cpp
+  for cpp in internal external; do
+    "$BIN" --cc="$GCC" -std="$std" "$@" -w --cpp=$cpp --emit=reconstruct "$f" > "$e.recon-$cpp" 2> "$e.err" ||
+      { bad "the reconstruction test (--cpp=$cpp)" "$e.err"; return 1; }
+    recon_report_ok "$e.recon-$cpp" ||
+      { bad "the reconstruction test (--cpp=$cpp) exits 0 without a valid report" "$e.recon-$cpp"; return 1; }
+  done
   # The output elaborates again without diagnostics, to the same text, in
   # the original's dialect (for c99, the output marks C11 forms with
   # __extension__, and its header names the dialect; docs/DIALECTS.md).
@@ -132,11 +246,77 @@ export -f unit
 # a time. An empty list of files is a failure: it means that the extraction,
 # or the layout of the sources, is not what this script expects. Sets
 # `units_ok` when all passed.
+# staged_wanted LABEL: whether the staged collection hashes the project
+# LABEL: every project, unless STAGED_PROJECTS (space-separated labels,
+# tests/staged/run.sh --realcode PROJECT...) names some.
+staged_wanted() {
+  [ -z "${STAGED_PROJECTS:-}" ] || [[ " $STAGED_PROJECTS " == *" $1 "* ]]
+}
+
+# staged_skipped LABEL: the staged collection does not hash the project
+# LABEL, which is then not fetched either.
+staged_skipped() {
+  [ -n "${STAGED_HASHES:-}" ] && ! staged_wanted "$1"
+}
+
+# staged_hash LABEL DIR STD FLAG... -- FILE...: the staged elaboration
+# oracle's lines for units (STAGED_HASHES), JOBS at a time, by
+# staged_hash.py, so that each unit starts only `timeout` and the frontend.
+# A run of the frontend that does not end as the frontend ends (0, or 1
+# with its diagnostics: not a failure to launch it, a timeout, a crash, an
+# uncaught exception or a panic, as tests/staged/run.sh's `frontend_ok`)
+# gives no line, says so, and fails.
+staged_hash() {
+  local label=$1 dir=$2 std=$3; shift 3
+  local flags=()
+  while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
+  printf '%s\0' "$@" | STAGED_WORK="$work" python3 -I "$ROOT/tests/realcode/staged_hash.py" "$label" "$dir" "$std" "$JOBS" "${flags[@]}"
+}
+
+# staged_hash_excluded LABEL DIR STD FLAGS... -- FILES...: the staged
+# oracle's lines for a project's excluded files (STAGED_HASHES), which
+# `units` does not elaborate.
+staged_hash_excluded() {
+  local label=$1 dir=$2 std=$3; shift 3
+  local flags=()
+  while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
+  staged_wanted "$label" || return 0
+  [ $# -gt 0 ] || { echo "FAIL $label: no excluded files"; fail=1; return; }
+  staged_hash "$label" "$dir" "$std" "${flags[@]}" -- "$@" \
+    >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the excluded files"; fail=1; }
+}
+
+# staged_hash_config LABEL DIR STD FLAGS... -- FILES...: the staged oracle's
+# lines for units that the runner also elaborates in a configuration other
+# than the project's (#501), keyed `LABEL/FILE@-std=STD,FLAG,...`
+# (staged_hash.py, STAGED_CONFIG).
+staged_hash_config() {
+  local label=$1
+  staged_wanted "$label" || return 0
+  STAGED_CONFIG=1 staged_hash "$@" \
+    >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the units in another configuration"; fail=1; }
+}
+
+# staged_finish NAME: the end of a runner's staged collection.
+staged_finish() {
+  if [ "$fail" = 0 ]; then echo "$1" >> "$STAGED_HASHES.done"; fi
+  exit "$fail"
+}
+
 units() {
   local label=$1 dir=$2 out=$3 std=$4 kind=$5; shift 5
   local flags=()
   while [ "$1" != "--" ]; do flags+=("$1"); shift; done; shift
   units_ok=0
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    staged_wanted "$label" || return 0
+    if [ ! -d "$dir" ] || [ $# -eq 0 ]; then
+      echo "FAIL $label: no translation units found in $dir"; fail=1; return
+    fi
+    staged_hash "$label" "$dir" "$std" "${flags[@]}" -- "$@" \
+      >> "$STAGED_HASHES" || { echo "FAIL $label: hashing the units"; fail=1; }
+    return
+  fi
   if [ ! -d "$dir" ] || [ $# -eq 0 ]; then
     echo "FAIL $label: no translation units found in $dir"; fail=1; return
   fi
@@ -146,11 +326,27 @@ units() {
   local nf
   nf=$(grep -c '^FAIL' "$log")
   cat "$log"
+  # The nodes that the reconstruction test checked and re-parsed, by
+  # preprocessor, from one valid report per unit: each must check some, and
+  # re-parse some.
+  local cpp recon="" lowrecon=0
   if [ "$nf" = 0 ] && [ $xs = 0 ]; then
+    for cpp in internal external; do
+      local tot
+      if ! tot=$(recon_totals "$out" $cpp "$@"); then
+        echo "FAIL $label: the reconstruction test (--cpp=$cpp): $tot"; lowrecon=1; continue
+      fi
+      recon+="${recon:+; }--cpp=$cpp: ${tot% *} nodes, ${tot#* } re-parsed"
+      case $tot in 0\ * | *\ 0)
+        echo "FAIL $label: the reconstruction test checked or re-parsed no nodes with --cpp=$cpp ($recon)"; lowrecon=1 ;; esac
+    done
+  fi
+  if [ "$nf" = 0 ] && [ $xs = 0 ] && [ $lowrecon = 0 ]; then
     units_ok=1
-    echo "ok $label: $# translation units elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
+    echo "ok $label: $# translation units reconstructed ($recon), elaborated, checked, round-tripped through --emit=c and compiled ($((SECONDS - t0)) s)"
   else
-    echo "FAIL $label: $nf of $# translation units failed"; fail=1
+    [ $lowrecon = 1 ] || echo "FAIL $label: $nf of $# translation units failed"
+    fail=1
   fi
 }
 

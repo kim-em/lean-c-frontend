@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Real code (PLAN.md, Testing 9): fetch pinned releases, verify their
 # checksums, and for every translation unit:
+#  - it passes the reconstruction test with both preprocessors
+#    (`--emit=reconstruct`, PLAN.md, Source fidelity);
 #  - it elaborates without errors and passes the checker (`--emit=c`, which
 #    runs the checker), and its JSON encoding decodes to the same program;
 #  - the --emit=c output elaborates again without any diagnostic, to the
@@ -32,7 +34,8 @@
 . "$(dirname "$0")/lib.sh"
 
 # zlib 1.3.1 (zlib licence).
-if fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
+if staged_skipped zlib; then :
+elif fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz \
     9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23; then
   src=$(unpack "$CACHE/zlib-1.3.1.tar.gz") || { echo "FAIL extracting zlib"; fail=1; }
   d="$src/zlib-1.3.1"; o="$work/zlib"
@@ -73,13 +76,19 @@ if fetch zlib-1.3.1.tar.gz https://github.com/madler/zlib/releases/download/v1.3
   fi
 else fail=1; fi
 
-# Lua 5.4.7 (MIT), and its test suite. LUA_USE_JUMPTABLE=0: the jump table
-# needs computed goto (`&&label`), which PLAN.md does not accept.
-if fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
+# Lua 5.4.7 (MIT), and its test suite, with its default jump table in
+# lvm.c (LUA_USE_JUMPTABLE: GNU labels as values, `&&label` and `goto *e`).
+if staged_skipped Lua; then :
+elif fetch lua-5.4.7.tar.gz https://www.lua.org/ftp/lua-5.4.7.tar.gz \
     9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30; then
   src=$(unpack "$CACHE/lua-5.4.7.tar.gz") || { echo "FAIL extracting Lua"; fail=1; }
   d="$src/lua-5.4.7/src"; o="$work/lua"
-  units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -DLUA_USE_JUMPTABLE=0 -- $(cd "$d" 2>/dev/null && ls *.c)
+  units Lua "$d" "$o" gnu17 lib -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -- $(cd "$d" 2>/dev/null && ls *.c)
+  # The staged oracle hashes the units again as tests/cpp/agree.sh
+  # elaborates them, without the jump table (#501).
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    staged_hash_config Lua "$d" gnu17 -DLUA_COMPAT_5_3 -DLUA_USE_LINUX -DLUA_USE_JUMPTABLE=0 -- $(cd "$d" 2>/dev/null && ls *.c)
+  fi
   if [ $units_ok = 1 ] && fetch lua-5.4.7-tests.tar.gz https://www.lua.org/tests/lua-5.4.7-tests.tar.gz \
       8a4898ffe4c7613c8009327a0722db7a41ef861d526c77c5b46114e59ebf811e; then
     lok=1
@@ -120,12 +129,23 @@ else fail=1; fi
 # thread-safe configuration (pthread mutexes, __sync_synchronize), with its
 # atomic intrinsics (__atomic_load_n and __atomic_store_n, which it uses
 # because __has_extension(c_atomic) is 1; docs/PREPROCESSING.md, Feature
-# queries).
-if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip \
+# queries); and sqlite3.c under the profile that rejects atomics, where
+# that answer is 0.
+if staged_skipped SQLite; then :
+elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amalgamation-3470200.zip \
     aa73d8748095808471deaa8e6f34aa700e37f2f787f4425744f53fdd15a89c40; then
   src=$(unpack "$CACHE/sqlite-amalgamation-3470200.zip") || { echo "FAIL extracting SQLite"; fail=1; }
   d="$src/sqlite-amalgamation-3470200"; o="$work/sqlite"
   units SQLite "$d" "$o" gnu17 lib -- sqlite3.c shell.c
+  # The staged oracle hashes sqlite3.c in the two other configurations
+  # this script elaborates it in (below), and both units as
+  # tests/cpp/agree.sh elaborates them, single-threaded, as entries of
+  # their own (#501).
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    staged_hash_config SQLite "$d" gnu17 --reject=atomics -- sqlite3.c
+    staged_hash_config SQLite "$d" gnu17 --reject=atomics -DSQLITE_MEMORY_BARRIER= -- sqlite3.c
+    staged_hash_config SQLite "$d" gnu17 -DSQLITE_THREADSAFE=0 -- sqlite3.c shell.c
+  fi
   if [ $units_ok = 1 ]; then
     sok=1
     for b in "$o" "$o/ref"; do
@@ -146,34 +166,68 @@ if fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-amal
     fi
   fi
   # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including
-  # probing the host compiler and preprocessing).
-  echo -n "sqlite3.c budget: "
-  python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
-    "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
-  # The same, writing the JSON encoding (48 MB). This budget is ours, not
-  # PLAN.md's: about 1.3 times the summary run's time on CI runners, with
-  # headroom for the slower ones.
-  echo -n "sqlite3.c budget with --emit=json: "
-  python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
-    "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
+  # probing the host compiler and preprocessing). Not when hashing for
+  # the staged oracle.
+  if [ -z "${STAGED_HASHES:-}" ]; then
+    echo -n "sqlite3.c budget: "
+    python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
+      "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
+    # The same, writing the JSON encoding (48 MB). This budget is ours, not
+    # PLAN.md's: about 1.3 times the summary run's time on CI runners, with
+    # headroom for the slower ones.
+    echo -n "sqlite3.c budget with --emit=json: "
+    python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
+      "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
+    # Under the profile that rejects atomics (#330), with both
+    # preprocessors: __has_extension(c_atomic) is 0, so SQLite takes its
+    # plain loads and stores (SQLITE_ATOMIC_INTRINSICS 0), and the one
+    # rejection left is sqlite3MemoryBarrier's __sync_synchronize, which
+    # SQLite chooses by its GCC_VERSION (the frontend's __GNUC__ is 4.2.1),
+    # not by a feature test; with its own override, SQLITE_MEMORY_BARRIER
+    # defined empty, sqlite3.c elaborates without errors.
+    for cpp in internal external; do
+      "$BIN" --cpp=$cpp -std=gnu17 -w --reject=atomics "$d/sqlite3.c" > "$work/sqlite-atomics.out" 2>&1
+      st=$?; errs=$(grep -c ': error: ' "$work/sqlite-atomics.out")
+      if [ $st = 1 ] && [ "$errs" = 1 ] &&
+          grep -q 'sqlite3\.c:29650:[0-9]*: error: .*(__sync_synchronize) \[profile\.atomics\]' "$work/sqlite-atomics.out"; then
+        echo "ok SQLite: under --reject=atomics [--cpp=$cpp], only __sync_synchronize is rejected"
+      else
+        echo "FAIL SQLite: under --reject=atomics [--cpp=$cpp], exit $st with $errs errors, expected one, at __sync_synchronize:"
+        grep ': error: ' "$work/sqlite-atomics.out" | head -5 | sed 's/^/  /'; fail=1
+      fi
+      if "$BIN" --cpp=$cpp -std=gnu17 -w --reject=atomics -DSQLITE_MEMORY_BARRIER= "$d/sqlite3.c" > "$work/sqlite-atomics.out" 2>&1; then
+        echo "ok SQLite: sqlite3.c elaborates under --reject=atomics with -DSQLITE_MEMORY_BARRIER= [--cpp=$cpp]"
+      else
+        echo "FAIL SQLite: sqlite3.c under --reject=atomics with -DSQLITE_MEMORY_BARRIER= [--cpp=$cpp]:"
+        grep ': error: ' "$work/sqlite-atomics.out" | head -5 | sed 's/^/  /'; fail=1
+      fi
+    done
+  fi
 else fail=1; fi
 
 # c-testsuite single-exec tests (MIT; some cases are LGPL, from TinyCC:
 # fetched, never committed). Exclusions, each with its reason:
 #   00144  `p = i ? 0 : (const void *)0;` discards a qualifier, a constraint
 #          violation (C11 6.5.16.1p1) that PLAN.md makes an error;
-#   00204  long double values (PLAN.md, Accepted language);
 #   00210  the `stdcall` attribute changes the ABI (rejected by PLAN.md);
 #   00216  initialises a flexible array member, a GNU extension not
 #          supported.
+# The staged oracle hashes them too, as c-testsuite-excluded (#502).
 CTS=5c7275656d751de0e68b2d340a95b5681858ed07
-if fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
+cts_excluded=(00144.c 00210.c 00216.c)
+if staged_skipped c-testsuite && staged_skipped c-testsuite-excluded; then :
+elif fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
     010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7; then
   src=$(unpack "$CACHE/c-testsuite-$CTS.tar.gz") || { echo "FAIL extracting c-testsuite"; fail=1; }
   d="$src/c-testsuite-$CTS/tests/single-exec"
-  units c-testsuite "$d" "$work/cts" gnu17 prog -- $(cd "$d" 2>/dev/null && ls *.c | grep -v -E '^(00144|00204|00210|00216)\.c$')
+  units c-testsuite "$d" "$work/cts" gnu17 prog -- $(cd "$d" 2>/dev/null && ls *.c | grep -v -x -F -f <(printf '%s\n' "${cts_excluded[@]}"))
+  if [ -n "${STAGED_HASHES:-}" ]; then
+    for f in "${cts_excluded[@]}"; do [ -f "$d/$f" ] || { echo "FAIL c-testsuite: excluded file $f is not a test"; fail=1; }; done
+    staged_hash_excluded c-testsuite-excluded "$d" gnu17 -- "${cts_excluded[@]}"
+  fi
   [ $units_ok = 1 ] && echo "ok c-testsuite: every program prints its expected output and exits with 0, built from --emit=c and from the original"
 else fail=1; fi
 
+[ -n "${STAGED_HASHES:-}" ] && staged_finish run.sh
 [ $fail = 0 ] && echo "real code: all passed"
 exit $fail

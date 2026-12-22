@@ -33,10 +33,11 @@ it and writes the preprocessed text. In order, the words are:
 | `-isystem DIR` … | the host compiler's own `#include <...>` search list, in its order, as probed (below) |
 | `-DNAME=BODY` … | the standard macros whose host value differs from this frontend's (see *Standard macros*), then the predefined macros, from `predefinedMacros` (`LeanCFrontend/Preprocess/Predefined.lean`), except those the host already defines identically under `-undef` |
 | `-UNAME` … | the host's own macros that `-undef` keeps and that are neither standard macros nor predefined macros of this frontend: GCC 15 keeps `__STDC_EMBED_NOT_FOUND__`, `__STDC_EMBED_FOUND__` and `__STDC_EMBED_EMPTY__` in every dialect, which describe the host's `#embed`, whereas `#embed` belongs to the built-in preprocessor (PLAN.md). GCC warns `undefining "NAME"` for each; that warning is removed from its diagnostics |
-| `-U_FORTIFY_SOURCE` | no fortification wrappers by default, whatever a distribution's defaults are. The user's `-D` options come later, so `-D_FORTIFY_SOURCE=N` overrides it; glibc's wrappers also need `-D__OPTIMIZE__`, which the frontend does not predefine (see *Fortification*) |
+| `-U_FORTIFY_SOURCE` | no fortification wrappers by default, whatever a distribution's defaults are. The user's `-D` options come later, so `-D_FORTIFY_SOURCE=N` overrides it; glibc's wrappers also need a positive `__OPTIMIZE__` (`-D__OPTIMIZE__` defines it as 1), which the frontend does not predefine (see *Fortification*) |
 | `-I DIR` … | the user's `-I` options, in order, each as two words, so that an empty operand is kept |
 | `-I DIR` … | the directories of `CPATH`, in order |
 | `-DNAME[=BODY]`, `-UNAME` … | the user's `-D` and `-U` options, in command-line order, after the predefined macros (so the user can override or remove any of them); an empty operand is passed as a separate word |
+| `-U__lean_cfront_no_libc_builtins`, `-U__lean_cfront_no_alloca`, `-U__lean_cfront_no_atomics`, `-U__lean_cfront_elementwise_builtins`, each followed by its `-D` under `--reject=libc-builtin`, under `--reject=alloca`, under `--reject=atomics`, and with `--elementwise-builtins`, respectively | after the user's options, so that they cannot change it, and the `-D` never redefines the user's (which the host would warn about): what `__has_builtin` answers for those builtins, and `__has_extension` for `c_atomic` (see *Feature queries*). These flags are private: the features header removes them, and the built-in preprocessor removes a user's `-D` of them, so no source sees them with either preprocessor (`Headers.privateFlags`) |
 | `-include DIR/__lean_cfront_features.h` | the frontend's feature queries (see *Feature queries*), in the directory of its own headers |
 | `-include FILE` … | the user's `-include` options, in order |
 | `file.c` | the input; the output goes to standard output. `-` is the frontend's standard input, which is passed on to the host preprocessor; its locations are reported as `<stdin>` |
@@ -68,9 +69,17 @@ explicitly, with GCC's documented semantics:
 - `C_INCLUDE_PATH` directories are searched as if given with `-isystem`,
   before the compiler's default system directories;
 - elements are separated by `:`, and an empty element means the current
-  directory (`.`); an empty value adds nothing.
+  directory (`.`); an empty value adds nothing;
+- a directory is the path as written: one that starts with `=` or
+  `$SYSROOT` is not under the sysroot, as GCC reads the variables (unlike
+  its `-I` and `-isystem` operands, GCC manual, *Directory Options*;
+  established with GCC and Clang as black boxes), so it is passed as
+  `./=...` or `./$SYSROOT...`, as is one that starts with `@` or `-`.
 
-`--print-cpp-env` lists them as `cpath-dir` and `c-include-path-dir`.
+A directory of either variable that is the directory of the frontend's own
+headers (see *The frontend's headers*) under any name is dropped from each
+run (#288). `--print-cpp-env` lists them as written, as `cpath-dir` and
+`c-include-path-dir`.
 
 ### Standard macros
 
@@ -325,6 +334,31 @@ from`, `N warnings generated.`) are not diagnostics. If the host prints
 something but no diagnostic line, the whole output is reported as one
 `cpp.output` warning, so nothing is lost.
 
+A host that exits with a nonzero status and reports no error is reported
+with `cpp.failed`. So is a host tool that crashed, even after it reported a
+located error (lean-c-frontend#237): such a run is not an ordinary
+rejection of the source. The host crashed when it exits nonzero and
+
+- its standard error has a crash notice: `internal compiler error` or
+  `confused by earlier errors, bailing out` (GCC's notice after a source
+  diagnostic, which has a location but no severity word) where a
+  diagnostic has its severity word, recognised by the rules above (after a
+  location, with the same rules for known files; after a driver name; or
+  at the start of the line), a driver diagnostic saying that a pass got a
+  fatal signal, was terminated by one, or (Clang) that the frontend command
+  failed, or Clang's `PLEASE submit a bug report`; `cpp.failed` then
+  quotes the line;
+- or its status is above 128 and at most 192, the status of a process
+  killed by a signal (`128 + N`), which may leave no process to print a
+  notice;
+- or GCC exits with status 4, its status after an internal compiler error.
+
+`cpp.failed` then follows the source diagnostics. A source line in an
+excerpt, a diagnostic whose message contains the same words (`#error a.c:1:
+internal compiler error: x`), and a marker after an arbitrary program
+prefix are not crash notices. Each line is read in time linear in its
+length.
+
 ## Line markers
 
 The frontend reads the host's line markers to recover file names and line
@@ -333,7 +367,103 @@ column 1, `# `, a decimal line number, and then the end of the line or a
 space and a `"`-quoted file name, optionally followed by flags. A `#` that
 comes from macro expansion is never written in column 1 (GCC and Clang
 write `#define H #` / `H 123 foo` as ` # 123 foo`), so it is never taken
-for a marker.
+for a marker. GCC writes `\\`, `\"` and a newline (`\n`) as escapes and
+every other byte as it is; the built-in preprocessor writes control
+characters as octal escapes. The frontend's lexer and the reader of the
+host's diagnostics decode the simple escapes and octal ones. A diagnostic
+in a file whose presumed name has a line break, which the host prints over
+several lines, is joined again and keeps its location.
+
+The file name of a `#line` directive (or of a line marker in the source) is
+a string literal whose escapes the built-in preprocessor interprets as GCC
+14 does (lean-c-frontend#345), so that both preprocessors give the same
+name in line markers, `__FILE__`, `__FILE_NAME__`, AST positions and
+diagnostics:
+
+- the simple escapes, GNU `\e` and `\E` (ESC), and `\(`, `\{`, `\[` and
+  `\%`, which are their characters, silently;
+- octal escapes of one to three digits, hexadecimal escapes of any number
+  of digits, and their delimited forms `\o{...}` and `\x{...}` (which GCC
+  14 accepts in every dialect): a value above 0xFF keeps its low eight bits,
+  with the warning `cpp.line` (GCC: `hex escape sequence out of range`); an
+  empty or unterminated delimited escape, `\x` without a hexadecimal digit
+  and `\o` without `{` are errors (`cpp.line`, as GCC's);
+- universal character names, `\u`, `\U` and `\u{...}`, as UTF-8: one that
+  is incomplete or not valid (`\u0041`) is an error and gives the byte
+  0x01, as GCC's does (so later diagnostics name the same file); one above
+  U+10FFFF, up to 0x7FFFFFFF, is a warning, in GCC's extended UTF-8 (which
+  is not UTF-8, below);
+- named universal characters, `\N{...}`, are not supported (they need the
+  names of Unicode): the error `unsupported.named-escape`;
+- any other escape is its character, with a warning (a byte that is not a
+  printable character is shown in octal, as GCC shows it);
+- the name ends at its first NUL byte (`"a\0b.c"` names `a`; `"\0.c"` the
+  empty name, which locates diagnostics with both preprocessors);
+- a name that is not UTF-8, also through an escape (`"\xE9.c"`), is refused
+  as output text (*Source bytes*), at the marker's line, and so is
+  `__FILE__` in such a file, and `__FILE_NAME__` when its own bytes are
+  not UTF-8. Such a name is known by its bytes, not by its spelling in
+  diagnostics (U+FFFD for each such byte). With `--cpp=external`, a marker
+  whose name an escape makes not UTF-8 (Clang writes `"f\351.c"`) is
+  refused alike.
+
+The diagnostics about these escapes are at the operand where the directive
+uses it (the macro name, for a name from a macro), as GCC's, so a warning
+about a macro of a system header used in the program is given.
+
+## Source bytes
+
+Source files are read as bytes, and the preprocessed text must be UTF-8: a
+byte that is not part of a UTF-8 character (a Latin-1 `é`, a stray
+continuation byte, a truncated, overlong or surrogate sequence) in the
+preprocessed text is the error `unsupported.non-utf8` (lean-c-frontend#264).
+This refuses something GCC accepts: GCC keeps the bytes of a string literal
+or character constant (`"\xE9\xFF"` written as raw bytes has `sizeof` 3)
+and rejects them only elsewhere (a stray byte in an identifier); before #264
+they were silently read as U+FFFD, which changed the values. Keeping the
+bytes, as GCC does, may come later if real code needs it. Valid UTF-8
+(extended identifiers, characters in literals) and universal character
+names are unaffected.
+
+**The rule**, which both preprocessors enforce the same way: the
+preprocessed text is checked, not the source. So the error is reported for
+a token that reaches the output (also from a macro expansion, `#` or `##`),
+a `#pragma` or `#ident` line, and a line marker whose file name has such a
+byte (`#line 1 "\xE9.c"`). Such bytes are accepted wherever they do not
+reach the output, in the main file and in headers alike: in `//` and `/* */`
+comments, in skipped groups (`#if 0`, also an `#elif` after a group that
+was taken), in an unused macro definition, in a macro argument that the
+replacement drops (`#define KEEP(x) 42`, `KEEP("\xE9")`), and in the
+message of `#error` and `#warning` (shown with U+FFFD). GCC accepts them in
+all of these.
+
+There is one error for each line of the preprocessed text that has such a
+byte, at the first one, and at most 100 in all (the last has a note saying
+that further lines are not reported). Its line is the line of the
+preprocessed text where the byte is (its presumed file and line, from the
+line markers): the line where the macro is used for a token from a macro
+expansion, and the line of the `#line` directive for a file name. The
+column is the byte's own for a token written in the source with the
+built-in preprocessor, and otherwise the column of the macro name, or with
+the external preprocessor the byte's column in the preprocessed line (as
+for the host's diagnostics).
+
+- The built-in preprocessor marks each token that has such bytes when it
+  reads it (keeping them, `Str.encodeNonUtf8`, so that two such names are
+  different macro names exactly when GCC's are) and checks each token it
+  writes to the output.
+- The external preprocessor's output is checked line by line; a line
+  inside a GNU raw string literal (`R"x(...)x"`, whose line breaks GCC
+  keeps) is not taken for a line marker. Diagnostics of the host that are
+  not UTF-8 are shown with U+FFFD, and the output is still checked.
+
+The only difference: a token that the built-in preprocessor evaluates
+rather than writes is also refused, because its value would not be GCC's,
+while the external preprocessor (the host evaluates it, with the bytes)
+accepts it. These are an operand of `#if` or `#elif` that is evaluated
+(`#if '\xE9' == 0xE9`, after macro replacement), and a header name of
+`#include`, `#embed`, `__has_include` or `__has_embed` (a header with such
+a name cannot be looked up as the host would; this stops preprocessing).
 
 ## Predefined macros
 
@@ -366,7 +496,9 @@ it is taken from the host compiler. Groups:
   one that rejects the libc builtins (`libc-builtin`) defines
   `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for programs to test; whether
   `__has_builtin` answers for those builtins follows the profile itself
-  (*Feature queries*).
+  (*Feature queries*). The setting `minimalMath` (`--minimal-math`),
+  which serves the minimal `<math.h>` (below), defines
+  `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1), for programs to test.
 - **Library conformance.** `__STDC_IEC_559__` 1, `__GCC_IEC_559` 2,
   `__GCC_IEC_559_COMPLEX` 2 (as GCC: complex arithmetic follows Annex G
   as GCC applies it) and `__STDC_ISO_10646__` 201706L. These are
@@ -430,7 +562,12 @@ it is taken from the host compiler. Groups:
   `__GCC_ATOMIC_*_LOCK_FREE` and `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` for the
   target's lock-free sizes, and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` for its
   `__sync` compare-and-swap sizes (`Target.syncCasSizes`: on AArch64 also
-  16, which is not lock-free).
+  16, which is not lock-free). Under a profile that rejects atomics
+  (`--reject=atomics`; docs/INTERFACE.md, *Elaboration profiles*) the
+  `__GCC_ATOMIC_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N` macros are not
+  defined, as they advertise the atomic types and builtins it rejects
+  (GLib's `<glib/gatomic.h>` chooses the `__atomic` and `__sync` builtins
+  by `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4`); the memory orders stay.
 
 `__SIZEOF_INT128__` (16) is defined, as `__int128` is a type here, and is
 one of the ABI macros the host compiler must agree on.
@@ -506,6 +643,9 @@ frontend accepts: those listed in PLAN.md (*Accepted language*: the
 varargs builtins, `__builtin_offsetof`, `__builtin_expect`,
 `__builtin_unreachable`, `__builtin_trap`, `__builtin_constant_p`, the bit
 operations, `__builtin_fabs`, `__builtin_sqrt`, `__builtin_memcpy`, the
+roundings `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+`__builtin_round` and `__builtin_rint`, `__builtin_copysign`, the `f`
+variants of these and of `__builtin_fabs` (`Ast.mathBuiltinNames`), the
 overflow-checking builtins, and the libc string and memory builtins such
 as `__builtin_memset` and `__builtin_strlen`, `Ast.libcBuiltinNames`, which
 glibc's `CPU_ZERO` uses), the typed overflow builtins
@@ -514,13 +654,16 @@ fortification builtins (`__builtin_object_size`,
 `__builtin_dynamic_object_size`, `__builtin_va_arg_pack`,
 `__builtin_va_arg_pack_len` and the checking functions
 `__builtin___memcpy_chk`, ..., `Ast.chkBuiltinNames`; see
-*Fortification*), and the `float` and `double` constants
+*Fortification*), `__builtin_alloca`, `__builtin_alloca_with_align` and
+`__builtin_alloca_with_align_and_max` (#365; glibc's `<alloca.h>` defines
+`alloca` as `__builtin_alloca`), and the `float` and `double` constants
 `__builtin_inf`, `__builtin_inff`, `__builtin_huge_val`,
 `__builtin_huge_valf`, `__builtin_nan` and `__builtin_nanf`. The constants
 are what `INFINITY`, `HUGE_VAL` and `NAN` expand to: in glibc's `<math.h>`,
 and in GCC's `<float.h>` in C23 (`INFINITY` is `(__builtin_inff ())`).
 Their `long double` forms `__builtin_infl`, `__builtin_huge_vall` and
-`__builtin_nanl` are accepted only where `long double` values are
+`__builtin_nanl`, and the `l` variants of `__builtin_fabs`, the
+roundings and `__builtin_copysign`, are accepted only where `long double` values are
 (`aarch64-linux` and `x86_64-linux-ldbl64`), like any other `long double`
 value, and `__has_builtin` is 1 for them exactly there, with both
 preprocessors (`Headers.acceptedBuiltinsFor`; the features header tests
@@ -538,7 +681,8 @@ against this list, and `tests/headers/stdarg-stddef.sh` those of
 
 glibc's fortification wrappers (`<bits/string_fortified.h>`,
 `<bits/stdio2.h>`, ...) are enabled when `_FORTIFY_SOURCE` is positive
-and `__OPTIMIZE__` is defined. The external command passes
+and `__OPTIMIZE__` is positive (glibc's `<features.h>` warns that fortification needs `-O`, and
+leaves it off, when `!defined __OPTIMIZE__ || __OPTIMIZE__ <= 0`). The external command passes
 `-U_FORTIFY_SOURCE`, so a distribution's default never enables them, and
 the frontend does not predefine `__OPTIMIZE__` (it does not optimise).
 Both are only defaults: the user's `-D` options come after them, so
@@ -573,6 +717,13 @@ declare, instead.
   preprocessors. `__has_builtin`, `__has_extension` and `__has_feature`
   describe the frontend on every host and with both preprocessors
   (*Feature queries*, below).
+- GCC 15 accepts a universal character name of the basic character set
+  (`\u0041`) before C23, with only a `-Wpedantic` warning (C23 allows it),
+  in string literals and `#line` file names; GCC 11 and 14 reject it in
+  every dialect (C11 6.4.3p2). The built-in preprocessor follows GCC 14,
+  the frontend's reference, so with GCC 15 `#line 10 "a\u0041.c"`
+  (`tests/elab/fail/cpp-line-bad-ucn.c`) is an error (`cpp.line`) only
+  with `--cpp=internal`.
 - With `-std=c2x`, GCC 11, GCC 13 and Clang 15 set `__STDC_VERSION__` to
   `202000L`, and they do not accept `-std=c23`. The external
   preprocessor redefines it to `202311L` (see *Standard macros*), and the
@@ -586,7 +737,10 @@ declare, instead.
   *The output*). Line numbers and file names are the original ones, from
   the line markers. Token ranges (`Syntax.Token.stop`) are likewise
   ranges in the preprocessed text; only `--cpp=internal` gives ranges in
-  the original files (`Frontend.TokenOrigins.spelling?`).
+  the original files (`Frontend.TokenOrigins.spelling?`). Declaration
+  provenance (docs/AST.md, *Declaration provenance*) likewise has no file
+  hashes, and its system-header context comes from the line markers
+  (`origin` `marker`).
 
 ## Feature queries
 
@@ -606,22 +760,55 @@ redefines them, as a system header so that the host does not warn:
   builtins (`Headers.libcBuiltins`) are defined only when the profile does not
   reject them (`--reject=libc-builtin`, under which they are unknown
   builtins): the frontend then passes `-D__lean_cfront_no_libc_builtins`
-  after the user's `-D` and `-U` options, and the header tests and
+  (and otherwise `-U__lean_cfront_no_libc_builtins`) after the user's `-D`
+  and `-U` options, and the header tests and
   undefines it, so the profile decides, whatever the user does with
   `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, as in the built-in preprocessor,
   which answers from the profile (`InternalCpp.Config.noLibcBuiltins`);
+  the alloca builtins (`Headers.allocaBuiltins`) in the same way, with
+  `__lean_cfront_no_alloca` under `--reject=alloca`
+  (`InternalCpp.Config.noAllocaBuiltins`);
+  Clang's elementwise builtins
+  (`__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`,
+  `Headers.elementwiseBuiltins`) are defined only with the option that
+  accepts them (`--elementwise-builtins`, `Env.elementwiseBuiltins`): the
+  frontend then passes `-D__lean_cfront_elementwise_builtins` (and
+  otherwise `-U__lean_cfront_elementwise_builtins`) after the user's `-D`
+  and `-U` options, and the header tests and undefines it, so
+  the option alone decides, as in the built-in preprocessor
+  (`InternalCpp.Config.elementwiseBuiltins`). Headers that test for them
+  (Lean's `lean.h`) take their fallbacks without the option;
 - `__has_extension(X)` is `__lean_cfront_has_extension_##X`, defined as 1
   only for `c_atomic` (milestone 9: `_Atomic` and the `__c11_atomic`
-  builtins), so it is 0 for any other name;
+  builtins), so it is 0 for any other name. When the profile rejects
+  atomics (`--reject=atomics`) it is 0 for `c_atomic` too, as the profile
+  then rejects `_Atomic` and the atomic builtins: the frontend passes
+  `-D__lean_cfront_no_atomics` (and otherwise `-U__lean_cfront_no_atomics`)
+  after the user's `-D` and `-U` options, and the header then defines
+  `__lean_cfront_has_extension_c_atomic` as 0, and undefines the macro, so
+  the profile decides, whatever the user does with `__STDC_NO_ATOMICS__`,
+  as in the built-in preprocessor, which answers from the profile
+  (`InternalCpp.Config.noAtomics`). The header is read once (`#pragma
+  once`), and the built-in preprocessor skips an `#include` of it
+  (`InternalCpp.Config.featuresKey`), so a program that includes it
+  keeps the profile's answers with both preprocessors. Code that tests it, such as SQLite's
+  choice of `__atomic_load_n` and `__atomic_store_n`
+  (`SQLITE_ATOMIC_INTRINSICS`), takes its plain path (#330);
 - `__has_feature(X)` is 0: the frontend claims no feature through it (code
   that tests it takes its portable path).
+- `__building_module(X)` is the function-like macro `__building_module(X) 0`. It stands for Clang's operator, 1 only while Clang
+  builds module `X`; Clang's own headers (such as those in a Lean
+  toolchain's `include/clang`) test it in `#if`, which GCC would reject,
+  and the frontend builds no modules (#213).
 
-All three stay defined (`#ifdef __has_builtin` holds), as on GCC 14 and
-later and Clang. `tests/headers/limits.sh` checks, with GCC and Clang, that
+All four stay defined (`#ifdef __has_builtin` holds), as on GCC 14 and
+later and Clang (for `__building_module`, Clang only). `tests/headers/limits.sh` checks, with GCC and Clang, that
 `__has_builtin` is 1 for every accepted builtin and 0 for builtins only the
 hosts have (`__builtin_assume`, `__builtin_c23_va_start`,
 `__builtin_isgreater` and others), that `__has_extension` is 1 for
-`c_atomic` only, and that `__has_feature` is 0.
+`c_atomic` only, and that `__has_feature` is 0; `tests/profile/run.sh`
+checks with both preprocessors that `__has_extension(c_atomic)` is 0
+exactly under `--reject=atomics`, whatever the user's `-D` and `-U`.
 
 ## Header coverage
 
@@ -651,14 +838,85 @@ preprocessed for it. These headers are part of the frontend
 (`LeanCFrontend/Preprocess/Headers.lean`), written from the C standard, and
 are written at probe time into
 `$XDG_CACHE_HOME/cfrontend/include-VERSION-HASH` (or
-`$HOME/.cache/...`), where `HASH` identifies their text; an existing file
+`$HOME/.cache/...`), where `HASH` identifies their text (16 hexadecimal
+digits, leading zeros included); an existing file
 with the right text is left alone. A file is written under a temporary name
 of its own (the process identifier and 64 random bits) and then renamed, so
 concurrent runs, and concurrent library calls in one process, never see a
-partial file or rename each other's temporary file. That directory is passed as `-isystem`
+partial file or rename each other's temporary file. The temporary files
+are in a sibling directory (`include-VERSION-HASH.tmp`), and the directory
+must hold the headers alone (#243): any other entry (a file placed there,
+such as `site-length.h`, a directory of an older layout such as `host/`,
+a symbolic link) is an error of the probe (`cpp.probe`) naming it, and a
+header that is a symbolic link is replaced by the file. The probed
+environment can be reused for many runs, so each run of the external
+preprocessor checks the directory again, before the host compiler starts
+and after it exits: an entry other than the headers, or a header with other
+bytes, is `cpp.frontend-headers` naming it, and the run's output is not
+used. So a file that another process adds after the probe is refused by
+the next run, and one present during a run by that run, unless it is
+removed again before the run ends. That remaining window is accepted: a
+process that can add and remove files in the user's cache within a run
+can as well change the frontend's own files.
+
+Both preprocessors name the headers as if they were in
+`<cfrontend-include>` (#290), a name no file on the disk has, which the
+pure entry point's environment also uses for them (docs/INTERFACE.md,
+*The Lean API*): `<cfrontend-include>/stddef.h` in line markers, `-E`
+output, positions and the file table of `--emit=json`. The
+built-in preprocessor presumes that name for a file it reads from the
+directory (`InternalCpp.Config.frontendName`); the external one's line
+markers are rewritten so (`ExternalCpp.presumeFrontendNames`): a marker
+whose file, its escapes decoded, is in a directory with the real path of
+the headers' (GCC may spell it otherwise than the command line, taking out
+`.` and repeated slashes, or not). So no output
+depends on where the headers are cached, `$XDG_CACHE_HOME` or `$HOME`
+(`tests/cli/run.sh`, `cache-path-independent`), and positions do not
+depend on the length of that path either (offsets count bytes of each
+file's own text, docs/AST.md, *Source positions*). The real path is used
+only to read the files, is what `--print-cpp-env` shows, and is what the
+external preprocessor's own diagnostics name. The built-in preprocessor serves the headers from
+memory and never reads the directory: a path in it names a bundled header
+or nothing, and a path that reaches it by another spelling or through a
+symbolic link is not read from the disk either (docs/INTERFACE.md, *The
+Lean API*). That directory is passed as `-isystem`
 after the `C_INCLUDE_PATH` directories and before the host compiler's own
 search list (as a compiler's builtin headers are), and is shown as
 `frontend-include-dir` by `--print-cpp-env`.
+
+The directory is on the search list once, under its own name and at its
+own place (#288). Each run (and `--print-cpp-command`) drops every `CPATH`
+and `C_INCLUDE_PATH` directory with the same real path (`realpath`), as it
+resolves then, in the working directory and through the symbolic links of
+that moment, so that an environment probed once and reused sees a
+relative directory or a retargeted link as it now is: a symbolic link to
+it, a spelling with `..` or `.`, the directory's own name again, and its
+real path when its own name goes through a symbolic link (`$HOME` itself
+a link, say). The probed environment keeps the directories as written.
+The built-in preprocessor's search list drops such a directory wherever it
+is, before the directory's own entry or after it, and keeps the
+directory's own entry, by its position after the `C_INCLUDE_PATH`
+directories, so the directories before it are searched first, and an
+`#include_next` in a bundled header goes on with the directories after it.
+A `-I` directory that is the same directory is dropped as any `-I`
+directory that is also a system directory. So the bundled headers are found exactly where they are
+without such an entry, before the host's headers of the same names, and
+found under the directory's own name, so named `<cfrontend-include>/NAME`:
+the line markers, and the file table of `--emit=json`, are the same. The
+directory's own name is the one the probe wrote the headers to
+(`$XDG_CACHE_HOME` or `$HOME` as set); it is not replaced by its real
+path. Only what `realpath` shows is seen:
+
+- the same directory under another mount (a bind mount) has another real
+  path, and stays on the list as another directory. The built-in
+  preprocessor then reads the bundled headers' files from the disk through
+  it, as files of a host directory, and the external preprocessor finds
+  them there, under that name, if it comes first;
+- the directory has no subdirectories (the probe refuses one, above), so a
+  link to a subdirectory of it names nothing that the frontend serves;
+- a directory that holds the frontend's directory (`$XDG_CACHE_HOME/cfrontend`)
+  is another directory: `#include <include-VERSION-HASH/math.h>` through it
+  is outside what the frontend supports.
 
 - `<complex.h>`. The host's, through `#include_next`, with C11's `CMPLX`,
   `CMPLXF` and `CMPLXL` (7.3.9.3) where the host's header does not define
@@ -786,6 +1044,57 @@ search list (as a compiler's builtin headers are), and is shown as
   subnormal, normal and extreme values, with each argument evaluated
   once, and raise the invalid exception exactly when the host's do (never,
   for a quiet NaN).
+
+  **The minimal variant.** With the setting `minimalMath`
+  (`Env.minimalMath`: `--minimal-math`, or the manifest member
+  `"minimalMath":true`, docs/INTERFACE.md) the frontend serves another
+  `<math.h>` in place of the one above (whose text, and so the name of the
+  directory of the full headers, does not change), and predefines
+  `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1). The minimal `<math.h>` is
+  glibc's with only `isnan` and `signbit` redefined, for consumers that
+  accept neither pragmas in function bodies nor builtins (lean.h's float
+  minimum and maximum use only these two). Each is a generic selection, as
+  above, of a `static inline` function that reads the bits of its argument
+  through a union: no pragma, no builtin, no floating-point operation, so
+  no exception and no rounding mode matters, wherever it is called.
+  `isnan` is 1 for every NaN (quiet or signalling, of either sign, any
+  payload) and `signbit` is the sign bit, of zeros and NaNs too
+  (C11 7.12.3.6), as GCC's builtins give them, for `float`, `double` and
+  `long double`: binary64 on `x86_64-linux-ldbl64` (as `double`), binary128
+  on `aarch64-linux`, and the x87 format on `x86_64-linux`, whose
+  encodings that no operation produces (pseudo-infinities, pseudo-NaNs,
+  unnormals) are NaNs, as GCC's comparisons see them, and pseudo-denormals
+  numbers. Each function reads the byte with the sign and the exponent's
+  high bits first, and `signbit` reads only it; `isnan` reads a NaN's
+  payload bytes too, which the interpreter gives as the NaN's
+  (docs/INTERP.md, *Floating point*). Under a profile that rejects `long
+  double` there is no `long double` association, as above. No other
+  function is defined, and every other macro is glibc's, which for this
+  frontend (GCC 4.2.1) means: `fpclassify`, `isfinite`, `isinf`,
+  `isnormal` and C23's `issignaling` call glibc's functions (`__isinf`,
+  `__finitef`, `__fpclassifyl` and the like, chosen by `sizeof`, with the
+  argument converted to `long double` in the unselected branch, which a
+  profile that rejects `long double` rejects): they are calls of external
+  functions, which glibc computes correctly and which the interpreter
+  reports as `unsupported external-call`; the comparison macros
+  (`isgreater` and the rest) are GCC builtins, which the frontend rejects
+  (`unsupported.builtin`). None of them is silently given another meaning.
+  The other headers are the same. The setting's headers are a set of
+  their own (`Headers.headersFor true`), in their own directory, the
+  sibling of the full headers' one, named by their own hash
+  (`include-VERSION-HASH`): the external preprocessor writes it at the
+  run and searches it in place of the probed one (one probe serves both
+  settings), and the built-in preprocessor serves them from memory under
+  it; in a pinned environment they are the files of the root `frontend`
+  (`lean-cfront-embed headers --minimal-math --out DIR` writes them). The
+  macro does not select the header: a program's `-D` or `-U` of it changes
+  only the macro. `tests/headers/minimal-math.sh`
+  checks `lean.h` with the option and lean-ffi-proofs' profile, glibc's
+  other macros, and the results with GCC and Clang compiling the header;
+  `tests/interp/progs/minimal_math.c` (through the interpreter) and
+  `tests/emitc/progs/minimal_math_nan.c` (NaNs, through `--emit=c`, also
+  on `aarch64-linux`, and both on `x86_64-linux-ldbl64` in
+  `tests/ldbl64/run.sh`) compare them with GCC's builtins.
 - `<tgmath.h>`. glibc's version cannot be used. It stops with `#error
   "Unsupported combination of types for <tgmath.h>."` unless
   `__HAVE_FLOAT128` equals `__HAVE_FLOAT64X`; on x86-64 glibc's
@@ -901,7 +1210,9 @@ from exactly the command line that `--cpp=external` would run
 `C_INCLUDE_PATH` and the host's directories come in the same order. Like
 GCC, it then drops directories that do not exist, keeps only the first of
 directories that are the same directory (by real path), and drops a `-I`
-directory that is also a system directory. The search order is the
+directory that is also a system directory; for the directory of the
+frontend's own headers it keeps that directory's own entry instead of the
+first (*The frontend's headers*, #288). The search order is the
 external one: for `#include "..."` the directory of the including file
 (which keeps the including file's system-header flag), then the `-I`
 directories, then the system ones; for `#include <...>` the `-I` and then
@@ -944,8 +1255,9 @@ apply across them), and then the main file.
   (and is continued by a splice). An unterminated `/*` comment is an error
   (`cpp.unterminated-comment`).
 - **Tokens** follow C11 6.4, longest match first, with digraphs.
-  Identifiers may contain `$`, any byte from 0x80 (UTF-8) and universal
-  character names; `\u00E9`, `\U000000E9` and `é` are the same identifier
+  Identifiers may contain `$`, any UTF-8 character from 0x80 and universal
+  character names (a byte that is not UTF-8 is an error where it reaches
+  the output, *Source bytes*); `\u00E9`, `\U000000E9` and `é` are the same identifier
   (for macro names, parameters, `defined` and `#ifdef`), and the spelling
   is kept for `#` and the output. pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
@@ -1058,8 +1370,14 @@ The answers describe this frontend, not the host compiler:
   spelling, and the standard ones;
 - `__has_builtin`, `__has_feature` and `__has_extension`: the same answers
   as the external preprocessor's (*Feature queries*): `__has_builtin` is 1
-  exactly for `Headers.acceptedBuiltins`, the other two are 0, and their
+  exactly for `Headers.acceptedBuiltins` (with the profile's and the
+  option's exceptions, `Headers.acceptedBuiltinsFor`), `__has_extension`
+  is 1 for `c_atomic` alone, and 0 for it too under `--reject=atomics`
+  (`Config.noAtomics`), `__has_feature` is 0, and their
   operand is not macro-replaced (the features header pastes it).
+- `__building_module(X)`: the function-like macro `__building_module(X) 0`,
+  defined after `-D` and `-U`, as the external preprocessor's features
+  header defines it (*Feature queries*).
 
 As GCC does, the operand of `__has_attribute` and `__has_c_attribute` is
 macro-replaced first (Clang does not).
@@ -1156,7 +1474,34 @@ from the source, of the outermost macro name for a token produced by
 macro replacement) instead of its column in the text. Every lexer, parser
 and elaborator diagnostic located at a token produced by macro replacement
 gets that token's expansion chain as notes. The file and line are the
-presumed ones, as with the external preprocessor.
+presumed ones, as with the external preprocessor. For declaration
+provenance (docs/AST.md, *Declaration provenance*) it also records, for
+each output token, its expansion site (`Tok.site`, taken when the
+token's line is read, and for a token produced by macro replacement from
+the outermost invocation's name): the source of bytes it was read from,
+whatever `#line` says, and whether that file was then a system header by
+its include context (`FileState.sys`: found through a system directory, a
+quoted sibling of a system header, or after `#pragma GCC system_header` or
+a line marker with flag 3). It keeps those sources: the main file's buffer
+(no bytes for the standard input), apart from any file of the same name,
+and each file read through the host, once per path (`Provenance.sites`,
+`Provenance.sources`).
+
+Each output token, and each `#pragma` line, also has its spelling range
+in the file read (PLAN.md, *Source fidelity*; `SpellKind`), and each
+expansion record the physical range of its invocation, from the macro
+name through the closing `)` (for `_Pragma` and the `__has_*` operators,
+through the `)` of the operand). A token computed by a predefined macro
+(`__LINE__`, also in a replacement list or an argument) or a pragma made
+by `_Pragma` outside every macro invocation has a record of its own that
+the diagnostics do not use, so that they give no expansion note for it,
+as before. The preprocessor also records each change of the file it
+reads, with a number for each reading of a file (a header included twice
+is read twice), and the output tokens of each `#embed` directive. From
+these the frontend gives a syntax tree node's source text as pieces
+(`TokenOrigins.pieces`), in order in each reading of each file. With `--cpp=external` none of this can be
+recovered: a token has only its range in the preprocessed text and the
+presumed file and line of the markers.
 
 ### Limits
 
@@ -1200,7 +1545,8 @@ token concerned (spelling location, with the expansion chain as notes):
 `cpp.unterminated-conditional`, `cpp.unterminated-comment`,
 `cpp.unterminated-literal`, `cpp.line`, `cpp.ident`, `cpp.pragma`,
 `cpp.pragma-once`, `cpp.pragma-operator`, `cpp.pragma-system-header`,
-`cpp.poisoned` and `unsupported.cpp-assert`. Warnings in system headers
+`cpp.poisoned`, `unsupported.cpp-assert`, `unsupported.named-escape` and `unsupported.non-utf8` (at
+its line of the preprocessed text, *Source bytes*). Warnings in system headers
 are not reported, as in GCC (except `#warning`).
 
 ### Differences from GCC
@@ -1211,6 +1557,12 @@ Where the built-in preprocessor knowingly differs from GCC:
   `u8` in the pragma; the prefix is deleted here, as C23 6.10.9 specifies.
 - `__has_*` queries describe this frontend (above), and `__has_cpp_attribute`
   is always 0.
+- `__building_module` (Clang's, which GCC does not have) is defined, as a function-like macro whose value is 0.
+- A byte that is not UTF-8 in the preprocessed text, or in an evaluated
+  `#if` operand or a header name, is refused (`unsupported.non-utf8`,
+  *Source bytes*); GCC keeps it in a literal.
+- Named universal characters (`\N{...}`) in a `#line` file name are
+  refused (`unsupported.named-escape`); GCC 14 accepts them.
 - Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
   are not supported; they lex as an identifier and a string.
 - Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15
@@ -1256,7 +1608,21 @@ uses only where `__GNUC__`, which this frontend gives as 4, is too old),
 so every translation unit that includes them differs; SQLite tests
 `__has_attribute(fallthrough)`, so GCC's text has
 `__attribute__((fallthrough));` where the built-in preprocessor's has an
-empty statement. The test covers:
+empty statement. glibc 2.43 declares `perror` with `__COLD`, which is
+`__attribute__ ((__cold__))` from GCC 4.3 on or if
+`__has_attribute (__cold__)` (the frontend gives GCC 4.2.1), so with it
+the translation units that include `<stdio.h>` differ for that reason
+too. A difference that
+depends on the version of the external GCC, where the built-in
+preprocessor keeps the behaviour of GCC 14 (the frontend's reference), is
+listed in `VERSION_DEPENDENT` in `tests/cpp/agree.sh`, with the first GCC
+version that shows it, the one diagnostic the built-in preprocessor
+gives (an error, at its line and column), the summary that the
+external preprocessor's text elaborates to, and the reason (*Known
+differences between hosts*); with such a GCC, its translation unit must
+differ exactly so in 1 and 5 below (the external preprocessor accepts it
+without a diagnostic, and the built-in one gives that diagnostic and no
+other), and the test lists it. The test covers:
 
 1. every `.c` file under `tests/`, in its dialect (`-std=` on its first
    line, `gnu17` otherwise), also elaborating both texts (`--elaborate`):
@@ -1290,6 +1656,10 @@ CI images, all with the real code cached: every translation unit agrees,
 in normal use or (the ones listed above) with `--host-queries`, and
 elaborates the same with either preprocessor; so does every one for
 `aarch64-linux` with the cross compiler (GCC 15) of the AArch64 image.
+With GCC 15 (native and cross), the exception is
+`tests/elab/fail/cpp-line-bad-ucn.c`, the one entry of
+`VERSION_DEPENDENT`, which differs as recorded there, with
+`--host-queries` too.
 On GCC 11: corpus 340 files (23 775 tokens), headers 186 translation units
 (215 233 tokens), zlib 17 files (258 724 tokens), Lua 34 (569 564), SQLite 2
 (844 489, with `--host-queries`), c-testsuite 220 (210 260).

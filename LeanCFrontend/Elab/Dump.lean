@@ -16,13 +16,23 @@ namespace LeanCFrontend.Elab
 
 open LeanCFrontend.Ast
 
+/-- A state holding a program's tables, for laying out and evaluating
+(`typeLayout`, `evalArithV`) but not for printing types: unlike
+`tablesState` it takes constant time, not time linear in the typedefs. -/
+def layoutState (opts : Options) (p : Program) : State :=
+  { target := opts.target, dialect := opts.dialect, opts, composites := p.composites,
+    enums := p.enums }
+
 /-- A state holding a program's tables, for printing types. -/
 def tablesState (opts : Options) (p : Program) : State :=
-  { target := opts.target, dialect := opts.dialect, opts, composites := p.composites,
-    enums := p.enums,
-    adjustedNames := p.typedefs.foldl (init := if opts.target.vaList == .sysvX86_64 then
-        withAdjusted {} "__builtin_va_list" (.ofType (.array (.ofType (.composite 0)) (.fixed 1))) else {})
-      fun m (n, t) => withAdjusted m n t }
+  { layoutState opts p with
+    adjustedNames := Id.run do
+      let mut m := if opts.target.vaList == .sysvX86_64 then
+        withAdjusted {} "__builtin_va_list" (.ofType (.array (.ofType (.composite 0)) (.fixed 1))) else {}
+      -- Only typedefs of array and function type have an `adjustedKey`.
+      for (n, t) in p.typedefs do
+        if t.ty matches .array .. | .function _ then m := withAdjusted m n t
+      return m }
 
 def intKindSpelling : IntKind → String
   | .bool => "_Bool" | .char => "char" | .schar => "signed char" | .uchar => "unsigned char"
@@ -90,8 +100,8 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
     | none => acc
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .atomicFence _
-  | .atomicSignalFence _ | .sizeofType .. | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
+  | .atomicSignalFence _ | .sizeofType .. | .alignofType .. | .labelAddr .. => acc
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _ | .bitField x _ _
   | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ | .atomicLoad x _ _ => exprAtomics acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
@@ -101,7 +111,7 @@ partial def exprAtomics (acc : Array String) (e : Expr) : Array String :=
   | .cond c a b | .atomicCompareExchange c a b .. | .vmPtrAdd c a b _ | .vmPtrDiff c a b
   | .vmPtrCompoundAssign c a b _ =>
     exprAtomics (exprAtomics (exprAtomics acc c) a) b
-  | .call f args _ => args.foldl exprAtomics (exprAtomics acc f)
+  | .call f args _ _ => args.foldl exprAtomics (exprAtomics acc f)
   | .builtin _ args _ _ => args.foldl exprAtomics acc
   | .compoundLit _ steps => steps.foldl stepAtomics acc
   | .stmtExpr _ body v =>
@@ -127,13 +137,22 @@ partial def stmtAtomics (acc : Array String) : Stmt → Array String
     stmtAtomics acc b
   | .switch e b => stmtAtomics (exprAtomics acc e) b
   | .case _ _ s | .default s | .label _ s => stmtAtomics acc s
-  | .ret (some e) => exprAtomics acc e
+  | .ret (some e) | .computedGoto e => exprAtomics acc e
   | .vlaBound _ e | .vlaAlloc _ e _ => exprAtomics acc e
   | .vlaExit _ j => stmtAtomics acc j
   | .asm a outs ins => ins.foldl exprAtomics (outs.foldl exprAtomics (acc.push (asmSummary a)))
   | .pragma p => acc.push s!"pragma {String.quote p.text}"
   | _ => acc
 end
+
+/-- The size of a flattened item, with the target's pointer size. -/
+def dataItemSize (t : Target) : DataItem → Nat
+  | .zeros n => n
+  | .int w _ => w
+  | .float32 _ => 4
+  | .float64 _ => 8
+  | .float80 _ | .float128 _ => 16
+  | .addr .. | .labelAddr .. => t.pointer.size
 
 /-- The symbol attributes `--emit=summary` shows, each after `", "`
 (none: `""`, as `" none"` after "own attributes"). -/
@@ -159,7 +178,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       continue
     out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: size {c.size}, align {c.align}" ++
       (if c.packed then ", packed" else "") ++ (if c.transparentUnion then ", transparent" else "") ++
-        (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
+        (if c.mayAlias then ", may_alias" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
     for m in c.members do
       let n := m.name.getD "<anonymous>"
       match m.bitField with
@@ -178,8 +197,13 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if g.readOnly then ", read-only" else "") ++
       (if g.threadLocal then ", thread-local" else "") ++
       (if g.common then ", common" else "") ++
+      (if g.nocommon then ", nocommon" else "") ++
       (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++
       (if g.attrs.weak then ", weak" else "") ++
+      (match g.init with
+       | some gi => if gi.flexCount == 0 then "" else
+         s!", flexible array member of {gi.flexCount} element{if gi.flexCount == 1 then "" else "s"}, extent {gi.flat.foldl (fun n it => n + dataItemSize opts.target it) 0}"
+       | none => "") ++
       (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
   for g in p.globals do
     out := out ++ objectLine "object" g
@@ -191,12 +215,13 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .float80 b => s!" f80 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
         | .float128 b => s!" f128 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-        | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}") ++ "\n"
+        | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}"
+        | .labelAddr f l => s!" label {f}:&&{l}") ++ "\n"
   for st in p.strings do
     out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}" ++
       (if st.func then " (__func__)" else "") ++ "\n"
   let functionLine (kw : String) (f : FunctionDecl) : String :=
-    s!"{kw} {f.name}: {ty (.ofType (.function f.type))}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
+    s!"{kw} {f.name}: {ty (.mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none)}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
       (match f.align with | some a => s!", align {a}" | none => "") ++
@@ -208,7 +233,12 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       let all := stmtAtomics #[] b.body
       let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
       if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
-      let vmps := b.params.filter (·.var.type.ty.isVM)
+      -- (Through a memo of the types found not variably modified: the
+      -- parameters may share a deep type, #206.)
+      let (vmps, _) := b.params.foldl (fun (acc : Array Param × TypeMemo.Cache TypeMemo.vmDag) q =>
+        let r := TypeMemo.ask TypeMemo.vmDag acc.2 q.var.type.ty
+        ((if !r.1.1 && q.var.type.ty.isVM then acc.1.push q else acc.1), r.1.2))
+        (#[], TypeMemo.Cache.empty _)
       if !vmps.isEmpty then
         out := out ++ "  variably modified parameters: " ++
           ", ".intercalate (vmps.toList.map fun q => s!"{q.var.name}: {ty q.var.type}") ++ "\n"
@@ -346,8 +376,9 @@ specifies (one mask byte per object byte): those of its named members and
 elements. Padding, unnamed bit-fields, the bits of a bit-field's storage
 unit outside the field, and the bytes of a union outside its initialised
 member are left out (C11 6.2.6.1p6–7, 6.7.9p9). -/
-partial def definedMask (s : State) (t : QualType) (si : StaticInit) : Array Nat := Id.run do
-  let size := ((typeLayout s t.ty).map (·.size)).getD 0
+partial def definedMask (s : State) (t : QualType) (si : StaticInit) (size? : Option Nat := none) :
+    Array Nat := Id.run do
+  let size := size?.getD (((typeLayout s t.ty).map (·.size)).getD 0)
   return go t 0 si (Array.replicate size 0)
 where
   setBits (m : Array Nat) (bit width : Nat) : Array Nat := Id.run do
@@ -366,6 +397,13 @@ where
       for k in [0:n] do
         m := go e (off + k * es) (elems[k]?.getD .zero) m
       return m
+    | .array e .incomplete =>
+      -- An initialised flexible array member (#214): its elements.
+      let n := match si with
+        | .array xs => xs.size
+        | .string us => us.size
+        | _ => 0
+      go (.mk (.array e (.fixed n)) t.quals none) off si m
     | .composite c =>
       let some comp := s.composites[c]? | return m
       let mut m := m
@@ -393,18 +431,30 @@ where
     | some bf => setBits m (8 * (off + bf.unitOffset) + bf.bitPos) bf.width
     | none => go mem.type (off + mem.offset) sub m
 
+/-- The largest initialized object whose defined-bit mask `--emit=data`
+prints (one mask byte per object byte, two hexadecimal digits each): 2^24
+bytes, the bound on the elements of an initialized array
+(`maxInitElements`). -/
+def maxDataMaskBytes : Nat := 2 ^ 24
+
 /-- The static data of every defined object, one block per object:
 `object SYMBOL SIZE SECTION-KIND`, then one line per flattened item
 (`zeros N`, `int W V`, `f32 BITS`, `f64 BITS`, `addr SYMBOL OFFSET`) and,
 for an explicitly initialised object, `defined MASK` (`definedMask`, in
 hexadecimal); and each string literal as `string SYMBOL ELEMSIZE` with its
 code units. A tentative definition is zero (`zero`, with no items, when it
-is writable); a common symbol is `common`, followed by its alignment. -/
-def staticData (opts : Options) (p : Program) : String := Id.run do
+is writable); a common symbol is `common`, followed by its alignment. An
+explicitly initialized object of more than `maxDataMaskBytes` bytes is an
+error, at the object's position (#262). -/
+def staticData (opts : Options) (p : Program) : Except (String × SrcPos) String := do
   let s := tablesState opts p
   let mut out := ""
   for g in p.globals do
-    let size := ((typeLayout s g.type.ty).map (·.size)).getD 0
+    -- An object whose flexible array member is initialised extends past
+    -- its type's size (#214): its flattened data's extent.
+    let ext : Option Nat := g.init.bind fun gi =>
+      if gi.flexCount == 0 then none else some (gi.flat.foldl (fun n it => n + dataItemSize opts.target it) 0)
+    let size := ext.getD (((typeLayout s g.type.ty).map (·.size)).getD 0)
     let kind := if g.status == .declaration then "undefined"
       else if g.common then "common"
       else if g.threadLocal then (if g.init.isNone then "tls-zero" else "tls-data")
@@ -423,11 +473,17 @@ def staticData (opts : Options) (p : Program) : String := Id.run do
           | .float64 b => s!"  f64 {b.toNat}"
           | .float80 b => s!"  f80 {b.toNat}"
           | .float128 b => s!"  f128 {b.toNat}"
-          | .addr sym o => s!"  addr {sym} {o}") ++ "\n"
+          | .addr sym o => s!"  addr {sym} {o}"
+          | .labelAddr f l => s!"  label {f} {l}") ++ "\n"
       let hex (b : Nat) : String :=
         let d (k : Nat) := "0123456789abcdef".get ⟨k⟩
         String.mk [d (b / 16), d (b % 16)]
-      out := out ++ "  defined " ++ String.join ((definedMask s g.type gi.typed).toList.map hex) ++ "\n"
+      -- The mask has one byte per byte of the object (#262): refused past
+      -- `maxDataMaskBytes`, rather than built (2^62 bytes overflowed the
+      -- runtime's allocation).
+      if size > maxDataMaskBytes then
+        throw (s!"object {g.symbol}: the defined-bit mask of an initialized object of more than {maxDataMaskBytes} bytes ({size}) is not supported", g.loc)
+      out := out ++ "  defined " ++ String.join ((definedMask s g.type gi.typed ext).toList.map hex) ++ "\n"
     else if kind == "rodata" then
       out := out ++ s!"  zeros {size}\n"
   for st in p.strings do

@@ -45,14 +45,17 @@ testing and for the backend.
     when milestone 4 starts, put a temporary implementation behind a
     single module with the same interface, then switch over.
   - **Toolchain: the one pinned in `lean-toolchain`, currently
-    `leanprover/lean4:v4.38.0-rc1`.** All four repositories
+    `leanprover/lean4:v4.38.0-rc2`.** All four repositories
     (`lean-c-frontend`, `lean-verified-asm`, `lean-hardware-float`,
     `lean-verified-c-compiler`) and Kraken use this same toolchain, so
     everything builds in one process. The bumps are made by the agent in
-    `kim-em/toolchain-bumps`.
+    `kim-em/toolchain-bumps`, one PR per repository, so for a short time
+    some repositories' `main` may still pin the previous version.
     - Take Kraken from the toolchain-bump branch of `kim-em/kraken` for
-      the current toolchain (`bump/<version>`; for v4.38.0-rc1, which has
-      no such branch, the `integration` branch at `35c1bf141`). Switch
+      the current toolchain (`bump/<version>`; for v4.38.0-rc2, which has
+      no such branch, the `prep/v4.38.0-rc2` branch at `385120a3`, which
+      is `lean-verified-asm`'s pin; each consumer's lakefile records the
+      Kraken commit it actually builds against). Switch
       back to upstream `main` only once it is on the current toolchain
       and has every change the consumers need (for example the
       `.MRS` and `.TPIDR_EL0` support that `lean-verified-asm` uses).
@@ -259,15 +262,29 @@ between them.
   names written.
 - **Lowering** produces the elaborated AST from the typed source tree:
   initialiser steps, VLA bound statements and hidden locals, the atomic
-  and builtin expansions, the `__vla_bound` and `__initv` temporaries, and
-  every other rewrite the AST documents. Every error and warning that
+  and builtin expansions, and every other rewrite the AST documents. It
+  makes and names the temporaries that only its expansions need: the
+  hidden bounds of variably modified types (`__vla_bound`), the value of
+  a statement expression that frees variable length arrays, a copied
+  `va_list`, a GNU range's value and an atomic operation's temporaries.
+  The typed source tree refers to each by an opaque id, its types to a
+  hidden bound by the bound's id, and lowering renames those types
+  keeping their shared structure (docs/AST.md, *What typing makes*).
+  Every generated name (`.str`, renamed locals `x.N`, compound literals,
+  lifted block-scope statics and these temporaries) is numbered within its
+  owner and role, not from one counter for the unit: the automatic
+  objects within their function definition, and the symbols within the
+  source declaration or definition that owns them, which qualifies them
+  (decision 77d, issue #405). Generated keys are opaque within their
+  namespace. Every error and warning that
   elaboration reports about the program comes from typing; lowering
   reports none. Diagnostics from preprocessing, parsing and the checker
   are unchanged, and a checker failure on lowered output is still a
   frontend bug.
 
 The elaborated AST, its JSON, `elaborate` and `WellTyped` are unchanged by
-the split. The typed source tree is a public Lean data type
+the split, but for decision 56's change and decision 77d's renaming of
+the generated names (milestone 18's exit criteria). The typed source tree is a public Lean data type
 (`TypedSource.Program`, with its `paren` nodes kept). It carries the
 target and the layout facts lowering needs (sizes, alignments and the
 lock-free sizes), and typing records each resolved choice, such as native
@@ -467,6 +484,15 @@ GNU extensions required for glibc and common code:
 - assembler names on declarations (`int f(void) __asm__("g");` sets the
   symbol name to `g`);
 - statement expressions `({ ... })`;
+- labels as values: `&&label`, a `void *` address of a label of the
+  enclosing function (also in the initialisers of the function's
+  block-scope `static` objects, as Lua's jump table `disptab` uses it), and
+  the computed `goto *e;`, with GCC's semantics as its manual documents
+  them and as black-box tests of GCC establish. A jump to a label of
+  another function is undefined (a label's address is valid in every
+  call of its function, as threaded-code interpreters use it); a computed
+  `goto` in a function with a variably modified declaration is refused
+  as unsupported;
 - the builtins:
   - varargs: `__builtin_va_list`, `__builtin_va_start`,
     `__builtin_va_arg`, `__builtin_va_end` and `__builtin_va_copy`;
@@ -476,7 +502,12 @@ GNU extensions required for glibc and common code:
   - bit operations: `__builtin_bswap{16,32,64}`, and
     `__builtin_clz/ctz/popcount` with their `l`/`ll` variants, folded in
     integer constant expressions where they are defined (#104);
-  - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`;
+  - `__builtin_fabs`, `__builtin_sqrt` and `__builtin_memcpy`, and the
+    `<math.h>` builtins `__builtin_floor`, `__builtin_ceil`,
+    `__builtin_trunc`, `__builtin_round`, `__builtin_rint` and
+    `__builtin_copysign` with their `f` and `l` variants, and
+    `__builtin_fabsf` and `__builtin_fabsl` (#230), as nodes of their own
+    type, not library calls;
   - the libc string and memory builtins that GCC provides (decision 26):
     `__builtin_` followed by `memchr`, `memcmp`, `memmove`, `mempcpy`,
     `memset`, `strcat`, `strchr`, `strcmp`, `strcpy`, `strcspn`,
@@ -496,6 +527,10 @@ GNU extensions required for glibc and common code:
     function whose definition is only for inlining (`extern inline` with
     `gnu_inline`, or a C99 inline definition without an external one), not
     in a `static` inline one (#100);
+  - `__builtin_alloca`, `__builtin_alloca_with_align` and
+    `__builtin_alloca_with_align_and_max`, and in the GNU dialects the
+    calls of `alloca` that GCC 14 compiles as the builtin: storage that
+    lives until the function returns (#365; `--reject=alloca` opts out);
   - from milestone 9, the `__atomic_*` and `__sync_*` builtins;
   - optionally, from milestone 16, Clang's
     `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on
@@ -738,7 +773,13 @@ GNU extensions required for glibc and common code:
     raised stays raised. `--emit=c` keeps
     the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
-- GNU-style `case lo ... hi:` ranges.
+- GNU-style `case lo ... hi:` ranges;
+- static initialisers for a flexible array member (GCC's extension:
+  `static struct { int n; char d[]; } s = { 2, "ab" };`), for a file-scope
+  or block-scope `static` object of the structure's type; the AST records
+  the element count, and the object's data covers its extent, the
+  structure's size plus the elements (#214). Nested, union-member and
+  compound-literal forms are unsupported.
 
 ### The target
 
@@ -979,7 +1020,11 @@ operand evaluations are:
   arguments of a call with respect to each other;
 - **indeterminately sequenced**: function calls with respect to other
   evaluations in the calling expression that are not otherwise
-  sequenced, and the initialiser-list expressions of C11 6.7.9p23.
+  sequenced.
+
+The one order it chooses is that of the initialiser-list expressions of
+C11 6.7.9p23, which C leaves indeterminately sequenced: each is evaluated
+at its own step, in step order (decision 56).
 
 The store of an assignment, or of a compound assignment, `++` or `--`, is
 sequenced after the value computations of both operands, and that is
@@ -1027,8 +1072,9 @@ AST permits, and the interpreter can detect unsequenced conflicts (see
   designators and string literals.
 - **Automatic-storage initialisers** become an explicit, designator-free
   sequence of member and element initialisations in initialiser-list
-  order (C11 6.7.9p19), with zero-filling made explicit. The sequencing of the initialiser
-  expressions follows C11 6.7.9p23.
+  order (C11 6.7.9p19), with zero-filling made explicit. Each initialiser
+  expression is evaluated at its own step, in step order (decision 56),
+  one of the orders C11 6.7.9p23 permits.
 - **Overridden initialisers.** When a designated initialiser overrides an
   earlier one for the same subobject, C11 6.7.9p19 allows the overridden
   expression not to be evaluated at all. The frontend does not evaluate
@@ -1207,22 +1253,41 @@ bug.
   `file:line:col` and a short message, as do all the unsupported features
   above. This includes implicit function declarations, implicit `int`,
   integer-to-pointer conversion without a cast, and incompatible pointer
-  assignment. `-fpermissive` downgrades exactly those four to warnings,
+  assignment (and conditionals with such operands, #473). `-fpermissive` downgrades exactly those four to warnings,
   and treats an implicit function declaration as a C89-style `int f()`;
   it also downgrades a string literal too long for the character array it
   initialises, which it then truncates, as GCC does by default (#45);
   pointer-to-integer conversion without a cast, which it then makes
   explicit in the AST, as GCC does with `-fpermissive`; and an escape
   sequence out of range for its character type, which it then truncates
-  to the code unit's low bits, as GCC does by default (#78).
+  to the code unit's low bits, as GCC does by default (#78). One
+  constraint violation is a warning in every mode, as GCC's
+  -Wpointer-sign: a conversion as if by assignment between pointers to
+  `char`, `signed char` and `unsigned char` with the same qualifiers
+  (`conv.char-pointer-sign`, #418, approved for lvcc's WinQuake; C17
+  5.1.1.3 requires only a diagnostic), converted as the cast would
+  (docs/AST.md, *Conversions*).
 - **Recovery.** Errors are not fatal. Recover at declaration and statement
   boundaries, keeping the typedef and scope state consistent so that later
   diagnostics are genuine. Report as many as reasonable, then exit with
   status 1.
 - **Warnings.** Keep to a small, useful set: ignored attributes,
   overridden initialisers with side effects, enum values outside `int` in
-  GNU modes, jumps past an initialisation, and conversions that overflow
-  in constant expressions.
+  GNU modes, jumps past an initialisation, conversions that overflow
+  in constant expressions, conversions between pointers to character
+  types of different signedness (`conv.char-pointer-sign`, above), and
+  uses of entities declared `deprecated`, as GCC 14's
+  -Wdeprecated-declarations (`warn.deprecated`, #473; decision 85a).
+- **Warning options.** `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME` and
+  `-Wno-NAME`, processed in order as GCC 14 processes them, for the GCC
+  warning names whose diagnostics the frontend gives faithfully: the four
+  default errors above (`implicit-function-declaration`, `implicit-int`,
+  `int-conversion`, `incompatible-pointer-types`), `pointer-sign` and
+  `deprecated-declarations` (`lean-cfront --warning-names`). GCC's other
+  names are refused where they could make GCC reject what the frontend
+  accepts, and accepted and ignored otherwise; bare `-Werror` and
+  `-pedantic-errors` are refused (#473; docs/INTERFACE.md, *Warning
+  options*).
 - **Undefined behaviour.** The frontend does not diagnose runtime undefined
   behaviour. It must never miscompile code whose behaviour is defined.
 - **Machine-readable output.** `--diagnostics=json` emits each diagnostic
@@ -1684,6 +1749,30 @@ output, whatever the scheduling of parallel elaboration.
   passes, as the two-checkout exit requires), so that a root rebound
   cannot pass while the operand resolves elsewhere (a `[from verified_extern]`
   request). This check is the public revalidation (*The freeze*).
+- **`inline_c`** (#220) is `include_c` with the C source in the Lean file,
+  between `⸨c|` and `⸩` or in a string literal (`r#"…"#`), elaborated by
+  the same entries and checks, and frozen to the same kind of value, with
+  the unit's bytes (as Lean reads the file, so with LF line endings)
+  (`docs/INTERFACE.md`, *`inline_c`*):
+  - the unit's logical name is the file `S.D.c` in the logical directory
+    of the Lean file `S.lean` in a package root of the manifest, with `D`
+    the declaration's name (or `_LnCm`, its line and column, outside
+    one). A package root is relative to the manifest, so `__FILE__` and
+    source locations do not depend on the checkout;
+  - a quoted include searches the Lean file's directory first, which is
+    that of the logical name, and is recorded like every lookup;
+  - the expected record is in the manifest's `M.inline-records`, keyed by
+    the logical name, apart from the primary files' records, and
+    replayed by the same check. It has no observation of the unit, whose
+    bytes Lake tracks in the Lean file. Only
+    `lean-cfront-embed update-inline F.lean` writes it: it elaborates the
+    file with a variable naming it, under which each unit reports its
+    record in an error instead of reading the expected one, and writes
+    the reports only if Lean reports no other error. The elaborator
+    writes nothing, so a build with the variable set fails and writes
+    nothing;
+  - a C diagnostic in the unit is reported at its place in the Lean file
+    (at `inline_c` after a `#line` directive).
 - Nothing here knows about any particular header. Tests of particular
   headers (for example Lean's `lean.h`) belong to their consumers.
 
@@ -1834,6 +1923,19 @@ for this repository go under `tests/` (Apache-2.0).
      no special mode for this test. The cases that `--emit=c`
      refuses (the list in *Outputs*) are exempt from the emitted-C checks here; their
      fixtures assert the diagnostic, and JSON still round-trips.
+   - The output is linear in the size of the program's types in memory,
+     except for variably modified types. A type whose tree has more than
+     256 nodes and no variable length array (but for `[*]` bounds in
+     parameter types, which a file-scope typedef may spell, #445) is
+     declared once, as a generated `typedef ... __lcf_tN;`, and printed by
+     that name; another variably modified one is printed in full around the names of its
+     other large components, so a chain of variably modified types (a
+     `[n]` bound in every link) stays exponential in `--emit=c` (decision
+     69 keeps this). The comparison lists every large type once, as
+     `type Tk = ...`, variably modified ones included. The names are
+     numbered by structure and by order of first use, so the output stays
+     a fixed point and the round trip compares the same listing. Smaller
+     types print as before (`docs/AST.md`, *Generated type names*).
    - `decode (encode p) = p` on every corpus program.
    - The `--emit=c` output always re-parses without diagnostics under
      the options the AST was elaborated with, except under a rejecting
@@ -1906,7 +2008,41 @@ for this repository go under `tests/` (Apache-2.0).
       serialisation separately, on inputs of doubling size (including deep
       typedef shadowing and large sparse initialisers). Fail the nightly
       run if doubling the input more than 2.5× a phase's time, or if a
-      phase is more than 25% slower than the stored baseline.
+      phase is more than 25% slower than the stored baseline. On a shared
+      CI runner these limits are measured as follows (decision 54,
+      `tests/perf/scaling.py`):
+      - Each time is the minimum of 5 runs. The runs are taken in rounds,
+        and each round measures every size of a shape and a calibration
+        workload. Baselines are in calibration units, one set per
+        processor model.
+      - The doubling factor is the median, over the rounds, of the factor
+        the round measured. It is taken for each pair of adjacent sizes
+        long enough to measure, per doubling. A phase fails only if every
+        such pair exceeds 2.5, the smallest pair, the largest and those
+        in between (decision 75): a step where the input outgrows the
+        processor's caches affects the pairs that straddle it,
+        superlinear work every pair. That step usually spans one pair,
+        but it spans two on some runners, so three sizes are not always
+        enough: a shape must reach past the step, with a pair beyond it,
+        on every runner model. Its sizes are chosen from CI logs and
+        from instruction counts, which double across a step. Every shape
+        has at least three sizes; where only two are long enough to
+        measure, their one pair decides.
+      - So superlinear growth is caught only if every pair exceeds the
+        limit. A phase that becomes quadratic after a pair within it
+        passes, even over several doublings (factors 2, 4 and 4); a
+        slowdown at the largest size is left to the baseline check.
+      - Phases under 40 ms are not judged. A phase a shape is for (its
+        target phases, `COVERED` in `scaling.py`) must be at least 40 ms
+        at three sizes or more, so that it is judged on two pairs at
+        least, or the shape fails, also when all its sizes are under
+        40 ms. Other phases long enough at only two sizes are judged on
+        their one pair.
+      - Each baseline is taken at the shape's largest size, and each
+        `measured:` line records that size: a log taken at other sizes
+        is refused when the baseline is imported.
+      - A failing shape is measured again, up to 3 times, and fails only
+        if every measurement fails.
     - Techniques to use where profiling justifies them:
       - a lexer working directly on `ByteArray`;
       - a Pratt parser for expressions;
@@ -1922,6 +2058,78 @@ for this repository go under `tests/` (Apache-2.0).
     cross-checks also run for `Target.aarch64_linux` against
     `aarch64-linux-gnu-gcc`, and the round trip runs under
     `qemu-aarch64`.
+14. **Staged elaboration oracle.** From milestone 18, `tests/staged/run.sh`
+    hashes the AST JSON, the JSON diagnostics and the exit status of
+    `--emit=json --diagnostics=json --cpp=internal` and compares them with
+    hashes recorded by a binary built before the split. It does this:
+    - on every C file of the corpus, for the default target, each with
+      the dialect and the frontend flags its own suite gives it (a table
+      in `run.sh`: `-fpermissive`, `--elementwise-builtins`, `-fcommon`,
+      `--minimal-math`, `--reject=all` and the others, read as the suite
+      reads them, and for the primary files of `tests/embed/fixture`,
+      the dialect and include roots of their manifest, with its logical
+      paths; not the target, `--cc`, `--cpp` or `-w`);
+    - and each file again in every other configuration (dialect and
+      flags) that some suite or Lean test elaborates it in, as its own
+      entry, `PATH@OPTS` (`tests/staged/configs.py` gives them, by the
+      suites' rules): among them `tests/profile/fail` with the
+      `--reject=CLASS` of its `expect:` line, `--reject=all` and every
+      other class rejected, so each rejected fixture's diagnostics, their
+      IDs, severities and locations, are hashed; each program of the
+      Lean profile completeness test under each class it finds there
+      (`tests/staged/profile-classes.txt`, which that test checks on the
+      host it was written on); `--erase-enums` for
+      `tests/eraseenums` and `tests/interp/multi`; the other dialects of
+      `tests/layout`, `tests/json` and `tests/staticdata`; the runs
+      without a flag the owning suite gives; and, on the default target,
+      `--target=x86_64-linux-ldbl64` where the profile and ldbl64 suites
+      use it;
+    - on the same files and configurations, but the x86-64
+      `-mlong-double-64` fixtures and the configurations only the default
+      target has, for `--target=aarch64-linux`, with the cross compiler
+      (whose version the file records);
+    - with `--realcode`, on every translation unit of the real code, each
+      with its project's flags, and on the projects' excluded files, and
+      again on the units some suite elaborates in another configuration,
+      in it: `sqlite3.c` in the two other configurations of
+      `tests/realcode/run.sh` (`--reject=atomics`, with and without
+      `-DSQLITE_MEMORY_BARRIER=`), and SQLite's and Lua's units as
+      `tests/cpp/agree.sh` elaborates them (`-DSQLITE_THREADSAFE=0`,
+      `-DLUA_USE_JUMPTABLE=0`). Every project must hash all its units, or
+      the run fails.
+
+    The hashes depend on the compiler's and the host's system headers,
+    and on the directory of the frontend's own headers: its path is in
+    the output, and its length moves every offset after an include of
+    one (offsets count the preprocessed text, line markers included). So
+    `run.sh` pins that directory (`XDG_CACHE_HOME`), in every mode and on
+    every host, to a path of one length, and replaces the path with
+    `@HDRCACHE@` before hashing: the hashes do not depend on `$HOME`.
+    Each file records the compiler and C library it was recorded with
+    (the host compiler for the default target and the real code, the
+    cross compiler for the second target), and marks each corpus entry
+    that includes a header of the host, directly or through the
+    frontend's own headers: found when recording, its preprocessed text
+    names one by its absolute path in a line marker (a header that
+    declares nothing the output names, such as `<stdbool.h>`, still
+    moves the offsets after it), or its hash changes with the length of
+    the path of the frontend's headers. With a different compiler, the
+    corpus checks compare only the entries not so marked in the oracle,
+    and the real-code check is skipped; each says so. A run of the
+    frontend counts only when it ends as the frontend ends (0, or 1 with
+    its diagnostics): a failure to launch it, a timeout, a crash, an
+    uncaught exception or a panic fails the check and any recording,
+    which is prepared in full and only then published.
+    `tests/staged/selftest.sh` and `tests/staged/rerecord.sh` check the
+    script's properties with stub binaries. A deliberate change of output
+    re-records the hashes, all of them with `--update` or only the
+    affected entries (corpus files, with all their configurations, or one
+    configuration, and real-code units alike) with
+    `--rerecord NOTE ENTRY...` (each oracle that records an entry, where
+    this host has the compiler it was recorded with; `--rerecord-aarch64`
+    for the second target alone), which adds the line `# NOTE` to each
+    file changed, in a commit that lists the files whose hashes change
+    and why.
 
 ## Coordination between the four repositories
 
@@ -2298,11 +2506,21 @@ work in other repositories, so they take priority within its plan.
 18. **Staged elaboration** (see *Pipeline*): typing and lowering as
     separate stages, `typeSource`, and `--emit=typed-json`. Exit
     criteria: on the whole corpus and real code, every accepted input
-    gives byte-identical AST JSON before and after the split, and every
+    gives byte-identical AST JSON before and after the split (but for
+    decision 56's deliberate change: no `__initv` temporaries, each
+    initialiser value at its own step, and the later temporaries and
+    objects numbered without them; and decision 77d's, the only other
+    exception: the generated names numbered within their owner and role,
+    issue #405, a renaming that `tests/staged/bijection.py` checks keeps
+    every reference bound to its definition, inside types too, with
+    everything else, declaration order, positions, diagnostics and exit
+    status, equal, on every oracle entry re-recorded for it), and every
     rejected or warning fixture gives the same diagnostic IDs, severities
     and locations; lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
-    constructs as written; `TypedSource.Program` and `lower` are public
+    constructs as written, with the temporaries above (*Staged
+    elaboration*) made and named by lowering;
+    `TypedSource.Program` and `lower` are public
     Lean API, and a theorem states, for every elaboration entry point,
     that a successful result's program `p` satisfies `lower t = .ok p`
     for the `t` that `typeSource` gives on the same input, with the

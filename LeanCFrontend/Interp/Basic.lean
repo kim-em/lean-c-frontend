@@ -6,6 +6,7 @@ import LeanCFrontend.Ast.Program
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Float.Fenv
 import LeanCFrontend.Ast.Fenv
+import LeanCFrontend.Interp.Touch
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -56,13 +57,16 @@ inductive MByte where
   values of `v`): a write to a bit-field leaves the other bits of its bytes
   as they were. Never `mask = 0` or `mask = 255`. -/
   | bits (v mask : UInt8)
-  /-- A byte of a floating NaN stored in memory that holds bits of its
-  payload (`payloadBytes`; its sign and exponent bytes are plain), `b`
-  being the byte of the NaN's representation. NaN payloads are unspecified
-  (PLAN.md, *Semantics*), and the interpreter does not enumerate them:
-  reading the byte other than as part of a floating value is `unsupported
-  nan-payload`. -/
-  | nan (b : UInt8)
+  /-- A byte whose value C leaves unspecified, `b` being the one the
+  interpreter chooses: one of the 6 bytes after the 10 of an x87 extended
+  value, which a store of the value writes without its value determining
+  them (GCC's `fstpt` leaves them as they were), or the byte holding the
+  sign of a floating value whose sign is free (`Value.float`). Copying it
+  observes nothing; reading its value (as an integer, a character's value
+  or part of a floating value) is a free result (`noteFree`; docs/INTERP.md,
+  *Free floating results*), and but as a floating value's, loses a sign
+  (`IState.signLost`). -/
+  | unspec (b : UInt8)
   deriving BEq, Repr, Inhabited
 
 /-- A value. Scalars are decoded; aggregates are their bytes. -/
@@ -73,11 +77,17 @@ inductive Value where
   computation on an indeterminate one is undefined (see `docs/INTERP.md`). -/
   | raw (b : MByte)
   /-- A value of floating type: its bit pattern, binary32 for `float` and
-  binary64 for `double`. -/
-  | float (v : FloatBits)
+  binary64 for `double`, and whether its sign comes from one C leaves
+  open (`signFree`: that of a NaN from an operation with a free result,
+  through operations that keep or copy a sign, which may give a number, or
+  read from an unspecified byte; docs/INTERP.md, *Floating point*). Only a
+  NaN's free sign is explored (`printf`); a number's records where it came
+  from, and using it otherwise loses it (`IState.signLost`). -/
+  | float (v : FloatBits) (signFree : Bool)
   /-- A value of complex type: the bit patterns of its real and imaginary
-  parts, each in the format of the corresponding real type. -/
-  | complex (re im : FloatBits)
+  parts, each in the format of the corresponding real type, and whether
+  the sign of each is free (as for `float`). -/
+  | complex (re im : FloatBits) (reFree imFree : Bool)
   | ptr (p : Ptr)
   /-- A structure or union value: its bytes. -/
   | agg (bytes : Array MByte)
@@ -108,6 +118,14 @@ inductive AllocKind where
   | temp
   /-- An object declared but not defined in this translation unit. -/
   | external
+  /-- The address of label `name` of the function of index `fn`
+  (`ExprNode.labelAddr`, GNU *Labels as Values*): one allocation per label
+  (`IState.labelAllocs`), a constant address in the code, valid in every
+  activation of the function; it never dies. Labels on the same statement
+  (`A: B: s`) are one entry point, with one allocation, of the first
+  (`IState.labelCanon`). It is no object: an access through it is
+  undefined. -/
+  | label (fn : Nat) (name : String)
   deriving BEq, Repr, Inhabited
 
 /-! Effective-type tags (one byte per byte of memory). -/
@@ -161,6 +179,9 @@ structure Alloc where
   /-- Whether anything has been stored into it (C11 6.3.2.1p2 needs to
   know whether an automatic object is uninitialised). -/
   written : Bool := false
+  /-- The alignment it was allocated with: for a declared object, its own,
+  which an `aligned` attribute may make less than its type's (#350). -/
+  align : Nat := 1
   deriving Inhabited
 
 /-- One memory access of the current full expression, for detecting
@@ -176,6 +197,10 @@ structure Access where
   /-- Sequenced before the value computation of the expression being
   evaluated (it was followed by a sequence point inside it). -/
   settled : Bool := false
+  /-- Which touches of the compiler's semantics the access stands for
+  (`AccessForm`, `Interp/Touch.lean`): by default, a scalar access through
+  a pointer, a representation access. -/
+  form : AccessForm := .scalar true .plain
   deriving Inhabited, Repr
 
 structure VaState where
@@ -213,6 +238,9 @@ structure Frame where
   arrays, checked once the entry statements have set the bounds they wait
   for. -/
   staticChecks : Array StaticCheck := #[]
+  /-- The objects that `__builtin_alloca` and its variants allocated in
+  this activation (`Builtin.alloca`), whose lifetimes end when it returns. -/
+  allocas : Array AllocId := #[]
   deriving Inhabited
 
 structure Config where
@@ -282,6 +310,10 @@ structure IState where
   depth : Nat := 0
   fuel : Nat
   out : ByteArray := .empty
+  /-- The size of `out` at the last `fflush(stdout)` or `fflush(NULL)` (0
+  before the first): whatever `out` has beyond it would still be in a real
+  run's stdout buffer, which `_Exit` and `quick_exit` do not flush. -/
+  flushedOut : Nat := 0
   log : Array Access := #[]
   vaLists : Array VaState := #[]
   /-- The choices to replay (exploration), then the choices made. -/
@@ -290,15 +322,31 @@ structure IState where
   rng : Nat := 0
   temps : Array AllocId := #[]
   /-- Objects of the libc model, created when first needed: the ctype
-  tables and the standard streams. -/
+  tables and the standard streams; and, as `var:NAME`, the program's
+  objects `stdin`, `stdout` and `stderr` that point to them. -/
   libcObjs : Std.HashMap String AllocId := {}
   /-- Where the run first executed a floating operation with a free result
   (`FloatBits.isFree`: more than one result permitted), counting the
   folding of static initialisers (`GlobalInit.freeFloat`); `none` if it has
   executed none, so that every floating result so far was forced. -/
   freeFloat : Option SrcPos := none
+  /-- Whether a free sign (`Value.float`) may have reached a value that does
+  not record it: an unspecified byte read as a number (`byteValue`), a
+  number whose sign is free used other than by an operation that keeps or
+  sets its sign (`dropSign`), or a static initialiser folded freely
+  (`GlobalInit.freeFloat`). From then on `printf` explores both signs of
+  every NaN (decision 73b). -/
+  signLost : Bool := false
   /-- The floating-point environment. -/
   fenv : FenvState := {}
+  /-- The addresses of labels (`&&label`, `DataItem.labelAddr`), by
+  function index and label: allocations of kind `label`, made at setup (`setup`)
+  or for a static initialiser. -/
+  labelAllocs : Std.HashMap (Nat × String) AllocId := {}
+  /-- For each label on a statement that another label of the same
+  statement precedes (`A: B: s`, `A: case 1: B: s`), by function index
+  and label: the first, whose allocation it shares (`AllocKind.label`). -/
+  labelCanon : Std.HashMap (Nat × String) String := {}
   deriving Inhabited
 
 abbrev M := EStateM Stop IState
@@ -321,9 +369,15 @@ result is free (`IState.freeFloat`); the first location is kept. -/
 def noteFree (loc : SrcPos) : M Unit :=
   modify fun s => if s.freeFloat.isSome then s else { s with freeFloat := some loc }
 
+/-- Record that a free sign may have reached a value that does not record
+it (`IState.signLost`). -/
+def loseSign : M Unit :=
+  modify fun s => { s with signLost := true }
+
 /-- A floating operation at `loc` on the parts `operands` gave the parts
 `results`: record it if its result is free (`FloatBits.isFree`; `exact`
-for the sign operations and same-format conversions). -/
+for the sign operations and same-format conversions, which are never
+free). -/
 def noteFloat (loc : SrcPos) (exact : Bool) (operands results : List FloatBits) : M Unit :=
   if FloatBits.isFree exact operands results then noteFree loc else pure ()
 
@@ -424,6 +478,16 @@ corresponding real type, which reaches its parts (C11 6.2.5p13). -/
 def allows (obj acc : UInt8) : Bool := agree obj acc || partOf obj == acc && obj != acc
 end Tag
 
+/-- Whether a type is, or is derived (by pointers, arrays and `_Atomic`)
+from, a linked program's entry of forward declarations compatible with
+several completions of its tag (`Composite.linkedForward`). -/
+partial def reachesLinkedForward (p : Program) : CType → Bool
+  | .pointer q => reachesLinkedForward p q.ty
+  | .array e _ => reachesLinkedForward p e.ty
+  | .atomic b _ _ => reachesLinkedForward p b
+  | .composite id => (p.composites[id]?).any (!·.linkedForward.isEmpty)
+  | _ => false
+
 /-- The effective-type tag of a scalar type. A complex object's bytes have
 the complex type's tag: an lvalue of the corresponding real type may reach
 them (its parts, `Tag.allows`), but a complex lvalue may not reach an
@@ -437,7 +501,11 @@ def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .complex .longDouble => Tag.complexLongDouble
   | .complex _ => Tag.complex64
   | .nullptr => Tag.ptr
-  | ty@(.pointer _) => (pt[typeKey p ty]?).getD Tag.ptr
+  -- A pointer type derived from an entry compatible with several
+  -- completions (`reachesLinkedForward`) is compatible with the pointer
+  -- types derived from each, which are not with each other: the generic
+  -- tag, which agrees with every pointer tag (C11 6.5p7, 6.2.7p1).
+  | ty@(.pointer _) => if reachesLinkedForward p ty then Tag.ptr else (pt[typeKey p ty]?).getD Tag.ptr
   | ty => match intKindOf? p ty with
     | some k => match k with
       | .char | .schar | .uchar => Tag.char
@@ -510,9 +578,19 @@ def newAlloc (name : String) (kind : AllocKind) (size align : Nat) (bytes : Arra
   let tags := match declaredType with
     | some ty => declTags s.ctx.prog s.ctx.target s.ctx.ptrTags ty 0 tags0
     | none => tags0
-  let a : Alloc := { name, kind, base, size, bytes, tags, readOnly, declared := declaredType.isSome }
+  let a : Alloc := { name, kind, base, size, bytes, tags, readOnly, declared := declaredType.isSome, align }
   let id := s.mem.size
   set { s with mem := s.mem.push a, nextBase := base + size + 16 }
+  return id
+
+/-- The address of the label `l` of the function of index `fn`
+(`AllocKind.label`): its allocation, made the first time. -/
+def labelAlloc (fn : Nat) (l : String) : M AllocId := do
+  let l := (← get).labelCanon.getD (fn, l) l
+  if let some id := (← get).labelAllocs[(fn, l)]? then return id
+  let fnName := ((← get).ctx.prog.functions[fn]?.map (·.name)).getD "?"
+  let id ← newAlloc s!"&&{l} of {fnName}" (.label fn l) 1 1 #[.lit 0] none (readOnly := true)
+  modify fun s => { s with labelAllocs := s.labelAllocs.insert (fn, l) id }
   return id
 
 def getAlloc (id : AllocId) : M Alloc := do
@@ -525,6 +603,39 @@ allocation is never read again. -/
 def killAlloc (id : AllocId) : M Unit :=
   modify fun s => { s with mem := s.mem.modify id fun a =>
     { a with live := false, bytes := #[], tags := .empty } }
+
+/-- The report of a use (`what`, such as "read of") of a pointer to the
+dead allocation `a`: `use-after-free` for freed memory, `dead-object`
+otherwise, as for an access through it (`checkAccess`). -/
+def deadPtrUB (a : Alloc) (loc : SrcPos) (what : String) : M α :=
+  if a.kind == .heap then ub "use-after-free" loc s!"{what} a pointer to freed memory"
+  else ub "dead-object" loc s!"{what} a pointer to '{a.name}' after the end of its lifetime"
+
+/-- Using the value of a pointer to an object whose lifetime has ended,
+freed memory included, is undefined: the value is indeterminate (C17
+6.2.4p2, 7.22.3p1; J.2). Checked at every lvalue conversion of a pointer
+and every use of a pointer value (docs/INTERP.md, *Pointers to dead
+objects*); a null pointer, an address without provenance, and a pointer to
+a live object or one past its end pass. -/
+@[inline] def checkLivePtr (p : Ptr) (loc : SrcPos) (what : String) : M Unit :=
+  match p with
+  | .addr id .. => do
+    match (← get).mem[id]? with
+    | some a => if !a.live then deadPtrUB a loc what
+    | none => pure ()
+  | _ => pure ()
+
+/-- `checkLivePtr` of a pointer value; other values pass. -/
+@[inline] def checkLiveValue (v : Value) (loc : SrcPos) (what : String) : M Unit :=
+  match v with
+  | .ptr p => checkLivePtr p loc what
+  | _ => pure ()
+
+/-- Whether `v` is a pointer to a dead allocation. -/
+def isDeadPtr (v : Value) : M Bool :=
+  match v with
+  | .ptr (.addr id ..) => return !(((← get).mem[id]?.map (·.live)).getD true)
+  | _ => return false
 
 /-- The numeric address of a pointer. -/
 def ptrAddress (p : Ptr) : M Nat := do
@@ -550,16 +661,18 @@ def intToPtr (n : Nat) : M Ptr := do
   | some (i, o) => return .addr i o
   | none => return .int n
 
-/-- The numeric value of an abstract byte that is not indeterminate. -/
+/-- The numeric value of an abstract byte that is not indeterminate; an
+unspecified byte's value is a free result at `loc` (`MByte.unspec`). -/
 def byteValue (b : MByte) (loc : SrcPos := default) : M (Option Nat) := do
   match b with
   | .undef => return none
   | .lit v => return some v.toNat
+  | .unspec v =>
+    noteFree loc
+    loseSign
+    return some v.toNat
   | .frag p i => return some ((← ptrAddress p) / 2 ^ (8 * i) % 256)
   | .bits .. => return none
-  | .nan _ =>
-    throw (.unsupported "nan-payload" loc
-      "the representation of a NaN is inspected, but NaN payloads are unspecified and not enumerated")
 
 /-- The value of an abstract byte and the mask of its determinate bits. -/
 def byteBits (b : MByte) (loc : SrcPos := default) : M (Nat × Nat) := do
@@ -593,18 +706,22 @@ def choose (n : Nat) : M Nat := do
 
 def logAccess (a : Access) : M Unit := modify fun s => { s with log := s.log.push a }
 
-def overlaps (x y : Access) : Bool := x.alloc == y.alloc && x.lo < y.hi && y.lo < x.hi
+/-- Whether two accesses are to the same scalar object (C17 6.5p2), by the
+rule of lean-verified-c-compiler's semantics (`Touch.Same`,
+`AccessForm.same`; docs/INTERP.md, *Sequencing*). -/
+def sameObject (x y : Access) : Bool :=
+  x.alloc == y.alloc && x.form.same x.lo x.hi y.form y.lo y.hi
 
 /-- Two operand evaluations that are unsequenced (log ranges `[a0, a1)` and
-`[b0, b1)`) must not access the same bytes with at least one write
-(C11 6.5p2). -/
+`[b0, b1)`) must not access the same scalar object with at least one write
+(C11 6.5p2, `sameObject`). -/
 def checkUnseq (loc : SrcPos) (r1 r2 : Nat × Nat) : M Unit := do
   let log := (← get).log
   for i in [r1.1:r1.2] do
     let x := log[i]!
     for j in [r2.1:r2.2] do
       let y := log[j]!
-      if (x.write || y.write) && overlaps x y then
+      if (x.write || y.write) && sameObject x y then
         ub "unsequenced" loc
           (if x.write && y.write then "two unsequenced modifications of the same object"
            else "an unsequenced modification and read of the same object")
@@ -615,7 +732,7 @@ def checkStore (loc : SrcPos) (r : Nat × Nat) (st : Access) : M Unit := do
   let log := (← get).log
   for i in [r.1:r.2] do
     let x := log[i]!
-    if x.write && !x.settled && overlaps x st then
+    if x.write && !x.settled && sameObject x st then
       ub "unsequenced" loc "the store of an assignment is unsequenced with a side effect on the same object"
 
 /-- The accesses logged from position `start` on are followed by a
@@ -642,8 +759,10 @@ def isolated (x : M α) : M α := do
 /-! ## Byte access -/
 
 /-- Check an access of `size` bytes at `p` with alignment `align`, log it,
-and return the allocation and offset. -/
-def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (AllocId × Nat) := do
+and return the allocation and offset. `form` is what the access stands for
+in the unsequenced-access check (`AccessForm`). -/
+def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos)
+    (form : AccessForm := .scalar true .plain) : M (AllocId × Nat) := do
   match p with
   | .null => ub "null-dereference" loc "access through a null pointer"
   | .int n => ub "invalid-pointer" loc s!"access through the address 0x{String.ofList (Nat.toDigits 16 n)}, which has no provenance"
@@ -651,6 +770,7 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
     let a ← getAlloc id
     match a.kind with
     | .function _ => ub "invalid-pointer" loc "access to a function as an object"
+    | .label _ l => ub "invalid-pointer" loc s!"access to the address of the label '{l}' as an object"
     | .external => unsupported "external-object" loc s!"access to '{a.name}', which this translation unit does not define"
     | _ => pure ()
     if !a.live then
@@ -663,13 +783,13 @@ def checkAccess (p : Ptr) (size align : Nat) (write : Bool) (loc : SrcPos) : M (
         ub "out-of-bounds" loc s!"access of {size} bytes at offset {o} of '{a.name}', outside its subarray at offsets {lo} to {hi}"
     if ((a.base : Int) + o) % (align : Int) != 0 then
       ub "misaligned-access" loc s!"access requiring alignment {align} at offset {o} of '{a.name}'"
-    logAccess { alloc := id, lo := 8 * o, hi := 8 * (o + size), write }
+    logAccess { alloc := id, lo := 8 * o, hi := 8 * (o + size), write, form }
     return (id, o.toNat)
 
 /-- Narrow the last logged access to the bits `[lo, hi)` of its
-allocation (a bit-field access). -/
+allocation (a bit-field access, `AccessForm.bitField`). -/
 def narrowLastAccess (lo hi : Nat) : M Unit := modify fun s =>
-  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi } }
+  { s with log := s.log.modify (s.log.size - 1) fun a => { a with lo := lo, hi := hi, form := .bitField } }
 
 def readBytes (id : AllocId) (off n : Nat) : M (Array MByte) := do
   let a ← getAlloc id
@@ -725,49 +845,50 @@ def wrapKind (t : Target) (k : IntKind) (v : Int) : Int :=
     let b := toBits w v
     if t.isSigned k then ofBitsSigned w b else b
 
-/-- The number of low (little-endian) bytes of a value of format `fmt`
-that hold bits of its significand, so of a NaN's payload: the bytes above
-hold only the sign and exponent bits (one byte of binary32 and binary64,
-two of binary128 and of the x87 extended format, whose other bytes are
-padding). -/
-def payloadBytes : FloatFormat → Nat
+/-- The index of the byte (little-endian) of a value of format `fmt` that
+holds its sign bit. -/
+def signByte : FloatFormat → Nat
   | .binary32 => 3
   | .binary64 => 7
-  | .x87Extended => 8
-  | .binary128 => 14
+  | .x87Extended => 9
+  | .binary128 => 15
 
-/-- The `n` bytes of a floating value, those of a NaN that hold bits of its
-payload marked (`MByte.nan`): the sign and exponent bytes of a NaN are
-plain bytes, so its sign can be read (`signbit`) without its payload. -/
-def floatBytes (v : FloatBits) (n : Nat) : Array MByte :=
-  let bs := leBytes v.toNat n
-  if v.isNaN then
-    bs.mapIdx fun i b => if i < payloadBytes v.format then (match b with | .lit b => .nan b | b => b) else b
+/-- The `n` bytes of a floating value: its bit pattern, little-endian (an
+x87 extended value's 10, then unspecified bytes, `MByte.unspec`, chosen
+zero). A NaN's bytes are those of the NaN computed, its payload included:
+where C leaves the payload open the operation that computed it is reported
+as free (`noteFloat`; docs/INTERP.md, *Floating point*). The byte with the
+sign of a NaN whose sign is free (`signFree`) is unspecified. -/
+def floatBytes (v : FloatBits) (signFree : Bool) (n : Nat) : Array MByte :=
+  let bs := if v.format == .x87Extended && n > 10 then
+      leBytes v.toNat 10 ++ Array.replicate (n - 10) (.unspec 0)
+    else leBytes v.toNat n
+  if signFree then
+    match bs[signByte v.format]? with
+    | some (.lit b) => bs.set! (signByte v.format) (.unspec b)
+    | _ => bs
   else bs
 
 /-- Decode bytes as a floating value of kind `k`, in the target's format
 for it (an x87 extended value is the first 10 bytes of its 16; the rest
-are padding). -/
-def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M FloatBits := do
+are padding), and whether its sign is free: whether its sign byte is
+unspecified (`Value.float`). An unspecified byte is a free result
+(`noteFree`), but one read so is not lost (`IState.signLost`): an
+unspecified sign byte is recorded in the flag, and another byte holds no
+sign. -/
+def decodeFloat (k : FloatKind) (bs : Array MByte) (loc : SrcPos) : M (FloatBits × Bool) := do
   let fmt := (← get).ctx.target.floatFormat k
   let bs := if fmt == .x87Extended then bs.extract 0 10 else bs
   let mut v := 0
-  let mut nan := 0
-  let mut nanHigh := 0
   for h : i in [0:bs.size] do
-    if let .nan b := bs[i] then
-      v := v + b.toNat * 2 ^ (8 * i)
-      if i < payloadBytes fmt then nan := nan + 1 else nanHigh := nanHigh + 1
-    else
-      match ← byteValue bs[i] loc with
-      | some b => v := v + b * 2 ^ (8 * i)
-      | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
-  -- Bytes of a NaN combined with others could spell a value of their own:
-  -- the payload bytes of a NaN must all be those of one, in their places.
+    let b ← match bs[i] with
+      | .unspec b => noteFree loc; pure (some b.toNat)
+      | b => byteValue b loc
+    match b with
+    | some b => v := v + b * 2 ^ (8 * i)
+    | none => ub "indeterminate-read" loc "read of a floating object whose value is indeterminate"
   let x := FloatBits.ofNat fmt v
-  if (nan > 0 || nanHigh > 0) && (nanHigh > 0 || nan < payloadBytes fmt || !x.isNaN) then
-    unsupported "nan-payload" loc "a floating object holds part of the representation of a NaN"
-  return x
+  return (x, bs[signByte fmt]? matches some (.unspec _))
 
 /-- Encode a scalar or aggregate value of type `ty`. -/
 def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
@@ -779,8 +900,8 @@ def encode (ty : CType) (v : Value) (loc : SrcPos) : M (Array MByte) := do
   | .agg bs => return bs
   | .raw b => return #[b]
   | .int x => return leBytes (toBits (8 * n) x) n
-  | .float v => return floatBytes v n
-  | .complex re im => return floatBytes re (n / 2) ++ floatBytes im (n / 2)
+  | .float v f => return floatBytes v f n
+  | .complex re im fr fi => return floatBytes re fr (n / 2) ++ floatBytes im fi (n / 2)
   | .ptr .null => return leBytes 0 n
   | .ptr (.int a) => return leBytes a n
   | .ptr q@(.addr ..) => return (List.range n).toArray.map (MByte.frag q)
@@ -808,11 +929,13 @@ def decode (ty : CType) (bs : Array MByte) (loc : SrcPos) : M Value := do
   | .pointer _ => return .ptr (← decodePtr bs loc)
   | .nullptr => return .ptr .null
   | .composite _ | .array .. => return .agg bs
-  | .float k => return .float (← decodeFloat k bs loc)
+  | .float k => let (x, f) ← decodeFloat k bs loc; return .float x f
   | .complex k =>
     -- The two parts, real first, each a value of the real type.
     let h := bs.size / 2
-    return .complex (← decodeFloat k (bs.extract 0 h) loc) (← decodeFloat k (bs.extract h bs.size) loc)
+    let (re, fr) ← decodeFloat k (bs.extract 0 h) loc
+    let (im, fi) ← decodeFloat k (bs.extract h bs.size) loc
+    return .complex re im fr fi
   | _ =>
     match intKindOf? p ty with
     | none => internal loc "decoding a value of non-scalar type"
@@ -853,18 +976,52 @@ def forceInt (v : Value) (k : Option IntKind) (loc : SrcPos) : M Int := do
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected an integer value, got {repr v}"
 
+/-- Record that the free sign of a number, a floating value or a part of
+a complex one, is lost if it is (`IState.signLost`), the value's flags
+being dropped; a NaN's is not, since no other operation's result depends on
+a NaN's sign but by being a NaN, whose sign is free. -/
+def dropSign (v : Value) : M Unit := do
+  match v with
+  | .float b f => if f && !b.isNaN then loseSign
+  | .complex re im fr fi => if (fr && !re.isNaN) || (fi && !im.isNaN) then loseSign
+  | _ => pure ()
+
+theorem dropSign_float_false (b : FloatBits) (s : IState) :
+    dropSign (.float b false) s = .ok () s := rfl
+
 /-- The bits of a floating value; using a missing return value is
-undefined (C11 6.9.1p12). -/
+undefined (C11 6.9.1p12). The flag is dropped (`dropSign`): the
+operations that keep or copy a sign use `asFloatF`. -/
 def asFloat (v : Value) (loc : SrcPos) : M FloatBits := do
   match v with
-  | .float b => return b
+  | .float b _ => dropSign v; return b
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected a floating value, got {repr v}"
 
-/-- The parts of a complex value. -/
+/-- The bits of a floating value and whether its sign is free
+(`Value.float`). -/
+def asFloatF (v : Value) (loc : SrcPos) : M (FloatBits × Bool) := do
+  match v with
+  | .float b f => return (b, f)
+  | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _ => internal loc s!"expected a floating value, got {repr v}"
+
+/-- The parts of a complex value and whether the sign of each is free
+(`Value.complex`). -/
+def asComplexF (v : Value) (loc : SrcPos) : M (FloatBits × FloatBits × Bool × Bool) := do
+  match v with
+  | .complex re im fr fi => return (re, im, fr, fi)
+  | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
+  | _ => internal loc s!"expected a complex value, got {repr v}"
+
+/-- A floating value computed by an operation that is not exact: a NaN
+result's sign is free (any quiet NaN is permitted). -/
+def freeF (r : FloatBits) : Value := .float r r.isNaN
+
+/-- The parts of a complex value, dropping the flags as `asFloat` does. -/
 def asComplex (v : Value) (loc : SrcPos) : M (FloatBits × FloatBits) := do
   match v with
-  | .complex re im => return (re, im)
+  | .complex re im _ _ => dropSign v; return (re, im)
   | .missing => ub "no-return-value" loc "use of the value of a function that returned without one"
   | _ => internal loc s!"expected a complex value, got {repr v}"
 

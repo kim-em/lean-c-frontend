@@ -47,6 +47,14 @@ their objects:
   units refer to its definition. Objects and functions share one
   namespace: two strong definitions of one symbol (two objects, two
   functions, or one of each) are an error (`link.error`, exit status 1).
+  So is a use (C11 6.9p5, `Program.usedExternals`) of a symbol that no
+  unit defines and that the linked program's AST does not refer to,
+  unless it is weak, declared in system-header context or a name of the C
+  standard library (the C library's): `extern int
+  missing; int x = 0 && &missing;` with no definition of `missing`
+  (`Link.checkUses`; docs/AST.md, *Used external identifiers*). GCC links
+  such a program; the frontend is stricter. The check runs with one file
+  too.
   Otherwise the strong definition prevails, or the first weak one. A GNU
   alias denotes the definition of its own unit, even when that definition
   is weak and another unit's overrides it (it is kept, renamed
@@ -66,17 +74,32 @@ their objects:
   compared with its own members) is the same table entry, so effective
   types and calls through function types compare as within one unit. A
   forward declaration (`struct S;`, `enum E;`, C23 `enum E : T;`) is the
-  definition of its tag; when units define the tag differently, the one
-  that the declarations of a shared external object or function connect it
-  to, whatever the order of the files. Types that are not compatible stay
-  distinct: an access or call that relies on them is reported as
-  undefined, as in one unit.
+  definition of its tag, when one unit defines it or all define it alike.
+  When other units define a structure or union tag differently, the
+  forward declarations are an incomplete entry
+  (`Composite.linkedForward`) that is compatible with each of those
+  definitions, not with its own units' (C11 6.2.7p1: compatibility across
+  units is not transitive): a call is compared with the definition it
+  reaches pairwise, as C requires, so a unit that only declares `struct H`
+  may call functions of two units that complete it differently, and a
+  pointer type derived from that entry has the generic pointer effective
+  type, which an object of a pointer type derived from either definition
+  may be read through (C11 6.5p7). For an enum tag,
+  the forward declaration is the definition that the declarations of a
+  shared external object or function connect it to, whatever the order of
+  the files. Types that are not compatible stay distinct: an access or
+  call that relies on them (such as a call between two units whose
+  definitions of the tag differ) is reported as undefined, as in one
+  unit.
 
 With `--time-phases`, each unit's elaboration and check, the link and the
 run are timed. As with one file, `-o` may not name any of the inputs.
 
 `tests/emitc/run.sh` runs the multi-file programs of `tests/emitc/multi`
-this way, on the original files and on their `--emit=c` outputs.
+this way, on the original files and on their `--emit=c` outputs;
+`tests/interp/run.sh` those of `tests/interp/multi`, which include
+undefined ones (`expect-ub`), such as a call between two units that
+complete a tag differently.
 
 ### The report
 
@@ -107,7 +130,7 @@ OUTCOME is one of:
 
 | outcome | meaning |
 |---|---|
-| `exit N` | normal termination with status N (0–255): `main` returned or `exit` was called. The status is the value modulo 256, as the host sees it |
+| `exit N` | normal termination with status N (0–255): `main` returned or `exit`, `_Exit` or `quick_exit` was called. The status is the value modulo 256, as the host sees it |
 | `abort` | abnormal termination: `abort()` or `__builtin_trap()`. What the program wrote to stdout before is shown, but a real process may lose its buffered output |
 | `ub REASON FILE:LINE:COL -- MESSAGE` | undefined behaviour was reached (see below). The stdout is what was written before it; it is not an observation of the program, since undefined behaviour permits anything |
 | `unsupported WHAT FILE:LINE:COL -- MESSAGE` | the program did something the interpreter does not model |
@@ -136,8 +159,10 @@ than the width), `shift-overflow` (left shift of a negative value, or a
 result not representable in the signed type), `out-of-bounds`,
 `pointer-arithmetic` (a result outside the object or one past it, or
 arithmetic on a null pointer other than `+ 0`), `null-dereference`,
-`use-after-free`, `dead-object` (an automatic object or temporary after its
-lifetime), `misaligned-access`, `indeterminate-read`, `unsequenced`,
+`use-after-free` (an access to freed memory, or a use of a pointer to it),
+`dead-object` (an access to an automatic object or temporary after its
+lifetime, or a use of a pointer to one: *Pointers to dead objects*),
+`misaligned-access`, `indeterminate-read`, `unsequenced`,
 `effective-type`, `incompatible-call`, `float-to-int-overflow`,
 `unreachable`, `invalid-free`, `double-free`, `modify-const` (string
 literals and `const` objects), `pointer-compare` (relational comparison of
@@ -163,7 +188,10 @@ variable `n` and the bounds of a variable length array `T`; an address
 without provenance is not checked),
 `fenv-access-off` (a floating-point operation
 translated with `FENV_ACCESS` off executed in a rounding mode other than to
-nearest, C11 7.6.1p2: *The floating-point environment*).
+nearest, C11 7.6.1p2: *The floating-point environment*),
+`computed-goto-target` and `computed-goto-function` (a GNU computed
+`goto *e` to an address that is not that of a label, or to a label of
+another function: *Labels as values*).
 
 ### Unsupported
 
@@ -171,10 +199,12 @@ nearest, C11 7.6.1p2: *The floating-point environment*).
 nor in the libc model), `external-object` (an access to an object declared
 but not defined, such as `environ`, or to the opaque `FILE` object of a
 standard stream), `stream` (output to `stdin` or to a stream other than the
-standard ones), `printf-conversion` (`%n`, `L`, the wide `%lc` and `%ls`, and
-other unmodelled conversions), `vla-large` (a variable length array object
-larger than 2^28 bytes, the interpreter's limit), `nan-payload` (the representation of a NaN
-is inspected: see *Floating point*), `stmt-expr-jump` (`return`, `break`,
+standard ones), `exit-unflushed` (`_Exit` or `quick_exit` with output
+written to stdout since its last flush: *libc*), `printf-conversion`
+(`%n`, `L`, the wide `%lc` and `%ls`, and other unmodelled conversions), `vla-large` (a variable length array object
+larger than 2^28 bytes, the interpreter's limit), `alloca-large` (an
+object of `__builtin_alloca` or its variants larger than the same limit),
+`stmt-expr-jump` (`return`, `break`,
 `continue` or `goto` out of a statement expression), `fenv-access`,
 `fenv-flags` and `fenv-printf` (*The floating-point environment*),
 `embedder-builtin` (a
@@ -192,20 +222,21 @@ reach the interpreter.
 - **Allocations.** Memory is a set of allocations, numbered in creation
   order and never reused: one per function, string literal, object with
   static storage duration, automatic object (each time its block is
-  entered), `malloc`/`calloc` result and temporary. Each has a size, a
+  entered), `malloc`/`calloc` result, evaluation of `__builtin_alloca`
+  (or its variants) and temporary. Each has a size, a
   kind, a liveness flag, a read-only flag and a numeric base address
   (increasing, aligned to at least 16, with a gap of at least 16 bytes
   between allocations, so one-past-the-end of one is never the start of
   another).
 - **Values.** A complex value is the bit patterns of its two parts, and is
-  stored as them, real part first, each in its real type's format (a NaN
-  part's bytes marked as for a floating NaN). `__real__` and `__imag__` of
+  stored as them, real part first, each in its real type's format.
+  `__real__` and `__imag__` of
   a complex lvalue designate the part objects at offset 0 and `sizeof (R)`.
 - **Bytes.** Each byte of an allocation is indeterminate, a literal value,
   byte *i* of the representation of a pointer (a *pointer fragment*,
   which keeps the pointer's provenance), a byte of which only some bits are
-  determinate (left by a bit-field write), or a byte of a NaN (see
-  *Floating point*). New automatic and allocated objects are
+  determinate (left by a bit-field write), or an unspecified byte (one
+  of the 6 after an x87 `long double`'s 10, *Floating point*). New automatic and allocated objects are
   indeterminate; `calloc` and static objects are initialised. Reaching
   the declaration of an automatic object without an initialiser (an
   `init` with no steps, `docs/AST.md`), also again by a backward `goto`,
@@ -255,7 +286,8 @@ reach the interpreter.
   structure or union rvalue whose member is accessed (`f().x`) is held in
   a temporary that dies at the end of the full expression. A dead
   allocation keeps its identity, so any later access, pointer arithmetic
-  or `free` through a pointer to it is reported.
+  or `free` through a pointer to it is reported, as is any use of a
+  pointer to it (*Pointers to dead objects*, below).
 - **Variably modified types** (docs/AST.md). A `vlaBound` statement
   evaluates its size expression once, checks that it is positive and at
   most `SIZE_MAX` (`vla-size` otherwise), and stores it in its hidden
@@ -273,6 +305,26 @@ reach the interpreter.
   fixed lengths. Arrays whose lengths are not both constants are
   compatible (6.7.6.2p6); that their sizes agree at run time is not
   checked.
+- **`__builtin_alloca`** (`Builtin.alloca`, docs/AST.md, *Builtins*;
+  #365) and its variants create, on each evaluation, an object of the
+  size of their operand, with indeterminate bytes and no declared type
+  (its effective type is that of the last store, as for `malloc`),
+  aligned to 16 bytes or more (the alignment of
+  `__builtin_alloca_with_align`, when it is more). Like a call, the
+  evaluation of the operand is sequenced before the allocation (its
+  accesses are settled, *Sequencing*). The function's
+  activation keeps a list of them (`Frame.allocas`), and they die when it
+  returns, with its automatic objects: not at the end of a block,
+  statement expression or variable length array scope. So one in a loop
+  allocates a new object on each iteration, all of them live until the
+  return. A size of 0 gives a non-null pointer to an object of no bytes
+  (any access through it is out of bounds), distinct from every other
+  pointer. `free` of the pointer is `invalid-free`, and a use after the
+  return `dead-object`. The maximum of
+  `__builtin_alloca_with_align_and_max` is not checked (GCC does not
+  check it). An object larger than 2^28 bytes is `alloca-large`
+  (*Unsupported*). The interpreter supports neither `setjmp` nor
+  `longjmp`, so a function ends only by returning.
 - **Read-only objects.** String literals, `const` objects with static
   storage duration (`GlobalVar.readOnly`), and automatic objects of
   `const`-qualified type after their initialisation, are read-only.
@@ -336,6 +388,13 @@ and slightly stricter than C:
    `bits` type (`docs/AST.md`, *Types*) whose bytes, read as its carrier
    type, hold a value outside its range (its padding bits do not extend the
    value, as GCC assumes they do): reading it is `ub invalid-bits`.
+7. **The operand of `sizeof` of variably modified type** is evaluated
+   (C11 6.5.3.4p2), so `sizeof *p` with `p` a pointer to a variable
+   length array reads `p` (decision 55, #219; `docs/AST.md`, *Variably
+   modified types*). In the idiom `int (*p)[n] = malloc(sizeof *p);`, `p`
+   is read before its initialisation, which is `ub indeterminate-read`
+   (`tests/interp/ub/vla_sizeof_uninit_pointer.c`); write `sizeof
+   (int[n])` or `n * sizeof (int)` instead.
 
 ### Effective types (C11 6.5p6–7), basic form
 
@@ -351,7 +410,9 @@ pointer types, the rest share a tag that agrees with every pointer tag.
 
 - A declared object's tags come from its declared type, member by member,
   and never change. Union members and bit-field storage are tagged *any*;
-  padding *none*.
+  padding *none*. The elements a GNU static initialiser gives a flexible
+  array member (`GlobalInit.flexCount`, #214) are tagged as the elements
+  of an array of that many of the member's element type.
 - An allocated object starts untagged. A store of non-character scalar
   type sets the tags of its bytes; a structure or union store sets them
   as for a declared object of its type (its members' tags); a character
@@ -360,6 +421,15 @@ pointer types, the rest share a tag that agrees with every pointer tag.
   Any other scalar access (read, or store into a declared object) is
   `ub effective-type` unless every byte's tag is none, any, or that of the
   lvalue's type.
+- An access through an lvalue of a may-alias type (GCC's `may_alias`,
+  `Quals.mayAlias`, `docs/AST.md`, *May-alias types*; #480), or through
+  a member of a structure or union defined `may_alias`
+  (`Composite.mayAlias`), a part of one or an element of an array member
+  (`p->a[0]`, `__real__ p->z`; not through a pointer stored elsewhere),
+  is allowed as one of character type is; a store through one into
+  allocated storage clears the tags of its bytes, as a character store
+  does, and so does a store of a whole may-alias structure or union or
+  through a part of a may-alias complex lvalue.
 
 A complex object has the representation of an array of two elements of
 its corresponding real type (6.2.5p13), but not its type: its bytes carry
@@ -373,6 +443,39 @@ real lvalue to a part of a complex object keeps them complex.
 
 Accesses through structure or union lvalues are not checked, and `long`
 and `long long` are distinct (as ISO C says).
+
+### Labels as values
+
+The address of a label (GNU `&&L`, `ExprNode.labelAddr`, `docs/AST.md`,
+*Labels as values*) is a pointer to an allocation of its own, of kind
+`label`, of size 1 and read-only, which is no object: an access through
+it is `ub invalid-pointer`. A label has one allocation, a constant
+address in the code: `&&L` in any activation of the function, and `&&L`
+in a static initialiser (`DataItem.labelAddr`), give the same pointer,
+made when the program starts and never dead. Labels on the same
+statement (`A: B: s`) share one allocation. That is the interpreter's
+choice, not a guarantee of GNU C's: GCC's extension does not promise
+that two such labels have one address, and in practice it varies with
+the compiler version and flags (with the suite's `-O0 -std=gnu17`,
+GCC 11 and 14 gave the old fixture one address and GCC 15 two, and
+`-fcf-protection=branch` gives two on all of them), so the tests compare against GCC only the jumps through
+them (`tests/interp/progs/label_stacked.c`), and a unit test keeps the
+choice (`LeanCFrontendTests/Bodies.lean`, `labelTests`). `&&L` has no side effect, so it adds no schedules to the
+exploration of an unsequenced expression. It is valid in every activation of
+the function, as GCC documents for threaded-code interpreters that store
+label addresses (in a table filled by a first call, say) and dispatch
+through them later.
+
+`goto *e` (`Stmt.computedGoto`) jumps to the label `L` when the value of
+`e` is the address of `L` (offset 0) and `L` is a label of the current
+function, whichever activation took the address; the jump is a `goto L`
+in the current activation. Otherwise it is undefined: `ub
+computed-goto-target` for a null pointer, an integer address, an address
+in an object or function, or an offset from a label's address, and `ub
+computed-goto-function` for a label of another function (GCC: "You may
+not use this mechanism to jump to code in a different function"). The frontend refuses a computed `goto` in a function with a variably
+modified declaration, so no computed `goto` leaves or enters the scope of
+one.
 
 ## Undefined behaviour in operations
 
@@ -400,6 +503,24 @@ and `long long` are distinct (as ISO C says).
   its parameter's, without those exceptions. For a K&R definition the
   parameters' promoted types are used; on entry each argument is converted
   to the declared type as if by assignment.
+- A call of a non-void function that reaches its closing `}` has a
+  missing value (`Value.missing`), and using it is `ub no-return-value`
+  (6.9.1p12): as an operand of an operator (arithmetic, comparison, unary,
+  including unary plus, which is its integer promotion; shift; member
+  access of a structure result), a condition, an argument (also a
+  variadic one the callee never reads), the value stored by an assignment
+  or initialisation, the desired value of a compare-exchange (whether or
+  not it is stored), a conversion, or the operand of a `return` (the
+  function returning it uses it, even if its own caller discards the
+  result). It is not used in a discarded expression statement, a cast to
+  `void`, the left operand of a comma, the first and third clauses of a
+  `for`, or as an arm of a conditional whose result is itself discarded or
+  cast to `void`: the implicit conversion of an arm to the result's type
+  (an integer promotion, a usual arithmetic conversion or a pointer
+  conversion, not a cast) carries the missing value to the result
+  (`Interp.carriesMissing`, `Interp.Fuel.condConv`). Reaching the `}` of
+  `main` returns 0 (5.1.2.2.3; the elaborator appends `return 0;` to a
+  `main` returning `int`).
 - `va_arg` is undefined with no argument left or with a type incompatible
   with the argument's (7.16.1.1p2): compatible types, a signed and the
   corresponding unsigned type with a value representable in both, and a
@@ -409,24 +530,104 @@ and `long long` are distinct (as ISO C says).
   `va_start` and `va_copy`; it dies at `va_end` and when its function
   returns.
 - Not detected: overlapping structure assignment, `restrict` violations,
-  misaligned pointer conversions, modification of a `const` subobject of
-  a non-`const` object, and use of a pointer to a dead object in an
-  equality comparison.
+  misaligned pointer conversions, and modification of a `const`
+  subobject of a non-`const` object.
+
+### Pointers to dead objects
+
+When an object's lifetime ends, the value of every pointer to it becomes
+indeterminate (C17 6.2.4p2), and so does that of a pointer to memory that
+`free` deallocates (7.22.3p1); using such a value is undefined (J.2). The
+interpreter reports it as `dead-object`, or `use-after-free` for freed
+memory (`checkLivePtr`), at:
+
+- every lvalue conversion of an object of pointer type that holds one
+  (`readLV`, atomic loads included): `{ int x; p = &x; } if (p)` is
+  reported at the read of `p`, whatever the read is for, a copy `q = p`
+  included. One read is let through: that of the argument of the libc
+  model's `free` when it is a pointer object, atomic or not (`free(p)`,
+  `free((void *) p)`), holding a pointer to freed memory, so that `free`
+  reports the more helpful `double-free` (`freeArg?`; the call costs the
+  steps of any other); `if (p) free(p)` after a `free(p)` is still
+  `use-after-free`, at the read in the test;
+- every use of such a value, however it was obtained (the result of a
+  call that returned the address of one of its own objects, a statement
+  expression's, a pointer into a temporary after its full expression):
+  as a condition (`if`, `while`, `for`, `do`) or an operand of `!`, `&&`,
+  `||` and `?:`, and its conversion to `_Bool` (`truthy`); its
+  conversion to an integer or to another pointer type (`convert`); an
+  equality or relational comparison (`compare`); pointer arithmetic and
+  subtraction (`ptrAddBytes`, `ptrDiff`), the address arithmetic of an
+  atomic fetch-and-add included; designating an object through it
+  (`*p`, `p->m`, `&p->m`, `p->a` of an array member: `evalLV`), but not
+  `&*p`, which evaluates neither operator (C11 6.5.3.2p3); a call
+  through it (`callPtr`) and `goto *` to it; passing it as an argument,
+  variadic or not, in a transparent union (`toTransparent`), forwarded
+  by `__builtin_va_arg_pack()`, or to `__builtin_memcpy`, with a count
+  of zero too; returning it (the `return` statement, before the
+  temporaries of its full expression end, as a condition's truth value
+  is taken before they do); and storing it, by assignment or
+  initialisation (`writeLV`), or as the desired value of a
+  compare-exchange, which uses it whether or not it is stored. A value
+  of an initialiser list is checked when it is computed, at its step,
+  just before its store (*Unspecified orders*): `{ p, release() }`
+  stores `p` before the later initialiser's call frees what it points
+  to, which is defined.
+
+A value that is not used is not reported: the result of `f()` discarded,
+cast to `void` or the left operand of a comma, and the arm of a
+conditional whose result is discarded, which passes through the arm's
+implicit conversion as a missing value does (`condConv`). Copies of the
+representation stay defined: a structure or union holding such a pointer
+can be copied whole (its value is never a trap representation, 6.2.6.1p6),
+and its bytes can be copied as characters or by `memcpy`; reading them
+back as a pointer is then an lvalue conversion as above. A null pointer, an
+address without provenance, and a pointer to a live object or one past
+its end are not affected. The libc model has neither `realloc` nor
+`setjmp`/`longjmp`.
+
+A call can free memory, so a pointer's liveness depends on where its use
+falls among the calls of sibling operands (*Unspecified orders*): in
+`(p != 0) + release()`, where `release` frees what `p` points to, the
+comparison may come before the call (defined, exit 1) or after it
+(undefined), and the exploration finds both. A node that uses a pointer
+value (a comparison, arithmetic, `!` or a conversion of a pointer,
+`ptrEvent`) gives the same value before a call as after it unless the call
+frees memory one of its pointers points to: it is evaluated before the
+first call it is ready for, and the choice whether it came after a call
+instead (then undefined) is made only once a call has freed such memory
+(`evalInterleaved`), so that the exploration has no more runs where no
+call frees anything it uses. (One that makes a pointer of an integer,
+whose provenance depends on what is alive, is placed by a choice before
+each call, as a floating-point environment event is.) The trivial
+operands it waits for (a constant, a read of an automatic object no call
+can reach) are evaluated early for it, their values being the same in any
+order, so that the null pointer of `p != 0` does not hold the comparison
+back past the call. Across tests/interp/progs and tests/emitc/progs the
+exploration makes the same number of runs as without these choices.
+
+lean-verified-c-compiler's semantics (at `dffe33d9b`) agrees on a
+condition and the operands of `!`, `&&`, `||` and `?:` (`truth`:
+`Step.condUB`), the conversion to an integer (`Conv.ptrToInt`), the
+equality and relational comparisons (`Mem.PtrEq`, `Mem.SameObj`), pointer
+arithmetic (`Mem.PtrAdd`) and an argument passed to the environment
+(`ToAbi`). It defines the read, store, return and passing to a function
+of the program of such a pointer and its conversion to another pointer
+type, where the interpreter is stricter (C17 6.2.4p2 makes the value
+itself indeterminate, so every use is undefined).
 
 ## Sequencing
 
 The sequencing rules of `docs/AST.md` are applied as follows.
 
 - **Unsequenced conflicts.** Every memory access of the current full
-  expression is logged (allocation, bit range, read or write; a bit-field
-  access covers only the field's bits, so distinct bit-fields sharing a
-  byte do not conflict, while a bit-field and an access to the structure
-  holding it do). For each
+  expression is logged (allocation, bit range, read or write, and what it
+  stands for: *The same scalar object*, below). For each
   node with unsequenced operands (`arith`, `cmp`, `ptrAdd`, `ptrDiff`,
   `assign`, the compound assignments, and a call's designator and
   arguments), after evaluating the operands the interpreter checks that no
-  two of them access overlapping bytes with at least one write; otherwise
-  `ub unsequenced` (C11 6.5p2).
+  two of them access the same scalar object with at least one write;
+  otherwise `ub unsequenced` (C11 6.5p2).
 - **Stores.** The store of an assignment, compound assignment, `++` or
   `--` is checked against the *writes* of its operands that are not
   sequenced before the operand's value: a write followed by a sequence
@@ -442,11 +643,122 @@ The sequencing rules of `docs/AST.md` are applied as follows.
 - Each full expression (expression statement, controlling expression,
   `return` value, initialisation) starts a new log.
 
+### The same scalar object
+
+C17 6.5p2 makes unsequenced accesses undefined only when they are to the
+same scalar object, one of them a side effect. Overlapping bytes are not
+enough: the members of a union are distinct objects that overlap
+(6.2.5p20, 6.7.2.1p6). The interpreter is the oracle of
+lean-verified-c-compiler's differential tests, so it decides "the same
+scalar object" by that compiler's rule (`Touch.Same` in
+`VerifiedCCSpec/C/Expr.lean`), pinned at the compiler's commit
+`ddef91282` (decision 61, issue #156): the byte rule of its
+[PR #192](https://github.com/kim-em/lean-verified-c-compiler/pull/192)
+(`Touch.repr`), the complex clauses of its
+[PR #167](https://github.com/kim-em/lean-verified-c-compiler/pull/167)
+(`TouchKind`) and the bit-level bit-field footprints of its
+[PR #217](https://github.com/kim-em/lean-verified-c-compiler/pull/217).
+The definitions that classify lvalues are ported close to line for line
+(`Interp/Touch.lean`), and the rest is re-expressed there
+(`AccessForm.same`). `tests/interp/touch_rule.py COMPILER_CHECKOUT [REV]`
+checks that the port matches the compiler at the pinned commit and that
+none of the definitions involved has changed since.
+
+Each access stands for touches of the compiler's semantics:
+
+- A scalar read or store through an lvalue is one touch of its bytes,
+  marked *representation* when the lvalue may access the representation
+  of another object (`lvRepr`, from its syntax): not a variable, a
+  compound literal, a member access (`.`, `->`) unless its structure or
+  union is reached through a converted pointer (`((union u *)&x)->c`,
+  `memberBaseCast`), an element of an array one of these designates
+  (`u.b[1]`, `*u.b`, `*(&u.b[0] + 1)`), `*&e`, or such a pointer through
+  conditionals, comma expressions, assignments, `+ 0` and
+  qualifier-only conversions; everything else, a dereferenced pointer in
+  particular (`*(unsigned char *)&x`, `*q`), is a representation access.
+  The touch's *kind* is *whole* for an access of complex type, *part* for
+  `__real__` or `__imag__` (`isPartLv`), or for a floating access whose
+  bytes have the effective type of a complex object of that floating type
+  (*Stricter than the compiler*), and *plain* otherwise.
+- A bit-field access is one touch of the field's bits, apart from the
+  bytes, not a representation access.
+- A whole read or store of a structure or union (and the byte copies, read
+  and write, of an atomic object by the generic atomic builtins) touches
+  each of its bytes and each of its bits as a representation
+  (`aggTouches`, `aggBits`, `aggBitWrites`). The zero and string steps of
+  an initialisation touch each byte and bit (`byteWrites`, with bits:
+  *Stricter than the compiler*), or each whole complex object of a complex
+  subobject or array of them (`zeroWrites`, logged as one entry for the
+  whole array, `AccessForm.wholeArray`, so that checking stays linear); a
+  store step is a plain, non-representation touch of its subobject. Accesses made by libc functions are inside the
+  call, never in the caller's log; other accesses through a pointer are
+  representation touches.
+
+Two touches of one allocation are to the same scalar object when they
+cover the same bytes with the same size (and both or neither are whole
+complex objects), when one is a one-byte representation touch inside the
+other, or when one is a whole complex object and the other a part at one
+of its halves; two bit-field touches when they cover the same bits; and
+a structure's or union's byte and bit touches meet any access they
+overlap. So, with `union u { unsigned i; unsigned char b[4]; char c; } g;`:
+
+- defined: `((g.i = 2) != 0) + g.c`, `+ g.b[1]`, `(g.c = 1) + g.i`,
+  `g.i = (g.c = 1)`, an `int` member with an overlapping `short` one,
+  a bit-field with an overlapping scalar member, and (a model choice of
+  the compiler's) a bit-field store with a character read of its byte
+  through a pointer;
+- undefined: `((g.i = 2) != 0) + *((unsigned char *)&g.i + 1)`,
+  `(g.c = 1) + g.c`, members of the same size at the same offset
+  (`union { int i; unsigned v; }`), bit-fields of a union with the same
+  first bit and width, a whole-structure store with a read of one of its
+  members (`f(x = y, x.a)`), and `z + (__real__ z = 3.0)`.
+
+#### Stricter than the compiler
+
+The interpreter is an oracle: where the compiler's semantics at
+`ddef91282` misses an undefined behaviour of C17, the interpreter reports
+it, so it is stricter there (reported to lean-verified-c-compiler):
+
+- **Zeroing a structure that holds bit-fields.** The compiler's
+  `litZeroAgg` (and `litZero`, `litString`) record their writes as byte
+  touches only (`byteWrites`), which never meet a bit-field's touch, so on
+  a second evaluation of a compound literal, zeroing an omitted member
+  that holds a bit-field is not in conflict with an unsequenced read of
+  that bit-field through a pointer to the first instance. The
+  interpreter's zero and string steps touch the bits too
+  (`tests/interp/ub/unseq_literal_zero_bitfield.c`).
+- **A part of a complex object through a stored pointer.** The compiler
+  tells a part from its lvalue's syntax (`isPartLv`), so with
+  `double *p = &__real__ z;`, `z + (*p = 3.0)` is a plain `double` touch
+  against a whole one, not a conflict. The interpreter also takes a
+  floating access as one to a part when the bytes it accesses have the
+  effective type of a complex object of that type (a declared complex
+  object, or allocated storage a complex store typed); a union's members
+  have none, so its distinct members stay distinct
+  (`tests/interp/ub/unseq_complex_part_ptr.c`).
+
+`tests/interp/touch_rule.py` lists both (`DEVIATIONS`).
+
+Known imprecisions, shared with the compiler's semantics (its
+docs/C-SEMANTICS.md, *Known imprecisions*):
+
+- A pointer to a declared byte member is a representation access:
+  `unsigned char *q = g.b; ((g.i = 2) != 0) + *q` is undefined here,
+  although C17 defines it, since a pointer value does not record which
+  member it was formed from.
+- A member reached through a pointer loaded from an object (`p->c`) is a
+  member access, whatever `p` points to.
+- Accesses of the same size at the same offset are one object whatever
+  lvalues they come from, and the classification is syntactic, so some
+  spellings that designate a declared member are representation accesses
+  (`*(k ? &g.c : q)`, `*(&g.c + (1 - 1))`).
+
 ### Unspecified orders
 
 Where the AST leaves an order open — the operands of the unsequenced
-operators above, a call's designator and arguments, and the value
-expressions of one initialisation (6.7.9p23) — the order is a *choice*.
+operators above, and a call's designator and arguments — the order is a
+*choice*. (The value expressions of one initialisation, which 6.7.9p23
+leaves open too, are evaluated in the one order of the steps: below.)
 
 - A call is indeterminately sequenced with every evaluation of a sibling
   operand, not with the operand as a whole: in `(i * 10 + i) + f()` the
@@ -470,20 +782,44 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   before both (`p += step(&p)`).
 - For unsequenced operands, a choice is made only where the order can
   matter: when, among the non-trivial leaves, one calls a function that
-  is not *pure*, and it or another one has an *effect*. The non-trivial
-  leaves are then permuted; trivial ones keep their place.
+  is not *pure* (or `__builtin_trap`, which ends the run where a pure
+  function's undefined behaviour may end it first), and it or another one
+  has an *effect*; or when some leaf touches a member of a union or a
+  bit-field (`touchesUnion`: a `.member` of a union or a `.bitField`
+  node, outside called functions and statement expressions) and a
+  non-trivial one has an effect, a compound literal's initialisation
+  counting as an effect (on its second evaluation a sibling can see it
+  through a pointer to the first instance). Distinct objects that overlap can then
+  be accessed unsequenced without undefined behaviour (*The same scalar
+  object*), and the order shows: with `g.i` 0x100,
+  `(g.c = 5) + (int)(g.i & 0xff)` gives 5 or 10, and both are reported
+  (`tests/interp/progs/unseq_union_orders.c`). The non-trivial
+  leaves are then permuted, with the leaves that touch a union member or
+  a bit-field counted as non-trivial; other trivial ones keep their place.
+  When only the union or bit-field condition holds, only the leaves that
+  may observe another's effect are permuted: not one whose accesses are
+  all to private automatic objects (by name or member) disjoint from
+  those of every leaf with an effect (`privateFootprint`), so that such
+  choices do not use up the runs (`tests/interp/progs/unseq_union_orders_budget.c`).
 - The value expressions of one initialisation are indeterminately
-  sequenced, never unsequenced, so any effect among them makes their
-  order a choice, with or without a call (`{i++, i++}` gives `{0, 1}` and
-  `{1, 0}`), and only constants and addresses are trivial there. They are
-  evaluated in the chosen order, then the subobjects are written in
-  the order of the steps, which is initialiser-list order (C11 6.7.9p19). A read of a GNU range temporary is evaluated with the
-  writes, after the store that assigns it.
+  sequenced (C11 6.7.9p23), and their order is not a choice: the steps
+  are performed in order, initialiser-list order (6.7.9p19), each
+  evaluating its value and then storing it, after the steps before it
+  (decision 56; docs/AST.md, *Initialisers*). That is one permitted
+  order, GCC's at -O0 whenever the step order is layout order and the
+  object is not volatile (docs/AST.md, *Initialisers*), and the
+  only one the interpreter takes: `{i++, i++}` gives `{0, 1}` only. A
+  value that names the object reads or writes it in place: `int a[2] =
+  {1, a[0]}` reads the stored 1. A read of a GNU range temporary comes
+  after the store that assigns it, as any later step does.
 
 - A *trivial* operand has no effect and reads no memory that another
   evaluation could change: a constant, an address computed from constants
   and named objects, or a read of an automatic object whose address is
-  never taken in its function (no called function can reach it).
+  never taken in its function (no called function can reach it). (Of
+  pointer type too: a call may free what it points to, but the value read
+  is the same, and its uses are placed among the calls: *Pointers to dead
+  objects*.)
 - A *pure* function is a defined function whose body (and every function
   it calls directly) touches only its own automatic objects and string
   literals and produces no output. Calls of pure functions can neither
@@ -497,10 +833,23 @@ expressions of one initialisation (6.7.9p23) — the order is a *choice*.
   are read-only).
 - These sets are computed as greatest fixed points over the program's
   direct calls.
-- For unsequenced operands, without a call of an impure function, every
-  order gives the same result or every order is undefined (two
-  conflicting accesses are reported whatever the order); without any
-  effect, nothing an order could change is observable.
+- For unsequenced operands, without a call of an impure function and
+  without an access to a member of a union or a bit-field, every order
+  gives the same result or every order is undefined (two conflicting
+  accesses are reported whatever the order); without any effect, nothing
+  an order could change is observable. Two gaps remain, where valid C
+  allows results the interpreter does not report:
+  - Accesses of different sizes, neither of one byte, through pointers
+    into the storage of a union (`int *p = &g.i;`, then
+    `(*(short *)p = 5) + *p`) are distinct objects for the rule, but no
+    union member is written in the expression, so their order is not
+    explored.
+  - The interpreter makes each store at once, when its node is
+    evaluated, so it has none of the orders that lean-verified-c-compiler's
+    semantics allows with deferred stores and early reads (its PR #229):
+    in `g.i = (g.b[1] = 1)` the store to `g.b[1]` comes first, and C17
+    also allows it after the store to `g.i`; in `g.b[g.i++]` the read of
+    `g.b[0]` comes after the increment's store.
 
 Without `--seed`, the runs explore the tree of choices depth-first: each
 run replays a prefix of choices and takes the first alternative after it,
@@ -557,6 +906,10 @@ documented (or observable) choices where C leaves one:
   `vprintf`/`vfprintf`, the `va_list` has consumed the arguments the
   format used, as with glibc (C11 makes its value indeterminate).
 - `puts` (returns the number of bytes written), `putchar`.
+- `printf`, `vprintf`, `puts` and `putchar` write to the stream the
+  program's `stdout` points to when they are called (glibc's `stdout` is an
+  object, which a program may assign `stderr` to, or another stream):
+  `stderr` is not observed, and another stream is as for `fprintf`.
 - `malloc`, `calloc` (never fail below 2^40 bytes; `malloc(0)` returns a
   unique pointer to zero bytes), `free` (`ub invalid-free` for a pointer
   that is not the start of a `malloc`ed block, `ub double-free`).
@@ -618,6 +971,18 @@ documented (or observable) choices where C leaves one:
   `__strncat_chk`, `__printf_chk`, `__fprintf_chk`, `__vprintf_chk` and
   `__vfprintf_chk`. The `sprintf` family is not modelled.
 - `abort` (outcome `abort`), `exit` (outcome `exit N`).
+- `_Exit` and `quick_exit` (outcome `exit N`, the status modulo 256, as for
+  `exit`). `atexit` and `at_quick_exit` are not modelled, so no handlers
+  run and `quick_exit` is `_Exit`. Unlike `exit`, `_Exit` does not flush
+  stdout (glibc's does not), and the interpreter writes stdout at once: a
+  call with output written to stdout since the last `fflush(stdout)` or
+  `fflush(NULL)` (or since the start of the run, if there was none) is
+  `unsupported exit-unflushed`, since whether a real run shows that output
+  depends on how stdout is buffered. `fflush(stderr)` and `fflush(stdin)`
+  do not count. For `exit`, `_Exit` and `quick_exit` called without a
+  prototype, an argument count other than one, or an argument whose
+  promoted type is neither `int` nor an `unsigned int` that `int` can
+  represent, is `ub incompatible-call` (C11 6.5.2.2p6).
 - `main` is called with no arguments, or with `argc = 1` and
   `argv = { "a.out", NULL }`.
 
@@ -692,19 +1057,103 @@ operands returns the first one quietened on x86-64, and on AArch64 the
 first signalling one quietened, else the first. A conversion between
 `float` and `double` keeps a NaN's sign and leading payload bits on both.
 The signs matter beyond NaNs: complex division's recovery reads them with
-`copysign`. NaN payloads are unspecified, so any payload is a
-permitted observation; the interpreter explores this where the payload is
-printed: `printf` of a NaN is a choice between `nan` and `-nan`. The bytes
-of a NaN stored in memory that hold bits of its payload are marked as
-such: they can be copied, and read back as a floating value, but reading
-them in any other way (as an integer, a character, or a part of another
-floating value) is `unsupported nan-payload`, since the interpreter does
-not enumerate the payloads. Its top bytes, which hold only the sign and
-exponent bits (one of `float` and `double`, two of binary128 and x87
-extended `long double`), are plain bytes, so the sign of a NaN can be read
-from them (`<math.h>`'s `signbit` on a binary128 or x87 `long double`). (Static initialisers are laid out from their constant bit
-patterns.) An x87 `long double` object is 16 bytes: a store writes the 10
-of its pattern and 6 zero bytes of padding, a load reads the first 10.
+`copysign`.
+
+A floating value records whether its sign is one C leaves open
+(`Value.float`'s `signFree`, per part of a complex value): a NaN result
+of an operation with a free result (*Free floating results*) has it; the
+operations that keep a sign keep it (`-x`, `-z`, `conj`, a conversion
+between floating types, `creal`, `cimag`, `__real__`, `__imag__`,
+`__builtin_complex`), `copysign` gives its second operand's, and `fabs`
+fixes the sign; a copy keeps it. So a number can have it too
+(`copysign(1.0, 0.0 / 0.0)`), and passes it on (`copysign(NAN,
+copysign(1.0, 0.0 / 0.0))`). Stored, such a value's sign byte is
+unspecified (`MByte.unspec`, holding the sign computed), so a load,
+`memcpy`, a union, an aggregate copy, a copy by characters or a bit-field
+write that leaves the top bit of the byte keeps it, and a floating value
+read with an unspecified sign byte has it, a NaN or not. Where a free
+sign reaches a value that does not record it, it is lost
+(`IState.signLost`): an unspecified byte read as a number (an integer of
+more than one byte, a character's value, a bit-field, `memcmp`, an atomic
+compare-exchange), a number whose sign is free used by another operation
+(arithmetic, a comparison, a conversion to an integer type), and a static
+initialiser whose folding is free (its bytes are literal). `printf` of a
+NaN prints its sign bit, as glibc does (`nan` or `-nan`), but of one whose
+sign is free, and of every NaN once a free sign is lost, it is a choice
+between `nan` and `-nan` (decision 73b; `tests/interp/progs/nan_printf.c`,
+`nan_sign_*.c`). A number's sign is printed as computed, free or not:
+like every value computed from a free result, only the `floating:` line
+reports it. An x87 `long double` object is 16 bytes: a store writes
+the 10 of its pattern and 6 unspecified bytes (GCC's `fstpt` leaves them
+as they were), which the interpreter chooses zero; copying them observes
+nothing, but reading one's value (as an integer, a character's value or
+part of a floating value) is a free result (*Free floating results*). A
+load reads the first 10. A static object's are zero, as GCC emits them.
+
+A NaN stored in memory is its bit pattern, and its bytes, payload and sign
+included, read as those bits, as an integer, a character or a part of
+another value (`<math.h>`'s `signbit` on a binary128 or x87 `long double`,
+and `isnan` and `signbit` of its minimal variant, which test the bits:
+docs/PREPROCESSING.md, *The frontend's headers*). (Static initialisers
+are laid out from their constant bit patterns.) This is sound because
+every NaN whose payload C leaves open comes from an operation that the
+`floating:` line reports as free (*Free floating results*), and C (with
+the ABI the frontend models) fixes the bits of every other NaN:
+
+- **Fixed.** A NaN made from determinate bits (written as integers or
+  characters, through a union, `memcpy` or a static initialiser), and
+  copied: assignment, initialisation, a load (`volatile` too), an
+  aggregate copy, a call's argument and its result, `va_arg`, and the
+  atomic loads, stores and exchanges (copies, which keep the
+  representation; GCC copies `float` and `double` in SSE or FP registers
+  and the x87 format with `fldt` and `fstpt`, none of which changes a
+  NaN, signalling ones included). The exact operations, IEEE 754-2019's
+  quiet computational operations: `-x` and `-z` flip the sign bit,
+  `fabs` clears it, `copysign` sets it from its second operand, `conj`
+  negates the imaginary part, and a conversion to the operand's own
+  format, `__builtin_complex`, `creal`, `cimag`, `__real__` and `__imag__`
+  change nothing; a signalling NaN stays signalling. `__builtin_nan("")`,
+  `__builtin_nanf("")` and `__builtin_nanl("")`, and so `<math.h>`'s
+  `NAN`: GCC documents the string as the significand, so the empty one
+  gives the positive quiet NaN with an empty payload (`0x7fc00000`,
+  `0x7ff8000000000000`, x87 `0x7fffc000000000000000`, binary128
+  `0x7fff8` followed by 27 zero digits); a non-empty string is refused
+  (`unsupported.builtin`).
+- **Free, and reported.** A NaN result of every other operation that
+  computes a floating value: `+ - * /` of real and complex operands, the
+  conversions between the floating and complex formats (also of a NaN
+  with a fixed payload: C does not fix the converted payload), `sqrt`,
+  the roundings to an integral value, the elementwise builtins, and
+  complex products and quotients (each NaN part), and the same operations
+  in a static initialiser, which the elaborator evaluates (*Free floating
+  results*; in a function body it leaves them for the run, and a read of
+  a `constexpr` object whose initialiser has one evaluates the
+  initialiser). A NaN that holds an unspecified byte (an x87 value's
+  padding, above) is reported where the byte is read. Any quiet NaN is permitted, and for a
+  signalling NaN operand any result. The interpreter computes the
+  target's at run time (the default NaN, or a quietened operand: above);
+  a static initialiser is folded as GCC folds it, whatever the target
+  (`Elab.fltArith`: an invalid `+` or `-` gives the positive quiet NaN, an
+  invalid `*` or `/` the quiet NaN with the sign of the product of the
+  operands' signs), so `static double d = 0.0 / 0.0;` is
+  `0x7ff8000000000000` while `0.0 / 0.0` of two run-time zeros is
+  `0xfff8000000000000` on x86-64. A byte
+  read of it gives those bits; the run's `floating:` line names the first
+  such operation, so a reader of the report knows that another permitted
+  NaN could have other bytes. Its bytes and its payload are not explored;
+  of its sign only `printf`'s is, as for every NaN once the sign is lost
+  (*Floating point*: a static initialiser's bytes are literal).
+
+Tests: `tests/interp/progs/nan_bytes.c` (the bytes of fixed NaNs of
+every type against GCC; also run against `gcc -mlong-double-64` by
+tests/ldbl64/run.sh and against the AArch64 cross compiler by
+tests/aarch64/run.sh), `tests/interp/floating/nan_payload.c`,
+`nan_payload_convert.c`, `constexpr_skipped.c` and `x87_padding.c` (the
+bytes of free NaNs, and of an x87 value's padding, reported free),
+`tests/emitc/progs/minimal_math_nan.c` (`isnan` and `signbit` of the
+minimal `<math.h>` on NaNs, on the three `long double` formats) and
+`tests/interp/exact-nan.sh` (the exact operations on signalling NaNs and an
+x87 pseudo-NaN, forced).
 
 On the target `x86_64-linux-ldbl64` (GCC's `-mlong-double-64`,
 `docs/INTERFACE.md`, *Targets*) `long double` is binary64: its values are
@@ -739,9 +1188,43 @@ biased exponent 1 with its fraction); an unsupported encoding (an
 unnormal, a pseudo-infinity or a pseudo-NaN), which only a program writing
 the bytes itself makes, is an invalid operand: arithmetic on it gives the
 indefinite, it compares unordered, it is classified as a NaN, and an
-operation on it counts as free (*Free floating results*: C leaves the
-encoding outside its model). Every NaN result of an operation that is not
+operation on it that is not exact counts as free (*Free floating results*:
+C leaves the encoding outside its model). Every NaN result of an operation that is not
 exact is free, as for `double`.
+
+### The host's floating-point environment
+
+In compiled code, `lean-hardware-float` can compute binary32 and binary64
+arithmetic in the default environment (`+ - * /`, `sqrt`, `fma` and the
+conversions from integers) on the host FPU, through Lean core's `Float` and
+`Float32` (its "native path"), behind `@[csimp]` lemmas that prove the
+host's results are the model's bits. Those proofs assume the host rounds to
+nearest and keeps subnormal results and operands. That is the state in
+which Linux starts a process, but the controls belong to the process and
+to each of its threads, not to the frontend: an `LD_PRELOAD` constructor
+calling `fesetround`, a library built with `-ffast-math` (which sets flush
+to zero), or an embedding process with native code changes them, and the
+results would then follow the host's mode while being reported as the
+model's (#128). The controls cannot be read without `@[extern]`, and
+testing them by computing would raise the caller's exception flags, or
+trap where it has enabled inexact traps.
+
+So the frontend never uses the native path: `@[csimp]` lemmas in
+`LeanCFrontend/Float/Host.lean`, which `LeanCFrontend/Float/CView.lean`
+imports, send every C-view operation it calls that has one (on both
+targets) to `lean-hardware-float`'s integer implementation
+(`X86Float.Fast`, `AArch64Float.Fast`), which reads no host state. They
+are the library's own lemmas that each C-view operation is the integer
+one, so nothing proved changes. This covers the interpreter and the
+elaborator's constant folding alike; the x87 `long double`, binary128 and
+`FENV_ACCESS` operations never used the host FPU. The cost: the programs
+of the interpreter suite take the same time (the interpreter's own work
+dominates), and a loop of 1.4 million `double` and `float` operations runs
+7% slower than on the native path. `tests/interp/host-fenv.sh` runs a
+program, and the unit suite `host floating-point environment` (known
+answers of every such operation, `fma` included, on both targets), under
+an `LD_PRELOAD` library that sets each other rounding mode, flush to zero
+and (on x86-64) denormals-are-zero, and requires the default results.
 
 ### The floating-point environment
 
@@ -763,12 +1246,13 @@ inexact; initially none) and the set of unknown ones.
   and complex addition and subtraction, and multiplication and division by
   a real value, which are those operations on the parts) rounds in the
   mode, through `lean-hardware-float`'s operations with a rounding mode
-  (`X86Float.F32/F64.addWith` and the others, and `AArch64Float`'s with the
-  environment's `rmode`; for binary128 and the integers outside the 64-bit
-  range, which GCC converts in its run-time library, the reference
-  operations `IEEEFloat.Ref` at the policy of `long double` arithmetic;
-  for x87 extended, the x87 instructions with the rounding control set to
-  the mode, `X86Float.X87.arithReg` and the others, whose status flags but
+  (`X86Float.F32/F64.addWith` and the others, and `AArch64Float`'s, in the
+  mode of an FPCR whose only non-zero field is the rounding mode; for
+  binary128 and the integers outside the 64-bit range, which GCC converts
+  in its run-time library, the reference operations `IEEEFloat.Ref` at the
+  policy of `long double` arithmetic; for x87 extended, the x87
+  instructions with the rounding control set to the mode,
+  `X86Float.X87.Ext.arithWith` and the others, whose status flags but
   the denormal-operand one are the exceptions;
   `LeanCFrontend/Float/Fenv.lean`), and adds the exceptions IEEE 754 gives it
   (underflow as the target's hardware detects it) to the raised set (GCC's
@@ -820,9 +1304,75 @@ inexact; initially none) and the set of unknown ones.
   the test.
 
 The other functions of the libc model and the builtins compute as before:
-`__builtin_fabs`, `creal`, `cimag` and `conj` are exact and raise
-nothing. Static initialisers are evaluated at translation time, rounding
+`__builtin_fabs`, `__builtin_copysign` (of every real floating type),
+`creal`, `cimag` and `conj` are exact and raise nothing. Static initialisers are evaluated at translation time, rounding
 to nearest, whatever the scope (F.8.2).
+
+### Clang's elementwise builtins
+
+`__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`
+and `double` (`Builtin.elementwise`, with `--elementwise-builtins`;
+docs/AST.md, *Builtins*) are `lean-hardware-float`'s IEEE 754-2019
+`minimum`, `maximum`, `minimumNumber` and `maximumNumber`
+(`IEEEFloat.Spec.minMax754` and `minMaxNumber754`, at the policy of the
+target, x86-64's or AArch64's, which choose the NaN returned;
+`Float.Fenv.minMax`), which return the result and the exceptions: invalid
+exactly when an operand is a signalling NaN. They are exact, so the mode
+does not change the result. With the `fenvAccess` flag the exceptions are
+raised; without it they become unknown when the program observes the
+environment, and the operation is undefined in a mode other than the
+default one (`ub fenv-access-off`), as for the other operations. Their two
+operands are unsequenced with each other and are flattened into the
+enclosing evaluation (*Unspecified orders*), as those of `+` are: in
+`f(__builtin_elementwise_maximum(g(), g()), g())` the last call may run
+between the other two. Their result is free (*Free floating
+results*) only when it is a NaN: IEEE determines the number that
+`minimumNumber` and `maximumNumber` return for a signalling NaN and a
+number.
+
+The interpreter follows IEEE where the bundled Clang (that of the pinned
+Lean toolchain, at `-O0` with `FENV_ACCESS ON`) departs from it
+(tests/elementwise, `flags.out` against `flags.clang`): Clang raises
+invalid for a quiet NaN operand too, returns a signalling NaN operand of
+`minimum` and `maximum` (and of `minimumNumber` and `maximumNumber` when
+both are NaNs) without quietening it, and removes a call whose result is
+discarded, raising nothing. On numbers and on NaNs outside the scope of
+`FENV_ACCESS` the two agree.
+
+### Rounding to an integral value
+
+`__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`, `__builtin_round`
+and `__builtin_rint`, of `float`, `double` and `long double` (in every
+format: binary128 and x87 extended too; `Builtin.toIntegral`, docs/AST.md,
+*Builtins*), are computed by `FloatBits.roundIntegral`
+(`LeanCFrontend/Float/CView.lean`): a finite operand's exact value
+`(-1)^s × m × 2^e` (`toSigExp?`), when `e < 0`, has `m / 2^-e` rounded to
+an integer in the operation's direction by `lean-hardware-float`'s
+`IEEEFloat.Ref.roundDiv` (`floor` toward negative infinity, `ceil` toward
+positive infinity, `trunc` toward zero, `round` to nearest with ties away
+from zero, `rint` in the current mode), converted back exactly, with the
+operand's sign; an integral operand is unchanged; an infinity or a NaN is
+`x + x` in the target's arithmetic (a NaN quietened, an x87 encoding
+outside the model the default NaN). Each raises invalid for a signalling
+NaN operand. `rint` raises inexact exactly when the result differs from
+the operand (C11 F.10.6.4); whether the other four raise it C17 leaves
+unspecified (F.10p7; the host's glibc, which GCC calls at `-O0`, raises it
+for `floor`, `ceil` and `trunc` of `2.5` and not for `round`), so with the
+`fenvAccess` flag it becomes unknown (and `fetestexcept` of it
+`unsupported fenv-flags`). Without the flag, they are undefined in a mode
+other than the default one (`ub fenv-access-off`), as every floating-point
+operation is, and their exceptions become unknown when the program
+observes the environment. They are not exact operations (*Free floating
+results*): a NaN result is free. Like an arithmetic operation, the
+rounding is an environment event of its own, after its operand's
+evaluation (`combinerKids?`, `envEvent`): a call of a sibling operand that
+changes the mode may come before or after it, and the exploration tries
+both (`__builtin_rint(f()) + g()`). `__builtin_copysign` and `__builtin_fabs`
+are sign operations: exact, and raising nothing. Tests:
+`tests/interp/progs/math_builtins.c` (every operation, type and edge case,
+against GCC at `-O0`, which calls libm), `math_builtins_fenv.c` (`rint`
+in the four modes, and the exceptions) and `math_builtins_fenv_order.c`
+(the rounding's place among a sibling's calls).
 
 ### Free floating results
 
@@ -832,14 +1382,20 @@ a result is a NaN, any quiet NaN is (NaN payloads are unspecified). The
 interpreter computes one of the permitted results (the target's hardware
 result), and reports on the `floating:` line of the report whether any
 run executed an operation with such a free result, and where the first
-one was. An operation's result is free when one of its operand parts is a
-signalling NaN, or when it is not exact and one of its result parts is a
-NaN (`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`). The exact
-operations, whose NaN results are determined, are the sign operations
-(`-x`, `fabs`, `conj`) and a conversion to the operand's own format. The
+one was. An operation's result is free when it is not exact and one of
+its operand parts is a signalling NaN or one of its result parts is a NaN
+(`FloatBits.isFree`, `LeanCFrontend/Float/CView.lean`), as in
+`lean-hardware-float`'s C view. The exact operations are the sign
+operations (`-x`, `fabs`, `copysign`, `conj`) and a conversion to the
+operand's own format: they are quiet operations (IEEE 754-2019 §5.5.1),
+so C permits exactly one result for every operand, NaNs and signalling
+NaNs included (`-sNaN` is the signalling NaN with the sign flipped), and
+they are never free. The
 operations counted are those that compute floating results: `+ - * /` of
 real and complex operands, the conversions between the floating and
-complex types, `-x`, `sqrt`, `fabs` and the modelled library calls
+complex types, `-x`, `sqrt`, `fabs`, `copysign`, the roundings to an
+integral value, the elementwise builtins (whose
+results are free only when NaNs, above) and the modelled library calls
 (`conj`). Of a complex operation only the parts it computes count: a
 complex product or quotient counts every part of its operands and result,
 but in the mixed real and complex operations (Annex G) a part copied from
@@ -865,17 +1421,21 @@ for the run, which counts it.
 it covers: when `isFree` is false, the result the interpreter computed is
 the only one that `lean-hardware-float`'s permitted-result relation of
 the C view allows (`IEEEFloat.C.BinOp.Permitted`, `UnOp.Permitted`,
-`ConvertPermitted`), on both targets. It covers `+ - * /` and `sqrt` of
+`ConvertPermitted`), on both targets; for the exact operations, which
+`isFree` never reports free (`isFree_exact`), it holds for every operand.
+It covers `+ - * /` and `sqrt` of
 `float` and `double` (`arith32_forced`, `arith64_forced`,
 `sqrt32_forced`, `sqrt64_forced`), `-x` and `fabs` of both
 (`neg32_forced`, `neg64_forced`, `fabs32_forced`, `fabs64_forced`), and the conversions
 from `float` to `double`, from `double` to `float` and to the operand's
 own format (`toDouble_forced`, `toFloat_forced`, `convertSelf_forced`),
-from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`)
-that hold in every format: a permitted result that is not a NaN, of
-operands that are not signalling NaNs, is the only permitted result. It
-does not cover complex multiplication and division, whose parts are
-computed by several operations (`LeanCFrontend.Float.Complex`), or `conj`.
+from generic lemmas (`binOp_forced`, `unOp_forced`, `convert_forced`,
+`unOp_exact_forced`) that hold in every format: a permitted result that
+is not a NaN, of operands that are not signalling NaNs, is the only
+permitted result, and so is the permitted result of an exact operation.
+It does not cover complex multiplication and division, whose parts are
+computed by several operations (`LeanCFrontend.Float.Complex`),
+`copysign` or `conj`.
 `LeanCFrontend/Float/FreeX87.lean` does the same for x87 `long double` `+ - *
 /` (`arith80_forced`), and for the model's x87 `sqrt` and `fma`
 (`sqrt80_forced`, `fma80_forced`), which no C operation reaches (the
@@ -891,7 +1451,11 @@ when it was unset and the operation's `isFree` is false, so a run that
 reports `forced` had `isFree` false for every operation it recorded; that
 the interpreter records every floating operation it performs is
 established by inspection and by the tests in `tests/interp/floating`
-(tests/interp/run.sh), not proved.
+(tests/interp/run.sh), not proved. `tests/interp/exact-nan.sh` compares the
+encodings the exact operations give on signalling NaNs and an x87
+pseudo-NaN with GCC's, and runs the same program in the interpreter, which
+must report it forced; the unit suite `exact operations on NaNs` checks
+the frontend's encodings.
 
 ### Complex multiplication and division
 

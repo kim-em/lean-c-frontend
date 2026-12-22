@@ -46,6 +46,20 @@ inductive TK where
   | placemarker
   deriving BEq, DecidableEq, Repr, Inhabited
 
+/-- How a token is spelled, when its spelling is not plain UTF-8 text that
+is also its name (one field, as every token is copied often):
+* `ucn`: an identifier spelled with a universal character name
+  (`\u00E9`): its name (`Tok.name`) is not its spelling;
+* `nonUtf8`: the token's bytes are not UTF-8 (lean-c-frontend#264): its
+  text is `Str.encodeNonUtf8` of them, and it is an error when it reaches
+  the preprocessed text or is evaluated (docs/PREPROCESSING.md, *Source
+  bytes*). -/
+inductive Enc where
+  | plain
+  | ucn
+  | nonUtf8
+  deriving BEq, DecidableEq, Repr, Inhabited
+
 structure Tok where
   kind : TK
   text : String
@@ -65,9 +79,8 @@ structure Tok where
   pcol : Nat := 0
   /-- The expansion record that produced the token (0: none). -/
   exp : Nat := 0
-  /-- An identifier spelled with a universal character name (`\u00E9`):
-  its name (`Tok.name`) is not its spelling. -/
-  ucn : Bool := false
+  /-- How the token is spelled (`Enc`). -/
+  enc : Enc := .plain
   /-- The physical file of the spelling range: 1 + the name id of the path
   the file was read from (`#line` does not change it); 0 for none (a token
   lexed from the text of a predefined or command-line macro, or one made
@@ -78,6 +91,18 @@ structure Tok where
   obeg : Nat := 0
   oend : Nat := 0
   origin : SpellKind := .spelled
+  /-- The expansion site, for declaration provenance: for a token lexed
+  from a file, that file's source of bytes (`FileState.source`) and
+  whether it was a system header by its include context when the token's
+  line was read, as `2 * (1 + source) + sys`; for a token produced by macro
+  replacement, that of the outermost invocation's name; 0 for none (a
+  token lexed from the text of a predefined or command-line macro). -/
+  site : Nat := 0
+  /-- With `Config.track`, for a token that a predefined macro computed
+  (`__LINE__`) or that `_Pragma` made, where no macro produced the name: the
+  expansion record of that invocation (`St.trackDirect`). It is kept apart
+  from `exp`, which gives the diagnostics their expansion notes. -/
+  brec : Nat := 0
   deriving Inhabited, Repr
 
 /-- The identifier that a spelling with universal character names denotes
@@ -120,11 +145,27 @@ length, as one number: `2^24 * offset + length`, the length capped at
 its offset and of its length (`Syntax.lex`). -/
 @[inline] def packOut (offset len : Nat) : Nat := 16777216 * offset + min len 16777215
 
+/-- Where a directive starts, its `#`: byte `offset` of the physical file
+`ofile` (`Tok.ofile`), as one number, `2^24 * offset + ofile`. -/
+@[inline] def packDir (ofile offset : Nat) : Nat := 16777216 * offset + ofile
+
 namespace Tok
 
 /-- The identifier a token denotes, for macro names and parameters: its
 spelling, with universal character names replaced (`ucnName`). -/
-@[inline] def name (t : Tok) : String := if t.ucn then ucnName t.text else t.text
+@[inline] def name (t : Tok) : String :=
+  match t.enc with
+  | .plain => t.text
+  | .ucn => ucnName t.text
+  -- A name that is not UTF-8 is kept apart from every UTF-8 name (none has
+  -- a NUL), and from the others by its exact bytes (`Str.encodeNonUtf8`).
+  | .nonUtf8 => "\x00" ++ t.text
+
+/-- The token's bytes are not UTF-8 (`Enc.nonUtf8`). -/
+@[inline] def nonUtf8 (t : Tok) : Bool := t.enc == .nonUtf8
+
+/-- `.nonUtf8` when `b`, else `e`. -/
+@[inline] def encIf (b : Bool) (e : Enc) : Enc := if b then .nonUtf8 else e
 
 @[inline] def isPunct (t : Tok) (s : String) : Bool := t.kind == .punct && t.text == s
 @[inline] def isIdent (t : Tok) (s : String) : Bool := t.kind == .ident && t.name == s
@@ -155,6 +196,24 @@ structure ExpRec where
   /-- For an argument record: the token's record before it became an
   argument (how it was spelled). -/
   inner : Nat := 0
+  /-- The physical range of the invocation (PLAN.md, *Source fidelity*):
+  bytes `obeg` to `oend` of the file `ofile` (as `Tok.ofile`: 1 + a name
+  id, 0 for none), from the macro name through the closing `)` of its
+  arguments when both are spelled in that file, otherwise the name's
+  range. When the arguments of a macro invoked from a replacement list
+  run on past the end of the outermost invocation's text (`#define F G`,
+  `F(1)` with `G` function-like), that outermost record is extended to
+  cover them. An argument record has none: its invocation's record
+  (`inv`) has the range. -/
+  ofile : Nat := 0
+  obeg : Nat := 0
+  oend : Nat := 0
+  /-- With `Config.track`, for an argument record: the record of the
+  invocation whose argument it is. -/
+  inv : Nat := 0
+  /-- With `Config.track`: the record of the outermost invocation in its
+  chain (`outermostRec`), kept when the record is made. -/
+  root : Nat := 0
   deriving Inhabited, Repr
 
 end LeanCFrontend.InternalCpp

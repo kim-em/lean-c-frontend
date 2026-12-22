@@ -1,0 +1,10 @@
+object fp: int (*)(int), external linkage, definition, align 8
+  data: addr inc+0
+object ap: _Atomic(int (*)(long)), external linkage, declaration, align 8
+function declare: void (void), external linkage, external definition
+function declare2: void (void), external linkage, external definition
+function call: int (void), external linkage, external definition
+function inc: int (int), internal linkage, internal definition
+function declare_a: void (void), external linkage, external definition
+function call_a: int (void), external linkage, external definition
+  atomic operations: load seq_cst

@@ -2,3 +2,5 @@
 /build.log
 /_test_out
 __pycache__/
+/tests/elab/.diff
+/tests/elab/.gccerr

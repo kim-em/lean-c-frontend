@@ -26,9 +26,14 @@ preprocessor's answers describe the host; see `docs/PREPROCESSING.md`).
   `__lean_cfront_features.h` (`Headers.features`; docs/PREPROCESSING.md,
   *Feature queries*): `__has_builtin` is 1 exactly for
   `Headers.acceptedBuiltinsFor` the target (without the libc builtins under
-  `--reject=libc-builtin`), and the other two are 0, as the frontend
-  claims no extension or feature through them. As there, the operand is
-  not macro-replaced.
+  `--reject=libc-builtin`, nor the alloca builtins under `--reject=alloca`), `__has_extension` is 1 for `c_atomic` alone
+  (and for nothing under `--reject=atomics`), and `__has_feature` is 0, as
+  the frontend claims no feature through it. As there, the operand is not
+  macro-replaced.
+
+Clang's `__building_module(X)` is not a query here: both preprocessors
+define it as the function-like macro `__building_module(X) 0` (#213;
+`runCore` in `Preprocess/Internal.lean`, and `Headers.features`).
 -/
 
 namespace LeanCFrontend.InternalCpp
@@ -36,7 +41,8 @@ namespace LeanCFrontend.InternalCpp
 /-- The GNU attributes that the elaborator honours. -/
 def supportedGnuAttributes : List String :=
   ["aligned", "packed", "noreturn", "section", "alias", "weak", "visibility", "used", "unused",
-   "mode", "always_inline", "noinline", "gnu_inline", "tls_model", "transparent_union"]
+   "mode", "always_inline", "noinline", "gnu_inline", "tls_model", "transparent_union",
+   "may_alias"]
 
 /-- The standard attributes (C23 6.7.12), accepted without a warning. -/
 def standardAttributes : List String :=
@@ -45,8 +51,9 @@ def standardAttributes : List String :=
 
 /-- The builtins for which `__has_builtin` is 1 for target `t`: those of the
 external preprocessor's features header. -/
-def supportedBuiltins (t : Target) (noLibc : Bool := false) : List String :=
-  Headers.acceptedBuiltinsFor t noLibc
+def supportedBuiltins (t : Target) (noLibc : Bool := false) (elementwise : Bool := false)
+    (noAlloca : Bool := false) : List String :=
+  Headers.acceptedBuiltinsFor t noLibc elementwise noAlloca
 
 /-- `__a__` is the same attribute as `a`. -/
 def normaliseAttribute (n : String) : String :=
@@ -65,16 +72,19 @@ def hasCAttribute (name : String) : Nat :=
   | [ns, a] => if ns == "gnu" || ns == "__gnu__" then hasAttribute a else 0
   | _ => 0
 
-def hasBuiltin (t : Target) (name : String) (noLibc : Bool := false) : Nat :=
-  if (supportedBuiltins t noLibc).contains name then 1 else 0
+def hasBuiltin (t : Target) (name : String) (noLibc : Bool := false) (elementwise : Bool := false)
+    (noAlloca : Bool := false) : Nat :=
+  if (supportedBuiltins t noLibc elementwise noAlloca).contains name then 1 else 0
 
 /-- `__has_feature`: 0, as with the external preprocessor (the frontend
 claims no feature through it). -/
 def hasFeature (_name : String) : Nat := 0
 
 /-- `__has_extension`: 1 for `c_atomic` (`_Atomic` and the `__c11_atomic`
-builtins, milestone 9) and 0 for any other name, as with the external
+builtins, milestone 9) unless the profile rejects atomics (`noAtomics`,
+`--reject=atomics`), and 0 for any other name, as with the external
 preprocessor's features header. -/
-def hasExtension (name : String) : Nat := if name == "c_atomic" then 1 else 0
+def hasExtension (name : String) (noAtomics : Bool := false) : Nat :=
+  if name == "c_atomic" && !noAtomics then 1 else 0
 
 end LeanCFrontend.InternalCpp

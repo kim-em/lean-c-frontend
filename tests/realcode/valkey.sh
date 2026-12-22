@@ -84,6 +84,8 @@ flake "a run that did not finish is final" 1 1
 sed '/test_safe_iterator$/a [\x1b[31mserverAssert - hashtable.c:1\x1b[0m] - x' "$FL" > "$work/flake.log"
 flake "a serverAssert is final" 1 1
 
+# Not fetched when the staged collection hashes none of its projects.
+if staged_skipped valkey && staged_skipped hiredis && staged_skipped linenoise && staged_skipped lua && staged_skipped hdr_histogram && staged_skipped fpconv && staged_skipped valkey-excluded; then staged_finish valkey.sh; fi
 fetch valkey-$VER.tar.gz https://github.com/valkey-io/valkey/archive/refs/tags/$VER.tar.gz \
   a7209703940c745f2b687c41d6f0b902e07037da2ba32093e9c5f29fa1fb9ccc || exit 1
 src=$(unpack "$CACHE/valkey-$VER.tar.gz") || { echo "FAIL extracting Valkey"; exit 1; }
@@ -153,6 +155,11 @@ units lua "$D/lua/src" "$o/lua" gnu17 lib -DLUA_ANSI -DENABLE_CJSON_GLOBAL -DLUA
 units hdr_histogram "$D/hdr_histogram" "$o/hdr_histogram" c99 lib '-DHDR_MALLOC_INCLUDE="hdr_redis_malloc.h"' -- hdr_histogram.c
 [ $units_ok = 1 ] || ok=0
 units fpconv "$D/fpconv" "$o/fpconv" gnu17 lib -- fpconv_dtoa.c; [ $units_ok = 1 ] || ok=0
+
+if [ -n "${STAGED_HASHES:-}" ]; then
+  staged_hash_excluded valkey-excluded "$S" gnu11 "${vflags[@]}" -- "${excluded[@]}"
+  staged_finish valkey.sh
+fi
 
 # excluded_unit FILE FLAGS...: the frontend's diagnostics of an excluded file
 # (for excluded.py), and GCC's object of it.

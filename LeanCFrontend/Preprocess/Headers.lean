@@ -26,7 +26,10 @@ compiler's own search list (as a compiler's builtin headers are).
   has none (GCC 11, Clang 15).
 * `<math.h>`: glibc's, with the classification and comparison macros on
   functions written in C (glibc's use GCC builtins, and calls of `long
-  double` functions for every argument type).
+  double` functions for every argument type); or, with the setting
+  `Env.minimalMath` (`--minimal-math`), its minimal version (`mathMinimal`,
+  in the header set `headersFor true`): glibc's with `isnan` and `signbit`
+  alone, on functions that read the bits, with no pragma and no builtin.
 * `<tgmath.h>`: glibc's version needs either `__builtin_tgmath` (GCC 8 and
   later), or a GNU C version that also makes glibc declare `_Float128`,
   neither of which this frontend accepts. This one is written from C11 7.25
@@ -625,6 +628,137 @@ static inline int __lean_cfront_islessgreaterl2 (long double __x, long double __
 #endif
 "##
 
+/-- The text of the minimal `<math.h>` (`headersFor true`, the setting
+`Env.minimalMath`): glibc's, with `isnan` and `signbit` alone defined here,
+on functions that read the bits of the argument, with no pragma and no
+builtin. -/
+def mathMinimal : String := r##"/* Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+   Released under the Apache License 2.0, see the file LICENSE. */
+
+/* The minimal <math.h> for CFrontend, served in place of the full one with
+   the setting minimalMath (--minimal-math, or the manifest member
+   "minimalMath"), under which the frontend also predefines
+   __LEAN_C_FRONTEND_MINIMAL_MATH__ (1): glibc's <math.h>, with only isnan
+   and signbit (C11 7.12.3.4 and 7.12.3.6) defined here, each a generic
+   selection (C11 6.5.1.1) of a function that reads the bits of its
+   argument through a union (C11 6.5.2.3), with no pragma, no builtin and
+   no floating-point operation, so it raises no floating-point exception
+   and no rounding mode changes it. isnan is 1 for every NaN, quiet or
+   signalling, of either sign and any payload, and 0 otherwise; signbit is
+   the sign bit, of zeros and NaNs too (C11 7.12.3.6), as GCC's builtins
+   give them. Each reads the byte that holds the sign and the exponent's
+   high bits first, and signbit reads only it, so the bytes of a NaN's
+   payload are read only by isnan, and only when those bits are all ones.
+
+   Everything else is glibc's <math.h>. For this frontend, which presents
+   itself as GCC 4.2.1, glibc defines fpclassify, isfinite, isinf and
+   isnormal as calls of its own functions (__fpclassifyf, __fpclassify,
+   __fpclassifyl, __finite..., __isinf...), chosen by sizeof (the long
+   double one names its argument converted to long double, which a profile
+   that rejects long double rejects), and the comparison macros (isgreater
+   and the rest) as GCC builtins, which the frontend rejects
+   (docs/PREPROCESSING.md, The frontend's headers). */
+
+#include_next <math.h>
+
+#ifndef __LEAN_CFRONT_MATH_H
+#define __LEAN_CFRONT_MATH_H 1
+
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define __lean_cfront_top(N) ((N) - 1)
+#else
+#define __lean_cfront_top(N) 0
+#endif
+static inline int __lean_cfront_isnanf (float __x) {
+  union { float __f; unsigned int __u; unsigned char __c[4]; } __v = { __x };
+  return (__v.__c[__lean_cfront_top (4)] & 0x7fu) == 0x7fu
+    && (__v.__u & 0x7fffffffu) > 0x7f800000u;
+}
+static inline int __lean_cfront_isnan (double __x) {
+  union { double __f; unsigned long long __u; unsigned char __c[8]; } __v = { __x };
+  return (__v.__c[__lean_cfront_top (8)] & 0x7fu) == 0x7fu
+    && (__v.__u & 0x7fffffffffffffffull) > 0x7ff0000000000000ull;
+}
+static inline int __lean_cfront_signbitf (float __x) {
+  union { float __f; unsigned char __c[4]; } __v = { __x };
+  return __v.__c[__lean_cfront_top (4)] >> 7;
+}
+static inline int __lean_cfront_signbit (double __x) {
+  union { double __f; unsigned char __c[8]; } __v = { __x };
+  return __v.__c[__lean_cfront_top (8)] >> 7;
+}
+#if defined __LEAN_C_FRONTEND_NO_LONG_DOUBLE__
+/* A profile that rejects long double: no long double value reaches the
+   macros, which have no long double association (as in the full <math.h>). */
+#define __lean_cfront_min(F, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, default: __lean_cfront_##F) ((X))
+#elif __LDBL_MANT_DIG__ == 53 || ((__LDBL_MANT_DIG__ == 64 || __LDBL_MANT_DIG__ == 113) \
+    && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#if __LDBL_MANT_DIG__ == 53
+/* A binary64 long double (x86_64-linux-ldbl64): double's encoding. */
+static inline int __lean_cfront_isnanl (long double __x) {
+  union { long double __f; unsigned long long __u; unsigned char __c[8]; } __v = { __x };
+  return (__v.__c[__lean_cfront_top (8)] & 0x7fu) == 0x7fu
+    && (__v.__u & 0x7fffffffffffffffull) > 0x7ff0000000000000ull;
+}
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[8]; } __v = { __x };
+  return __v.__c[__lean_cfront_top (8)] >> 7;
+}
+#elif __LDBL_MANT_DIG__ == 64
+/* The x87 extended format (x86_64-linux): bytes 0 to 7 hold the
+   significand, with its explicit integer bit (bit 63), and bytes 8 and 9
+   the exponent and the sign; bytes 10 to 15 are padding, never read. An
+   exponent of all ones is an infinity when the significand is the
+   integer bit alone, and otherwise a NaN or an encoding that no operation
+   produces (a pseudo-NaN or a pseudo-infinity, integer bit clear); a
+   nonzero exponent with the integer bit clear (an unnormal) is such an
+   encoding too. They compare unordered, so they are classified as NaNs,
+   as GCC's comparisons see them (and the full <math.h> does); a
+   pseudo-denormal (exponent zero, integer bit set) has the value of a
+   number. */
+static inline int __lean_cfront_isnanl (long double __x) {
+  union { long double __f; unsigned long long __m; unsigned char __c[16]; } __v = { __x };
+  unsigned int __e = (__v.__c[9] & 0x7fu) << 8 | __v.__c[8];
+  return __e == 0x7fffu ? __v.__m != 0x8000000000000000ull
+    : __e != 0 && __v.__c[7] >> 7 == 0;
+}
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[9] >> 7;
+}
+#else
+/* A binary128 long double (aarch64-linux): bytes 14 and 15 hold the sign
+   and the exponent, and bytes 0 to 13 the significand; bytes 8 to 15 are
+   the high 64-bit half. A NaN has an exponent of all ones and a nonzero
+   significand. */
+static inline int __lean_cfront_isnanl (long double __x) {
+  union { long double __f; unsigned long long __u[2]; unsigned char __c[16]; } __v = { __x };
+  return ((__v.__c[15] & 0x7fu) << 8 | __v.__c[14]) == 0x7fffu
+    && ((__v.__u[1] & 0x0000ffffffffffffull) | __v.__u[0]) != 0;
+}
+static inline int __lean_cfront_signbitl (long double __x) {
+  union { long double __f; unsigned char __c[16]; } __v = { __x };
+  return __v.__c[15] >> 7;
+}
+#endif
+#define __lean_cfront_min(F, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: __lean_cfront_##F##l, \
+    default: __lean_cfront_##F) ((X))
+#else
+/* Another long double format: glibc's functions. */
+#define __lean_cfront_min(F, X) \
+  _Generic ((X), float: __lean_cfront_##F##f, long double: __##F##l, \
+    default: __lean_cfront_##F) ((X))
+#endif
+#undef isnan
+#undef signbit
+#define isnan(x) __lean_cfront_min (isnan, (x))
+#define signbit(x) __lean_cfront_min (signbit, (x))
+
+#endif
+"##
+
 /-- The builtins that the frontend accepts (docs/PREPROCESSING.md, *Builtins
 in header macros*): those of PLAN.md, *Accepted language* (with the libc
 string and memory builtins, `Ast.libcBuiltinNames`), and the `float` and
@@ -635,11 +769,15 @@ def acceptedBuiltins : List String :=
    "ctzll", "popcount", "popcountl", "popcountll", "fabs", "sqrt", "memcpy", "add_overflow",
    "sub_overflow", "mul_overflow", "inf", "inff", "huge_val", "huge_valf", "nan",
    "nanf", "complex", "add_overflow_p", "sub_overflow_p", "mul_overflow_p", "object_size",
-   "dynamic_object_size", "va_arg_pack", "va_arg_pack_len"].map ("__builtin_" ++ ·) ++
+   "dynamic_object_size", "va_arg_pack", "va_arg_pack_len", "alloca", "alloca_with_align",
+   "alloca_with_align_and_max"].map ("__builtin_" ++ ·) ++
   (["add", "sub", "mul"].flatMap fun o =>
     ["s", "u"].flatMap fun s => ["", "l", "ll"].map fun l => s!"__builtin_{s}{o}{l}_overflow") ++
   Ast.libcBuiltinNames.map ("__builtin_" ++ ·) ++
-  Ast.chkBuiltinNames.map ("__builtin_" ++ ·)
+  Ast.chkBuiltinNames.map ("__builtin_" ++ ·) ++
+  -- `__builtin_fabs` is above.
+  ((Ast.mathBuiltinNames.filter (· != "fabs")).map ("__builtin_" ++ ·)) ++
+  Ast.mathBuiltinNames.map (s!"__builtin_{·}f")
 
 /-- The libc string and memory builtins (`Ast.libcBuiltinNames`) and the
 checking builtins (`Ast.chkBuiltinNames`, calls of glibc's `__memcpy_chk`
@@ -654,18 +792,64 @@ leaves them out of `__has_builtin`, and undefines it. The profile decides,
 not `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`, which the user may undefine. -/
 def noLibcBuiltinsMacro : String := "__lean_cfront_no_libc_builtins"
 
-/-- The `long double` constants, which the frontend accepts only on a target
+/-- The alloca builtins, which an elaboration profile may reject
+(`--reject=alloca`, #365): `__has_builtin` is then 0 for them. -/
+def allocaBuiltins : List String :=
+  ["alloca", "alloca_with_align", "alloca_with_align_and_max"].map ("__builtin_" ++ ·)
+
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, when the profile rejects the alloca builtins: the features header
+then leaves them out of `__has_builtin`, and undefines it. -/
+def noAllocaMacro : String := "__lean_cfront_no_alloca"
+
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, when the profile rejects atomics (`--reject=atomics`): the features
+header then leaves `__has_extension(c_atomic)` 0, and undefines it. The
+profile decides, not `__STDC_NO_ATOMICS__`, which the user may undefine. -/
+def noAtomicsMacro : String := "__lean_cfront_no_atomics"
+
+/-- The `long double` constants, and the `l` variants of the math builtins
+(`__builtin_fabsl`, `__builtin_floorl`, ...), which the frontend accepts only on a target
 whose `long double` values it has (`Target.longDoubleValues`: binary64, x87 extended or
 binary128): `__has_builtin` is 1 for them there, and 0 elsewhere (the
 features header tests `__LDBL_MANT_DIG__`). -/
 def longDoubleBuiltins : List String :=
-  ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·)
+  ["infl", "huge_vall", "nanl"].map ("__builtin_" ++ ·) ++
+  Ast.mathBuiltinNames.map (s!"__builtin_{·}l")
+
+/-- Clang's elementwise minimum and maximum builtins (PLAN.md, *Accepted
+language*), which the frontend accepts only with the option
+`Env.elementwiseBuiltins` (`--elementwise-builtins`): `__has_builtin` is 1
+for them then, and 0 otherwise, in both preprocessors. -/
+def elementwiseBuiltins : List String :=
+  ["minimum", "maximum", "minimumnum", "maximumnum"].map ("__builtin_elementwise_" ++ ·)
+
+/-- The macro the external preprocessor gets, after the user's `-D` and
+`-U`, with the option `Env.elementwiseBuiltins`: the features header then
+includes the elementwise builtins in `__has_builtin`, and undefines it.
+The option decides, whatever the user defines. -/
+def elementwiseBuiltinsMacro : String := "__lean_cfront_elementwise_builtins"
+
+/-- The macros through which the external preprocessor's command line
+tells the features header the profile's and the options' answers
+(`noLibcBuiltinsMacro`, `noAtomicsMacro`, `elementwiseBuiltinsMacro`,
+`noAllocaMacro`).
+They are private to the frontend: the header removes them, and the
+built-in preprocessor removes a user's `-D` of them after the user's
+options, so no source sees them with either preprocessor. -/
+def privateFlags : List String :=
+  [noLibcBuiltinsMacro, noAtomicsMacro, elementwiseBuiltinsMacro, noAllocaMacro]
 
 /-- The builtins that the frontend accepts for target `t`, without the libc
-builtins when the profile rejects them (`noLibc`). -/
-def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) : List String :=
+builtins when the profile rejects them (`noLibc`), with the elementwise
+builtins when the option accepts them (`elementwise`), and without the
+alloca builtins when the profile rejects them (`noAlloca`). -/
+def acceptedBuiltinsFor (t : Target) (noLibc : Bool := false) (elementwise : Bool := false)
+    (noAlloca : Bool := false) : List String :=
   let bs := if noLibc then acceptedBuiltins.filter (!libcBuiltins.contains ·) else acceptedBuiltins
-  if t.longDoubleValues then bs ++ longDoubleBuiltins else bs
+  let bs := if noAlloca then bs.filter (!allocaBuiltins.contains ·) else bs
+  let bs := if t.longDoubleValues then bs ++ longDoubleBuiltins else bs
+  if elementwise then bs ++ elementwiseBuiltins else bs
 
 /-- The name of the file that every preprocessing command includes first
 (`-include`), with `features`. -/
@@ -686,22 +870,30 @@ def features : String :=
    - __has_builtin(B) is 1 exactly for the builtins that the frontend
      accepts (Builtins in header macros), and 0 for any other name;
    - __has_extension(X) is 1 for c_atomic (_Atomic and the __c11_atomic
-     builtins, milestone 9) and 0 for any other name;
-   - __has_feature(X) is 0: the frontend claims no feature through it.
+     builtins, milestone 9), unless the profile rejects atomics, and 0 for
+     any other name;
+   - __has_feature(X) is 0: the frontend claims no feature through it;
+   - __building_module(X) is 0: Clang's operator (1 only while Clang
+     builds module X), which Clang's own headers test in #if; the
+     frontend builds no modules.
 
    It is a system header, so that the host does not warn about the
-   redefinitions. */
+   redefinitions, and it is read once: an explicit #include of it after
+   the -include is skipped, so that the answers stay the profile's (the
+   built-in preprocessor skips it too). */
 #pragma GCC system_header
+#pragma once
 
 #undef __has_builtin
 #define __has_builtin(B) __lean_cfront_has_builtin_##B
 #undef __has_extension
 #define __has_extension(X) __lean_cfront_has_extension_##X
-#define __lean_cfront_has_extension_c_atomic 1
 #undef __has_feature
 #define __has_feature(X) 0
-" ++ String.join (acceptedBuiltins.filter (!libcBuiltins.contains ·) |>.map fun b =>
-    s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+#undef __building_module
+#define __building_module(X) 0
+" ++ String.join (acceptedBuiltins.filter (fun b => !libcBuiltins.contains b && !allocaBuiltins.contains b)
+    |>.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
   "/* The libc string and memory builtins, unless the profile rejects them
    (--reject=libc-builtin): the frontend then passes " ++ noLibcBuiltinsMacro ++ "
    after the user's -D and -U options, so that the profile alone decides,
@@ -711,7 +903,37 @@ def features : String :=
   "#endif
 #undef " ++ noLibcBuiltinsMacro ++ "
 " ++
-  "/* The long double constants, accepted where long double is binary64
+  "/* c_atomic is 1, and 0 when the profile rejects atomics
+   (--reject=atomics): the frontend then passes " ++ noAtomicsMacro ++ "
+   after the user's -D and -U options, so that the profile alone decides,
+   and it is removed here. */
+#undef __lean_cfront_has_extension_c_atomic
+#ifndef " ++ noAtomicsMacro ++ "
+#define __lean_cfront_has_extension_c_atomic 1
+#else
+#define __lean_cfront_has_extension_c_atomic 0
+#endif
+#undef " ++ noAtomicsMacro ++ "
+" ++
+  "/* The alloca builtins, unless the profile rejects them (--reject=alloca):
+   the frontend then passes " ++ noAllocaMacro ++ " after the user's -D and
+   -U options, so that the profile alone decides, and it is removed here. */
+#ifndef " ++ noAllocaMacro ++ "
+" ++ String.join (allocaBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+#undef " ++ noAllocaMacro ++ "
+" ++
+  "/* Clang's elementwise minimum and maximum builtins, with the option that
+   accepts them (--elementwise-builtins): the frontend then passes
+   " ++ elementwiseBuiltinsMacro ++ " after the user's -D and -U options,
+   so that the option alone decides, and it is removed here. */
+#ifdef " ++ elementwiseBuiltinsMacro ++ "
+" ++ String.join (elementwiseBuiltins.map fun b => s!"#define __lean_cfront_has_builtin_{b} 1\n") ++
+  "#endif
+#undef " ++ elementwiseBuiltinsMacro ++ "
+" ++
+  "/* The long double constants and the l variants of the math builtins
+   (fabsl, floorl, ...), accepted where long double is binary64
    (x86_64-linux-ldbl64), x87 extended (x86_64-linux) or binary128
    (aarch64-linux). */
 #if __LDBL_MANT_DIG__ == 53 || __LDBL_MANT_DIG__ == 64 || __LDBL_MANT_DIG__ == 113
@@ -719,25 +941,60 @@ def features : String :=
   "#endif
 "
 
+/-- The directory the frontend's own headers are presumed to be in (#290):
+the name of `<stdarg.h>` in line markers, positions and the AST's files
+table is `<cfrontend-include>/stdarg.h`, wherever the headers are cached
+(`directory`), so that no output depends on `$HOME` or `$XDG_CACHE_HOME`.
+No file on the disk has this name. -/
+def presumedDir : String := "<cfrontend-include>"
+
 /-- The headers, as `(file name, text)` pairs. -/
 def headers : List (String × String) :=
   [("complex.h", complex), ("float.h", float), ("limits.h", limits), ("math.h", math), ("stdarg.h", stdarg),
    ("stddef.h", stddef), ("tgmath.h", tgmath), (featuresName, features)]
 
-/-- The name of the cache subdirectory for this version and these headers:
-a different text gives a different directory. -/
-def dirName : String :=
-  let h := hash (String.join (headers.map fun (n, t) => n ++ "\x00" ++ t ++ "\x00"))
-  let hex := String.ofList (Nat.toDigits 16 h.toNat)
+/-- The headers of the setting `Env.minimalMath` (`minimal`): `headers`,
+with the minimal `<math.h>` (`mathMinimal`) for `minimal`. The two sets
+have the same names. -/
+def headersFor (minimal : Bool) : List (String × String) :=
+  if minimal then headers.map fun (n, t) => if n == "math.h" then (n, mathMinimal) else (n, t)
+  else headers
+
+/-- The name of the cache subdirectory for this version and the headers
+`hs`: a different text gives a different directory. The hash has 16
+hexadecimal digits, leading zeros included, so that the directory's path,
+which every offset after an include of one of the headers counts, has one
+length whatever the text (#365). -/
+def dirNameOf (hs : List (String × String)) : String :=
+  let h := hash (String.join (hs.map fun (n, t) => n ++ "\x00" ++ t ++ "\x00"))
+  let digits := Nat.toDigits 16 h.toNat
+  let hex := String.ofList (List.replicate (16 - digits.length) '0' ++ digits)
   s!"include-{versionString}-{hex}"
 
-/-- The directory that holds the headers: `cfrontend/<dirName>` under
-`$XDG_CACHE_HOME`, or under `$HOME/.cache`. -/
-def directory : IO (Except String System.FilePath) := do
+/-- The name of the cache subdirectory for this version and these headers:
+a different text gives a different directory. -/
+def dirName : String := dirNameOf headers
+
+/-- The name of the cache subdirectory of `headersFor minimal`. -/
+def dirNameFor (minimal : Bool) : String := if minimal then dirNameOf (headersFor true) else dirName
+
+/-- The directory of the minimal headers (`headersFor true`) that goes
+with the directory `dir` of the headers: its sibling `dirNameFor true`,
+so that the probed environment, which names `dir` alone, names it too. -/
+def minimalSibling (dir : String) : String :=
+  let d := if dir.all (· == '/') then dir else (dir.dropEndWhile (· == '/')).toString
+  match (System.FilePath.mk d).parent with
+  | some p => (p / dirNameFor true).toString
+  | none => dirNameFor true
+
+/-- The directory that holds the headers (`headersFor minimal`):
+`cfrontend/<dirNameFor minimal>` under `$XDG_CACHE_HOME`, or under
+`$HOME/.cache`. -/
+def directory (minimal : Bool := false) : IO (Except String System.FilePath) := do
   let nonEmpty (v : Option String) := v.bind fun d => if d.isEmpty then none else some d
   match nonEmpty (← IO.getEnv "XDG_CACHE_HOME"), nonEmpty (← IO.getEnv "HOME") with
-  | some c, _ => return .ok (System.FilePath.mk c / "cfrontend" / dirName)
-  | none, some h => return .ok (System.FilePath.mk h / ".cache" / "cfrontend" / dirName)
+  | some c, _ => return .ok (System.FilePath.mk c / "cfrontend" / dirNameFor minimal)
+  | none, some h => return .ok (System.FilePath.mk h / ".cache" / "cfrontend" / dirNameFor minimal)
   | none, none => return .error "neither XDG_CACHE_HOME nor HOME is set, so the frontend's \
       own headers cannot be written"
 
@@ -751,29 +1008,87 @@ def uniqueSuffix : IO String := do
     s ++ (if h.length < 2 then "0" ++ h else h)
   return s!"{← IO.Process.getPID}-{hex}"
 
-/-- Write the headers into `dir`, unless they are already there with the
-right text, and return the directory. Each file is written under a
-temporary name of its own (`uniqueSuffix`) and then renamed, so concurrent
-calls, in one process or in several, never see a partial file and never
-rename each other's temporary file. -/
-def materialiseIn (dir : System.FilePath) : IO (Except String String) := do
+/-- The directory of the temporary files of `materialiseIn dir`: a sibling
+of `dir` (`dir.tmp`), so that `dir` never holds anything but the headers,
+even while they are written. -/
+def tmpDirOf (dir : System.FilePath) : System.FilePath :=
+  -- Without its trailing slashes, `d/` is `d`, whose sibling is `d.tmp`.
+  let s := dir.toString
+  let s := if s.all (· == '/') then s else (s.dropEndWhile (· == '/')).toString
+  System.FilePath.mk (s ++ ".tmp")
+
+/-- The entries of `dir` that are not the headers, as regular files of
+their names (none for a directory that holds the headers alone): another
+file, a directory (`host/`, of an older layout), a symbolic link, even to
+the right text. -/
+def strangers (dir : System.FilePath) : IO (Array String) := do
+  let mut out := #[]
+  for e in ← dir.readDir do
+    let md ← try some <$> e.path.symlinkMetadata catch _ => pure none
+    unless headers.any (·.1 == e.fileName) && md.map (·.type) == some .file do
+      out := out.push e.fileName
+  return out.qsort (· < ·)
+
+/-- Write the headers (`headersFor minimal`) into `dir`, unless they are already there with the
+right text, and return the directory, which must then hold nothing else
+(#243): the external preprocessor searches it as a system directory, so a
+file placed there (`site-length.h`) would be found by `#include
+<site-length.h>`. An entry that is not one of the headers, as a regular
+file, is an error naming it, which tells to remove it; a header that is a
+symbolic link is replaced by the file. Each file is written under a
+temporary name of its own (`uniqueSuffix`), in the sibling directory
+`tmpDirOf dir`, and then renamed into `dir`, so concurrent calls, in one
+process or in several, never see a partial file, never rename each other's
+temporary file, and never see a temporary file in `dir`. (The built-in
+preprocessor serves the headers from memory and never reads this
+directory: `Env.frontendPath?`.) -/
+def materialiseIn (dir : System.FilePath) (minimal : Bool := false) : IO (Except String String) := do
   try
     IO.FS.createDirAll dir
-    for (name, text) in headers do
+    let tmpDir := tmpDirOf dir
+    IO.FS.createDirAll tmpDir
+    for (name, text) in headersFor minimal do
       let path := dir / name
-      let current ← try some <$> IO.FS.readFile path catch _ => pure none
+      let isFile ← try pure ((← path.symlinkMetadata).type == .file) catch _ => pure false
+      let current ← if isFile then try some <$> IO.FS.readFile path catch _ => pure none else pure none
       if current != some text then
-        let tmp := dir / s!"{name}.tmp-{← uniqueSuffix}"
+        let tmp := tmpDir / s!"{name}.tmp-{← uniqueSuffix}"
         IO.FS.writeFile tmp text
         IO.FS.rename tmp path
+    let extra ← strangers dir
+    unless extra.isEmpty do
+      return .error s!"the directory of the frontend's own headers '{dir}' must hold them alone, \
+        but it also has {", ".intercalate (extra.toList.map (s!"'{·}'"))}, which the external \
+        preprocessor would find; remove {if extra.size == 1 then "it" else "them"}"
     return .ok dir.toString
   catch e =>
     return .error s!"cannot write the frontend's own headers into '{dir}': {e}"
 
-/-- Write the headers into `directory` (see `materialiseIn`). -/
-def materialise : IO (Except String String) := do
-  match ← directory with
+/-- Why the directory `dir` is not exactly the headers (`headersFor minimal`), if it is not: an
+entry that is not one of them as a regular file (`strangers`), or a header
+whose bytes differ. Nothing is written. The external preprocessor checks
+it before and after each run of the host compiler (`ExternalCpp.run`), so
+that a file added after the probe, by another process, is refused rather
+than found. -/
+def validate (dir : String) (minimal : Bool := false) : IO (Option String) := do
+  try
+    let extra ← strangers dir
+    unless extra.isEmpty do
+      return some s!"the directory of the frontend's own headers '{dir}' must hold them alone, \
+        but it now also has {", ".intercalate (extra.toList.map (s!"'{·}'"))}, which the external \
+        preprocessor would find; remove {if extra.size == 1 then "it" else "them"}"
+    for (name, text) in headersFor minimal do
+      let b ← try some <$> IO.FS.readBinFile (System.FilePath.mk dir / name) catch _ => pure none
+      unless b == some text.toUTF8 do
+        return some s!"the frontend's header '{name}' in '{dir}' is missing or has other bytes than the frontend's"
+    return none
+  catch e => return some s!"cannot check the directory of the frontend's own headers '{dir}': {e}"
+
+/-- Write the headers (`headersFor minimal`) into `directory minimal` (see
+`materialiseIn`). -/
+def materialise (minimal : Bool := false) : IO (Except String String) := do
+  match ← directory minimal with
   | .error e => return .error e
-  | .ok dir => materialiseIn dir
+  | .ok dir => materialiseIn dir minimal
 
 end LeanCFrontend.Headers

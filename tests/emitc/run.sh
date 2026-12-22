@@ -41,7 +41,10 @@
 # line: `lean-cfront: -std=STD` (default gnu17); C23 tests are skipped when
 # $GCC lacks gnu2x features they need (GCC < 13), and a test that says
 # `emitc-needs-gcc: N` on one of its first two lines is skipped with GCC
-# older than N.
+# older than N. A program that says `emitc-cflags: FLAGS` on one of its
+# first two lines is compiled with FLAGS too, the original and the output
+# (`-fsanitize=bounds -fsanitize-trap=bounds`, which needs no run-time
+# library, so that an access the output's bounds do not allow traps).
 #
 # With file arguments, only those files are checked (programs under
 # progs/, objects otherwise), and the self-tests are not run. With
@@ -116,9 +119,12 @@ check() {  # check <file> <program|object>
   name=$(basename "$f" .c)
   std=$(head -1 "$f" | sed -n 's|.*lean-cfront: -std=\([a-z0-9]*\).*|\1|p'); std=${std:-gnu17}
   gstd=$(gccstd "$std"); ostd=$(origstd "$std")
-  # `--no-check` on the first line: the frontend runs without the checker.
+  # `--no-check` on the first line: the frontend runs without the checker;
+  # `--minimal-math` there: with the minimal <math.h> (its --emit=c output,
+  # which has no #include, needs nothing).
   local xfe="$WORK/fe"; fx=()
   if head -1 "$f" | grep -q -- '--no-check'; then fx=(--no-check); xfe="$WORK/fe-nc"; fi
+  if head -1 "$f" | grep -q -- '--minimal-math'; then fx+=(--minimal-math); fi
   if [ "$gstd" = gnu2x ] && [ "$gccmajor" -lt 13 ]; then skipped=$((skipped+1)); return; fi
   # `emitc-needs-gcc: N` on the first two lines: an older GCC lacks a
   # builtin it uses (`__builtin_dynamic_object_size` is GCC 12's).
@@ -152,9 +158,11 @@ check() {  # check <file> <program|object>
   unused=$(comm -23 <(grep -o '\b__lcf_init[_0-9]*\[' "$w/e1.c" | tr -d '[' | sort -u) \
                     <(grep -o '\b__lcf_init[_0-9]*[^_0-9[]' "$w/e1.c" | sed 's/.$//' | sort -u))
   if [ -n "$unused" ]; then report "$name" "generated objects are not used: $unused"; return; fi
+  local cflags=()
+  read -r -a cflags <<< "$(head -2 "$f" | sed -n 's|.*emitc-cflags: *\([^*]*\).*|\1|p')"
   if [ "$kind" = program ]; then
     # (a) the original
-    if ! "$GCC" -O0 -std="$ostd" -w "$f" -o "$w/orig" 2> "$w/err"; then
+    if ! "$GCC" -O0 -std="$ostd" -w "${cflags[@]}" "$f" -o "$w/orig" 2> "$w/err"; then
       report "$name" "GCC rejects the original" "$w/err"; return
     fi
     local code_orig code_emit
@@ -169,7 +177,7 @@ check() {  # check <file> <program|object>
         report "$name" "the original's result is not in its expect file" "$w/err"; return
       fi
     fi
-    if ! "$GCC" -O0 -std="$gstd" -Werror=implicit-function-declaration "$w/e1.c" -o "$w/emitted" 2> "$w/err"; then
+    if ! "$GCC" -O0 -std="$gstd" -Werror=implicit-function-declaration "${cflags[@]}" "$w/e1.c" -o "$w/emitted" 2> "$w/err"; then
       report "$name" "GCC rejects the --emit=c output" "$w/err"; return
     fi
     if grep -q 'in inline function .* which is not static' "$w/err"; then

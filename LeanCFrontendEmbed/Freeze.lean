@@ -50,7 +50,7 @@ deriving instance ToExpr for Ast.ArrayLen
 /-- The state of a freeze: the encoder whose type table decides which types
 are equal, and a `let` variable and value for each entry of the table. -/
 structure FreezeState where
-  enc : Ast.JsonCodec.EncState := { recordEntries := true }
+  enc : Ast.JsonCodec.EncState := { cold := { recordEntries := true } }
   /-- The free variable that stands for each type table entry, by index. -/
   vars : Array Lean.Expr := #[]
   /-- Its value, a `QualType.mk` of components that are earlier entries'
@@ -79,20 +79,24 @@ instance (priority := low) instFreezeOfToExpr {α : Type} [ToExpr α] : Freeze �
   freeze a := pure (toExpr a)
   type := toTypeExpr α
 
-/-- The literal of the array of literals `es` of type `ty`: a balanced tree
-of `Array.append`s of `List.toArray` literals of at most 32 elements, so
+/-- The literal of the array of literals `es` of type `ty`: `Array.mk` of a
+balanced tree of `List.append`s of list literals of at most 32 elements, so
 that its depth grows with the logarithm of its size (a single list literal
 of a program's thousands of declarations is too deep for the compiler and
-the kernel). -/
+the kernel). The kernel reduces it in time linear in its size up to that
+logarithm: an element, or the size, by unfolding the `List.append`s on the
+way (issue #253). A tree of `Array.append`s of `List.toArray`s would take
+quadratic time, since the kernel reduces each `Array.push` by copying the
+array's list. -/
 partial def arrayLit (ty : Lean.Expr) (es : Array Lean.Expr) : Lean.Expr :=
-  go 0 es.size
+  mkApp2 (mkConst ``Array.mk [Level.zero]) ty (go 0 es.size)
 where
   go (lo hi : Nat) : Lean.Expr :=
     if hi - lo ≤ 32 then
-      mkApp2 (mkConst ``List.toArray [Level.zero]) ty (listLit ty (es.extract lo hi).toList)
+      listLit ty (es.extract lo hi).toList
     else
       let mid := (lo + hi) / 2
-      mkApp3 (mkConst ``Array.append [Level.zero]) ty (go lo mid) (go mid hi)
+      mkApp3 (mkConst ``List.append [Level.zero]) ty (go lo mid) (go mid hi)
   listLit (ty : Lean.Expr) : List Lean.Expr → Lean.Expr
     | [] => mkApp (mkConst ``List.nil [Level.zero]) ty
     | e :: es => mkApp3 (mkConst ``List.cons [Level.zero]) ty e (listLit ty es)
@@ -132,7 +136,7 @@ def flush : FreezeM Unit := do
   -- Taken out of the state, so that they are updated in place.
   let (es, vars, vals, ctys) ← modifyGet fun st =>
     ((st.enc.entries, st.vars, st.vals, st.ctys),
-     { st with enc.entries := #[], vars := #[], vals := #[], ctys := #[] })
+     { st with enc.cold.entries := #[], vars := #[], vals := #[], ctys := #[] })
   if es.isEmpty then
     modify fun s => { s with vars, vals, ctys }
     return

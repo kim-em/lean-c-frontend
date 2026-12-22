@@ -7,6 +7,7 @@ import LeanCFrontend.Preprocess.Internal.Expr
 import LeanCFrontend.Preprocess.Internal.Features
 import LeanCFrontend.Preprocess.Internal.Output
 import LeanCFrontend.Diagnostic
+import LeanCFrontend.Pinned.Types
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -75,6 +76,8 @@ structure Ctx where
   empty expansion keeps the white space before it). -/
   trail : Bool := false
   barrier : Bool := false
+  /-- The tokens of an `#embed` directive (`St.embedAt`). -/
+  embed : Bool := false
   deriving Inhabited
 
 /-- A directory of the `#include` search list. -/
@@ -108,27 +111,6 @@ inductive QueryMode where
 
 instance : Inhabited QueryMode := ⟨.frontend⟩
 
-/-- A query the preprocessor answered about files, with its parameters and
-its answer (`Host.onQuery`), so that a host can record the effective
-queries as well as what it observed of the disk. -/
-inductive FileQuery where
-  /-- A search for the file `name` by `op` (`#include`, `#include_next`,
-  `#import`, `#embed`, `__has_include`, `__has_include_next`, `__has_embed`
-  or `#pragma GCC dependency`): an absolute name is looked for as it is;
-  otherwise, with `quoted`, first in `dir` (the directory of the including
-  file, with its final `/`; none for `#include_next` and for an angled
-  name), then in the search list from its entry `start`
-  (`includeCandidates`). `found` is the path of the first that exists. -/
-  | find (op name : String) (quoted : Bool) (dir : Option String) (start : Nat)
-      (found : Option String)
-  /-- `__has_embed` or `#embed` (`op`) of the resource found at `path`, with
-  its `limit` parameter; `supported`: whether `__has_embed` supports every
-  parameter (none is read otherwise, and the answer is 0). `answer` is
-  `__has_embed`'s value, or the number of bytes `#embed` gives; none when
-  `#embed` cannot read the resource. -/
-  | embed (op path : String) (limit : Option Nat) (supported : Bool) (answer : Option Nat)
-  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
-
 /-- What the preprocessor asks of the world outside the translation unit:
 the files it reads, and the answers to `__has_*` queries when they are not
 the frontend's own. The actions are in `EST IO.Error ω`. With `ω =
@@ -154,9 +136,6 @@ structure Host (ω : Type) where
   /-- Told of each file query, once it is answered. -/
   onQuery : FileQuery → EST IO.Error ω Unit := fun _ => pure ()
 
-/-- `__TIMESTAMP__` when the time is not known, as GCC writes it. -/
-def unknownTimestamp : String := "\"??? ??? ?? ??:??:?? ????\""
-
 /-- A host with no files. -/
 instance : Inhabited (Host ω) :=
   ⟨{ readFile := fun _ => pure none, fileExists := fun _ => pure false, realPath := pure,
@@ -175,10 +154,42 @@ structure Config where
   collect : Bool := false
   /-- Also return the provenance of the output tokens (`Provenance`). -/
   track : Bool := false
+  /-- With `track`, also return the history of the macro table and the
+  files read (`History`), for the reconstruction test. -/
+  history : Bool := false
   /-- The elaboration profile rejects the libc builtins
   (`--reject=libc-builtin`), so `__has_builtin` is 0 for them, as in the
   external preprocessor's features header. -/
   noLibcBuiltins : Bool := false
+  /-- The elaboration profile rejects the alloca builtins
+  (`--reject=alloca`), so `__has_builtin` is 0 for them, as in the external
+  preprocessor's features header. -/
+  noAllocaBuiltins : Bool := false
+  /-- The elaboration profile rejects atomics (`--reject=atomics`), so
+  `__has_extension(c_atomic)` is 0, as in the external preprocessor's
+  features header. -/
+  noAtomics : Bool := false
+  /-- The canonical identity of the frontend's features header
+  (`Headers.featuresName` in the directory of the frontend's headers), or
+  empty for none. The built-in preprocessor answers the feature queries
+  itself, so an `#include` of that header is skipped, as if it had been
+  read before (`#pragma once`), as the external preprocessor, which has
+  read it through `-include`, skips it. -/
+  featuresKey : String := ""
+  /-- The directory of the frontend's own headers (`Env.frontendIncludeDir`),
+  and the name it has in presumed file names (#290): a file read from
+  `frontendDir/NAME` is presumed to be `frontendName/NAME`, so that line
+  markers, positions and diagnostics do not depend on where the headers
+  are cached (`$HOME`). The path read stays the real one (`FileState.path`,
+  and the physical file of the spelling ranges, `FileState.ofid`). Empty:
+  no renaming. -/
+  frontendDir : String := ""
+  frontendName : String := ""
+  /-- Clang's elementwise minimum and maximum builtins are accepted
+  (`Env.elementwiseBuiltins`), so `__has_builtin` is 1 for them
+  (`Headers.elementwiseBuiltins`), as in the external preprocessor's
+  features header. -/
+  elementwiseBuiltins : Bool := false
   deriving Inhabited
 
 namespace Config
@@ -233,9 +244,14 @@ structure FileState where
   sys : Bool := false
   /-- Index of the search directory where the file was found. -/
   dirIdx : Option Nat := none
+  /-- With `Config.track`: the index of the file's bytes among the sources
+  read (`St.trackSources`). -/
+  source : Nat := 0
   conds : Array Cond := #[]
   mi : MI := .start
   kind : FileKind := .include
+  /-- This reading of the file, a number of its own (`St.trackIncls`). -/
+  inst : Nat := 0
   deriving Inhabited
 
 /-- The parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). -/
@@ -246,10 +262,100 @@ structure EmbedParams where
   ifEmpty : Array Tok := #[]
   deriving Inhabited
 
-structure St (ω : Type) where
+/-- The parts of the preprocessor's state (`St.cold`) that change rarely
+(once a directive, a file or a diagnostic). They are kept apart from the
+rest so that rebuilding the state, which happens for every token, rebuilds
+fewer fields (the compiled code touches every field of a structure it
+rebuilds). `St` reads them through functions of the same names. -/
+structure Cold (ω : Type) where
   cfg : Config
   host : Host ω
   macros : HashMap String Macro := {}
+  /-- Directive lines written while looking ahead, to be written after the
+  next token (they follow it in the source). -/
+  deferred : Array (String × Tok × Option Tok) := #[]
+  /-- The number of directive lines processed so far. -/
+  directives : Nat := 0
+  /-- Reading stops at the end of a file when no more than this many files
+  are open (1: the main file; 2 while a `-include` file is read). -/
+  floor : Nat := 1
+  nesting : Nat := 0
+  names : Array String := #[]
+  nameIds : HashMap String Nat := {}
+  /-- The bytes of the presumed file names (of `names`) that are not UTF-8
+  (a `#line` file name), as `Str.encodeNonUtf8` spells them: `__FILE__`
+  in such a file is a string literal with these bytes, which the output
+  check refuses, as the host's is. -/
+  nonUtf8Names : HashMap Nat String := {}
+  diags : Array Diagnostic := #[]
+  errors : Nat := 0
+  counter : Nat := 0
+  once : HashSet String := {}
+  guards : HashMap String String := {}
+  contents : HashMap String (Option ByteArray) := {}
+  realPaths : HashMap String String := {}
+  poisoned : HashSet String := {}
+  pushed : HashMap String (Array (Option Macro)) := {}
+  answers : HashMap String (Option Int) := {}
+  baseFile : String := ""
+  deriving Inhabited
+
+/-- The provenance being recorded (`St.tr`, with `Config.track`), apart
+from the rest of the state as `Cold` is. -/
+structure Track where
+  /-- With `Config.track`: for each output token, its column and its
+  expansion record. -/
+  trackCols : Array Nat := #[]
+  trackExps : Array Nat := #[]
+  /-- With `Config.track`: for each output token, its spelling range
+(`Tok.ofile` and `Tok.origin` packed by `packSpell`, `Tok.obeg`,
+`Tok.oend`). -/
+  trackSpellFiles : Array Nat := #[]
+  trackSpellBegs : Array Nat := #[]
+  trackSpellEnds : Array Nat := #[]
+  trackOuts : Array Nat := #[]
+  /-- With `Config.track`: for each output token, its expansion site
+  (`Tok.site`), for declaration provenance. -/
+  trackSites : Array Nat := #[]
+  /-- With `Config.track`: the sources of bytes read (`FileState.src`): the
+  main file's buffer first, then each file read through the host, once per
+  path; each with its name and its bytes (none for the standard input). -/
+  trackSources : Array (String × Option ByteArray) := #[]
+  /-- The index in `trackSources` of each path read through the host. -/
+  trackSourceIds : HashMap String Nat := {}
+  /-- With `Config.track`: the output tokens whose invocation is not in
+  their `exp` (`Tok.brec`), with that record: the index of the output
+  token and the record. -/
+  trackDirect : Array (Nat × Nat) := #[]
+  /-- With `Config.track`: where each directive starts, its `#`, in the
+  order read (`packDir`). -/
+  trackDirs : Array Nat := #[]
+  /-- With `Config.history`: each change of the macro table, with the
+  number of output entries (`trackOuts`) before the first token it can
+  affect: while looking for the `(` after a function-like macro's name,
+  the name, written after the change but decided before it, is counted
+  too. -/
+  macroLog : Array (Nat × String × Option Macro) := #[]
+  /-- With `Config.track`: each change of the file being read, with the
+  number of output entries before it: the physical file read from then on
+  (`FileState.ofid`) and its reading (`FileState.inst`). -/
+  trackIncls : Array (Nat × Nat × Nat) := #[]
+  /-- The number of the next reading of a file. -/
+  nextInst : Nat := 1
+  /-- With `Config.track`: the output entries that an `#embed` directive
+  made, `k0` to `k1` (exclusive), with the directive's physical range. -/
+  trackEmbeds : Array (Nat × Nat × Nat × Nat × Nat) := #[]
+  /-- With `Config.track`: the output entries of the `#pragma` lines read
+  while collecting the arguments of an invocation from the file, which
+  are inside its range. -/
+  argLines : Array Nat := #[]
+  /-- The `)` that ended the last operand read (`operand`). -/
+  lastClose : Option Tok := none
+  deriving Inhabited
+
+structure St (ω : Type) where
+  cold : Cold ω
+  tr : Track := {}
   ctxs : Array Ctx := #[]
   /-- For each macro, how many of its contexts are on `ctxs` (so that
   `disabled` does not search the stack, which a chain of macros makes as
@@ -269,49 +375,58 @@ structure St (ω : Type) where
   argPrescan : Nat := 0
   /-- Looking past a function-like macro name for `(` (`lookParen`). -/
   lookahead : Nat := 0
-  /-- Directive lines written while looking ahead, to be written after the
-  next token (they follow it in the source). -/
-  deferred : Array (String × Tok) := #[]
-  /-- The number of directive lines processed so far. -/
-  directives : Nat := 0
-  /-- Reading stops at the end of a file when no more than this many files
-  are open (1: the main file; 2 while a `-include` file is read). -/
-  floor : Nat := 1
   /-- Expanding a `#if` line: `defined` and the `__has_include` operators
   are evaluated. -/
   inIf : Bool := false
-  nesting : Nat := 0
-  names : Array String := #[]
-  nameIds : HashMap String Nat := {}
   exps : Array ExpRec := #[default]
-  diags : Array Diagnostic := #[]
-  errors : Nat := 0
-  counter : Nat := 0
   work : Nat := 0
   w : Writer := {}
   outToks : Array Tok := #[]
-  /-- With `Config.track`: for each output token, its column and its
-  expansion record. -/
-  trackCols : Array Nat := #[]
-  trackExps : Array Nat := #[]
-  /-- With `Config.track`: for each output token, its spelling range
-(`Tok.ofile` and `Tok.origin` packed by `packSpell`, `Tok.obeg`,
-`Tok.oend`). -/
-  trackSpellFiles : Array Nat := #[]
-  trackSpellBegs : Array Nat := #[]
-  trackSpellEnds : Array Nat := #[]
-  trackOuts : Array Nat := #[]
-  once : HashSet String := {}
-  guards : HashMap String String := {}
-  contents : HashMap String (Option ByteArray) := {}
-  realPaths : HashMap String String := {}
-  poisoned : HashSet String := {}
-  pushed : HashMap String (Array (Option Macro)) := {}
-  answers : HashMap String (Option Int) := {}
-  baseFile : String := ""
+  /-- With `Config.track`, while the tokens of an `#embed` directive are
+  read: the directive's physical range (file, start, stop). -/
+  embedAt : Option (Nat × Nat × Nat) := none
   /-- Preprocessing stopped (a fatal error or a resource limit). -/
   stopped : Bool := false
   deriving Inhabited
+
+-- The fields of `St.cold` and `St.tr`, read as fields of `St`.
+@[inline] def St.cfg (st : St ω) : Config := st.cold.cfg
+@[inline] def St.host (st : St ω) : Host ω := st.cold.host
+@[inline] def St.macros (st : St ω) : HashMap String Macro := st.cold.macros
+@[inline] def St.deferred (st : St ω) : Array (String × Tok × Option Tok) := st.cold.deferred
+@[inline] def St.directives (st : St ω) : Nat := st.cold.directives
+@[inline] def St.floor (st : St ω) : Nat := st.cold.floor
+@[inline] def St.nesting (st : St ω) : Nat := st.cold.nesting
+@[inline] def St.names (st : St ω) : Array String := st.cold.names
+@[inline] def St.nameIds (st : St ω) : HashMap String Nat := st.cold.nameIds
+@[inline] def St.diags (st : St ω) : Array Diagnostic := st.cold.diags
+@[inline] def St.errors (st : St ω) : Nat := st.cold.errors
+@[inline] def St.counter (st : St ω) : Nat := st.cold.counter
+@[inline] def St.once (st : St ω) : HashSet String := st.cold.once
+@[inline] def St.guards (st : St ω) : HashMap String String := st.cold.guards
+@[inline] def St.contents (st : St ω) : HashMap String (Option ByteArray) := st.cold.contents
+@[inline] def St.realPaths (st : St ω) : HashMap String String := st.cold.realPaths
+@[inline] def St.poisoned (st : St ω) : HashSet String := st.cold.poisoned
+@[inline] def St.pushed (st : St ω) : HashMap String (Array (Option Macro)) := st.cold.pushed
+@[inline] def St.answers (st : St ω) : HashMap String (Option Int) := st.cold.answers
+@[inline] def St.baseFile (st : St ω) : String := st.cold.baseFile
+@[inline] def St.trackCols (st : St ω) : Array Nat := st.tr.trackCols
+@[inline] def St.trackExps (st : St ω) : Array Nat := st.tr.trackExps
+@[inline] def St.trackSpellFiles (st : St ω) : Array Nat := st.tr.trackSpellFiles
+@[inline] def St.trackSpellBegs (st : St ω) : Array Nat := st.tr.trackSpellBegs
+@[inline] def St.trackSpellEnds (st : St ω) : Array Nat := st.tr.trackSpellEnds
+@[inline] def St.trackOuts (st : St ω) : Array Nat := st.tr.trackOuts
+@[inline] def St.trackSites (st : St ω) : Array Nat := st.tr.trackSites
+@[inline] def St.trackSources (st : St ω) : Array (String × Option ByteArray) := st.tr.trackSources
+@[inline] def St.trackSourceIds (st : St ω) : HashMap String Nat := st.tr.trackSourceIds
+@[inline] def St.trackDirect (st : St ω) : Array (Nat × Nat) := st.tr.trackDirect
+@[inline] def St.trackDirs (st : St ω) : Array Nat := st.tr.trackDirs
+@[inline] def St.macroLog (st : St ω) : Array (Nat × String × Option Macro) := st.tr.macroLog
+@[inline] def St.trackIncls (st : St ω) : Array (Nat × Nat × Nat) := st.tr.trackIncls
+@[inline] def St.nextInst (st : St ω) : Nat := st.tr.nextInst
+@[inline] def St.trackEmbeds (st : St ω) : Array (Nat × Nat × Nat × Nat × Nat) := st.tr.trackEmbeds
+@[inline] def St.argLines (st : St ω) : Array Nat := st.tr.argLines
+@[inline] def St.lastClose (st : St ω) : Option Tok := st.tr.lastClose
 
 /-- The preprocessor's monad. With `ω = IO.RealWorld` it is `StateRefT St IO`. -/
 abbrev PPM (ω : Type) := StateRefT' ω (St ω) (EST IO.Error ω)

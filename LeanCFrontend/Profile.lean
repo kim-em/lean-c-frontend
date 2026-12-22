@@ -10,9 +10,12 @@ A profile names feature classes that a consumer does not support. The
 elaborator rejects each use of a rejected class with an ordinary error
 diagnostic, `profile.NAME`, and the preprocessors (both of them) see the
 matching predefined macros (`__STDC_NO_VLA__`, `__STDC_NO_ATOMICS__`,
-`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`, no `__STDC_IEC_559__`, and the
+`__STDC_NO_COMPLEX__`, no `__SIZEOF_INT128__`, no `__STDC_IEC_559__`, no
+`__GCC_ATOMIC_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`, and the
 frontend's own `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__` and
-`__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`). One
+`__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__`) and feature queries (`__has_builtin`
+0 for the libc builtins and for the alloca builtins,
+`__has_extension(c_atomic)` 0). One
 class, `annex-f`, has no construct to reject and changes only the macros. `docs/INTERFACE.md`,
 *Elaboration profiles*, says exactly what each class covers.
 -/
@@ -42,10 +45,11 @@ inductive ProfileFeature where
   /-- `long double` in every type position written in the program
   (declarations, casts, `sizeof` and `_Alignof` operands, compound
   literals, `_Generic` associations), on every target, and every value of
-  type `long double` (#79). Values are supported only on a target whose
-  `long double` is binary64 (`x86_64-linux-ldbl64`, GCC's
-  `-mlong-double-64`); on the others they are always rejected, with
-  `unsupported.long-double`. -/
+  type `long double` (#79). Without the profile, values are supported on a
+  target whose `long double` is binary64 (`x86_64-linux-ldbl64`, GCC's
+  `-mlong-double-64`), x87 extended (`x86_64-linux`) or binary128
+  (`aarch64-linux`) (`Target.floatSupported`); on any other they are
+  always rejected, with `unsupported.long-double`. -/
   | longDouble
   /-- `_BitInt` (always rejected, with `unsupported.bitint`, until it is
   supported). -/
@@ -98,6 +102,29 @@ inductive ProfileFeature where
   undefined, C11 6.3.1.4p1, rather than unspecified with `FE_INVALID`,
   F.4). -/
   | annexF
+  /-- A tag body (`struct`, `union` or `enum` with `{`) that the
+  elaborator declares out of source order: in the arguments of the atomic
+  builtins, and in the operands of `__builtin_va_start` after the first
+  (which C23 discards) (`Syntax.NestedTags`). A stopgap of #347, whose
+  other positions the elaborator now gets right. -/
+  | nestedTagBody
+  /-- Formerly a stopgap of #347: a block-scope array of unknown size whose
+  initialiser's designators name it. The elaborator now types such an
+  initialiser with the array in scope (C11 6.2.1p7), so the class rejects
+  nothing; it is kept so that `--reject=array-self-init` still parses. -/
+  | arraySelfInit
+  /-- GCC's `__builtin_alloca`, `__builtin_alloca_with_align` and
+  `__builtin_alloca_with_align_and_max`, and in the GNU dialects the calls
+  of `alloca` that GCC treats as the builtin (glibc's `<alloca.h>` defines
+  `alloca` as `__builtin_alloca`): storage that lives until the function
+  returns (#365). `__has_builtin` is 0 for the three builtins. -/
+  | alloca
+  /-- GNU `__alignof__` of an indirection whose value depends on how GCC
+  folds its pointer operand, or of an expression whose value depends on
+  whether GCC gives it an aligned type, in ways the frontend does not
+  follow (#356): always rejected, with `unsupported.alignof-expr` (docs/AST.md,
+  *Operators*, `alignofType`). -/
+  | alignofExpr
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 namespace ProfileFeature
@@ -106,7 +133,8 @@ namespace ProfileFeature
 def all : Array ProfileFeature :=
   #[.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal, .complex, .int128, .longDouble,
     .bitInt, .memcpyNonConstant, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-    .modeAttr, .machineConstraint, .libcBuiltin, .annexF]
+    .modeAttr, .machineConstraint, .libcBuiltin, .annexF, .nestedTagBody, .arraySelfInit, .alloca,
+    .alignofExpr]
 
 /-- The class's name: in `--reject=`, in the JSON form of an environment,
 and in its diagnostic's identifier (`profile.NAME`). -/
@@ -129,6 +157,10 @@ def name : ProfileFeature → String
   | .machineConstraint => "machine-constraint"
   | .libcBuiltin => "libc-builtin"
   | .annexF => "annex-f"
+  | .nestedTagBody => "nested-tag-body"
+  | .arraySelfInit => "array-self-init"
+  | .alloca => "alloca"
+  | .alignofExpr => "alignof-expr"
 
 instance : ToString ProfileFeature := ⟨name⟩
 
@@ -157,6 +189,10 @@ def description : ProfileFeature → String
   | .machineConstraint => "machine-specific asm constraint letters"
   | .libcBuiltin => "GCC's libc string, memory and checking builtins"
   | .annexF => "conformance to Annex F (IEC 60559 floating-point arithmetic)"
+  | .nestedTagBody => "structure, union and enumeration bodies in nested positions"
+  | .arraySelfInit => "nothing (formerly arrays of inferred length whose initializer names the array)"
+  | .alloca => "__builtin_alloca and its variants"
+  | .alignofExpr => "__alignof__ whose value depends on how GCC folds or types its operand"
 
 end ProfileFeature
 

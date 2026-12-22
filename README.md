@@ -27,10 +27,11 @@ lake build                 # library and the lean-cfront executable
 
 ## Lean toolchain
 
-Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc1`, tracking every Lean release
+Pinned in `lean-toolchain`, currently `leanprover/lean4:v4.38.0-rc2`, tracking every Lean release
 candidate and stable release. This repository, lean-hardware-float, lean-verified-asm,
 lean-verified-c-compiler and Kraken share one toolchain and are bumped together (PLAN.md,
-*Ground rules*). The bumps are kept current by an AI agent, see
+*Ground rules*), one PR per repository, so another repository's `main` may briefly still pin the
+previous version. The bumps are kept current by an AI agent, see
 [kim-em/toolchain-bumps](https://github.com/kim-em/toolchain-bumps).
 
 ## Releases
@@ -64,9 +65,18 @@ Options: `-I/-D/-U/-include`, `-E`, `-o`, `-std=c11|c17|c23|gnu11|gnu17|gnu23`,
 `--target=x86_64-linux|aarch64-linux|x86_64-linux-ldbl64`, `-mlong-double-64` (GCC's option:
 `long double` is binary64, the target `x86_64-linux-ldbl64`), `--cpp=internal|external` (default internal), `--cc=CC`,
 `--max-preprocessed-size=BYTES`,
-`--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`,
-`--no-check`, `-w` and `--reject=CLASS,...` (an elaboration profile:
-`docs/INTERFACE.md`, *Elaboration profiles*). The exit status is 0 on
+`--emit=json|c|summary`, `--diagnostics=text|json`, `-fpermissive`, `-fcommon` (GCC's: external
+tentative definitions are common symbols; `docs/INTERFACE.md`, *Tentative definitions*),
+`--empty-params-as-void` (a call with arguments of a function defined with `()` is refused, as C23's
+`(void)` would; `docs/INTERFACE.md`, *Empty parameter lists*), `-Werror=NAME`, `-Wno-error=NAME`,
+`-WNAME` and `-Wno-NAME` (GCC's, for the names `--warning-names` lists; `docs/INTERFACE.md`,
+*Warning options*), `--warning-names`, `--capabilities`,
+`--no-check`, `-w`, `--reject=CLASS,...` (an elaboration profile:
+`docs/INTERFACE.md`, *Elaboration profiles*) and `--elementwise-builtins`
+(Clang's `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}`
+on `float` and `double`, which `lean.h` uses: `docs/AST.md`, *Builtins*), and `--minimal-math`
+(a `<math.h>` with `isnan` and `signbit` alone, on functions that read the bits, with no pragma
+and no builtin: `docs/PREPROCESSING.md`, *The frontend's headers*). The exit status is 0 on
 success and 1 on errors. From Lean, `LeanCFrontend.elaborate` is the pure
 entry point (`docs/INTERFACE.md`, *The Lean API*).
 Test aids: `--emit=parse`, `--emit=layout` and `--emit=data` (the syntax
@@ -88,7 +98,13 @@ scripts/test.sh --allow-skips  # the full suite on a machine without every prere
 scripts/test.sh --list     # the groups of the full tier (with --quick, of the quick one)
 tests/perf/run.sh          # just the performance and scaling tests
 scripts/audit.sh           # no sorry, axiom, @[extern] or @[implemented_by]
+AUDIT_FULL=1 scripts/audit.sh  # the same, reusing no cached module result
 ```
+
+The audit reuses, from `.lake/audit-cache/`, the result of every module
+whose `.olean` files, transitive imports, toolchain and audit tool are
+unchanged since its last check, so its output is that of a full run;
+CI runs the full check.
 
 Per-push CI (`.github/workflows/ci.yml`) runs the build, the audit and the
 quick tier, and stays fast. The nightly workflow (`nightly.yml`) runs the

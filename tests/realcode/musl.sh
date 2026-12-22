@@ -135,6 +135,8 @@ printf 't/p PASS PASS\nt/x FAIL[[status_1]1] FAIL[[status_1]1]\n' > "$st/results
 echo "another failure" > "$st/emit/t/x.out"; echo "another failure" > "$st/ref/t/x.out"
 selftest "another failure in both builds than the documented one" 1 lt_check "$st" "$st/list.txt"
 
+# Not fetched when the staged collection hashes none of its projects.
+if staged_skipped musl && staged_skipped musl-crt && staged_skipped musl-generic && staged_skipped musl-excluded; then staged_finish musl.sh; fi
 fetch musl-1.2.5.tar.gz https://musl.libc.org/releases/musl-1.2.5.tar.gz \
   a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4 || exit 1
 src=$(unpack "$CACHE/musl-1.2.5.tar.gz") || { echo "FAIL extracting musl"; exit 1; }
@@ -144,7 +146,14 @@ M="$src/musl-1.2.5"
 . "$HERE/musl-setup.sh"
 gen="$work/musl-gen"
 musl_gen "$M" "$gen" || { echo "FAIL musl: the generated headers"; exit 1; }
-musl_flags "$gen"; flags=("${musl_flags[@]}")
+# The generated headers' -I paths relative to M, where every run of the
+# frontend and of GCC with these flags starts: an absolute path names the
+# temporary directory in the line markers of the preprocessed text, and the
+# staged oracle's hashes (`staged_hash`, which replaces the path but cannot
+# undo the offsets after it) would depend on the length of TMPDIR (#337).
+rgen=$(realpath --relative-to="$M" "$gen") && [ -d "$M/$rgen/obj/include" ] ||
+  { echo "FAIL musl: no path to the generated headers from $M"; exit 1; }
+musl_flags "$rgen"; flags=("${musl_flags[@]}")
 export UNIT_GCC_FLAGS="-ffreestanding -nostdinc -fno-stack-protector -frounding-math -fexcess-precision=standard -fno-strict-aliasing"
 export UNIT_KEEP_DIRS=1
 
@@ -182,6 +191,11 @@ units musl-crt "$M" "$o" c99 lib "${flags[@]}" -DCRT -- crt/crt1.c
 [ $units_ok = 1 ] || musl_ok=0
 units musl-generic "$M" "$o/generic" c99 lib "${flags[@]}" -- "${generic_in[@]}"
 [ $units_ok = 1 ] || musl_ok=0
+
+if [ -n "${STAGED_HASHES:-}" ]; then
+  staged_hash_excluded musl-excluded "$M" c99 "${flags[@]}" -- "${excluded[@]}"
+  staged_finish musl.sh
+fi
 
 # excluded FILE FLAGS...: the frontend's diagnostics of an excluded file (for
 # excluded.py), and GCC's object of it.
@@ -255,7 +269,7 @@ lt_tar="$CACHE/libc-test-$LTC.tar"
 if [ ! -f "$lt_tar" ] || ! echo "$LTSHA  $lt_tar" | sha256sum -c --quiet - 2>/dev/null; then
   g=$(mktemp -d "$work/git.XXXXXX")
   git init -q --bare "$g" &&
-    timeout 600 git -C "$g" fetch -q https://repo.or.cz/libc-test.git '+refs/heads/*:refs/heads/*' &&
+    backoff "fetching libc-test" timeout 600 git -C "$g" fetch -q https://repo.or.cz/libc-test.git '+refs/heads/*:refs/heads/*' &&
     git -C "$g" -c core.autocrlf=false archive --format=tar --prefix=libc-test/ "$LTC" > "$lt_tar.tmp" &&
     mv "$lt_tar.tmp" "$lt_tar" || { echo "FAIL fetching libc-test $LTC"; exit 1; }
 fi

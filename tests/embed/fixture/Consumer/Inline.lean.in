@@ -1,0 +1,88 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendEmbed
+
+/-! The module of inline units (`inline_c`, #220) of tests/embed/run.sh,
+with the manifest `inline.json` at the package's root, whose root
+`Consumer` is this file's directory. -/
+
+open Lean Elab Command LeanCFrontend
+
+/-- `<stdint.h>` from the toolchain's Clang headers, and a quoted include
+from this file's directory. -/
+def unit : Embed.Included := inline_c ⸨c|
+#include <stdint.h>
+#include "inline.h"
+uint64_t vx_double(uint64_t x) { return x + x + K; }
+const char *name = __FILE__;
+⸩ using "../inline.json"
+
+def rawSource : String := "
+int r(void) { return 1; }
+"
+
+/-- The same in a raw string literal. -/
+def raw : Embed.Included := inline_c r#"
+int r(void) { return 1; }
+"# using "../inline.json"
+
+/-- A unit inside a proof, which Lean elaborates asynchronously. -/
+theorem inProof : True := by
+  have _ := inline_c ⸨c|int q;⸩ using "../inline.json"
+  trivial
+
+-- The literals, as text, for the comparison of two checkouts.
+#eval show CommandElabM Unit from do
+  for n in [``unit, ``raw] do
+    let some c := (← getEnv).find? n | throwError "no literal"
+    logInfo m!"inline-digest {n} {Sha256.hexDigest (toString c.value!).toUTF8}"
+
+-- The logical names, `__FILE__`, and the quoted include's lookup in this
+-- file's directory.
+#eval show CommandElabM Unit from do
+  let strs := unit.elaborated.program.strings.toList.map fun s =>
+    String.ofList (s.units.toList.dropLast.map Char.ofNat)
+  let evs := unit.record.events.toList
+  logInfo m!"inline-main {unit.record.main} {raw.record.main}"
+  logInfo m!"inline-file {strs.contains "Consumer/Inline.unit.c"}"
+  logInfo m!"inline-quoted {evs.contains (.lookup "Consumer/inline.h" true) && evs.any (· matches .read "Consumer/inline.h" (some _))}"
+  logInfo m!"inline-stdint {evs.any (· matches .read "clang/stdint.h" (some _))}"
+  logInfo m!"inline-no-primary-read {!(evs.any fun e => e.path == unit.record.main)}"
+
+-- The units' bytes, exactly as written, which the kernel reduces too.
+#eval show CommandElabM Unit from do
+  let u := "\n#include <stdint.h>\n#include \"inline.h\"\n" ++
+    "uint64_t vx_double(uint64_t x) { return x + x + K; }\nconst char *name = __FILE__;\n"
+  logInfo m!"inline-source {raw.source == rawSource.toUTF8 && unit.source == u.toUTF8}"
+example : raw.source.size = 27 := by decide +kernel
+
+-- The decoded literal equals `elaborateBytes` on the same input.
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok l ← Pinned.load (dir / "../inline.json").toString (some (← Embed.sysroot)) | throwError "load"
+  let .ok r ← Pinned.runInline l raw.record.main rawSource.toUTF8 | throwError "run"
+  match elaborateBytes r.env r.source r.file with
+  | .ok e => logInfo m!"inline-decoded-equals {Pinned.sameElaborated e raw.elaborated && e.program == raw.elaborated.program && r.record == raw.record}"
+  | .error _ => logInfo "inline-decoded-equals elaborateBytes-failed"
+
+-- A property of the literal decided by kernel reduction.
+set_option maxHeartbeats 2000 in
+theorem unit_functions : unit.elaborated.program.functions.map (·.name) = #["vx_double"] := by decide +kernel
+
+#eval show CommandElabM Unit from do
+  let ax ← liftCoreM (Lean.collectAxioms ``unit_functions)
+  logInfo m!"inline-kernel-decided {ax.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice])}"
+
+-- The manifest, frozen (#463): `inline.json`, whose digest is the
+-- record's, by the kernel.
+set_option maxHeartbeats 200000 in
+theorem unit_manifest : unit.manifest.digest = unit.record.manifest := by decide +kernel
+
+#eval show CommandElabM Unit from do
+  let dir := (System.FilePath.mk (← getFileName)).parent.getD "."
+  let .ok m := Pinned.Manifest.parse (← IO.FS.readFile (dir / "../inline.json")) | throwError "parse"
+  let ax ← liftCoreM (Lean.collectAxioms ``unit_manifest)
+  logInfo m!"inline-manifest {unit.manifest.toJson.render == m.toJson.render && raw.manifest.digest == raw.record.manifest &&
+    ax.all (· ∈ [``propext, ``Quot.sound, ``Classical.choice])}"

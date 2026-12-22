@@ -1,0 +1,2 @@
+internal: reconstruction ok: 88 nodes (29 of several pieces, 40 with a macro invocation, 4 from several files), 44 exact, 5 re-parsed
+external: reconstruction ok: 88 nodes (0 of several pieces, 0 with a macro invocation, 0 from several files), 88 exact, 38 re-parsed

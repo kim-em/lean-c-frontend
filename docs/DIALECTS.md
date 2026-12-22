@@ -21,8 +21,74 @@ for example) is an error, except:
   with 3: not a program's file that merely expands a system header's
   macros; `docs/INTERFACE.md`, *Elaboration profiles*).
 
-GCC's `-pedantic-errors` behaves the same way. The tests in `tests/elab`
+GCC's `-pedantic-errors` behaves the same way. So does `return e;` with
+a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
+*Statements*), which GCC accepts in every `-std` without
+`-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
+
+## Pointers to character types of different signedness
+
+In every dialect, a conversion as if by assignment between pointers to two
+distinct types among `char`, `signed char` and `unsigned char`, with the
+same `const` and `volatile` qualifiers and neither `_Atomic`, is accepted
+with the warning `conv.char-pointer-sign` (#418), as GCC accepts it with
+-Wpointer-sign (C17 6.5.16.1p1 forbids it; 5.1.1.3 requires only a
+diagnostic). It applies to simple assignment, a fixed parameter of a
+prototyped call, `return` and a scalar initialiser (also an aggregate's
+subobject, and with static storage, where the initialiser must still be
+a constant expression), and converts as the cast to the target type does
+(`docs/AST.md`, *Conversions*). GCC 14, black-box, with `-std=gnu17
+-Wall -Wextra -pedantic`, accepts more, and these stay errors here (GCC's
+`-pedantic-errors` rejects them all; `-fpermissive` makes the first three,
+conversions as if by assignment, warnings, as it did before, but not the
+comparisons):
+
+| Program | GCC 14 | The frontend |
+|---|---|---|
+| `char *` to `const unsigned char *` or `volatile unsigned char *` (so `strlen(ubuf)`) | -Wpointer-sign | `conv.incompatible-pointer` |
+| `const char *` to `unsigned char *` | -Wdiscarded-qualifiers | `conv.incompatible-pointer` |
+| `int *` to `unsigned *`, `short *` to `unsigned short *` | -Wpointer-sign | `conv.incompatible-pointer` |
+| `p == q`, `p < q` for `char *p; unsigned char *q;` | -Wcompare-distinct-pointer-types | `conv.incompatible-pointer` |
+
+Like the frontend, GCC 14 rejects `char **` to `unsigned char **`,
+pointers to arrays and to functions of such types, an `_Atomic char *`,
+`c ? p : q` (6.5.15p3) and `p - q`, and passes a variadic or unprototyped
+argument without a diagnostic; and in `_Generic` neither matches a
+`char *` with an `unsigned char *` association.
+
+The warning options (#473; docs/INTERFACE.md, *Warning options*) treat
+these diagnostics as GCC's warnings: `-Wno-pointer-sign` silences
+`conv.char-pointer-sign` and `-Werror=pointer-sign` makes it an error;
+`-Wno-error=incompatible-pointer-types` makes the `conv.incompatible-pointer`
+errors of the table warnings (GCC 14's default error
+-Wincompatible-pointer-types), except for those of the last row (GCC's
+-Wcompare-distinct-pointer-types, a warning the frontend does not give),
+and `-Werror=pointer-sign` keeps those of the rows GCC diagnoses with
+-Wpointer-sign errors.
+
+## Empty parameter lists
+
+In C23 (`c23`, `gnu23`), `()` in a function declarator is `(void)`
+(C23 6.7.6.3p13): the function has a prototype with no parameters, and an
+identifier list is `decl.identifier-list`. Before C23, `()` is an empty
+identifier list, without a prototype (C17 6.7.6.3p14): a call with
+arguments is accepted, and if the arguments, after the default argument
+promotions, do not match the parameters of the definition it reaches
+(none, for a definition with `()`), it is undefined behaviour if it runs
+(6.5.2.2p6).
+
+The option `--empty-params-as-void` (#430, #460; `Options.emptyParamsAsVoid`;
+docs/INTERFACE.md, *Empty parameter lists*), off by default, only refuses
+programs, in the dialects before C23: a call with arguments whose callee
+designates a function whose definition has `()` (`void f() { ... }`), as
+`f(1)`, `(f)(1)`, `(&f)(1)` or `(*f)(1)`, before or after the definition,
+is `expr.call-args`, as it is in C23. The definition keeps its C17 type,
+without a prototype, so every construct that compares function types
+(`_Generic`, `__builtin_types_compatible_p`, composite types) means what it
+means without the option, and a program without such a call elaborates to
+the same AST. A call through a pointer object is not traced and is
+accepted. In C23 the option changes nothing.
 
 ## C99
 
@@ -107,7 +173,7 @@ The acceptance tests are `tests/elab/ok/c23.c` and
 | `nullptr` and `nullptr_t` (`typeof(nullptr)`, and `<stddef.h>` on every host: where the host's header has no `nullptr_t`, as with GCC 11 and Clang 15, the frontend's `<stddef.h>` declares it) | |
 | `va_start(ap, ...)` (glibc's `<stdarg.h>`: `__builtin_va_start(ap, 0)`) | arguments after the `va_list` are ignored, with no warning |
 | `[[deprecated]]`, `[[fallthrough]]`, `[[maybe_unused]]`, `[[nodiscard]]`, `[[noreturn]]`, `[[unsequenced]]`, `[[reproducible]]`, and `[[gnu::...]]` | `gnu::` attributes go through the GNU attribute handling |
-| `typeof`, `typeof_unqual` | `typeof` is also a GNU keyword |
+| `typeof`, `typeof_unqual` | `typeof` is also a GNU keyword, `__typeof__` before C23; in `c23` and `gnu23`, as in GCC, `typeof` and `typeof_unqual` (not `__typeof__`) drop the qualifiers of a qualified function type and of a pointer to one (docs/AST.md, *Qualified function types*) |
 | binary constants, digit separators, `u8` character constants | binary constants are also GNU |
 | `= {}` | also GNU |
 | unnamed parameters in function definitions | |
@@ -136,9 +202,12 @@ Its declaration must meet these constraints:
   a floating value.
 - A pointer member's initialiser is a null pointer constant.
 - No part of the object is `volatile` or `restrict` qualified
-  (`decl.constexpr-qualifier`).
+  (`decl.constexpr-qualifier`), and its type is not variably modified
+  (`decl.constexpr-variably-modified`).
 - The declaration is *underspecified* (6.7.1p12): it defines no structure,
-  union or enumeration (`decl.constexpr-tag-definition`). It may not
+  union or enumeration, and its initialiser declares none either (GCC:
+  "defined in underspecified object initializer"; statement expressions
+  and compound literals included) (`decl.constexpr-tag-definition`). It may not
   redeclare an identifier already declared in the same scope
   (`decl.constexpr-redeclared`).
 

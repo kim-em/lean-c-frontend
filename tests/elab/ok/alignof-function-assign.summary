@@ -1,0 +1,26 @@
+composite #1 struct S: size 8, align 8
+  a: long at byte 0
+composite #2 struct <anonymous>: size 16, align 8
+  a: long [2] at byte 0
+object p: long *, external linkage, declaration, align 8
+object q: long *, external linkage, declaration, align 8
+object x: long, external linkage, declaration, align 8
+object arr: long [4], external linkage, declaration, align 16
+object cp: char *, external linkage, declaration, align 8
+object i: int, external linkage, declaration, align 4
+object lp: L32 *, external linkage, declaration, align 8
+object lq: L32 *, external linkage, declaration, align 8
+object sp: struct S *, external linkage, tentative definition, align 8
+object tx: long, external linkage, tentative definition, align 8, thread-local
+object aq: _Atomic(long *), external linkage, tentative definition, align 8
+object sx: long, none linkage, definition, align 8, symbol sx.fn.0
+  data: zeros 8
+function g: void (void), external linkage, no definition, align 32
+function h: void (void), external linkage, no definition, align 16
+function k: void (void), external linkage, no definition, align 64
+function m: void (void), external linkage, no definition, align 64
+function n: void (void), external linkage, no definition
+function d: void (void), external linkage, external definition, align 16
+function late: void (void), external linkage, no definition, align 32
+function f: long *(void), external linkage, no definition
+function fn: int (void), external linkage, external definition

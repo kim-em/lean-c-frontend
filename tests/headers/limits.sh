@@ -179,6 +179,11 @@ done > "$WORK/builtins.txt"
   for q in 'extension(c_atomic)' 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
     printf '#if __has_%s\nlcf_has %s 1\n#else\nlcf_has %s 0\n#endif\n' "$q" "$q" "$q"
   done
+  # Clang's __building_module, which its own headers test (#213): 0.
+  printf '#if defined __building_module && __building_module(_Builtin_stddef) == 0\nlcf_has building_module 0\n#endif\n'
+  # It is the same function-like macro with both preprocessors: a bare
+  # name is not replaced, and with an argument it is 0.
+  printf '#define lcf_s(x) #x\n#define lcf_t(x) lcf_s(x)\nlcf_bm lcf_t(__building_module) lcf_t(__building_module(m))\n'
 } > "$WORK/has.c"
 { echo "lcf_defined 1"
   sed 's/$/ 1/; s/^/lcf_has /' "$WORK/builtins.txt"
@@ -193,13 +198,16 @@ done > "$WORK/builtins.txt"
   for q in 'feature(c_atomic)' 'feature(c_static_assert)' 'extension(c_generic_selections)'; do
     echo "lcf_has $q 0"
   done
+  echo "lcf_has building_module 0"
+  echo 'lcf_bm "__building_module" "0"'
 } > "$WORK/has.want"
 
 fail=0
 selfchecked=0
 for cc in $CCS; do
   family=gcc
-  "$cc" -dM -E -x c /dev/null | grep -q '^#define __clang__ ' && family=clang
+  macros=$("$cc" -dM -E -x c /dev/null)
+  grep -q '^#define __clang__ ' <<< "$macros" && family=clang
   for std in c11 gnu23; do
     for cpp in internal external; do
     if ! "$BIN" --target="$TARGET" --cc="$cc" --cpp=$cpp -std=$std -E "$WORK/has.c" > "$WORK/has.i" 2> "$WORK/err.txt" \

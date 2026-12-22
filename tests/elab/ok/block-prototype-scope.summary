@@ -1,0 +1,20 @@
+object hp: int (*)(int, int), external linkage, definition, align 8
+  data: addr h+0
+function f: int (unsigned char *), internal linkage, internal definition
+function hidden: void (void), internal linkage, internal definition
+function use_f: int (void), external linkage, external definition
+function g: int (int), external linkage, no definition
+function g_proto: void (void), external linkage, external definition
+function use_g: int (void), external linkage, external definition
+function h_proto: void (void), external linkage, external definition
+function h: int (char *), external linkage, no definition
+function use_h: int (void), external linkage, external definition
+function k_proto: void (void), external linkage, external definition
+function k: int (int (*)[3]), external linkage, no definition
+function use_k: int (void), external linkage, external definition
+function r_proto: void (void), external linkage, external definition
+function r: int (*(void))[3], external linkage, no definition
+function use_r: int (void), external linkage, external definition
+function m: int (long), external linkage, no definition
+function use_m: int (void), external linkage, external definition
+function use_m2: int (void), external linkage, external definition

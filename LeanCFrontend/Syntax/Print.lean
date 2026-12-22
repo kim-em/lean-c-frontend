@@ -128,6 +128,12 @@ def tokKind : TokKind → String
 
 def joinSep (sep : String) (xs : Array String) : String := sep.intercalate xs.toList
 
+/-- The opening of a `typeof` specifier: `__typeof__(`, or the C23
+spelling (`std`, which only the C23 dialects lex) `typeof(` or
+`typeof_unqual(`. -/
+def typeofWord (unqual std : Bool) : String :=
+  if unqual then "typeof_unqual(" else if std then "typeof(" else "__typeof__("
+
 mutual
 
 /-- The precedence level of an expression's top production: 15 for primary
@@ -140,7 +146,7 @@ partial def level : Expr → Nat
   | .postInc .. | .postDec .. | .compoundLit .. | .vaArg .. | .offsetof ..
   | .typesCompatible .. | .paren .. => 15
   | .unary .. | .sizeofExpr .. | .sizeofType .. | .alignofType .. | .alignofExpr ..
-  | .extension .. | .realImag .. => 14
+  | .extension .. | .realImag .. | .labelAddr .. => 14
   | .cast .. => 13
   | .binary _ op _ _ => binaryLevel op
   | .cond .. => 2
@@ -200,7 +206,7 @@ partial def expr : Expr → String
   | .arrow _ p f => postfixOperand p ++ "->" ++ f
   | .postInc _ e => postfixOperand e ++ "++"
   | .postDec _ e => postfixOperand e ++ "--"
-  | .compoundLit _ t init => "(" ++ typeName t ++ ")" ++ initList init
+  | .compoundLit _ t init _ => "(" ++ typeName t ++ ")" ++ initList init
   | .unary _ op e =>
     -- `++` and `--` take a unary expression, the others a cast expression.
     let k := match op with | .preInc | .preDec => 14 | _ => 13
@@ -233,6 +239,7 @@ partial def expr : Expr → String
     "__builtin_types_compatible_p(" ++ typeName a ++ ", " ++ typeName b ++ ")"
   | .extension _ e => "__extension__ " ++ atLevel 13 e
   | .realImag _ im e => (if im then "__imag__ " else "__real__ ") ++ atLevel 13 e
+  | .labelAddr _ n => "&&" ++ n
   | .paren _ e => "(" ++ expr e ++ ")"
 
 /-- A constant expression (a conditional expression). -/
@@ -288,7 +295,7 @@ partial def structMember : StructMember → String
           (if as.isEmpty then "" else " " ++ attrs as)
     declSpecs specs ++ " " ++ joinSep ", " d ++ "; "
   | .staticAssert _ c m =>
-    "_Static_assert(" ++ constExpr c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ "); "
+    "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ "); "
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
 
 partial def enumSpec : EnumSpec → String
@@ -307,8 +314,8 @@ partial def typeSpec : TypeSpec → String
   | .struct _ s => structSpec s
   | .enum _ e => enumSpec e
   | .typedefName _ n => n
-  | .typeofExpr _ u e => (if u then "typeof_unqual(" else "__typeof__(") ++ expr e ++ ")"
-  | .typeofType _ u t => (if u then "typeof_unqual(" else "__typeof__(") ++ typeName t ++ ")"
+  | .typeofExpr _ u d e => typeofWord u d ++ expr e ++ ")"
+  | .typeofType _ u d t => typeofWord u d ++ typeName t ++ ")"
   | .atomic _ t => "_Atomic(" ++ typeName t ++ ")"
 
 partial def declSpec : DeclSpec → String
@@ -342,7 +349,7 @@ partial def directDecl : DirectDecl → String
     let inner := (if st then "static " else "") ++ String.join (qs.toList.map fun q => qual q ++ " ")
     let sz := match size with
       | .none => ""
-      | .star => "*"
+      | .star _ => "*"
       | .expr e => operand e
     directDecl d ++ "[" ++ inner ++ sz ++ "]" ++ (if as.isEmpty then "" else attrs as)
   | .func _ d ps as => directDecl d ++ "(" ++ params ps ++ ")" ++ (if as.isEmpty then "" else attrs as)
@@ -364,7 +371,7 @@ partial def typeName : TypeName → String
 partial def initDeclarator : InitDeclarator → String
   | .mk _ lead d lbl as init =>
     attrs lead ++ declarator d ++
-      (match lbl with | some s => " __asm__(" ++ strLit s ++ ")" | none => "") ++
+      (match lbl with | some (_, s) => " __asm__(" ++ strLit s ++ ")" | none => "") ++
       (if as.isEmpty then "" else " " ++ attrs as) ++
       (match init with | some i => " = " ++ initializer i | none => "")
 
@@ -374,7 +381,7 @@ partial def declaration : Declaration → String
   | .mk _ specs inits =>
     declSpecs specs ++ (if inits.isEmpty then "" else " " ++ joinSep ", " (inits.map initDeclarator)) ++ ";"
   | .staticAssert _ c m =>
-    "_Static_assert(" ++ constExpr c ++ (match m with | some s => ", " ++ strLit s | none => "") ++ ");"
+    "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ ");"
 
 partial def asmStmt : AsmStmt → String
   | .mk _ quals tmpl ext outs ins clobs labels =>
@@ -416,12 +423,14 @@ partial def stmt (n : Nat) : Stmt → String
     "for (" ++ ini ++ " " ++ (match c with | some c => expr c | none => "") ++ "; " ++
       (match st with | some e => expr e | none => "") ++ ") " ++ stmt n s
   | .goto _ l => "goto " ++ l ++ ";"
+  | .computedGoto _ e => "goto " ++ prefixOp "*" (expr e) ++ ";"
   | .continue _ => "continue;"
   | .break _ => "break;"
   | .return _ e => "return" ++ (match e with | some e => " " ++ expr e | none => "") ++ ";"
   | .asm a => asmStmt a ++ ";"
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
   | .withPragma _ t s => "\n#pragma " ++ t ++ "\n" ++ indent n ++ stmt n s
+  | .attributed _ as s => attrs as ++ stmt n s
 
 partial def blockItem (n : Nat) : BlockItem → String
   | .decl d => declaration d

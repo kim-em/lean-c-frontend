@@ -22,12 +22,14 @@
 #     under qemu-aarch64 through tests/aarch64/runguest.py, with the layout
 #     and static data cross-checks on every program and output;
 #   - a cross compiler configured for -fshort-enums is rejected;
-#   - complex arithmetic and the floating-point environment through the
-#     interpreter, against the cross compiler;
+#   - complex arithmetic, the floating-point environment and the bytes of
+#     NaNs through the interpreter, against the cross compiler;
 #   - the interpreter's programs (tests/interp/progs), which tests/emitc/run.sh
 #     compiles but does not run, run under qemu-aarch64 against their
 #     --emit=c round trip and their expect files (tests/aarch64/roundtrip.sh);
-#   - the integration fixtures (tests/integration/run.sh).
+#   - the integration fixtures (tests/integration/run.sh);
+#   - Clang's elementwise builtins (tests/elementwise/run.sh), but its parts
+#     that use the pinned Clang and lean.h, which are native only.
 #
 # AARCH64_CC names the cross compiler (default aarch64-linux-gnu-gcc), its
 # readelf and objcopy are TRIPLE-readelf and TRIPLE-objcopy for the triple
@@ -99,13 +101,20 @@ run "preprocessor agreement" env CC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/c
 # program's --emit=c output for the target, cross-compiled, behaves as the
 # original. Likewise the programs of the floating-point environment
 # (fenv_*.c, compiled with their `gcc-flags`), whose complex products and
-# quotients, and conversions, GCC computes with its run-time library.
+# quotients, and conversions, GCC computes with its run-time library. And
+# the programs that read the bytes of NaNs (nan_bytes.c, and isnan of the
+# minimal <math.h>, with `--minimal-math` on one of their first two
+# lines), binary128 long double ones among them (docs/INTERP.md, Floating
+# point).
 complex_interp() {
-  local w f n ok=0 bad=0 skip=0 eok=0 st est r d needs major
+  local w f n ok=0 bad=0 skip=0 eok=0 st est r d needs major mm
   w="$(mktemp -d)"
   major=$("$CROSS" -dumpversion | cut -d. -f1)
-  for f in "$ROOT"/tests/interp/progs/complex_*.c "$ROOT"/tests/interp/progs/fenv_*.c; do
+  for f in "$ROOT"/tests/interp/progs/complex_*.c "$ROOT"/tests/interp/progs/fenv_*.c \
+      "$ROOT"/tests/interp/progs/nan_bytes.c "$ROOT"/tests/interp/progs/minimal_math.c \
+      "$ROOT"/tests/emitc/progs/minimal_math_nan.c; do
     n=$(basename "$f")
+    mm=(); if head -2 "$f" | grep -q -- '--minimal-math'; then mm=(--minimal-math); fi
     needs=$(head -2 "$f" | sed -n 's|.*needs-gcc: \([0-9]*\).*|\1|p')
     if [ -n "$needs" ] && [ "$major" -lt "$needs" ]; then skip=$((skip+1)); continue; fi
     # `gcc-flags: FLAGS` on the first two lines (tests/interp/run.sh).
@@ -115,7 +124,7 @@ complex_interp() {
       echo "FAIL $n: the cross compiler rejects it"; head -3 "$w/err"; bad=$((bad+1)); continue
     fi
     $RUN "$w/p" > "$w/gcc.out"; st="exit $?"
-    timeout 300 "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" -w --run "$f" \
+    timeout 300 "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" "${mm[@]}" -w --run "$f" \
       > "$w/run.out" 2> "$w/run.err"
     d=$(python3 -I "$ROOT/tests/interp/compare.py" prog "$w/run.out" "$w/gcc.out" "$st"); r=$?
     case $r in
@@ -124,7 +133,7 @@ complex_interp() {
       *) echo "FAIL $n: $d" | head -3; bad=$((bad+1)) ;;
     esac
     # The round trip through --emit=c for the target.
-    if ! "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" -w --emit=c "$f" \
+    if ! "$ROOT/.lake/build/bin/lean-cfront" --target=aarch64-linux --cc="$CROSS" "${mm[@]}" -w --emit=c "$f" \
         > "$w/e.c" 2> "$w/e.err"; then
       echo "FAIL $n: --emit=c failed"; head -3 "$w/e.err"; bad=$((bad+1)); continue
     fi
@@ -138,12 +147,13 @@ complex_interp() {
     else eok=$((eok+1)); fi
   done
   rm -rf "$w"
-  echo "complex and fenv programs on aarch64-linux: $ok agree with the cross compiler ($eok round trips), $skip skipped, $bad fail"
+  echo "complex, fenv and NaN byte programs on aarch64-linux: $ok agree with the cross compiler ($eok round trips), $skip skipped, $bad fail"
   [ $bad = 0 ]
 }
-run "complex arithmetic and the floating-point environment through the interpreter" complex_interp
+run "complex arithmetic, the floating-point environment and NaN bytes through the interpreter" complex_interp
 run "the interpreter's programs under qemu" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/aarch64/roundtrip.sh"
 run "integration fixtures" env GCC="$CROSS" CFRONTEND_RUN="$RUN" "$ROOT/tests/integration/run.sh"
+run "Clang's elementwise builtins" env GCC="$CROSS" NM="$TRIPLE-nm" READELF="$READELF" OBJCOPY="$OBJCOPY" CFRONTEND_RUN="$RUN" "$ROOT/tests/elementwise/run.sh"
 if [ ${#failed[@]} -ne 0 ]; then
   echo "-- aarch64 FAILED: ${failed[*]}"; exit 1
 fi

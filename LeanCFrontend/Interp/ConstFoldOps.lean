@@ -370,9 +370,9 @@ theorem floatToInt_int (t : Target) (fk : FloatKind) (hfk : t.floatSupported fk 
 theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : FloatBits) (r : Int)
     (loc : SrcPos) (s : IState) (hk : Check.intKindOf s.ctx.prog dst = some k)
     (h : Check.floatToInt s.ctx.target fk k b = some r) :
-    convert (.float fk) dst (.float b) loc s = .ok (.int r) s := by
+    convert (.float fk) dst (.float b false) loc s = .ok (.int r) s := by
   have hk' := intKindOf_eq _ _ _ hk
-  have hm : (Value.float b == Value.missing) = false := rfl
+  have hm : (Value.float b false == Value.missing) = false := rfl
   have hfk := floatToInt_supported h
   cases dst <;> simp [Check.intKindOf] at hk
   all_goals
@@ -385,7 +385,8 @@ theorem convert_float (fk : FloatKind) (dst : CType) (k : IntKind) (b : FloatBit
       split <;> simp_all
     · have hb' : (k == IntKind.bool) = false := by cases k <;> simp_all <;> rfl
       rw [floatToInt_int _ _ hfk _ hb] at h
-      simp only [hb', Bool.false_eq_true, ↓reduceIte, h, pure_apply]
+      simp only [hb', Bool.false_eq_true, ↓reduceIte, h, bind_apply, dropSign_float_false,
+        pure_apply]
   all_goals done
 
 
@@ -546,7 +547,7 @@ theorem kind_beq_bool (k : IntKind) : (k == IntKind.bool) = decide (k = .bool) :
 
 theorem wrapTo_eq (t : Target) (k : IntKind) (v : Int) :
     wrapTo t k v = Check.convertInt t k v := by
-  simp only [wrapTo, Check.convertInt, kind_beq_bool]
+  simp only [wrapTo, Target.wrapInt, Check.convertInt, kind_beq_bool]
   by_cases hb : k = .bool
   · subst hb; by_cases hv : v = 0 <;> simp [hv]
   · simp only [hb, decide_false, Bool.false_eq_true, ↓reduceIte, two_pow_cast]

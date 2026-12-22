@@ -17,6 +17,11 @@
 #    __need_offsetof, for which the host compiler's own count is expected),
 #    it does not. Where the host compiler knows nullptr, it compiles the
 #    preprocessed text of `nullptr_t p = nullptr;`.
+# It also preprocesses each of the Clang headers bundled with the Lean
+# toolchain (`include/clang` under `lean --print-prefix`, which `include_c`
+# consumers of lean.h put on the include path), with both preprocessors
+# and without a diagnostic: they test Clang's __building_module in #if
+# (#213).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -137,5 +142,20 @@ for cc in $CCS; do
     esac
     echo "ok [$tag] nullptr_t declarations:$counts"
   done
+  if LEANCLANG="$(lean --print-prefix 2> /dev/null)/include/clang" && [ -d "$LEANCLANG" ]; then
+    n=0
+    for h in "$LEANCLANG"/*.h; do
+      printf '#include <%s>\n' "$(basename "$h")" > "$WORK/lc.c"
+      for cpp in internal external; do
+        if ! "$BIN" --cc="$cc" --cpp=$cpp -I"$LEANCLANG" -E "$WORK/lc.c" > /dev/null 2> "$WORK/err.txt" \
+            || [ -s "$WORK/err.txt" ]; then
+          echo "FAIL [$cc $cpp] the Lean toolchain's Clang header $(basename "$h"):"
+          head -5 "$WORK/err.txt"; fail=1
+        fi
+      done
+      n=$((n + 1))
+    done
+    echo "ok [$cc] $n Clang headers of the Lean toolchain preprocess with both preprocessors"
+  fi
 done
 exit $fail

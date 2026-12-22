@@ -63,20 +63,29 @@ run "CI preprocessing environment" tests/cli/ci-env.sh
 run "predefined macros" tests/cli/predefined.sh
 run "CLI" tests/cli/run.sh
 run "audit needs git" tests/cli/audit-git.sh
+run "audit cache keys" tests/cli/audit-cache.sh
+run "audit cache on real artifacts" tests/cli/audit-cache-real.sh
+run "real-code fetch retries" tests/realcode/fetch-retry.sh
 run "headers" tests/headers/run.sh
 run "headers use CC on both sides" tests/headers/cc-selection.sh
 run "tgmath.h" tests/headers/tgmath.sh
 run "own float.h and limits.h" tests/headers/own-headers.sh
 run "own stdarg.h and stddef.h" tests/headers/stdarg-stddef.sh
 run "own math.h" tests/headers/math.sh
+run "minimal math.h" tests/headers/minimal-math.sh
 run "header macro values" tests/headers/limits.sh
 run "<stdatomic.h> operations" tests/headers/stdatomic.sh
 run "parser" tests/parse/run.sh
 run "elaborator" tests/elab/run.sh
 run "floating literals against strtof and strtod" tests/floatlit/run.sh
 run "elaboration profiles" tests/profile/run.sh
+full "reconstruction (source fidelity)" tests/reconstruct/run.sh
 full "--emit=c round trips" tests/emitc/run.sh
+run "--emit=c under the sanitizers" tests/emitc/ubsan.sh
+run "may_alias through --emit=c against GCC's alias analysis" tests/emitc/may-alias.sh
 run "interpreter" tests/interp/run.sh
+run "host floating-point environment" tests/interp/host-fenv.sh
+run "exact operations on NaNs against GCC" tests/interp/exact-nan.sh
 run "integration fixtures" tests/integration/run.sh
 run "asm statements" tests/asm/run.sh
 run "layout cross-checks" tests/layout/run.sh
@@ -84,6 +93,11 @@ run "static data cross-checks" tests/staticdata/run.sh
 run "64-bit long double (x86_64-linux-ldbl64)" tests/ldbl64/run.sh
 full "binary128 long double (aarch64-linux)" tests/ldbl128/run.sh
 run "JSON interface" tests/json/run.sh
+full "erasing enumerated types" tests/eraseenums/run.sh
+run "staged elaboration against the pre-split oracle" tests/staged/run.sh
+run "staged oracle re-recording" tests/staged/rerecord.sh
+run "staged oracle script self-test" tests/staged/selftest.sh
+run "Clang's elementwise builtins" tests/elementwise/run.sh
 full "real code" tests/realcode/run.sh
 full "musl and libc-test" tests/realcode/musl.sh
 full "Valkey" tests/realcode/valkey.sh

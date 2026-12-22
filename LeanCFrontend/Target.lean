@@ -312,6 +312,17 @@ def intMax (t : Target) (k : IntKind) : Nat :=
 def intMin (t : Target) (k : IntKind) : Int :=
   if t.isSigned k then -(2 ^ (t.intWidth k - 1) : Nat) else 0
 
+/-- Convert `v` to integer kind `k` (C11 6.3.1.3): modulo 2^width for
+unsigned kinds; for signed kinds GCC also reduces modulo 2^width. -/
+def wrapInt (t : Target) (k : IntKind) (v : Int) : Int :=
+  if k == .bool then (if v == 0 then 0 else 1)
+  else
+    let w := t.intWidth k
+    let m : Int := (2 ^ w : Nat)
+    let r := v % m
+    let r := if r < 0 then r + m else r
+    if t.isSigned k && r > (t.intMax k : Int) then r - m else r
+
 /-- Whether two target records agree on every fact: every field, with the
 function-valued fields compared on their whole meaningful domains (every
 integer kind, every floating kind, and the widths 8, 16, 32 and 64 for
@@ -368,6 +379,11 @@ def atomicAlign (t : Target) (size align : Nat) : Nat :=
 /-- Whether the target is AArch64, whose floating arithmetic differs from
 x86-64's in the NaNs it produces (`LeanCFrontend/Float/CView.lean`). -/
 def isAArch64 (t : Target) : Bool := t.arch == "aarch64"
+
+/-- The alignment GCC gives function types (`__alignof__` of a function
+designator or type, and of the target of a function pointer), as
+black-box tests of GCC find it: 1 byte on x86-64 and 4 on AArch64. -/
+def functionAlign (t : Target) : Nat := if t.isAArch64 then 4 else 1
 
 /-- LP64: `long` and pointers are 64 bits, `int` is 32. -/
 def isLP64 (t : Target) : Bool :=

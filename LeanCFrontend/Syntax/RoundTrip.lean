@@ -25,7 +25,7 @@ mutual
 partial def eExpr : Expr → Expr
   | .paren _ e => eExpr e
   | e@(.ident ..) | e@(.int ..) | e@(.float ..) | e@(.char ..) | e@(.string ..) | e@(.bool ..)
-  | e@(.nullptr _) => e
+  | e@(.nullptr _) | e@(.labelAddr ..) => e
   | .generic l c as => .generic l (eExpr c) (as.map eGenericAssoc)
   | .stmtExpr l b => .stmtExpr l (eStmt b)
   | .index l a i => .index l (eExpr a) (eExpr i)
@@ -34,7 +34,7 @@ partial def eExpr : Expr → Expr
   | .arrow l p f => .arrow l (eExpr p) f
   | .postInc l e => .postInc l (eExpr e)
   | .postDec l e => .postDec l (eExpr e)
-  | .compoundLit l t is => .compoundLit l (eTypeName t) (is.map eInitItem)
+  | .compoundLit l t is b => .compoundLit l (eTypeName t) (is.map eInitItem) b
   | .unary l op e => .unary l op (eExpr e)
   | .sizeofExpr l e => .sizeofExpr l (eExpr e)
   | .sizeofType l t => .sizeofType l (eTypeName t)
@@ -76,8 +76,8 @@ partial def eAttribute : Attribute → Attribute
 partial def eTypeSpec : TypeSpec → TypeSpec
   | .struct l s => .struct l (eStructSpec s)
   | .enum l s => .enum l (eEnumSpec s)
-  | .typeofExpr l u e => .typeofExpr l u (eExpr e)
-  | .typeofType l u t => .typeofType l u (eTypeName t)
+  | .typeofExpr l u d e => .typeofExpr l u d (eExpr e)
+  | .typeofType l u d t => .typeofType l u d (eTypeName t)
   | .atomic l t => .atomic l (eTypeName t)
   | t => t
 
@@ -171,8 +171,10 @@ partial def eStmt : Stmt → Stmt
   | .doWhile l s c => .doWhile l (eStmt s) (eExpr c)
   | .for l i c st s => .for l (eForInit i) (c.map eExpr) (st.map eExpr) (eStmt s)
   | .return l e => .return l (e.map eExpr)
+  | .computedGoto l e => .computedGoto l (eExpr e)
   | .asm a => .asm (eAsmStmt a)
   | .withPragma l t s => .withPragma l t (eStmt s)
+  | .attributed l as s => .attributed l (as.map eAttribute) (eStmt s)
   | s => s
 
 end

@@ -101,7 +101,8 @@ inductive Expr where
   | arrow (loc : Loc) (ptr : Expr) (field : String)
   | postInc (loc : Loc) (e : Expr)
   | postDec (loc : Loc) (e : Expr)
-  | compoundLit (loc : Loc) (ty : TypeName) (init : Array InitItem)
+  /-- `braces`: the location of the braced list. -/
+  | compoundLit (loc : Loc) (ty : TypeName) (init : Array InitItem) (braces : Loc)
   | unary (loc : Loc) (op : UnaryOp) (e : Expr)
   | sizeofExpr (loc : Loc) (e : Expr)
   | sizeofType (loc : Loc) (ty : TypeName)
@@ -121,6 +122,9 @@ inductive Expr where
   | extension (loc : Loc) (e : Expr)
   /-- GNU `__real__` and `__imag__`, kept only to be rejected. -/
   | realImag (loc : Loc) (imag : Bool) (e : Expr)
+  /-- GNU `&&label`, the address of a label of the enclosing function
+  (GCC manual, *Labels as Values*). -/
+  | labelAddr (loc : Loc) (label : String)
   /-- A parenthesised expression `( e )`. It means `e`: the elaborator looks
   through it. -/
   | paren (loc : Loc) (e : Expr)
@@ -162,9 +166,12 @@ inductive TypeSpec where
   | struct (loc : Loc) (spec : StructSpec)
   | enum (loc : Loc) (spec : EnumSpec)
   | typedefName (loc : Loc) (name : String)
-  /-- `typeof(expr)`; `unqual` for `typeof_unqual`. -/
-  | typeofExpr (loc : Loc) (unqual : Bool) (e : Expr)
-  | typeofType (loc : Loc) (unqual : Bool) (ty : TypeName)
+  /-- `typeof(expr)`; `unqual` for `typeof_unqual`; `std` for the C23
+  spellings `typeof` and `typeof_unqual`, not GCC's `__typeof__` (nor
+  `typeof` in the GNU dialects before C23), which GCC types apart for a
+  qualified function type (#384). -/
+  | typeofExpr (loc : Loc) (unqual : Bool) (std : Bool) (e : Expr)
+  | typeofType (loc : Loc) (unqual : Bool) (std : Bool) (ty : TypeName)
   /-- `_Atomic(T)`. -/
   | atomic (loc : Loc) (ty : TypeName)
 
@@ -187,7 +194,8 @@ inductive StructSpec where
 
 inductive StructMember where
   | field (loc : Loc) (specs : Array DeclSpec) (decls : Array StructDeclarator)
-  | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+  /-- `_Static_assert (cond, msg)`; `msg` with its location. -/
+  | staticAssert (loc : Loc) (cond : Expr) (msg : Option (Loc × StrLit))
   /-- A `#pragma` line between member declarations, as GCC accepts (for
   example `#pragma GCC diagnostic push`, or `#pragma pack`, which the
   elaborator must not ignore). -/
@@ -227,8 +235,8 @@ inductive DirectDecl where
 
 inductive ArraySize where
   | none
-  /-- `[*]` -/
-  | star
+  /-- `[*]`; `loc` is the `*`. -/
+  | star (loc : Loc)
   | expr (e : Expr)
 
 inductive Params where
@@ -252,12 +260,13 @@ inductive TypeName where
 declarator other than the first (GCC applies them to it); `attrs` those
 after the declarator and its `asm` label. -/
 inductive InitDeclarator where
-  | mk (loc : Loc) (lead : Array Attribute) (decl : Declarator) (asmLabel : Option StrLit)
+  | mk (loc : Loc) (lead : Array Attribute) (decl : Declarator) (asmLabel : Option (Loc × StrLit))
     (attrs : Array Attribute) (init : Option Initializer)
 
 inductive Declaration where
   | mk (loc : Loc) (specs : Array DeclSpec) (inits : Array InitDeclarator)
-  | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+  /-- `_Static_assert (cond, msg)`; `msg` with its location. -/
+  | staticAssert (loc : Loc) (cond : Expr) (msg : Option (Loc × StrLit))
 
 /-- A GNU `asm` operand: `[name] "constraint" (expr)`. -/
 inductive AsmOperand where
@@ -297,6 +306,8 @@ inductive Stmt where
   | doWhile (loc : Loc) (body : Stmt) (c : Expr)
   | for (loc : Loc) (init : ForInit) (c : Option Expr) (step : Option Expr) (body : Stmt)
   | goto (loc : Loc) (label : String)
+  /-- GNU `goto *e;`, a computed goto (GCC manual, *Labels as Values*). -/
+  | computedGoto (loc : Loc) (target : Expr)
   | continue (loc : Loc)
   | break (loc : Loc)
   | return (loc : Loc) (e : Option Expr)
@@ -307,6 +318,11 @@ inductive Stmt where
   iteration statement, or of a label), as GCC accepts. It does not take
   the statement's place: it applies to `s`, as `#pragma GCC unroll` does. -/
   | withPragma (loc : Loc) (text : String) (s : Stmt)
+  /-- C23 attributes before a statement other than a null, expression or
+  labeled statement (`[[gnu::assume (n > 0)]] return n;`), which GCC 14
+  ignores with a warning; kept for their arguments, which it types all the
+  same when they are `assume`'s (#520). The statement is `s`. -/
+  | attributed (loc : Loc) (attrs : Array Attribute) (s : Stmt)
 
 end
 
@@ -364,6 +380,11 @@ structure TranslationUnit where
   /-- The source regions written under `__extension__` (first and last
   token), where GNU extensions are accepted in every dialect. -/
   extRegions : Array (SrcPos × SrcPos) := #[]
+  /-- The order of the unit's positions across files (`sectionsOf` of the
+  tokens it was parsed from; `Ast.Program.sections`), so that the
+  elaborator compares positions of different files, as for `extRegions`,
+  also without the tokens (#402). -/
+  sections : Array (String × Nat) := #[]
   deriving BEq
 
 /-! ## Spans
@@ -371,10 +392,10 @@ structure TranslationUnit where
 Every node's first and last tokens: from its `Loc`, or, for a node
 without one, from its parts. Parameter lists, array sizes, attribute
 arguments and structure and enumeration bodies are parts of the declarator
-or specifier they are in, and have no `Loc` of their own; the brackets of
-an array size or parameter list, the `*` of `[*]` and a parameter list's
-`...` are found from the tokens (`DirectDecl.suffix?`,
-`DirectDecl.arrayStar?`, `DirectDecl.ellipsis?`). -/
+or specifier they are in, and have no `Loc` of their own (but the `*` of
+`[*]`, `DirectDecl.arrayStar?`); the brackets of an array size or
+parameter list and a parameter list's `...` are found from the tokens
+(`DirectDecl.suffix?`, `DirectDecl.ellipsis?`). -/
 
 /-- The location from the first token of `a` to the last of `b`, at `a`'s
 position. -/
@@ -383,15 +404,26 @@ def Loc.upTo (a b : Loc) : Loc := { a with last := b.last }
 def Expr.loc : Expr → Loc
   | .ident l _ | .int l _ | .float l _ | .char l _ | .string l _ | .bool l _ | .nullptr l
   | .generic l _ _ | .stmtExpr l _ | .index l _ _ | .call l _ _ | .member l _ _ | .arrow l _ _
-  | .postInc l _ | .postDec l _ | .compoundLit l _ _ | .unary l _ _ | .sizeofExpr l _
+  | .postInc l _ | .postDec l _ | .compoundLit l .. | .unary l _ _ | .sizeofExpr l _
   | .sizeofType l _ | .alignofType l _ _ | .alignofExpr l _ | .cast l _ _ | .binary l _ _ _
   | .cond l _ _ _ | .assign l _ _ _ | .comma l _ _ | .vaArg l _ _ | .offsetof l _ _
-  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ | .paren l _ => l
+  | .typesCompatible l _ _ | .extension l _ | .realImag l _ _ | .labelAddr l _ | .paren l _ => l
 
 /-- The expression inside any parentheses. -/
 def Expr.unparen : Expr → Expr
   | .paren _ e => e.unparen
   | e => e
+
+/-- The string literal that `e` is, inside any parentheses and GNU
+`__extension__`, for a string literal initialising a character array
+(C11 6.7.9p14). GCC 14 accepts `char s[] = __extension__ "ab";` and
+`char s[] = ("ab");` (with `-pedantic`, the parenthesised form is
+diagnosed) as string initialisers (black-box tests, #440). -/
+def Expr.initString? : Expr → Option (Loc × StrLit)
+  | .string l lit => some (l, lit)
+  | .paren _ e => e.initString?
+  | .extension _ e => e.initString?
+  | _ => none
 
 def GenericAssoc.loc : GenericAssoc → Loc
   | .mk l _ _ => l
@@ -412,9 +444,91 @@ def InitItem.loc : InitItem → Loc
 def Attribute.loc : Attribute → Loc
   | .mk l _ _ _ _ => l
 
+/-- Whether the token `i` of `toks` is a pragma (lifted out of the stream
+by the parser, `Syntax.parseFull`, so not part of the syntax around it). -/
+@[inline] def isPragmaAt (toks : Array Token) (i : Nat) : Bool :=
+  (toks[i]?.map (·.kind matches .pragma _)).getD false
+
+/-- The first token at or after `i` that is not a pragma. -/
+def nextSyntax (toks : Array Token) (i : Nat) : Nat := Id.run do
+  let mut i := i
+  while i < toks.size && isPragmaAt toks i do i := i + 1
+  return i
+
+/-- The last token at or before `i` that is not a pragma (`none`: none). -/
+def prevSyntax? (toks : Array Token) (i : Nat) : Option Nat := Id.run do
+  let mut i := i
+  repeat
+    if !isPragmaAt toks i then return some i
+    if i == 0 then return none
+    i := i - 1
+  return none
+
+/-- The parentheses of an attribute's arguments, from its `(` to its `)`;
+none for an attribute without arguments. `toks` are the tokens that the
+locations index (`Syntax.parseFull`); pragmas between them are skipped. -/
+def Attribute.args? (toks : Array Token) : Attribute → Option Loc
+  | .mk l ns _ args _ => do
+    if args matches .none then none
+    -- The name, or `prefix :: name`, then `(`.
+    let mut o := nextSyntax toks (l.first + 1)
+    if ns.isSome then o := nextSyntax toks (nextSyntax toks (o + 1) + 1)
+    let t ← toks[o]?
+    if !(t.kind == .punct .lparen) || !((toks[l.last]?.map (·.kind == .punct .rparen)).getD false) then
+      none
+    return { pos := t.pos, first := o, last := l.last }
+
+/-- The specifier an attribute is written in: `__attribute__ ((` ... `))`
+for a GNU attribute, `[[` ... `]]` for a standard one, from its first
+token to its last (the other attributes of the specifier included).
+Pragmas between them are skipped. It scans the specifier: the parser logs
+every specifier once (`Syntax.ParseLog.specifiers`). -/
+def Attribute.wrapper? (toks : Array Token) : Attribute → Option Loc
+  | .mk l _ _ _ std => Id.run do
+    let (op, cl) := if std then (Punct.lbracket, Punct.rbracket) else (Punct.lparen, Punct.rparen)
+    let isP (i : Nat) (p : Punct) : Bool := (toks[i]?.map (·.kind == .punct p)).getD false
+    let depthOf (k : TokKind) : Int := match k with
+      | .punct .lparen | .punct .lbracket | .punct .lbrace => 1
+      | .punct .rparen | .punct .rbracket | .punct .rbrace => -1
+      | _ => 0
+    let before (i : Nat) : Option Nat := if i == 0 then none else prevSyntax? toks (i - 1)
+    -- Back to the opening delimiter at depth 0.
+    let mut i := l.first
+    let mut depth : Int := 0
+    let mut start? : Option Nat := none
+    while i > 0 do
+      i := i - 1
+      let some t := toks[i]? | return none
+      let d := depthOf t.kind
+      if d == 1 && depth == 0 then
+        if !(t.kind == .punct op) then return none
+        let some i1 := before i | return none
+        if !isP i1 op then return none
+        if std then start? := some i1
+        else match before i1 with
+          | some i2 => if (toks[i2]?.map (·.kind == .kw .attribute)).getD false then start? := some i2
+                       else return none
+          | none => return none
+        break
+      depth := depth - d
+    let some start := start? | return none
+    -- On to the closing delimiters.
+    let mut j := l.last + 1
+    depth := 0
+    while j < toks.size do
+      let k := toks[j]!.kind
+      let d := depthOf k
+      if d == -1 && depth == 0 then
+        let j1 := nextSyntax toks (j + 1)
+        if !(k == .punct cl) || !isP j1 cl then return none
+        return some { pos := toks[start]!.pos, first := start, last := j1 }
+      depth := depth + d
+      j := j + 1
+    return none
+
 def TypeSpec.loc : TypeSpec → Loc
-  | .base l _ | .struct l _ | .enum l _ | .typedefName l _ | .typeofExpr l _ _
-  | .typeofType l _ _ | .atomic l _ => l
+  | .base l _ | .struct l _ | .enum l _ | .typedefName l _ | .typeofExpr l _ _ _
+  | .typeofType l _ _ _ | .atomic l _ => l
 
 def DeclSpec.loc : DeclSpec → Loc
   | .storage l _ | .qual l _ | .func l _ | .alignasType l _ | .alignasExpr l _ => l
@@ -459,10 +573,9 @@ def DirectDecl.suffix? (toks : Array Token) : DirectDecl → Option Loc
   | _ => none
 
 /-- The `*` of an array declarator `[*]`. -/
-def DirectDecl.arrayStar? (toks : Array Token) (d : DirectDecl) : Option Loc :=
+def DirectDecl.arrayStar? (_toks : Array Token) (d : DirectDecl) : Option Loc :=
   match d with
-  | .array _ _ _ _ .star _ => (d.suffix? toks).bind fun l =>
-    toks[l.last - 1]?.map fun t => { pos := t.pos, first := l.last - 1, last := l.last - 1 }
+  | .array _ _ _ _ (.star l) _ => some l
   | _ => none
 
 /-- The `...` of a variadic function declarator (C23 `(...)`, or after the
@@ -502,8 +615,8 @@ def AsmStmt.loc : AsmStmt → Loc
 def Stmt.loc : Stmt → Loc
   | .labeled l _ _ _ | .case l _ _ | .caseRange l _ _ _ | .default l _ | .compound l _
   | .expr l _ _ | .if l _ _ _ | .switch l _ _ | .while l _ _ | .doWhile l _ _
-  | .for l _ _ _ _ | .goto l _ | .continue l | .break l | .return l _ | .pragma l _
-  | .withPragma l _ _ => l
+  | .for l _ _ _ _ | .goto l _ | .computedGoto l _ | .continue l | .break l | .return l _ | .pragma l _
+  | .withPragma l _ _ | .attributed l _ _ => l
   | .asm a => a.loc
 
 def BlockItem.loc : BlockItem → Loc

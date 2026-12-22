@@ -1,0 +1,3 @@
+function dv: void (...), external linkage, no definition
+function dw: int (...), external linkage, external definition
+function g: int (void), external linkage, external definition

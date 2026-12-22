@@ -25,10 +25,16 @@ structure SrcPos where
   file : String
   line : Nat
   col : Nat
-  /-- The byte offset of the token in the text the lexer read (the
-  preprocessed translation unit), which identifies the token occurrence
-  even when `#line` gives two tokens the same presumed position; 0 for a
-  position that is not a token's. -/
+  /-- The token's byte offset in its file's text (#402): in the lines of
+  the text the lexer read (the preprocessed translation unit) that the
+  line markers assign to `file`, without the line markers and the blank
+  lines, one after another. So it does not depend on what comes before
+  the file in the unit, or on the names of other files: a header's
+  tokens have the same offsets in every unit that includes it alike. In
+  one unit, `file` and `offset` identify the token occurrence, even when
+  `#line` gives two tokens the same presumed position, and order the
+  tokens of one file; `Ast.Program.sections` orders the tokens of
+  different files. 0 also for a position that is not a token's. -/
   offset : Nat := 0
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
@@ -45,24 +51,30 @@ preprocessor, and their range is that of what they were made from instead:
   `__x86_64__`, `-DN=1`), the range of the macro's name where it was
   invoked;
 * `embedded`: by `#embed`, from the bytes of a resource, the range of the
-  directive name. -/
+  directive name;
+* `pragma`: by `_Pragma`, a pragma, the range of `_Pragma ( ... )` (a
+  `#pragma` directive is `spelled`: its range is the directive's, from
+  the `#` to its last token). -/
 inductive SpellKind where
   | spelled
   | pasted
   | stringised
   | predefined
   | embedded
+  | pragma
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
 
 def SpellKind.name : SpellKind → String
   | .spelled => "spelled" | .pasted => "pasted" | .stringised => "stringised"
-  | .predefined => "predefined" | .embedded => "embedded"
+  | .predefined => "predefined" | .embedded => "embedded" | .pragma => "pragma"
 
 def SpellKind.code : SpellKind → Nat
   | .spelled => 0 | .pasted => 1 | .stringised => 2 | .predefined => 3 | .embedded => 4
+  | .pragma => 5
 
 def SpellKind.ofCode : Nat → SpellKind
-  | 1 => .pasted | 2 => .stringised | 3 => .predefined | 4 => .embedded | _ => .spelled
+  | 1 => .pasted | 2 => .stringised | 3 => .predefined | 4 => .embedded | 5 => .pragma
+  | _ => .spelled
 
 
 instance : ToString SrcPos :=

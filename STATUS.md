@@ -2,7 +2,7 @@
 
 ## Toolchain
 
-`leanprover/lean4:v4.38.0-rc1`
+`leanprover/lean4:v4.38.0-rc2`
 
 ## Milestones complete
 
@@ -111,6 +111,41 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   *Available*. `__real__`/`__imag__` and `++`/`--` of an atomic complex
   object stay rejected. Calls and returns of complex values through the
   core are under *Waiting on*)
+- 15 (`long double`: the x87 80-bit extended format on `x86_64-linux`,
+  IEEE binary128 on `aarch64-linux`, from `lean-hardware-float`'s models,
+  and binary64 on `x86_64-linux-ldbl64`; literals checked against
+  `strtold`, conversions (those with `__int128` exact, never through
+  `double`), arithmetic, comparisons, constant folding and static
+  initialisers, `WellTyped`, the checker and its proof, the interpreter,
+  `--emit=c` and JSON, differentially tested against GCC on both targets
+  (`tests/ldbl128/run.sh` under qemu; `tests/interp/progs/x87_*.c`,
+  `tests/staticdata/long-double.c`, `tests/floatlit`); see *Available*,
+  "`long double` values (milestone 15)". `--reject=long-double` keeps its
+  whole contract (#79), and `long double _Complex` stays rejected)
+- 16 (embedding C in Lean: pinned environments and their records,
+  `include_c` and the freeze, typedef names as a stable field,
+  declaration provenance with file hashes, and the optional elementwise
+  builtins; see *Available*)
+- 17 (source fidelity: tokens with spelling ranges and expansion chains
+  from the built-in preprocessor, ranges in the preprocessed text and
+  presumed lines from the external one, first and last tokens on every
+  syntax tree node, and `paren` nodes; see *Notes for consumers*, the two
+  milestone 17 entries. The reconstruction test (`--emit=reconstruct`)
+  passes with both preprocessors, the source-text checks with the
+  built-in one only, on the corpus (`tests/reconstruct/run.sh`, with the
+  fixture `tests/reconstruct/fidelity.c`: pasted, stringised and
+  `__LINE__` tokens, nodes of macro and file pieces and an `#include`
+  inside an initialiser, which must give `fidelity.expected` with each
+  preprocessor; and `tests/LeanCFrontendTests/Fidelity.lean`) and on every
+  translation unit of the real code (`tests/realcode/run.sh`, `musl.sh`
+  and `valkey.sh`, every c-testsuite program but 00144, 00210 and 00216
+  included); every successful run must print one valid report, and each
+  preprocessor must check and re-parse some nodes in each suite. The structural round trip passes, and so does
+  the `sqlite3.c` budget. Of Testing 11's per-phase limits, the doubling
+  limits are met and enforced (`tests/perf/scaling.py`, with the shapes
+  `reconstruct-*`); the comparison with a per-runner baseline is pending
+  #242, as the `reconstruct-*` shapes have only the `default` baseline,
+  whose slowdowns are reported but not enforced)
 
 Not yet complete, and what remains for each:
 
@@ -125,8 +160,9 @@ Not yet complete, and what remains for each:
   bytes identical, and each build decompressing the other's); Lua's test
   suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
   hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
-  and the 216 c-testsuite programs (00162 and 00207, the variable length
-  arrays, included again) print their `.expected` output and exit with 0.
+  and the 217 c-testsuite programs (00162 and 00207, the variable length
+  arrays, included again, and 00204, which computes on `long double`, since
+  milestone 15) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
   its Makefile selects, 1282 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
@@ -523,6 +559,57 @@ Not yet complete, and what remains for each:
   *Elaboration profiles*, and `docs/PREPROCESSING.md`, *Library
   conformance*; tests in `tests/profile/run.sh` and
   `tests/LeanCFrontendTests/Api.lean`.
+- Stopgap profile class for #347, `--reject=nested-tag-body`
+  (`ProfileFeature.nestedTagBody`), also in `--reject=all`. It rejects,
+  as `profile.nested-tag-body`, a tag body that the elaborator still
+  declares out of source order: in the arguments of the atomic builtins
+  and in `__builtin_va_start`'s operands after the first. The positions
+  that #344, #353 and #347 made correct are not rejected (since #347: the
+  bounds of adjacent array dimensions, `aligned` arguments and the
+  specifiers after them, and the initialisers of arrays of unknown size).
+  `--reject=array-self-init` (`ProfileFeature.arraySelfInit`) is kept as
+  a class that parses but rejects nothing, as #347 typed the initialisers
+  it rejected correctly. Without the profile nothing changes. Documented
+  in `docs/INTERFACE.md`, *Elaboration profiles*; tests in
+  `tests/profile/fail/nested-tag-body-*.c` and
+  `tests/profile/ok/nested-tag-body.c`.
+- `__builtin_alloca`, `__builtin_alloca_with_align` and
+  `__builtin_alloca_with_align_and_max` (#365), and in the GNU dialects
+  the calls of `alloca` that GCC 14 compiles as the builtin (glibc's
+  `<alloca.h>` maps `alloca` to `__builtin_alloca`): the node
+  `Builtin.alloca align max`, with storage that lives until the function
+  returns, in the checker (`BuiltinOK`), the interpreter (`Frame.allocas`,
+  freed at the return), `--emit=c` (which prints `__builtin_alloca`) and
+  the JSON encoding; `--reject=alloca` (`ProfileFeature.alloca`, also in
+  `--reject=all`) rejects them, with `__has_builtin` 0 for the three
+  builtins. Documented in `docs/AST.md`, *Builtins*, `docs/INTERP.md`,
+  *Memory model*, and `docs/INTERFACE.md`, *Elaboration profiles*; tests in
+  `tests/interp/progs/alloca*.c`, `tests/interp/ub/alloca_*.c`,
+  `tests/elab/ok/alloca*.c`, `tests/elab/fail/alloca-*.c`,
+  `tests/profile/fail/alloca*.c` and `tests/profile/ok/alloca.c`.
+- GNU `__alignof__` of an expression as GCC 14 folds it (#356): the
+  alignment of the object or member it designates, also through the
+  indirections GCC folds (`*&x`, `(&x)[0]`, `*(&x + 1 - 1)`, `*&s.m`),
+  with the object's redeclarations, assembler names, system-header and
+  block-scope declarations as for `x` itself; an indirection that does
+  not fold gives the larger of its type's alignment and that of the
+  pointer its operand converts points to (`*(char *)p` is 8 for `long
+  *p`, `*(char *)(a + 1)` is 1 for an array `a`); GCC's
+  function alignment, 4 on AArch64, for function types and designators;
+  and of an rvalue, the alignment of an aligned type GCC gives it (`(0,
+  t)`, `-t`, `t = 1`, `t++` are 16 for `L16 t` of an aligned typedef
+  `L16`). Where GCC's folding depends on what the AST does not record (the
+  typedef names of a cast to the object's own type, `*(long *)&x`) or the
+  frontend does not follow (offsets that are not constants, pointers
+  whose target GCC's rule does not settle; whether GCC gives an
+  arithmetic or conditional expression an operand's aligned type, or a
+  call the aligned result type of a function compatible with its own),
+  and the readings differ, the query is rejected, `unsupported.alignof-expr` (class `alignof-expr`,
+  also in `--reject=all`, `profile.alignof-expr`). Documented in
+  `docs/AST.md`, *Operators* (`alignofType`), and `docs/INTERFACE.md`,
+  *Elaboration profiles*; tests in `tests/elab/ok/alignof-object.c`,
+  `tests/elab/fail/alignof-expr-*.c`, `tests/interp/progs/alignof_object.c`
+  and `tests/profile/fail/alignof-expr.c`.
 - GNU compatibility (#45):
   - `aligned` on a typedef of any complete type, and at a pointer
     declarator, as in GCC: the type keeps its size and gets the alignment
@@ -656,9 +743,8 @@ Not yet complete, and what remains for each:
   library's specification on every format (`X86Float.X87.toInt?` for
   x87), and `LeanCFrontend/Float/X87.lean` that each `FENV_ACCESS` operation at
   round to nearest is the default one (`x87BinWith_add` …,
-  `x87SqrtWith_nearest` and the others), except the conversion to
-  binary128, which no target reaches (no target pairs the formats), and
-  whose statement the kernel does not yet check (#132). Tests in `tests/ldbl128/run.sh`,
+  `x87SqrtWith_nearest` and the others, and `x87ToBinary128With_nearest`
+  for the conversion to binary128, which no target reaches, #132). Tests in `tests/ldbl128/run.sh`,
   against `aarch64-linux-gnu-gcc` under qemu (`scripts/test.sh` runs it),
   and for x87 in the interpreter suite (`tests/interp/progs/x87_*.c`:
   arithmetic, conversions, comparisons, `printf`'s `%La`/`%Lg`, denormals
@@ -670,8 +756,10 @@ Not yet complete, and what remains for each:
   target (PLAN.md, milestone 15).
 - Free floating results (#51): `--run` reports on a second line,
   `floating: forced` or `floating: free FILE:LINE:COL`, whether a run
-  executed a floating operation whose result C does not determine (a NaN
-  result of an operation that is not exact, or a signalling-NaN operand),
+  executed a floating operation whose result C does not determine (an
+  operation that is not exact with a NaN result or a signalling-NaN
+  operand; the exact ones, `-x`, `fabs`, `copysign`, `conj` and a
+  same-format conversion, are never free, #127),
   counting typed static initialisers; `Interp.Result.freeFloat` holds the
   first such location. `LeanCFrontend/Float/Free.lean` proves that a result
   not reported free is the only one the C view permits, for `+ - * /`,
@@ -684,12 +772,19 @@ Not yet complete, and what remains for each:
   for such results. Documented in
   `docs/INTERP.md`, *Free floating results*; tests in
   `tests/interp/floating`.
+- The host's floating-point environment (#128): the binary32 and binary64
+  arithmetic is `lean-hardware-float`'s integer implementation, never the
+  host FPU, so results do not depend on the host's rounding mode or
+  flush-to-zero controls (`LeanCFrontend/Float/Host.lean`). Documented in
+  `docs/INTERP.md`, *The host's floating-point environment*; tested by
+  `tests/interp/host-fenv.sh` under an `LD_PRELOAD` that sets each other
+  mode, flush to zero and denormals-are-zero.
 - `const.overflow` (a constant expression whose folding overflowed,
   C17 6.6p4) is reported even where the constant comes from a system
   header; other warnings in system headers are still not reported
   (lean-c-frontend#20).
 
-- Milestone 16 (in part): embedding C in Lean (`docs/INTERFACE.md`,
+- Milestone 16: embedding C in Lean (`docs/INTERFACE.md`,
   *Embedding C in Lean*). Pinned environments (#191,
   `LeanCFrontend/Pinned.lean`): manifests with named include roots bound per
   build (toolchain, package, machine, and the frontend's virtual root),
@@ -706,12 +801,39 @@ Not yet complete, and what remains for each:
   makes part of Lake's up-to-date decision), tested in a consumer package
   in two checkouts (`tests/embed/run.sh`: byte-identical literals, drift
   reports on fresh and incremental builds, cache restore refused after a
-  drift, as a dependency, outside Lake, at two thread counts). Typedef
-  names as a stable AST field (#193). Still to come: declaration
-  provenance with header hashes (#194), which the milestone's exit
-  criteria need: it builds on the token spans of milestone 17 (whose first
-  slice is #222) and comes in a follow-up PR; and, optionally, the elementwise
-  builtins (#195), with their setting in the manifest.
+  drift, as a dependency, outside Lake, at two thread counts; a
+  dependency's machine root bound by the root package's roots file, #252). Typedef
+  names as a stable AST field (#193). Declaration provenance with header
+  hashes (#194; docs/AST.md, *Declaration provenance*): every declaration
+  of an object or function records whether its identifier's expansion site
+  is in system-header context (from the built-in preprocessor's include
+  context, or from the external one's line markers) and the SHA-256 of the
+  physical file read there, kept exactly by the JSON encoding and the
+  frozen literal (`tests/LeanCFrontendTests/Provenance.lean`, the pinned
+  and embedding tests). Clang's elementwise builtins (#195;
+  docs/AST.md, *Builtins*): with `--elementwise-builtins`
+  (`Env.elementwiseBuiltins`, in the environment's JSON, and the manifest
+  member `"elementwiseBuiltins":true`, so in the record's manifest digest),
+  `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}` on `float`
+  and `double` elaborate, `__has_builtin` is 1 for them in both
+  preprocessors (0 without the option), and `lean.h` of the pinned
+  toolchain takes them; the interpreter computes them with
+  `lean-hardware-float`'s IEEE 754-2019 operations and their exceptions;
+  `--emit=c` prints each as a call of an always-inlined helper it defines
+  (`extern inline` with `gnu_inline`, so no symbol, and callable from
+  inline definitions with external linkage; in the scope of `FENV_ACCESS
+  ON` for nodes with the flag, whose exceptions the output keeps, also for
+  discarded results at `-O2`), and the normalisation of the round trip
+  equates the two, flags included. `tests/elementwise/run.sh` checks signed
+  zeros, subnormals, infinities, quiet and signalling NaNs and the
+  exceptions against IEEE, the interpreter with both preprocessors, the
+  GCC-compiled round trip, the fixed point and the normal form, and the
+  bundled Clang (clang 23, the reference for the original source) where it
+  agrees with IEEE; where it does not (it raises invalid for quiet NaN
+  operands, returns signalling NaNs unquietened and removes discarded
+  calls under `FENV_ACCESS ON`), its output is recorded
+  (`flags.clang`; docs/INTERP.md, *Clang's elementwise builtins*). With
+  it every exit criterion of the milestone is met.
 
 ## Waiting on
 
@@ -742,6 +864,943 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps every designator with its span, a written
+  `else ;`, a sole `void` parameter and `return` of a `void` expression;
+  the coverage check checks initialisers' items and statements** (#527,
+  milestone 18; in place in typed source tree version 1, from the commit
+  that makes it; docs/AST.md, *The typed source tree*, *The coverage
+  check*). Each designator of an initialiser list's item (`member`,
+  `index`, `range`) and of `__builtin_offsetof` (`member`, `index`) has a
+  new `span` field, its tokens as written (from its `.` or `[` to its
+  name or `]`; for offsetof's first designator, its identifier): `[2]`
+  in `{ [2] = 7 }` had none of its own, nor had `.b` in `{ .b = 1 }`. The
+  statement `ite` has `e` `null` when no `else` is written; a written
+  `else ;` is a `null` statement, as both were before. A `voidParam` part
+  is now kept for every sole `void` parameter, `(void)` as well as `(V)`,
+  so that C23's `()`, the same function type, is told from `(void)`.
+  `return e;` of an expression of type `void` in a function returning
+  `void` (GNU) is a `ret` with that expression, not a `seq` of `e;` and
+  `return;` (lowering still makes those two statements, in a block
+  without objects). The read of a compound literal that a later
+  designator splits (`{ .s = (struct S){ v, 2 }, .s.a = 3 }` with a
+  volatile member) is a `list` with the read's span, no longer an empty
+  one. `--emit=typed-coverage` now requires, of each braced list (empty
+  braces too), a list of the tree at its span with as many items, each
+  item with exactly its designators (span, kind, member name, the spans of
+  their expressions) and its initialiser at its span; offsetof's
+  designators in its node; a sole `void` parameter's `voidParam`, of type
+  `void`, and none inside C23's `()`; each statement with an expression to
+  be a statement of its kind with that expression (an `if` with or
+  without its `else`, `while`, `do`, `switch`, `for` by its condition or
+  step with its clauses, `return e;`, an expression statement, a
+  `__vla_bound` assignment's `vlaBound`, a computed `goto`), with null
+  branches and bodies where those written are; an `asm` statement at its
+  position, and a `#pragma` statement with its text. Statements without
+  an expression are counted as left out: the tree's statements have no
+  spans. The typed-tree JSON codec,
+  `tests/json/typed_schema.py` and docs/typed-source.schema.json have the
+  new fields. The AST, its JSON and every other output are unchanged;
+  WellTyped and the proofs are not touched.
+- **The typed source tree keeps each declaration's typedef names, a
+  redeclaration's too, the parentheses of declarators and the parameter
+  declarations as written; the coverage check checks the declarators**
+  (#524, milestone 18; in place in typed source tree version 1, from the
+  commit that makes it; docs/AST.md, *The typed source tree*, *The
+  coverage check*). Two new `writtenParts` kinds:
+  `declaredType` (`type`, `loc`, `span`), the type a declaration of an
+  object or function declares, as written, at its identifier, when that
+  type has a typedef name below the outermost ones `DeclLoc.spelling`
+  records (`typedef int T, U; void f(int (*)(T), int (*)(U)); void f(int
+  (*)(U), int (*)(T));` kept the second declaration's names nowhere: the
+  function's type is composed, and has the first's), and for every
+  declaration in the argument of `assume`; and `param` (`name`, a string
+  or `null`, `type`, `adjusted`, `static`, `loc`, `span`), every parameter
+  declaration of a parameter list but a sole `void` one, its type
+  before the adjustment, as written, and its qualified type after it (`int a[]`, `int
+  a[static 4]`, `int g(void)`, `int a[const 2]`, `void f(const int);`
+  and the identifiers of a prototype's parameters were kept nowhere).
+  The existing `typeName` kind gains a `name` field (a string or
+  `null`): the name a typedef declaration declares, `null` for the type
+  name of `va_arg` and an enumeration's underlying type. The existing `parens` kind now also keeps the
+  parentheses of a parenthesised declarator (`int (c)[2];`, `int
+  (*(d))(void);`, `sizeof (int (*)(void))`), in every declarator, each
+  pair's span. `--emit=typed-coverage` now requires them (it walked
+  through declarator parentheses without checking them), checks a
+  typedef name inside a type composed from several declarations against
+  the declaration's own `declaredType` (it matched the composed type's
+  names: the case above was reported as not kept, and a tree that lost a
+  name could pass), and checks the declarators: each declared
+  identifier must be that of an entity declared at its position (an
+  object, function, parameter or typedef, by name), a member or a
+  `param`; each pointer (with its qualifiers, inside a type), array and
+  function declarator (with its parameter count and `...`) must be one
+  in the tree's type at its place, and the specifiers' qualifiers those
+  of the type they give inside it; each parameter declaration must have
+  its `param`, with its adjusted type. The assembler name of a declarator (`int x asm ("y");`)
+  is kept as a `text` part (owner `asm`, index 0), which the check
+  requires by owner and index; for it, the syntax tree's `InitDeclarator.mk` now has the
+  place of the label's string literal (`Option (Loc × StrLit)`). The
+  typed-tree JSON codec, `tests/json/typed_schema.py`
+  and docs/typed-source.schema.json have the new kinds. The AST, its
+  JSON and every other output are unchanged; WellTyped and the proofs are
+  not touched.
+- **The argument of `assume` is typed and kept; the coverage check
+  matches typedef names by position** (#520, #521, milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *Attributes*, *The typed source tree*, *The coverage
+  check*). The argument of GCC's `assume` attribute
+  (`__attribute__((assume (e)))`, `[[gnu::assume (e)]]`) was never typed,
+  so `__attribute__((assume (undeclared_y > 0)));` was accepted; it is now
+  typed as GCC 14 types it, wherever the attribute is written (a null
+  statement, a label, before another statement, a declaration, a tag's
+  specifier), every argument, not evaluated: undeclared names, the address
+  of a `register` object, a label used but not defined, an assignment not
+  in parentheses (a syntax error, as in GCC), a number of arguments other
+  than one where GCC counts them (a null statement, a label, a
+  declaration, a member: `attr.bad-argument`) and, on a null statement, an
+  argument that is not a scalar (`expr.type`, with GCC's messages) are
+  errors, and an `assume` GCC ignores is ignored with a warning
+  (`attr.ignored`; the standard `[[assume (e)]]`, which GCC 14 does not
+  know, is ignored, its argument not typed). Each argument is kept as a `writtenParts` entry of the existing
+  kind `attrExpr` (`attribute` `"assume"`, its `index`, `e`, `value`); the
+  JSON codec and schema are unchanged. Lowering drops it: the AST, its
+  JSON and every other output of an accepted program are unchanged (what
+  it names is not used, what it declares is not the program's, and a
+  redeclaration in it adds no alignment to an object, where GCC applies
+  one). The
+  syntax tree (`Syntax.Stmt`) has a new constructor, `attributed`, for C23
+  attributes before a statement other than a null, expression or
+  labelled one, which the parser warned about and dropped
+  (`parse.ignored-attribute`, still given). `--emit=typed-coverage`
+  checks `assume`'s argument (it was left out), and now checks each
+  typedef name at its place in the type it is written in, rather than
+  among all the names of the type: `_Atomic (T (*)(T))` passed against a
+  tree that lost the parameter's `T` (and not inside a typedef name the
+  tree has where the source has a declarator: `sizeof (T *)` against
+  `sizeof (P const)` for `typedef T *P`); also `_Alignas (T)`'s typedef names
+  against its `ConstExpr`'s type (they were checked against all the
+  tree's names). Its time is now linear in the program (it was quadratic:
+  12000 lines took 8 s, now 0.4 s).
+- **The typed source tree keeps the typedef names under `_Atomic`, of a
+  type a `mode` attribute replaces, and of `(V)`** (#518,
+  milestone 18; in place in typed source tree version 1, from the commit
+  that makes it; docs/AST.md, *The typed source tree*, *The coverage
+  check*). A new `writtenParts` kind, `atomicBase` (`type`, `loc`,
+  `span`), keeps the type `_Atomic` makes atomic as written, with its
+  typedef names and qualifiers, which the atomic type's base
+  (`CType.atomic`, unqualified and without a typedef name) does not:
+  `_Atomic (T)` and `_Atomic T` with `typedef int T;` kept no `T`. There
+  is one for each `_Atomic ( type-name )` specifier, with the specifier's
+  span, and for each `_Atomic` qualifier among declaration specifiers,
+  with the qualifier's span (the last one's), holding the type the other
+  specifiers give before their qualifiers (with `__auto_type`, the type
+  inferred from the initialiser); none for `_Atomic` in a pointer
+  declarator or a parameter's array brackets, whose pointee keeps its
+  names. `--emit=typed-coverage` now checks those typedef names against
+  it (they were left out), and also finds the typedef names below an
+  atomic type's base (`T * _Atomic p;` was reported as not kept). Two
+  more kinds keep typedef names that were lost: `modeBase` (`type`,
+  `loc`, `span`), the type that `mode` attributes replace, as written,
+  when they change it, at the last of them (`T x __attribute__ ((mode
+  (QI)));` kept no `T`; the check left it out, or, for an attribute
+  after the declarator, reported it as not kept), and `voidParam`
+  (`type`, `loc`, `span`), a sole `void` parameter written with a typedef
+  name, `(V)`, which the function type, without parameters, does not keep
+  (reported as not kept). The check enforces both; it no longer leaves out
+  any typedef name but those of a declaration that declares nothing
+  (without `_Atomic`) and of a declarator with no entity at its position.
+  The AST, its JSON and every other output are unchanged.
+- **The typed source tree keeps every construct as written, and a check
+  says so** (#514, milestone 18; in place in typed source tree version 1,
+  from the commit that makes it; docs/AST.md, *The typed source tree*,
+  *The coverage check*). Three new expression kinds, which lowering,
+  `Expr.rawNode` and `Expr.node` see through to `e`: `calleeWrappers`
+  (`wrappers`, `e`), the parentheses, `&` or `*` around a builtin's (or
+  `alloca`'s) name in a call, `(__atomic_load_n) (p, 0)`, which were
+  dropped; `staticCompoundLit` (`e`), a file-scope compound literal, which
+  was only the `var` of its object; and `realImag` (`imag`, `e`),
+  `__real__` and `__imag__` of a real operand, which were only the
+  operand or zero. New `writtenParts` kinds: `star`, the `*` of `[*]`
+  (`void f(int a[*]);` has `int a[]`'s type); `typeofType`, the type name
+  of `typeof` and `typeof_unqual`, with its typedef names and qualifiers
+  (`typeof_unqual (I)` kept neither); `text`, the message of
+  `_Static_assert` and the string arguments of `section`, `alias`,
+  `visibility`, `tls_model`, `deprecated` and `nodiscard`, with their
+  spans; `boundSize`, the bound of a variably modified compound literal
+  GCC takes as its object's initialiser list, and a size that reads a
+  `__vla_bound` object; `boundAssign`, the `--emit=c` form of a bound's
+  assignment; `typeName`, `va_arg`'s type name with its typedef names
+  (the node's type is unqualified), and the type each typedef declaration
+  gives its name, as written (`typedef A B;` lost `A`: `typedefs` has
+  `B`'s type spelled `B`; a redefinition kept nothing), and an
+  enumeration's underlying type as written (`enum E : U` kept only the
+  kind); `parens`, the parentheses
+  around a compound literal GCC takes as its object's initialiser list
+  and around an attribute's string argument. `foldedArgs` now also holds C23 `va_start`'s second
+  argument (now typed, its declarations discarded, as GCC does: an
+  undeclared name there is an error, which was accepted) and the
+  expected value of a file-scope `__sync` compare-and-swap; `folded` an
+  `asm` immediate (as written, with its value, even when they are the
+same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
+(`attr.bad-argument`), as GCC does; it was accepted. `attrName`'s `span` is
+  now the identifier's, not the argument's (they differ only with
+  `wrappers`). The new optional program member `replacedFunctions` keeps
+  the `gnu_inline` definitions a later definition replaced, with their
+  bodies. `lean-cfront --emit=typed-coverage` checks that every
+  construct of the syntax tree has a node of its kind with its span (a
+  testing aid; `tests/json/run.sh` runs it on the corpus,
+  `scripts/typed-coverage.sh` on the whole corpus or the real code). The
+  AST, its JSON and every other output are unchanged.
+- **The typed source tree keeps the rest of what typing folded or
+  dropped as written** (#508, milestone 18; in place in typed source tree
+  version 1, from the commit that makes it; docs/AST.md, *The typed
+  source tree*). Four new expression kinds: `folded` (`written`,
+  `value`), an expression typing folded, as written and not evaluated,
+  beside the value lowering gives (a `constexpr` object's read, which was
+  an `intConst` or a constant with the read's span; `__builtin_complex`
+  and the complex `*` and `/` of constants; a statement expression's
+  value GCC folds to an lvalue, `({ (0, y); })`, which kept only the
+  `var`); `foldedArgs` (`args`, `e`), the arguments typing folded into a
+  builtin's call, which the tree dropped (constant memory orders and weak
+  flags, the `weak` flag the generic `__atomic_compare_exchange` drops,
+  both operands of `__atomic_always_lock_free` and
+  `__atomic_is_lock_free` folded to a constant, the type selector of
+  `__builtin_object_size` and `__builtin_dynamic_object_size`, the
+  alignment of `__builtin_alloca_with_align`, `va_start`'s parameter
+  before C23); `extension` (`e`), GNU `__extension__`, and `plus` (`e`),
+  unary `+`, which the tree had dropped, keeping only the span. The new
+  constant expression kind `alignasType` keeps the type name of `_Alignas
+  (type)` (an `alignofType`). The new optional member `writtenParts`, of
+  the program and of a function body (after `constExprs`), keeps the
+  bounds of the parameters of a prototype that is not a definition's
+  (`prototypeBound`, `void g(int n, int a[n++]);`, `sizeof (void (*)(int,
+  int[n++]))`, with the parameters in scope there, `params`) and the
+  arguments of the attributes `alloc_size`, `alloc_align`, `mode` and
+  `malloc` (`attrExpr`, and `attrName`, with the operators around the
+  name, `wrappers`); the
+  attributes `vector_size` and `cleanup` are refused, so keep nothing.
+  Lowering drops all of it: the AST, its JSON and every other output are
+  unchanged. `Expr.rawNode` and `Expr.node` see through the four new
+  nodes (to `value` or `e`); `Expr.ownNode` is the node itself. Still
+  not kept as written: the string arguments of attributes (`section`,
+  `alias`, `visibility`, `tls_model`, `deprecated`) and the message of
+  `_Static_assert`, kept as their strings only; the arguments of
+  attributes typing ignores; type names, kept as types without spans;
+  and the extra arguments of C23 `va_start`, which are not typed (as in
+  GCC). (#514 keeps the strings and the C23 `va_start` argument, which
+  GCC does type.)
+- **The objects made in size expressions that are not evaluated are
+  listed** (#509; the AST changes in place, decision 36; docs/AST.md,
+  *Function bodies* and *What typing makes*). A compound literal, the
+  object declared in a statement expression or the hidden bound of a
+  variable length array type name inside a size expression that is not
+  evaluated is now one of the function's `locals` (and of its block's or
+  statement expression's list), never initialised nor used, as the objects
+  of other code that is not evaluated were already (`sizeof ((int){n})`,
+  `__builtin_types_compatible_p (int (*)[(int){n}], int *)`, a generic
+  selection's controlling expression): in the type name of `sizeof` or
+  `_Alignof` of a type that is not a variable length array (`sizeof (int
+  (*)[(int){n}])`), of a cast in a static initialiser, of `_Alignas
+  (type)`, and in a parameter's declarator in a prototype that is not a
+  definition's (`int (*fp)(int (*)[(int){n}]);`, `void h(int
+  a[(int){n}]);`, `sizeof (void (*)(int, int[(int){n}]))`); and the
+  objects of code that is not evaluated inside a statement expression
+  that is itself not evaluated (`sizeof (({ sizeof ((int){n}); }))`, in
+  the function's `locals` only). Before, the AST left them out, though
+  typing had made them (numbered them), which `--emit=locals-check`
+  reported as `internal.locals`. Such an object of variably modified type
+  (a compound literal `(int (*)[n]){0}` there, and as before in the
+  operand of `sizeof` or `_Generic`, `sizeof ((int (*)[n]){0})`) is now in
+  the function's `locals` only, with `inBlock` false, as the objects of a
+  dropped statement expression are: it was in its block's list, whose
+  `--emit=c` declaration read bounds never set, and which, after a `case`
+  label, jumped into the scope of a variably modified identifier (#510,
+  item 1). GCC evaluates none
+  of these size expressions (black-box tests, no literal is made), and
+  neither does the AST: only the lists change, and `--emit=c` declares
+  the objects. No corpus file nor real-code unit has such a construct
+  (the staged oracles are unchanged).
+- **The typed source tree keeps unevaluated bounds, `__alignof__`
+  operands and string initialisers as written** (#503, milestone 18; in
+  place in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). The size expressions of a type
+  name that are not evaluated, which the tree dropped, are kept, typed,
+  with their spans, in the new node `unevaluatedBounds` (`bounds`, each
+  with `bound` and `size` as `typesCompatible`'s, and `e`, the expression
+  they are written in, which lowering gives): in `sizeof` of a type that
+  is not a variable length array (`sizeof (int (*)[++n])`), in
+  `_Alignof`, and in a cast to a variably modified type in a static
+  initialiser. GNU `__alignof__` of an expression keeps its operand, in
+  the new node `alignofExpr` (`operand`, `value`), as `sizeofExpr` does.
+  The initialiser `string` of a character array has a new required member
+  `e`, before `units`: the string literal as written, with its
+  parentheses and spans (`char s[] = (("abc"));`), typed, whose string is
+  in `sourceOnly.strings` (a generated name `.str.OWNER.sN`); the program's
+  `strings` are as before. And the conversion of a cast to a variably
+  modified type (inside `vmTypeName` or `unevaluatedBounds`) has the
+  cast's span; it had its operand's. Lowering drops all of it: the AST,
+  its JSON and every other output are unchanged. `Expr.rawNode` and
+  `Expr.node` see through the two new nodes (to `e` and `value`);
+  `Expr.ownNode` is the node itself. Not kept yet: the bounds of a
+  parameter's declarator in a prototype that is not a definition's, the
+  type name of `_Alignas (type)`, and the operands of
+  `__atomic_always_lock_free` and `__atomic_is_lock_free` when they fold
+  to a constant.
+- **The typed source tree keeps integer constant expressions as written**
+  (#487, milestone 18; in place in typed source tree version 1, from the
+  commit that makes it; docs/AST.md, *The typed source tree*). Each
+  integer constant expression whose value the AST holds folded is kept,
+  typed, with its span (and its `sizeof` operands and typedef names),
+  beside the folded value: enumerator values, the lengths of array
+  declarators of fixed length (in typedefs, members, parameters, casts and
+  `sizeof` too), bit-field widths, the operands of `_Alignas` and of
+  `__attribute__ ((aligned (e)))`, `_Static_assert` conditions and `case`
+  labels (each end of a GNU range). They are `TypedSource.ConstExpr`s
+  (the site, the expression and its value) in the new
+  `FunctionBody.constExprs` and `Program.constExprs`, in source order (in
+  `--emit=typed-json`, the optional member `constExprs` of a function
+  body and of the program, after `typeofOperands`, each with `kind`, the
+  site's fields, `e` and `value`). Lowering uses the folded values and
+  drops the expressions: the AST, its JSON and every other output are
+  unchanged. An enumeration constant is now the typed node `enumConst`
+  (`name`, `value`; lowered to `intConst`), and the read of a C23
+  `constexpr` object folded into its constant has the read's span (it had
+  none). What the tree keeps of code checked but not evaluated (a generic
+  selection's other association, the operand of `__builtin_constant_p`)
+  that declares an object with static storage now refers to the object by
+  its symbol in `sourceOnly` (before, by an index a later object of the
+  program could take, so the reference could name that one). Also, the type of an embedder builtin's signature that is
+  GCC's integer type of a width (`IntKind.bits`, which a Lean embedder can
+  write) was spelled `?` in every JSON encoding, which no decoder read
+  back: it is now spelled as GCC names it, `<unnamed-signed:40>` or
+  `<unnamed-unsigned:5>`, which `Ast.BuiltinType.parse?` (and so the AST,
+  typed and environment decoders) reads; one of a width no bit-field type
+  has is refused by the encoders (`encodeChecked`, `Env.toJson`).
+- **A cast of a null pointer constant is not one (#494).**
+  `(void *)(void *)0`, `(void *)NULL` (with `NULL` as `((void *)0)`),
+  `(V)(V)0` with `typedef void *V` and `(void *)(void *)(1-1)` were
+  classified as null pointer constants; per C17 6.3.2.3p3, and as in
+  GCC 14, they are not. So `c ? p : (void *)(void *)0` with `int *p` is a
+  `void *` (6.5.15p6; it was an `int *`, with wrong values for arithmetic
+  on it), and the operand is no longer wrapped in `nullToPointer`: in a
+  comparison, conversion or conditional with another pointer it converts
+  by `pointerToPointer`, and in ISO C dialects a function pointer no
+  longer compares with, or is assigned, initialised, passed or returned
+  from, it (`conv.incompatible-pointer`, as GCC's -pedantic-errors). The
+  checker's `isNullPtrConst` no longer accepts the identity `conv cast`
+  of a `void *` null pointer constant (a tightening). An object pointer
+  compared with a `void *` now converts to the `void *` (6.5.9p5; the
+  `void *` converted to the object pointer's type before, which for a
+  pointer to a variable length array spelt its bound in `--emit=c`).
+  `__atomic_always_lock_free` and `__atomic_is_lock_free` still take a
+  null pointer value such as `(void *)(void *)0` or `(char *)0` (now
+  too) as having the type's usual alignment, as GCC 14. AST and JSON
+  unchanged.
+- **GCC's `may_alias` is kept on types (#480; AST change, decision 36;
+  docs/AST.md, *May-alias types*).** `__attribute__((may_alias))` and
+  `__may_alias__`, ignored with a warning (`attr.ignored`) before, now
+  give the type `Quals.mayAlias` (a new field, default false), and a
+  structure or union defined with it `Composite.mayAlias` (new, default
+  false), placed as GCC 14 places it: typedefs (the x86 intrinsic
+  headers' `__m128i_u` included), declarations, members, parameters,
+  pointer declarators, parenthesised declarators, type names, C23
+  `[[gnu::may_alias]]` (on a parameter, after the adjustment). It is part
+  of `QualType.same` and the checker's type identity, and compatibility
+  ignores it; it survives typedefs, qualification, `typeof` of lvalues and
+  of the rvalues GCC keeps it for (`(D) x`, `-d`, `(0, d)`, `d = e`, ...),
+  `_Atomic` and composite types; an rvalue's own type has none, as before. JSON: `"mayAlias":true` on a type's
+  `quals` and on a composite, absent when false (older documents decode
+  unchanged; the decoder refuses `"mayAlias":false` in `quals`); both
+  schemas have it. `--emit=c` prints it back (a fixed point), `--emit=decls`
+  as `may_alias`, the interpreter exempts its accesses from the
+  effective-type check, and linking refuses a structure or union that is
+  may-alias in one unit and not in another (`link.error`). New refusals:
+  on an array type or an enumeration's definition, and a redeclaration
+  that adds it, at any depth, to an object's type or a function's result
+  type (`unsupported.attribute`); `typeof`/`__auto_type` of an rvalue
+  whose may-alias-ness the frontend does not know, such as arithmetic on
+  a may-alias value (new identifier `unsupported.may-alias-rvalue`).
+  Still `attr.ignored`: on a reference to a structure, union or enum, on
+  a typedef or declaration of one (with GCC's warning "ignoring
+  attributes applied to '...' after definition"), on a function type, an
+  enumerator or a statement. A consumer that models TBAA must now treat
+  may-alias lvalues as character-typed; one that compares `Quals` with
+  `==` sees `D` and `double` as different types, as with `align`. The
+  built-in preprocessor's `__has_attribute(may_alias)` is now 1, as GCC's,
+  so the feature-query table changes and records made before this change
+  are a drift (`pinned.drift`, docs/INTERFACE.md, *The feature queries*).
+- **Generated names are numbered within their owner and role** (#405,
+  decision 77d; in place in AST version 1, from the commit that makes it;
+  docs/AST.md, *What typing makes*, the generated names). The translation
+  unit's one counter of generated names is gone, so a name no longer
+  depends on how many names the rest of the unit drew: adding a variable
+  length array or a string literal to one function leaves every other
+  function's generated names, and the symbols other declarations own, as
+  they were. The automatic objects of a function definition are
+  numbered within it and their role, the name's base, from 0: a renamed
+  `x` is `x.0`, `x.1`, ...; compound literals `__compound_literal.N`;
+  the temporaries `__vla_bound.N`, `__stmt_expr_value.N`, `__va_list.N`,
+  `__range.N`, `__atomic_tmp.N`, `__atomic_val.N`. Two functions can now
+  have objects of the same generated name (each is its own function's).
+  The symbols of string literals, lifted block-scope statics and
+  file-scope compound literals are qualified by the declaration or
+  definition that owns them, the function definition they are in or else
+  the file-scope declarator, and numbered within it: `.str.main.0`,
+  `count.f.0` (a `static int count;` in `f`), `__compound_literal.p.0`
+  (in `int *p = (int[]){1};`); `base.N` in a declaration without a
+  declarator. Each definition and declaration of a name owns its own:
+  a function's later definition (after a `gnu_inline` one) is `f.def1`
+  (`.str.f.def1.0`), a declaration that is not a definition `f.decl0`
+  (a string in a prototype's array size). In code checked but not evaluated the numbers are `sN`.
+  A generated symbol that an `asm` label of the program has gets the
+  first suffix `.K` that no symbol has (the unit's counter before). Every
+  generated key is opaque within its namespace (the symbols, or one
+  function's automatic objects): rely on its being unique there and having
+  a `.`, and on nothing else about its spelling. Every AST that has a
+  generated name changes; the renaming keeps every reference bound to its
+  definition, inside types too, and changes nothing else (declaration
+  order, positions, diagnostics, exit status), which
+  `tests/staged/bijection.py` checks on the whole corpus, both targets,
+  and the real code (`tests/staged/bijection.sh OLD NEW DIR`; the oracle
+  entries that changed are re-recorded). With interned types, two
+  functions' variable length array types can now share an entry of the
+  JSON `types` table, so the table can be shorter and its indices differ.
+  In the typed source tree a temporary's id (`TypedSource.TempId`) is
+  `%`, the kind's letter, its number, `@` and its function definition's
+  place in the unit (`%b0@2`). `--emit=c` prints the new names mangled
+  as before (`.str.f.0` is `__str_f_0`, a lifted `count.f.0` is `count`);
+  the `__vla_bound_paramK` names it shares with typing are unchanged at
+  both ends.
+- **Declarations of a builtin's name hide the builtin, as in GCC 14, or
+  are refused** (#477; docs/AST.md, *Builtins*). A call `name(args)` was a
+  builtin whatever declaration of `name` was in scope; now an object
+  (function pointers included), parameter, enumeration constant, typedef
+  name or `static` function of the name in scope, at any scope and in a
+  system header as elsewhere, hides the builtin, also in the operands of
+  `sizeof`, `typeof` and `_Generic` (calling an object that is not a
+  function is `expr.call`), until its scope ends. A use or a definition of
+  a function with external linkage named like a builtin (`__builtin_`,
+  `__sync_`, `__atomic_`, `__c11_atomic_`) is refused,
+  `unsupported.builtin-redeclaration` (new): GCC 14 calls the builtin or
+  the function depending on the declaration's type, the arguments and the
+  optimisation level. A declarator or enumerator naming a builtin that GCC
+  parses as a keyword (`__builtin_complex`, `__builtin_choose_expr`, ...)
+  is `parse.expected`. A libc builtin's call (`__builtin_strlen`) where
+  the C name is a `static` function in scope, or a function with internal
+  linkage has the symbol, is `unsupported.builtin` (#372: GCC calls the
+  C library's function or that one depending on the optimisation level
+  and on an `__asm__` label). `--emit=c` names a local, enumerator or
+  lifted object named like a builtin `__lcf<name>`, and an object with
+  linkage or a function so too, with an `__asm__` label that
+  keeps its symbol, so that the output's builtin calls stay builtins.
+  Embedders' builtins are unchanged: no declaration hides them.
+- **Warning options, and the warning `warn.deprecated` (#473; new; on by
+  default; the capability `warning-options`; docs/INTERFACE.md, *Warning
+  options*).** The CLI takes `-Werror=NAME`, `-Wno-error=NAME`, `-WNAME`
+  and `-Wno-NAME` (`Options.warnings`, `Env.warnings`, and a manifest's
+  and record's `"warnings"`, an array of the options as written, present
+  only when there are some, so existing manifests, records and their
+  digests are unchanged), processed in order as GCC 14 processes them,
+  for the names `lean-cfront --warning-names` lists with the diagnostics
+  each controls: `implicit-function-declaration`, `implicit-int`,
+  `int-conversion`, `incompatible-pointer-types` (GCC 14's default errors,
+  which `-fpermissive` makes warnings, as before), `pointer-sign` and
+  `deprecated-declarations`. GCC's other names are refused
+  (`option.unsupported-warning`) where they could make GCC reject a
+  program the frontend accepts (`-Werror=format`, bare `-Werror`,
+  `-pedantic-errors`, `-Wno-return-mismatch`, `-Wsystem-headers`, ...),
+  and accepted and ignored otherwise (`-Wall`, `-Wno-error=format`);
+  names GCC does not know are errors, as in GCC
+  (`option.unknown-warning`). New, on by default: `warn.deprecated`, at
+  each use of an entity declared `deprecated` (GNU or C23 attribute), as
+  GCC 14's -Wdeprecated-declarations warns (also in unevaluated operands,
+  and once per declarator for a deprecated typedef name or tag). It
+  replaces the warning `attr.ignored` ("attribute 'deprecated' ignored")
+  that a GNU `deprecated` gave, except on a pointer declarator, where it
+  stays (and is `unsupported.attribute` with
+  `-Werror=deprecated-declarations`); a C23 `[[deprecated]]` that GCC
+  ignores now has GCC's warning "'deprecated' attribute ignored"
+  (`attr.ignored`), and `deprecated(1)` is `attr.bad-argument`. A
+  consumer that treats warnings as failures sees the new warnings on
+  programs that use deprecated declarations (glibc deprecates a few
+  functions). `#pragma GCC diagnostic error "-WNAME"` for a listed name is
+  refused (`unsupported.pragma`); the other `#pragma GCC diagnostic`
+  forms change nothing, as before. One change of `-fpermissive`: a
+  conditional with operands of incompatible pointer types (`c ? ip :
+  dp`), an error in every mode before, is now GCC 14's default error
+  -Wincompatible-pointer-types, which `-fpermissive` makes a warning (the
+  result is a `void *`, as before). The CLI reports refused warning
+  options before reading any input, `-E` included. The diagnostics of
+  programs that use none of this are unchanged.
+- **`__builtin_expect` keeps GCC's evaluation of its hint and a call's
+  sequence points** (#400; `docs/AST.md`, *Builtins*). A call whose
+  operands have side effects is no longer its first argument: with a hint
+  that has none, it is `({ e; })`, a statement expression with no objects
+  whose value is the converted argument (so `x = __builtin_expect (x++,
+  1L)` is defined, as in GCC); with a hint that has side effects that GCC
+  evaluates, `({ (void) c; e; })`, the hint first, as GCC evaluates it.
+  The typed tree has these as a new `BuiltinLowering`, `sequencedArg`
+  (JSON kinds `sequencedArg` and `sequencedConv`), with the evaluated hint
+  among `args`. A hint with side effects of a value that GCC may fold to a
+  constant (and then not evaluate the hint) is refused,
+  `unsupported.builtin-expect`; one of an integer constant expression is
+  dropped, as GCC drops it. `sizeof` and `typeof` of an operand whose
+  type's bound is set in an arm a constant condition does not select
+  (`sizeof *(0 ? (int (*)[++n])0 : 0)`, which GCC 14 gives as `4 * (n +
+  1)`, incrementing `n`) are refused, `unsupported.vla-dead-arm`, instead
+  of an indeterminate read (and, for `typeof`, an internal error).
+- **The manifest in `include_c`'s value** (#463, for lvcc's
+  `SystemFiles.intake`; no change to the manifest or the record, whose
+  digests stay valid; the literal of every `include_c` and `inline_c`
+  changes). `Embed.Included` has a field `manifest : Pinned.Manifest`,
+  next to `manifestPath`: the manifest the unit was elaborated with,
+  frozen as a literal as the record is (its target as the constant of its
+  name, `Embed.targetConsts`). At elaboration `include_c` and `inline_c`
+  check (`Embed.frozenManifest`) that its digest is `record.manifest` and
+  that it passes `Manifest.validate`, so a consumer uses `u.manifest`
+  without the manifest file and without hashing it again. The kernel
+  computes the digest too: `example : u.manifest.digest = u.record.manifest
+  := by decide +kernel` holds, in about 3 s for a manifest of 300 bytes
+  (0.6 s per 64-byte block of its canonical JSON; tests/embed/run.sh,
+  tests/LeanCFrontendTests/Embed.lean). For that, `Json.renderTo` is
+  structural rather than `partial`, a string that needs escapes is folded
+  over as a list of characters, and `Sha256.digest` has no `while` loop or
+  well-founded recursion; their results are unchanged. `Manifest.validate`
+  does not reduce in the kernel (`String.contains`, `String.splitOn` and
+  subarrays are stuck there): rely on the elaboration-time check, or
+  `#guard` it. The value of a unit on a header program
+  (`TailIncluded`) has the manifest too. The freeze of a manifest, which
+  freezes its target by name, is a scoped instance
+  (`Embed.ManifestFreeze`). A computable `def` of a unit whose manifest
+  has more than about 2000 `-D`/`-U` options needs `noncomputable` or a
+  larger `maxRecDepth`, as one of a large program does.
+- **A folded round trip in a static initialiser records the source's
+  conversions (#451, from lvcc; new, in place in AST version 1, from the
+  commit that makes it; docs/AST.md, *Conversions* and *Static and thread
+  storage*).** A static initialiser that converts an address to an
+  integer and back (`static F p = (F)(unsigned long)impl;`, `(void
+  *)(unsigned long)impl`, `(F)(unsigned long)&obj`, `(int *)((long)a +
+  4)`) is still folded, in `GlobalInit.typed`, to the pointer constant of
+  the address, a `pointerToPointer` conversion (`(F)impl`, `(int *)((char
+  *)a + 4)`), but that conversion now says which of the source's
+  conversions it stands for: the conversion node has a new field,
+  `ExprNode.conv`'s `replaced : List ConvKind` (also in the typed source
+  tree; JSON `"replaced":["pointerToInt","intToPointer"]`, written only
+  when not empty; the decoder rejects an empty array), in source order:
+  `pointerToInt`, the conversions between integers on the way (`(int
+  *)(long)(unsigned long)&obj` gives `[pointerToInt, cast,
+  intToPointer]`), then `intToPointer`. Every other conversion has it
+  empty, so their JSON is unchanged. `WellTyped` and the checker accept a
+  record only on a `pointerToPointer` conversion of a static initialiser
+  (`Env.staticInit`, set by `Env.global`) and only of that form
+  (`ReplacedOK`, a tightening); what a pointer constant evaluates to
+  (`ptrVal`) and the flattened initialiser are unchanged. A consumer
+  that refuses implementation-defined pointer-integer conversions
+  (6.3.2.3p5, p6) can now give the source's reason for these
+  initialisers, and refuse `(G)(unsigned long)impl` between different
+  function pointer types as it refuses it on an automatic object; one
+  that ignores the field sees the same AST as before. `--emit=c` prints
+  the folded pointer constant, as before, so its output has no record.
+  Staged oracle entries changed only for the corpus programs with such an
+  initialiser (re-recorded); `asm` immediates, which fold the same round
+  trips, record nothing.
+- **`--empty-params-as-void` only refuses (#460; a change of the option's
+  meaning, and of what the capability `empty-ident-list-as-void`
+  announces, which keeps its name; no change to the AST or its JSON
+  format; docs/INTERFACE.md and docs/DIALECTS.md, *Empty parameter
+  lists*).** The option no longer gives a definition `void f() { ... }`
+  the prototype `void f(void)`: the definition, and every reference to
+  it, keeps its C17 type `()`, without a prototype (`"prototyped":false`),
+  in the AST and in typing, so `_Generic`, `__builtin_types_compatible_p`,
+  `typeof`, composite types and compatibility mean what they mean without
+  the option (`_Generic(&f, void (*)(int): 1, default: 0)` is 1, as with
+  GCC; under #430 it was 0). Instead, a call with one or more arguments
+  whose callee designates such a function (`f(1)`, `(f)(1)`, `(&f)(1)`,
+  `(*f)(1)`) is `expr.call-args` wherever it is, before the definition as
+  well as after it (under #430 a call before it, through an earlier
+  `void f();`, was accepted). A call through a pointer object, a cast, a
+  conditional or a comma expression is not traced and is accepted, as
+  without the option. A program the option accepts has the same AST,
+  diagnostics and `--emit=c` output, byte for byte, as without it;
+  `--emit=c` therefore writes the definition as `void f()` again. The
+  option's other settings (CLI, `Options`, `Env`, manifests, records) are
+  unchanged.
+- **Source positions are per file, and the frontend's headers are named
+  `<cfrontend-include>/NAME` (#402, #290; a deliberate change in place in
+  AST version 1, decision 36, from the commit that makes it; docs/AST.md,
+  *Source positions*).** A position's `offset` (`SrcPos.offset`, the 4th
+  element of a JSON position `[file, line, col, offset]`) was the token's
+  byte offset in the whole preprocessed translation unit; it is now the
+  token's byte offset in its own file's text: the lines that the line
+  markers assign to the file, one after another, without the line markers
+  and the blank lines. The shape of positions, and their files, lines and
+  columns (what diagnostics print), are unchanged. So a header gets the
+  same positions in every unit that includes it alike, whatever the unit's
+  name or the text before the `#include` (the case of #273: `<lean/lean.h>`
+  from `fnv.c` and `h.c`, whose programs now extend the header program,
+  `Check.checkExtends`). In one unit a file and an offset still identify a
+  token, and offsets order the positions of one file; positions of
+  different files are ordered by the new optional top-level member
+  `sections` (`Program.sections`, also in the typed source tree): the runs
+  of consecutive tokens of one file, in order, each `[file, offset of its
+  first token]` (a program linked from several units has none, and orders
+  only the positions of one file). Compare positions with `SectionIndex.key` (section, then
+  offset) where the documentation compared offsets: the order of
+  `fileAsms` and `pragmas` against the declarations, `scopeStart` and
+  `scopeEnd`, and `defRange` inside `declRange`. An offset of 0 no longer
+  marks a position that is not a token's (the first token of a file has
+  it too). The frontend's own headers are presumed to be in
+  `<cfrontend-include>` (`<cfrontend-include>/stddef.h`) with both
+  preprocessors, in line markers, `-E` output, positions and the files
+  table, instead of their cache directory under `$XDG_CACHE_HOME` or
+  `$HOME`, so no output depends on `$HOME` (#290); `--print-cpp-env`
+  still shows the real directory. Every staged oracle entry was
+  re-recorded; the differences are in positions and file names only.
+- **`--empty-params-as-void`, and `--capabilities` (#430; new; no change
+  to the AST or its JSON; docs/INTERFACE.md, *Empty parameter lists* and
+  *Frontend capabilities*; docs/DIALECTS.md, *Empty parameter lists*).**
+  The option (CLI `--empty-params-as-void`; `Options.emptyParamsAsVoid`,
+  `Env.emptyParamsAsVoid`, written in the environment's JSON as
+  `"emptyParamsAsVoid":true` only when on; a manifest's optional
+  `"emptyParamsAsVoid":true`, part of its digest and so of the record)
+  types a function definition with an empty identifier list, `void f()
+  { ... }`, as the prototype `void f(void)`, as C23 does, so a call of it
+  with arguments after the definition is `expr.call-args`. (Superseded by
+  #460, above: the option now only refuses the calls with arguments, and
+  the definition keeps its C17 type.) Declarations
+  that are not definitions keep `()` without a prototype and compose with
+  the definition as usual; in the C23 dialects the option changes nothing.
+  It is off by default, and without it nothing changes. It is advertised
+  by the frontend capability `empty-ident-list-as-void`, which the new
+  `lean-cfront --capabilities` prints (one per line;
+  `LeanCFrontend.frontendCapabilities`). The frontend capabilities are
+  not written into the AST or typed-source documents, whose
+  `"capabilities"` member is unchanged (`["sizeof-erased-vm",
+  "used-externals"]`).
+
+- **`-fcommon`, and `GlobalVar.nocommon` (#419; new, in place in AST
+  version 1, from the commit that makes it; docs/INTERFACE.md, *Tentative
+  definitions*; docs/AST.md, *Objects*).** The option `-fcommon` (CLI
+  `-fcommon`, undone by a later `-fno-common`; `Options.fcommon`,
+  `Env.fcommon`, written in the environment's JSON as `"fcommon":true`
+  only when on; a manifest's optional `"fcommon":true`, part of its digest
+  and so of the record) makes every external tentative definition a common
+  symbol (`GlobalVar.common`), as gcc14-gcc's `-fcommon` does: not an
+  initialised one (`= 0` included), nor a `static`, `weak`, `section(...)`
+  or thread-local one, nor one whose last tentative definition has
+  `nocommon`; `retain` and `noinit` on an object are then
+  `unsupported.attribute`. It is off by default, and without it no object
+  becomes or stops being a common symbol, but an effective `nocommon` is
+  now recorded, so the JSON, `--emit=summary` and `--emit=c` outputs of a
+  program with one change. The AST has a new optional field, `GlobalVar.nocommon : Bool` (JSON
+  `"nocommon":true`, absent when false; the decoder rejects
+  `"nocommon":false` and `nocommon` on an object that is not an external
+  tentative definition, or is thread-local or `common`), true when an
+  external tentative definition, neither thread-local, weak nor in a named
+  section, has `nocommon` on its last tentative definition, with or
+  without `-fcommon`. `WellTyped` and the checker require that of it
+  (`GlobalWT.nocommon`); `--emit=c` prints `nocommon` there, and
+  `--emit=summary` says `nocommon`. A consumer that ignores the field is
+  unaffected: `common` alone still decides whether an object is a common
+  symbol. Also fixed: a common symbol that another declaration of its
+  symbol makes weak through an assembler name (`int x
+  __attribute__((common)); extern int wx __asm__("x")
+  __attribute__((weak));`), which failed the checker (`internal.check`),
+  is `unsupported.common-symbol` (GCC's assembler rejects it).
+
+- **The `va_list` composite's members are aligned as their types (#420;
+  in place in AST version 1, from the commit that makes it; docs/AST.md,
+  *Builtins*).** Composite 0, the structure behind `__builtin_va_list`
+  (`__va_list_tag` on x86-64, `__va_list` on AArch64), gave every member
+  `align` 1; each member's `align` is now its type's alignment, as for a
+  member of the same structure written out: 4, 4, 8, 8 on x86-64
+  (`gp_offset`, `fp_offset`, `overflow_arg_area`, `reg_save_area`) and 8,
+  8, 8, 4, 4 on AArch64 (`__stack`, `__gr_top`, `__vr_top`, `__gr_offs`,
+  `__vr_offs`). Nothing else in the composite changes (offsets, size and
+  alignment were already right), but composite 0 is in every program, so
+  every JSON document changes in those values. A consumer that checks
+  `Member.align` against the member's type (rejecting a `va_list` object
+  before) now accepts it.
+
+- **The external identifiers a unit uses, and a link check of them (#335,
+  decision 78; new in place in AST version 1, from the commit that makes
+  it):** `Program` (and `TypedSource.Program`) has a new field,
+  `usedExternals : Array String`, the symbols (after `__asm__` labels) of
+  every object and function with external linkage that the unit uses in
+  the sense of C11 6.9p5, each once, sorted by code point, whether or not
+  the AST keeps the reference. Constant folding drops some
+  (`extern int missing; int x = 0 && &missing;`, `1 ? 7 : !&missing`,
+  `1 || &missing`, `0 ? missing : 0`), and so do the operands typed but
+  not evaluated: a generic selection's controlling expression and other
+  associations, `__builtin_constant_p`'s operand, the bounds in
+  `__builtin_types_compatible_p`'s types. The rule follows the dialect:
+  C11's in `c11`, `c17`, `gnu11` and `gnu17` (only an operand of
+  `sizeof`, `_Alignof` or `__alignof__` with an integer constant result is
+  exempt); C23 6.9.1p5's in `c23` and `gnu23`, which also exempts a
+  non-variably-modified `typeof` operand, the controlling expression and
+  the unselected associations; GNU `__typeof__` has the `typeof`
+  exemption in every dialect (docs/AST.md, *Used external identifiers*).
+  In JSON it is the program member `"usedExternals"` (absent when empty;
+  the decoder refuses a list out of order or with a repeat), and every
+  `--emit=json` and `--emit=typed-json` document has the capability
+  `"used-externals"`: `"capabilities":["sizeof-erased-vm","used-externals"]`.
+  `Link.link`, and `lean-cfront --run` with one file or several, now run a
+  link check (`Link.checkUses`): a symbol some unit uses that no unit
+  defines (an inline definition does not count), that the linked
+  program's AST does not refer to, that is not weak, that no unit declares
+  in system-header context and that is not a C standard library name
+  (`Link.libraryNames`, from C23 Annex B) is an error, `link.error` `undefined reference to 'missing'`. GCC 14
+  links all of these programs (its output keeps no reference); the
+  frontend is deliberately stricter. A consumer with its own link check
+  (lean-verified-c-compiler's, lvcc#807) can read the field instead of
+  walking the AST; it does not list the functions the frontend calls on
+  the program's behalf (`libatomic`, the libc functions of builtins)
+  unless the program names them. `--run` with one file now records the
+  declarations' provenance, which the check reads. `--emit=c` does not
+  reproduce the uses the AST does not keep. The attributes (`attrs`) of a
+  symbol that several C names share through `__asm__` labels, that none
+  defines and none refers to, are now those of the names used in the
+  sense of 6.9p5 (before, the entry's own), so that the check sees whether
+  the use is weak.
+- **Units on a header program, by construction** (#409; new, from the
+  commit that fixes #409; `WellTyped` and the AST are unchanged).
+  `LeanCFrontend.Ast.Tail` (`Ast.Tail`, `Ast.Program.extend`) and
+  `LeanCFrontend.Check.Header` (both imported by `LeanCFrontend`):
+  `HeaderOK t H S` (proved once, `headerOK_of_parts`), `checkTail`,
+  `checkTailConsts`, the tail's chunks (`tailGlobalsFrom_step` and so
+  on) and `wellTyped_extend` (`wellTyped_extend_of_globals` without
+  `checkTailConsts`) give `WellTyped t (H.extend T)` from facts about the
+  tail and lookups in `H`'s summary, never walking `H`'s declarations
+  (the tail's typedefs read its type tables); `extends_extend`
+  is `H ≤ H.extend T`. `LeanCFrontendEmbed.Header` (imported by
+  `LeanCFrontendEmbed`): the command `c_header hdr := include_c "f" using
+  "m"` (the constants `hdr` and `hdr.summary`, noncomputable) and the
+  term `include_c "f" using "m" extending hdr` (the value
+  `Embed.TailIncluded.toIncluded hdr.elaborated.program x`, only the tail
+  in its literal; a unit that is not the header program extended, which
+  is stricter than `checkExtends`, or that adds a thread-local or
+  undefined weak symbol is frozen whole, with a warning that says why). Until #402 the unit's
+  primary file name must have the same length as the header program's.
+  On the FNV-1a unit on `<lean/lean.h>` the unit's kernel time is 0.85 s
+  (was about 17 s), and its facts other than its chunks 0.02 s whatever
+  the number of the header's declarations. docs/INTERFACE.md, *Units on a header program*;
+  `tests/LeanCFrontendTests/KernelHeader.lean`; `tests/embed/run.sh`,
+  section 12.
+
+- **Pointers to character types of different signedness, accepted with a
+  warning (#418; the AST is unchanged; docs/AST.md, *Conversions*;
+  docs/DIALECTS.md).** For lvcc's WinQuake (`char *` assigned to a `byte
+  *`, an `unsigned char *` as `sprintf`'s first argument), a conversion as
+  if by assignment between pointers to two distinct types among `char`,
+  `signed char` and `unsigned char`, with the same `const` and `volatile`
+  qualifiers and neither `_Atomic`, which C17 6.5.16.1p1 forbids and
+  which was `conv.incompatible-pointer`, is accepted in every dialect
+  with the new warning `conv.char-pointer-sign` (GCC's -Wpointer-sign), in
+  simple assignment, fixed parameters of prototyped calls, `return` and
+  scalar initialisers (aggregate subobjects and static objects included;
+  static initialisers are still checked as constant expressions). The
+  conversion is the node the cast to the target type gives, `conv
+  pointerToPointer e` with `fromCast`, so the program is the one with the
+  cast written (typedef names included: `BP x = c;` for a pointer typedef
+  `BP` is `BP x = (BP)c;`), and `--emit=c` prints the cast; so `fromCast`
+  marks the conversion as a cast's, not as written in the source.
+  `-fpermissive` is unchanged for the conversions that stay errors.
+  `WellTyped` and the proofs are unchanged. GCC 14 also warns, where the frontend still
+  refuses, about a change of qualifiers (`char *` to `const unsigned char
+  *`, so `strlen(ubuf)`), other integer pointees (`int *` and `unsigned
+  *`) and comparisons of such pointers; `?:` of them, pointers to
+  pointers, arrays and functions, `_Generic` and composite types keep the
+  C17 rules, as in GCC. A consumer that refuses warnings sees a new
+  identifier; one that refuses `conv.incompatible-pointer` no longer sees
+  it for these programs.
+
+- **Block-scope declarations out of scope (#398, from lvcc; no format
+  change, docs/AST.md, *Functions*).** A block-scope prototype stays out
+  of later calls, which have the type visible where they are (#363, #369
+  already typed them so; the program of #398 is accepted, as GCC 14
+  accepts it): a test is added for each case, and the `--emit=c` output
+  now calls a function through a cast to the call's type when it declares
+  the function with another type (`((int (*)())f)(1, 2)` after `int f();`
+  and `extern int f(int);` in a block, or after a later `int f(int);`),
+  where it did not compile. With `-fpermissive`, an implicit declaration
+  after such a declaration (`extern int h(char *);` in another block,
+  then `h(1)`) declares that function, of type `int ()` where it is
+  visible, as in GCC 14, or is `decl.conflicting-types` for an
+  incompatible one (`double h(int)`); it was
+  `unsupported.implicit-redeclaration`, which remains for GCC's built-in
+  library functions (#413). A call `h(1)` of an object with linkage
+  declared only in a block that has ended (`extern int (*h)(int);`) is a
+  call through it, as GCC 14 compiles it without a diagnostic; it was
+  `decl.implicit-function`. A parenthesised undeclared callee, `(g)(1)`,
+  is `expr.undeclared`, as in GCC 14; with `-fpermissive` it was an
+  implicit declaration. An implicit declaration now declares the name in
+  its block only, as GCC 14 does (it was bound at file scope, so a
+  block-scope prototype after it could leak into later calls, and `&h`
+  after the block was accepted); a later call of `h` written alone
+  declares it again there, without a warning, as GCC 14 does. In C23
+  (`-fpermissive`), `--emit=c` calls a function without a prototype
+  through the prototype of the promoted arguments' types.
+
+- **Four initialiser and `--emit=c` fixes (#439, #440, #425, #444; no
+  format change).** A GNU range initialiser in a block-scope `static`
+  object's initialiser is a constant and no longer gets an automatic
+  temporary, so `static int a[3] = { [0 ... 2] = 1 ? 7 : f() };` in a
+  function is accepted, as GCC 14 accepts it (it was `init.not-constant`;
+  a `constexpr` one still gets it, so `constexpr double` so is still
+  refused, which GCC accepts). A string literal after `__extension__`, in any mix
+  with parentheses, initialises a character array, as in GCC 14 (`char
+  s[] = __extension__ "ab";` took the pointer path and was refused). In
+  C23 with `-fpermissive`, `--emit=c` prints the type `int ()` without a
+  prototype of an implicit declaration (and what `__typeof__` makes of it)
+  as a typedef of the `__typeof__` of an implicit declaration that the
+  output makes in a file-scope `sizeof`, `_Static_assert (sizeof (h ()),
+  "...")`, since C23 has no declarator for it: it printed `int h();`,
+  which is `int h(void)` in C23, so elaborating the output gave other
+  declarations. Such output, like the original, needs `-fpermissive`.
+  The implicitly declared function is one of the program's, compatible
+  with `int ()`; when none can be (all have an `__asm__` label, internal
+  linkage, or are GCC's built-in functions), the output declares one of
+  its own, `__lcf_noproto_fn`, which elaborating it lists as one more
+  declaration.
+  A compound literal of array type stands for its list (GNU) when its
+  type, completed by its own initialiser, is the object's but for
+  qualifiers, those of the elements included, as in GCC 14: `(const
+  int[2]){7, 8}` now initialises a static `int a[2]` member (it was
+  refused), and `(int[]){7}` or `(const int[]){7}` no longer does (its
+  type is `int[1]`; it was accepted, GCC refuses it). An array with
+  automatic storage is not initialised from a compound literal at all
+  (`init.array`, as in GCC 14; it was accepted), and a variably modified
+  literal is not rewritten as its list (`expr.compound-literal-vla`).
+
+- **Declarations and attributes as GCC 14 treats them (#389; in place in
+  AST version 1, from the commit that makes it; docs/AST.md, *Builtins*,
+  *Functions*, *Attributes*).** A library function a builtin call declared
+  (`__builtin_strlen` before `size_t strlen(const char *);`, or a
+  `libatomic` helper) and its later declaration are one `FunctionDecl`
+  (they were two entities of one symbol and failed the checker); a later
+  `asm` label renames it (the call calls the label, as in GCC), a later
+  `static` declaration is `unsupported.builtin`, and an `asm` label on a
+  `libatomic` helper's name is `unsupported.libatomic-name`. An old-style
+  definition of one of GCC's built-in library functions as the first
+  declaration (`int abs() { ... }`) warns as GCC does
+  (`decl.builtin-mismatch`, new) and its parameters no longer bind the
+  later prototypes (`int abs(int);` is accepted; the function keeps the
+  definition's type). Programs GCC rejects are now rejected: C23
+  attributes after a parenthesised declarator and in the other places GCC
+  refuses (`int (g) [[gnu::unused]];`), and GNU attributes at the start of
+  a block item not followed by `;`, which now begin a declaration
+  (`__attribute__((unused(1))) f();`); x86-64-only attributes on a
+  statement get the C23 argument checks on x86-64. `void f(...)` is
+  accepted in the GNU dialects before C23 (and under `__extension__`), and
+  `__builtin_va_start(ap, 0)` no longer warns.
+- **A marker for a size expression `sizeof` drops, and the document's
+  capabilities (#386; new in place in AST version 1, from the commit that
+  makes it):** `sizeofType` and `alignofType` have a third field,
+  `erasedVM : Bool` (in the AST and the typed source tree), set when the
+  operand as written had a size expression of a variable length array
+  declarator, or a `typeof` operand of variably modified type, that the
+  AST does not keep: `sizeof(int (*)[++n])`, `sizeof(((int (*)[++n])0) ==
+  0)`, `_Alignof(int (*)[++n])`, and an enclosing `sizeof` of a marked
+  one (docs/AST.md, *Variably modified types*, *Size expressions the AST
+  does not keep*, which also lists where a size expression is dropped
+  with no node to mark and why C never evaluates it there). The value and
+  meaning of the node are unchanged; `WellTyped` accepts either; code
+  matching the constructors needs the extra argument. In JSON the node has
+  `"erasedVM": true` when it is set (absent otherwise), and every
+  `--emit=json` and `--emit=typed-json` document now has
+  `"capabilities":["sizeof-erased-vm"]` after `"version":1`, so that a
+  consumer can tell an unmarked node of a new document from one of an
+  older document, which may have dropped a size expression. `formatVersion`
+  stays 1; the decoder reads documents with and without the member.
+  `--emit=c` does not keep the marker, and `--decode-json --emit=json`
+  writes only the capabilities its input declared (`"capabilities":[]`
+  for an older document).
+- **`__alignof__` of an expression follows GCC 14 further** (#356; a change of
+  meaning in place in AST version 1, from the commit that makes it;
+  docs/AST.md, *Operators*, `alignofType`). The value of `__alignof__ e`,
+  an `intConst` when it is not the alignment of `e`'s type, now looks
+  through the indirections GCC folds: `__alignof__(*&a)` for `extern long
+  a __attribute__((aligned(4)))` is 4, as `__alignof__(a)` is (it was 8),
+  and through casts and pointer additions GCC strips (`*(char *)p` is 8
+  for `long *p`; it was 1), and an indirection that does not fold has
+  the alignment of what its pointer points to as GCC finds it. Function types and designators have GCC's
+  function alignment, 4 on AArch64 (`Target.functionAlign`; it was 1), in
+  `alignofType` nodes too, and the checker's `alignofValue` agrees. An
+  rvalue has the alignment of an aligned type GCC gives its value: `(0,
+  t)`, `-t`, `t = 1` and `t++` are 16 for `L16 t`, with `typedef long L16
+  __attribute__((aligned(16)))` (they were 8), and so does a `va_arg` of
+  an aligned type. A
+  query whose value depends on GCC's folding in ways the AST does not
+  record is rejected, `unsupported.alignof-expr`, and the new profile
+  class `alignof-expr` (in `--reject=all`) gives those
+  `profile.alignof-expr`; it rejects nothing else.
+- **`FunctionDecl.noreturn` is the `noreturn` GCC applies** (#379; a
+  change of meaning in place in AST version 1, from the commit that makes
+  it; docs/AST.md, *Attributes*). It used to be set by every `_Noreturn`,
+  `[[noreturn]]` and GNU `noreturn` the elaborator saw. A GNU `noreturn`
+  that GCC 14 ignores no longer sets it: one after a conflicting attribute
+  (`pure`, `const`, `returns_twice`, `warn_unused_result`, `malloc`,
+  `alloc_size`, `alloc_align`) on the same or an earlier declaration, also
+  the attribute GCC's built-in functions of 464 library names and 574
+  `__builtin_` spellings carry (`abs`, `strlen`, `malloc`,
+  `__builtin_abs`, ...: `Elab/BuiltinRivals.lean`), and one in a
+  position where it appertains to a type (`int (__attribute__((noreturn))
+  *f(void));`, `int f(void) [[gnu::noreturn]];`). One GCC honours and the
+  frontend dropped now sets it (`int *__attribute__((noreturn)) f(void);`).
+  A GNU `noreturn` on a built-in function first declared with a type whose
+  matching with the built-in's GCC may or may not accept is
+  `unsupported.attribute`. A consumer that refused these cases can rely on
+  the flag. Wrong numbers of arguments of GNU attributes, which the
+  frontend accepted (`noreturn(1)`), are now errors as in GCC 14
+  (`attr.bad-argument`, #376), where GCC processes the attribute (not on
+  a statement, nor among the specifiers of a declaration of only a tag,
+  whose GNU attributes are now ignored silently, as GCC does), and so are
+  the C23 attribute syntax errors GCC reports on any statement
+  (`[[gnu::noreturn(1)]] return;`) and invalid `malloc` deallocators.
+- **Qualified function types (#384; `FunctionDecl.typeQuals` is new):** a call
+  through a pointer to a qualified function type (`typedef int FT(int);
+  const FT *p; p(1)`, which C17 6.7.3p9 leaves undefined and GCC reads as
+  `__attribute__((const))`, `volatile` as `noreturn`) used to fail the
+  checker (`internal.check`); its callee is now converted
+  (`pointerToPointer`) to the pointer to the unqualified function type,
+  as `CallOK` requires, and the decay of a designator of such a type (`*p`,
+  or a function declared `const FT f;`) is the decay to the unqualified
+  type converted to the pointer to the qualified one. So a consumer sees
+  qualified function types only as pointees, never in `CallOK`'s callee
+  or a `functionDecay`. The conversions and typing follow GCC 14
+  (docs/AST.md, *Qualified function types*): dropping the qualifiers is
+  silent, adding them warns (`conv.qualified-function-pointer`), `?:`
+  keeps the qualifiers both operands have, and `_Generic` and C23
+  `typeof` drop them; `--emit=c` prints such a type as
+  `const __typeof__(int (int))`. A function declared with a qualified
+  function type (`extern const FT f; int f(int x) { ... }`), whose
+  qualifiers the elaborator used to drop, records them, merged over its
+  declarations, in the new field `FunctionDecl.typeQuals` (JSON
+  `"typeQuals"`, optional, absent when none; `type` stays the unqualified
+  function type), so that a consumer can refuse such a function. A
+  consumer that ignores the field reads such a program as before.
+- **Statement expressions that are lvalues (#392; the AST is unchanged):**
+  `({ x; })`, `({ *p; })` and every other statement expression whose last
+  expression statement is an lvalue used to fail the checker
+  (`internal.check`). As in GCC 14, such a statement expression whose body
+  is only that statement (null statements, pragmas and static assertions
+  aside), whose lvalue (after GCC's folding of same-type casts, `+`,
+  side-effect-free commas and constant conditions) is not of array or
+  function type, not qualified or atomic (but for complex objects and
+  `asm` operands) and has no compound literal or type declaration, is now
+  that lvalue (`({ x; }) = 1`, `&({ x; })`, `({ s.f; }) = 1`): the AST has
+  the lvalue itself, with no `stmtExpr` node. Every other's value is the
+  lvalue's (decayed, unqualified, a volatile object read once, an atomic
+  one loaded, a bit-field's value promoting as the field's), so a
+  `stmtExpr` is always an rvalue, as `StmtExprValueOK` requires
+  (docs/AST.md). The value of a statement expression whose last
+  expression statement is followed by null statements, pragmas or static
+  assertions (`({ x;; })`), which was `void`, is that statement's, as in
+  GCC. A `void` one (`({ (void)f();; })`, as `--emit=c` writes a statement
+  expression without a value) is an expression statement and the
+  statement expression has no value, unless it may make a temporary (a
+  structure or union rvalue), which then lives until the end of the
+  enclosing full expression, as in GCC.
 - **Breaking rename (#212):** the Lake package, the library, the module
   root and the namespace are now `LeanCFrontend`, and the test library is
   `LeanCFrontendTests`. Write `import LeanCFrontend`,
@@ -749,18 +1808,917 @@ requirement `hardwarefloat`).
   library that also declares `namespace LeanCFrontend`. The repository, the
   CLI (`lean-cfront`), the `CFRONTEND_*` environment variables, the cache
   directories and the JSON format tag `cfrontend/ast` keep their names.
+- **Erasing enumerated types (#374; new, the AST is unchanged):**
+  `Ast.Program.eraseEnums` (`LeanCFrontend.Ast.EraseEnums`, light imports)
+  replaces every complete enumerated type by its compatible integer type,
+  everywhere a type occurs, for consumers without an enum table; an
+  incomplete one stays, and so does one with underlying type `bool`
+  (`_Bool` converts differently), and enumeration constants keep their values (with
+  the compatible type where they had the enumerated type). `lean-cfront
+  --emit=json --erase-enums` writes the erased program, checked. Proved:
+  `Check.WellTyped.eraseEnums : WellTyped t p → EnumsErasable p →
+  WellTyped t p.eraseEnums` (every complete enum's compatible type a valid
+  integer kind), and that sizes and alignments are unchanged on every
+  target. `--run --erase-enums` no longer reports undefined behaviour that
+  only the identity of two enumerated types with the same compatible type
+  shows, such as an incompatible call (docs/AST.md, *Erasing enumerated
+  types*). `tests/eraseenums/run.sh` erases every
+  program of the elaborator's and interpreter's corpora and checks that
+  it is well typed, has the same static data and runs to the same report.
+- **Static initialisers keep the condition of a folded conditional**
+  (#367; a change of meaning in place in AST version 1, from the commit
+  that makes it; docs/AST.md, *Static and thread storage*). A conditional
+  with a constant condition in a static initialiser stays a conditional,
+  `cond c sel null` (or `cond c null sel`): the selected arm, folded; the
+  arm not evaluated (C17 6.5.15p4) a null pointer of its type, as before;
+  and the condition, which used to be dropped (the selected arm alone when
+  it had the conditional's type, otherwise with the condition `intConst 1`
+  or `0`). A pointer condition is now kept as the pointer constant it is,
+  its own conditions folded likewise (`static F p = &f ? f : 0;` keeps
+  `&f`; so do `(void *)f`, `(F)1`, `(F)&obj` and `(F)(void *)0 ? 0 : f`, at
+  file and block scope, in members and elements, under `toBool` and
+  `pointerToInt`), so that a consumer walking the typed initialiser sees
+  what the condition is built from and can refuse it; an arithmetic
+  condition is `intConst 1` or `0` (`int`), its value. The one rule: a
+  pointer constant the folding evaluates is kept where it is evaluated,
+  and arithmetic it evaluates is replaced by its value wherever it is (an
+  arithmetic scalar, a `ptrAdd` offset, an `intToPointer` operand, an
+  arithmetic condition: the operands of `!`, `&&`, `||`, comparisons and
+  casts there are not kept; the comma operator is refused in a static
+  initialiser, as GCC refuses it). The expression as written, with what
+  arithmetic was computed from, stays in the typed source tree's
+  `Init.scalar` (`--emit=typed-json`). A kept condition on the address of
+  a symbol only a later declaration makes an undefined weak one is
+  `intConst 1` (its truth where the initialiser was, as for `_Bool`,
+  `Elab.foldWeakInit`, repaired from the innermost condition out). A
+  `nullptr_t` operand of `nullToPointer` is folded as a pointer constant,
+  and one that is not constant (a `nullptr_t` object read, `(int *)n`) is
+  `intConst 0` of type `nullptr_t` (which was an internal error before, also
+  as a whole initialiser). An integer of pointer width computed from
+  addresses whose value is an address (`pointerToInt` of the address
+  written back, `Elab.addrSum`) keeps, around that address, the pointer
+  conditions it was selected through (`long a = &x ? (long)&y : (long)&z;`
+  is `pointerToInt` of `&x ? &y : (int *)0`), not its integer arithmetic.
+  `--emit=c` prints a kept condition naming a weak symbol as its truth,
+  `1` or `0`. `asm` immediates are unchanged (only the selected
+  arm, as GCC places them by it). `--emit=c` prints the conditional (with
+  one arm cast when both are null pointers, `(F)1 ? 0 : (F)0`). The JSON
+  changes at these initialisers only (and the type table, with the
+  condition's types); `flat`, the interpreter's results and the data GCC
+  makes of `--emit=c` are unchanged. No `WellTyped` or checker change: the
+  checker evaluates a pointer condition as it always has (`ptrVal`).
+- **New light module `LeanCFrontend.Pinned.Types`** (#355; no change to
+  any name, the manifest, the record or the outputs). It holds
+  `Pinned.RootKind`, `Root`, `frontendRoot`, `Manifest` (with `root?`,
+  `validName`, `validate`, its JSON form and `digest`), `Event` and
+  `Record` (with their JSON forms and `firstDifference`), and
+  `InternalCpp.FileQuery`, `unknownTimestamp`, `joinPath` and `dirOf`,
+  and imports only `Target`, `Asm`, `Dialect`, `Profile`, the new
+  `LeanCFrontend.MacroOption` (where `MacroOption` now is) and the JSON
+  and SHA-256 utilities: no syntax tree, elaborator, lexer or
+  preprocessor (`tests/LeanCFrontendTests/LightPinned.lean` checks the
+  import closure). `LeanCFrontend.Pinned` and
+  `Preprocess/Internal/State.lean` import it, and `LeanCFrontend.Options`
+  imports `LeanCFrontend.MacroOption`, so existing imports keep working;
+  a consumer that needs only these types can import
+  `LeanCFrontend.Pinned.Types`. `InternalCpp.dirOf` is now defined by
+  structural recursion over the path's characters (`dirOfGo`), with the
+  same results, so `decide +kernel` evaluates it and `joinPath`.
+- **More declarations are in scope in source order** (#347, the same
+  family as #344; in place in version 1, from the commit that fixes it).
+  The parts of a declarator (the attributes of its pointers, parentheses,
+  name and function suffixes, and its array sizes) are typed in source
+  order before its type is built, so `sizeof(char[sizeof(enum { N = 2
+  })][N])` is 8, not 4, a pointer's `aligned` argument sees the constants
+  declared before it and not a later size's, and the sizes after a
+  function declarator's parameters keep their order. A run of attributes
+  in declaration specifiers is processed where it ends
+  (`__attribute__((aligned(N))) enum { N = 16 }` uses the outer `N`). An
+  array of unknown size that a braced list completes (an object at file
+  or block scope, automatic, static or constexpr, and a compound literal)
+  is typed once, against an unbounded array, its length read from the
+  result: the list is typed in source order (`{ sizeof(enum { N = 2 }),
+  [N] = 9 }` has 3 elements, not 6), and not a second time (which was
+  exponential in nested lists). The array is in scope in its own
+  initialiser with its incomplete type (C11 6.2.1p7, 6.7.9p22), as in GCC
+  (`static char a[] = { [sizeof a[0]] = 1 };` with an outer `int a[4]` has
+  2 elements, not 5; `_Generic(&a, char (*)[3]: ...)` there selects the
+  association), and with its declared alignment. So a reference to an
+  automatic array in its own initialiser may have the array's incomplete
+  type: `WellTyped`'s `varLocal` admits that view
+  (`QualType.incompleteView`), as `varGlobal` already admitted any
+  compatible type, and the checker and its soundness proof follow. A tag
+  declared or defined in a `constexpr` object's initialiser is rejected
+  (`decl.constexpr-tag-definition`), as GCC does. An `aligned` attribute
+  on a typedef that lowers the alignment of a type stays unsupported
+  (`unsupported.attribute`, #359), where GCC lowers it.
+- **Block-scope `extern` of a hidden identifier** (#363, a regression
+  from #184; no format change). A block-scope declaration with linkage of
+  `x` where a local declaration hides the file-scope `x` (`int x = 5; int
+  f(void) { int x = 3; { extern int x; return x; } }`) has external
+  linkage (C17 6.2.2p4) and denotes the file-scope entity (6.2.2p2): its
+  references are `VarRef.global "x"` with no `name`, as for a visible
+  declaration, and it adds no entry to `globals`, `functions`,
+  `sharedGlobals` or `sharedFunctions`. Such units failed with
+  `internal.check` since #184. With the hidden declaration `static`, the
+  unit is now rejected (`decl.linkage-conflict`, 6.2.2p7, as GCC does),
+  and so is an `extern` declaration in the scope of a block-scope `static`
+  object of the same name (6.7p3), which was accepted.
+- **References have the type of the identifier in their scope** (#363
+  review, #369; in place in version 1). The type of a reference to an
+  object or function with linkage (`ExprNode.var (.global ..)`) is the
+  identifier's type where it is made (C17 6.2.7p4): a block-scope
+  `extern` declaration that completes an array or gives a prototype does
+  so in its block only (`extern int a[]; void f(void) { { extern int
+  a[4]; } sizeof a; }` is an error again, as in GCC), and one whose prior
+  declaration is hidden or not visible has its own type. The entity's
+  `type` stays the composite of all its declarations. Before, every
+  reference after such a declaration had the composite type.
+- **Declarations in `_Generic` and `__builtin_constant_p` stay in scope**
+  (#344, a miscompile of defined C17; in place in version 1, from the
+  commit that fixes it). A tag or an enumerator declared in an
+  association that is not selected, in an association's type name, in the
+  controlling expression or in the operand of `__builtin_constant_p` is in
+  scope from its declaration on (C17 6.2.1p4, p7), as one in the operand
+  of `sizeof` is: these used to be rolled back (`enum { N = 1 }; ...
+  (void)_Generic(0, int: 0, default: sizeof(enum { N = 2 })); return N;`
+  returned 1, not 2), and the association type names were typed before
+  the controlling and selected expressions (`_Generic(0, int: N, enum { N
+  = 2 }: 3)` was 2, not 1). Typing now goes in source order: the
+  controlling expression, then each association, its type name and then
+  its expression, selected or not (a `default` before an association with
+  a type is typed as selected only when it is). So the composites,
+  enumerations, functions and automatic objects those operands make are
+  the program's, in the AST and its JSON (an automatic object as one in a
+  `sizeof` operand is: listed in the function's `locals`, never
+  initialised, with a generated name of typing's own, `y.s0`); their
+  string literals and objects with static storage (compound literals,
+  block-scope `static` and `extern` objects in statement expressions) stay
+  in the typed source tree's `sourceOnly` storage, as before, and set no
+  flag for code generation (a variable length array there does not make
+  a computed `goto` unsupported; `Elab.State.discarding`), and the
+  program's other generated names are unchanged; a second definition of such a tag
+  in the same scope is now an error, as in GCC (`decl.redefinition`,
+  `decl.redeclared`). Likewise, a compound literal that GCC takes as the
+  braced list of an object's initialiser (`compoundAsList?`) keeps what its
+  type name declares, in the same way (and when it declares nothing, it
+  is rolled back as before). Lowering drops the unevaluated operands as before.
+  No `WellTyped` or checker change.
 - **The AST is no longer frozen** (decision 36, which replaces the freeze
   of #39 at 884c64b): every change, including new constructors and kinds
   and changes of meaning, is now made in place in version 1, and is
   listed here with the commit it starts at. Regenerate JSON documents
   with the commit you pin (docs/AST.md, *Versioning*).
+- **New builtin node `Builtin.alloca` and profile class `alloca`** (#365;
+  new in version 1, from the commit that adds them). `__builtin_alloca(n)`,
+  `__builtin_alloca_with_align(n, a)` and
+  `__builtin_alloca_with_align_and_max(n, a, m)` are the node `alloca align
+  max` (`none none`, `some a` and `none`, `some a` and `some m`; `a` in
+  bits, a power of two from 8 to 2^31, `m` in bytes, a hint), with the
+  one operand `n` (`size_t`) and type `void *`; JSON
+  `{"kind":"alloca"}`, then `"align":N` and `"max":N` when given. The
+  object it allocates has indeterminate contents and lives until the
+  enclosing **function** returns, not the block (docs/AST.md,
+  *Builtins*). In the GNU dialects a call of `alloca` declared with
+  external linkage with a type GCC 14 takes as its builtin's (`void
+  *(size_t)`, glibc's declaration without its macro; one integer
+  parameter as wide as `size_t` and a pointer result; or `void *()`), its
+  callee through parentheses, `*` and `&`, is the same node with the
+  spelling `alloca` (`--emit=c` prints `__builtin_alloca`), and so is a
+  call of an implicitly declared `alloca` with `-fpermissive`; other uses
+  of such a function, and a definition of one, are `unsupported.builtin`.
+  A function `alloca` of another type (`int alloca(int)`) is an ordinary
+  function, as in GCC. In the ISO dialects `alloca` stays an ordinary
+  function. Before this commit the three builtins were
+  `unsupported.builtin`, and a call of a declared `alloca` was an
+  ordinary call of the external `alloca` in every dialect (which glibc
+  does not define); in the GNU dialects such a call of a builtin-typed
+  `alloca` is now the node, or `unsupported.builtin`. A `match` on
+  `Builtin` or `ProfileFeature` needs the new case. `--reject=alloca`
+  (in `--reject=all`) rejects every such call, and `__has_builtin` is 0
+  for the three builtins under it (1 otherwise, so the feature-query table
+  and the features header, and so pinned records' query digests, change).
+- **New profile classes, `nested-tag-body` and `array-self-init`**
+  (stopgaps for #347; new, from the commit that adds them). A consumer
+  that cannot rely on the scope order of tag bodies in the positions the
+  elaborator still gets wrong (adjacent array dimensions, `aligned`
+  arguments, atomic builtins, C23's discarded `va_start` operand,
+  initialisers of arrays of unknown size: docs/INTERFACE.md,
+  *Elaboration profiles*) rejects them with `--reject=nested-tag-body`,
+  and an array of unknown size whose designators name it with
+  `--reject=array-self-init`. `--reject=all` now includes both, and a
+  `match` on `ProfileFeature` needs the new cases. Nothing changes
+  without the profiles.
+  Since #347, `nested-tag-body` rejects only the atomic builtins' arguments
+  and `va_start`'s later operands, and `array-self-init` rejects nothing
+  (the class still parses).
+- **`aligned` may lower an object's alignment, `mode` applies in type
+  names, and `__builtin_types_compatible_p` ignores array element
+  qualifiers** (#350, #351, #352; in place in AST version 1, from the
+  commit that makes them; docs/AST.md, *Objects*, *Attributes*).
+  An object's `align` (`GlobalVar`, `LocalVar`) may now be below its
+  type's alignment, as GCC 14 gives it on x86-64 and AArch64: `long a
+  __attribute__((aligned(4)));` has `align` 4 (before, 8), unless another
+  declaration of it has no `aligned` attribute or the type was incomplete
+  at the one that has it; `__alignof__ a` folds to that alignment, and the
+  `--emit=c` output spells it. A `mode` attribute in a type name (casts,
+  `sizeof`, `_Alignof`, compound literals, `_Generic` associations,
+  `typeof`) now gives the type it gives in a declaration, applied to the
+  type it annotates (a C23 `[[gnu::mode]]` after the specifiers to their
+  type, also in declarations), so those nodes'
+  types change (`sizeof(int __attribute__((mode(QI))))` is a
+  `sizeofType` of `signed char`, value 1); `--reject=mode` rejects it
+  there too. `__builtin_types_compatible_p` now compares its types
+  without `_Atomic` and without the qualifiers of array elements at every
+  level, so `typesCompatible` nodes may have the value 1 where they had 0
+  (`const int[3]` against `int[3]`; `const int *` against `int *` stays
+  0). The JSON format is unchanged; only these values and types change.
+- **A null pointer constant converts by `nullToPointer` wherever it
+  converts to another pointer type** (#327; in place in AST version 1,
+  from the commit that makes it; docs/AST.md, *Conversions*). In a
+  comparison with a pointer and as an arm of a conditional with a pointer
+  arm, the constant converts to the other operand's type, and that operand
+  is not converted; a cast of one to a pointer type is a `nullToPointer`
+  cast; and so is the conversion as if by assignment to a differently
+  qualified `void *`. Before, these were `pointerToPointer`, and
+  `(void *)0 == p`, for a function pointer `p`, converted `p` to `void *`,
+  a conversion C17 does not have. The JSON changes at these conversions'
+  kinds only; diagnostics are unchanged.
+- **The truth and comparisons of pointer constants in static
+  initialisers, and integer folds of pointer values** (#332, #333, #334;
+  a change of meaning in place in version 1,
+  from the commit that makes it; docs/AST.md, *Static and thread
+  storage*). One rule (`Elab.ptrTruthE`, `Elab.ptrCompare`) folds the
+  truth of a pointer constant (`(_Bool)p`, `!p`, `&&`, `||`, `?:`) and
+  the comparison of two, wherever a static initialiser has them: nested
+  in arithmetic, in members, elements and bit-fields, in the condition of
+  a pointer constant. It
+  folds what the frontend knows, to GCC's values: an address in its
+  object or just past its end, not of an undefined weak symbol, is not
+  null; two addresses in one object compare as their offsets; the
+  addresses of two objects at the same offset differ. Comparisons with a
+  null pointer, of addresses in one object, of different objects
+  (`static int x = (p == 0);` with `p` an address constant) were
+  `init.not-constant` and are now folded, to an integer constant (#332).
+  An address outside its object (`int x = (_Bool)(a - 1);`, which was
+  folded to 1 unchecked, #333), an ordered comparison of pointers into
+  different objects, two addresses that may be equal (one just past the
+  end of an object and another's start, an alias, two string literals
+  that may share storage) are `init.not-constant`. A `_Bool` object's own
+  conversion (#68) is unchanged: it keeps its pointer, whose arithmetic is
+  the consumer's to check (`_Bool b = (_Bool)(a - 1);` is still accepted,
+  with GCC's value 1), and only an undefined weak symbol is refused. The
+  pointer arithmetic on a folded pointer's path is
+  checked at each step against the array it points into (a row of an
+  array of arrays, an array member, an object as an array of one;
+  `Elab.ptrEval`, 6.5.6p8), through integer round trips and in an integer
+  bit-field's value too, and arithmetic on a
+  null or integer-valued pointer must add nothing: `(int)((char *)0 + 5)`
+  and `(int)((a - 1) ? (void *)1 : (void *)0)` are `init.not-constant`
+  (#334), as are `int a[2][2]; int x = a[0] + 3 != 0;` and the ordered
+  comparison of elements of two rows (`a[0] < a[1]`, 6.5.8p5). A pointer
+  converted from an address converted to an integer at an offset from it
+  (`(int *)((long)a + 4)`, not an address constant, 6.6p9) is kept in a
+  pointer object, as before, but folds and a `_Bool` object's own
+  conversion refuse it, as GCC does. An overflow of an integer on a pointer constant's path
+  (`(int)(void *)(INT_MAX + 1)`) is now warned about (`const.overflow`),
+  as in arithmetic. The checker is unchanged: what is newly folded is an
+  integer constant.
+- **Members have the range of their declaration** (decision 36; a new
+  member in place in version 1, from the commit that adds it;
+  docs/AST.md, *The composite table*). `Member.declRange : Option
+  SrcRange` (in JSON, the optional `"declRange":[P,P]` of a member, after
+  `gnuAligned`; absent means none) is the member declaration it comes
+  from, from its first specifier to its `;`: the members of one
+  declaration share it (`int a, b;`), and an anonymous structure or union
+  member has its own. A structure, union or enum defined inside a member's
+  declaration (`struct outer { struct inner *p; struct inner { int a; }
+  in; };`) has its `defRange` inside that member's range, by `offset`
+  within one translation unit (not by line and column, which a macro
+  expansion can share, nor across linked units), so that a
+  nested definition can be placed in the member list of the composite
+  around it; a declaration that declares no member (`struct inner { int a;
+  };` alone, which declares nothing) has no range. Typing sets it, from the
+  tokens it has (`Elab.DeclSource`; none without them, as `scopeStart`, and in the structures the frontend
+  declares itself, such as `__va_list_tag`);
+  the typed source tree's composites are the AST's, so it is in
+  `--emit=typed-json` too. Every program with a structure or union now
+  has these members in its JSON; nothing else changes, and no diagnostic.
+  No `WellTyped` or checker change (ranges are unconstrained);
+  `Check.Member.same` compares it.
+- **Typed source tree: initialisers as written** (milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*, *Lowering*). The AST and its JSON
+  are unchanged. An initialiser of the tree, automatic (`compoundLit`,
+  `initObject`) and static (`StaticObjInit.init`, now a
+  `TypedSource.Init`) alike, is kept as written: a braced list is
+  `Init.list`, its items in order, each with its designators as written
+  (`member`, and `index` and `range` with their typed index expressions
+  and values), the subobject typing resolved it to (`path`), its
+  initialiser and what lowering makes of it (`InitItem.use`, an
+  `ItemUse`: `live`; `overridden`, when later items override all of it;
+  or `noop`, empty braces for a static object's flexible array member,
+  which initialise and override nothing); the items later ones override
+  are kept. Braces, a list's and empty ones, have their position and
+  span (`Init.list items loc span`, `Init.empty key loc span`). A GNU
+  compound literal as an object's initialiser (`T s = (T){ .x = 1 };`) is
+  `Init.compound` (the literal's type name as written, its position and
+  span, and its list). A static
+  scalar is `Init.scalar` (the expression, the folded value and the
+  pointer constant), unless overridden. Lowering resolves each
+  initialiser (`TypedSource/Resolve.lean`), lowering no expression a
+  later item overrides; a static one in one pass over its items when no
+  part of it is initialised twice (`Init.lowerDirect`); typing still
+  resolves it too and reports every diagnostic. Gone: the kinds `array`, `struct` and `union` of `Init`,
+  and the `StaticInit` of `StaticObjInit` (`StaticInit` is now lowering's
+  resolved form only, which `constexpr` folding also uses). In
+  `--emit=typed-json`: the initialiser kinds `scalar` (`e`, `value`,
+  `pointer` when present, `key`), `list` (`loc`, `span`, `items`, each
+  with `designators`, `path`, `init`, and `overridden` or `noop` only
+  when true) and `compound` (`type`, `loc`, `span`, `init`), `empty` has
+  `loc` and `span` after `key`, and a
+  `globalInits` entry's `init` is an initialiser object; the kinds
+  `array`, `struct`, `union` and `zero` are gone. A block-scope `static`
+  object without an initialiser has the initialiser `none` (it was
+  `zero`).
+- **Lowering ends `main` with `return 0`** (milestone 18; in place in
+  typed source tree version 1, from the commit that makes it; docs/AST.md,
+  *The typed source tree*, *Lowering*). The typed source tree no longer
+  has the `return 0` that ends the body of `main` returning `int` (C11
+  5.1.2.2.3), which the source does not write: lowering adds it. A
+  function body has the new field `start` (in `--emit=typed-json`, the
+  required member `start`, a position, after `body`), the position of the
+  definition's first token, which is that `return`'s and its constant's.
+  The AST and its JSON are unchanged. A function body also has `ret` (in
+  `--emit=typed-json`, the required member `ret`, a type, after `start`),
+  the return type as the definition declares it, which decides that
+  `return`: `enum E main(void) {}` after `int main(void);` has none, as
+  before. A declaration (`LocalDecl`) has `vmScope` (written only when
+  true), set when it begins the scope of a variably modified object that
+  is not a variable length array, which lowering marks `vmDecl`. One
+  diagnostic change: an automatic `constexpr` object of variably modified
+  type is an error, `decl.constexpr-variably-modified` (C23 6.7.1, as GCC
+  rejects it), and a jump into its scope is `stmt.jump-into-vm-scope`
+  (before, it was accepted, and a jump into its scope gave
+  `internal.check`); and a `goto` after one in a statement expression is
+  warned of at its own position.
+- **No `expansion` lowering of a builtin call** (milestone 18; in place
+  in typed source tree version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). `BuiltinLowering` no longer has
+  `expansion` (in `--emit=typed-json`, the `lowering` kind `expansion`,
+  which the typed decoder now rejects): typing never made it, as
+  `__builtin_expect`'s first argument converts to `long` as itself or
+  through one conversion, which are `arg`. The AST and its JSON are
+  unchanged.
+- **Lowering frees variable length arrays and marks variably modified
+  declarations** (milestone 18; in place in typed source tree version 1,
+  from the commit that makes it; docs/AST.md, *The typed source tree*,
+  *Lowering*). The typed source tree no longer has the statements
+  `vlaFree`, `vlaExit` and `vmDecl` (in `--emit=typed-json`, the kinds
+  `vlaFree`, `vlaExit` and `vmDecl`, which the typed decoder now
+  rejects): lowering ends each body that allocates variable length arrays
+  with their `vlaFree`, wraps each `goto`, `break`, `continue` and
+  `return` that leaves their scope in its `vlaExit`, and makes a `vmDecl`
+  of the `declare` of each declared automatic object of variably
+  modified type that is not a variable length array. The AST and its
+  JSON are unchanged. One diagnostic change: a `goto` that leaves the
+  scope of variable length arrays is now checked for jumping past an
+  initialisation (`stmt.jump-past-init`), and the warnings of the `goto`s
+  after it in the function are at their own positions (before, typing
+  checked the tree after it had wrapped such a `goto` in its `vlaExit`,
+  so that it skipped it, and the later `goto`s took the positions of the
+  ones before them; `tests/cli/jumps_vla.c`).
+- **Typing gives the declarations their scopes and provenance** (#305,
+  decision 71b; in place in version 1, from the commit that makes it;
+  docs/AST.md, *The typed source tree*). `DeclLoc.scopeStart`,
+  `scopeEnd` and `provenance` are now set by typing as it declares each
+  declaration, from the tokens the tree was parsed from and the
+  preprocessor's record (`Elab.DeclSource`, made by
+  `Frontend.declSource`), instead of by passes over the finished tree
+  that found each identifier's token again by its offset
+  (`annotateScopes`, `annotateScopesTyped`, `annotateProvenance` and
+  `annotateProvenanceTyped`, which are gone); `lower` copies them. The
+  AST and its JSON are unchanged, byte for byte, but for a bug fix in one
+  construct the passes missed: a declaration in a statement expression in
+  an old-style definition's parameter declarations (`int f(a) int a[({
+  static int s; 1; })]; { ... }`) wrongly had no `scopeStart` and
+  `scopeEnd`, because the passes never read those declarations; it now
+  has them (its declarator's last token, and the statement expression's
+  `}`). The typed source tree's `sourceOnly` declarations, which the
+  passes did not visit, now have them too (in `--emit=typed-json`).
+  `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` and `elaborate`
+  take an optional `DeclSource` (by default none, which gives no scopes
+  or provenance, as before): code that called `Elab.elaborate` and then
+  `annotateProvenance toks origins` passes `declSource toks origins`
+  instead. No `WellTyped` change.
+- **Initialiser values are evaluated at their own steps** (#233, #178,
+  decision 56; a change of meaning in place in version 1, from the commit
+  that makes it; no new constructor or member; docs/AST.md,
+  *Initialisers*). The `__initv.N` temporaries are gone: a value after the
+  first step of an automatic object's initialiser that names the object
+  is no longer evaluated first, into a temporary with an `init` statement
+  of its own before the object's, but stays in its step. Each step's
+  value is evaluated at that step, after the steps before it, the steps
+  being performed in array order (initialiser-list order) as before. So
+  `int a[2] = { 1, a[0] };` leaves `a[1]` as 1 (the value used to be read
+  before any store, an indeterminate read), and `int a[3] = { [0] = 1,
+  [2] = (a[1] = 9, 2) };` leaves `a[1]` as 9 (was 0), as GCC 11 and 15 do
+  at -O0 whenever the step order is layout order and the object is not
+  volatile (GCC evaluates a volatile object's values before its stores).
+  `--emit=c` prints the steps of an object with a `const` part as a
+  braced initialiser, whose order GCC chooses: where a value reads or
+  writes the object, the output can then behave otherwise (docs/AST.md,
+  *Statements and automatic initialisers*). A GNU range's value that
+  reads an object is now held in a `__range.N` temporary too, as one with
+  side effects was, so that the range evaluates it once. A function's `locals`,
+  its blocks' and a `for` statement's `ForInit.decl` objects no longer
+  list the temporaries, and the temporaries typing names after one in
+  the same translation unit (`__range.N`, `__stmt_expr_value.N`, ...) and
+  the objects' indices are numbered without it. The typed source tree's
+  `Stmt.initObject` loses `temps` (in the JSON, the optional member
+  `temps`, which the typed decoder now rejects). The interpreter
+  (docs/INTERP.md) evaluates the values of an automatic object's and a
+  compound literal's steps in that one order, instead of exploring their
+  orders: `int i = 0, a[2] = { i++, i++ };` gives `{ 0, 1 }` only. This is
+  the one deliberate exception to milestone 18's byte-identical AST
+  (PLAN.md); the staged oracle is re-recorded for the programs it changes.
+- **Objects that could not be declared `register`** (#285, for
+  lean-verified-c-compiler's c17-140; in place in version 1, from the
+  commit that fixes #285; docs/AST.md, *Function bodies*). New:
+  `LocalVar.notRegisterable : Bool` (default `false`), for parameters and
+  locals, in the AST and the typed source tree alike (which share
+  `LocalVar`). It is true when the source takes the object's address (`&`,
+  or an array's decay, a subscript included, of the object or a part of
+  it: through members, `__real__`/`__imag__`, generic selections and
+  statement-expression results; a compound literal is its own object) in
+  any operand, evaluated or not (`sizeof`, `_Alignof`, `typeof`,
+  `__builtin_constant_p`, a generic selection's controlling expression and
+  every association, integer constant expressions that fold away, a later
+  parameter's declarator), or when its declaration has an alignment
+  specifier, `_Alignas(0)` included. So C17 6.3.2.1p2's "could have been
+  declared with the `register` storage class" is `!notRegisterable` for
+  an object not declared `register`. JSON: the optional
+  `"notRegisterable":true` on a local, last, omitted when false (the
+  decoder rejects `false`), in both encodings and schemas, so older
+  documents decode as before; the output of a program changes wherever
+  the flag is set. A structure literal of `LocalVar` is unaffected.
+  `WellTyped` change: an explicit register variable (`asmRegister`) is
+  never `notRegisterable` (`regVarOKB`). Newly rejected, as GCC rejects
+  them: `&` of a member of a `register` object (`&s.m`), `&` of a
+  `register` parameter in a later parameter's declarator (prototype or
+  K&R), both `expr.register-address`, and an alignment specifier on a
+  `register` declaration (`decl.alignas-register`, new; C11 6.7.5p2).
+  `--emit=c` does not print the flag (*Idempotence*).
+- **`notRegisterable` from memory `asm` operands** (#312, for
+  lean-verified-c-compiler's c17-148; docs/AST.md, *Function bodies*).
+  An `asm` operand whose constraint allows memory only (`"m"` inputs,
+  `"=m"` and `"+m"` outputs) sets `LocalVar.notRegisterable` of the
+  object it designates (through members, `__real__`/`__imag__` and
+  statement-expression results, as `&` does), in an `asm` evaluated or
+  not: one in an unevaluated statement expression (under `sizeof`,
+  `_Alignof`, `typeof`, `__builtin_constant_p`, a generic selection, or
+  in an integer constant expression that folds away) set nothing before.
+  A constraint that allows a register too (`"rm"`, `"=rm"`) does not set
+  it by itself, as GCC accepts such an operand of a `register` object,
+  but evaluating the operand still can (`"rm" (a)` of a local array `a`
+  decays it, which sets it). Newly rejected, as GCC rejects it: a
+  memory-only operand that is a part of a complex `register` object
+  (`"=m" (__real__ z)`, `expr.register-address`). Still accepted, which
+  GCC rejects (#319): a memory-only operand that is an element of a
+  `register` array (`"=m" (a[0])`), and an `asm` operand that decays a
+  `register` array (`"rm" (a)`).
+- **The minimal `<math.h>`** (#296; docs/PREPROCESSING.md, *The
+  frontend's headers*). New: the setting `minimalMath` (`Options` and
+  `Env.minimalMath`, the environment's JSON member `"minimalMath"`, the
+  manifest member `"minimalMath":true`, the CLI's `--minimal-math`)
+  serves a minimal `<math.h>` in place of the frontend's (a header set of
+  its own, `Headers.headersFor true`, in its own directory beside the full
+  set's, whose name and bytes do not change; `lean-cfront-embed headers
+  --minimal-math --out DIR` writes the pinned root's) and predefines
+  `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1): glibc's, with only `isnan` and
+  `signbit` redefined, each a generic selection of a `static inline`
+  function (`__lean_cfront_isnan{f,,l}`, `__lean_cfront_signbit{f,,l}`)
+  that reads the argument's bits through a union, with no pragma, no
+  builtin and no floating-point operation, correct for `float`, `double`
+  and `long double` (binary64, x87 extended, binary128). Every other
+  macro is glibc's: `fpclassify`, `isfinite`, `isinf`, `isnormal` call
+  glibc's functions (external calls; the interpreter reports them as
+  `unsupported external-call`), and the comparison macros are GCC
+  builtins the frontend rejects (`unsupported.builtin`). In the
+  interpreter `isnan` and `signbit` run on NaNs too: a NaN's payload
+  bytes read as the NaN computed (#306, decision 68a). The setting is part of the manifest's
+  canonical form and digest only when on (manifests without it keep their
+  digests), and of its predefined-macro set, so a record says which
+  `<math.h>` it used. `lean.h` with `-DNDEBUG` under lean-ffi-proofs'
+  profile and the setting elaborates, and its frozen AST has no FENV
+  pragma, no pragma in a function body and no `__builtin_inf*`
+  (`tests/headers/minimal-math.sh`, `tests/embed/run.sh` section 11). The
+  default `<math.h>` is unchanged.
+- **The predefined-macro set of a manifest** (#279; the record has a new
+  optional member, in place in version 1, from the commit that fixes
+  #279; docs/INTERFACE.md, *The predefined macros*). New:
+  `lake exe lean-cfront-embed predefines M.json` prints the macros that
+  every unit of the manifest elaborates under, read from the built-in
+  preprocessor's own table (target, dialect, `reject` and the manifest's
+  `-D`/`-U` applied in order, before any `-include` file): one `#define`
+  line each, sorted by name, then one `#undef` line for each standard
+  macro name (and each `-U` name) that the set lacks, which a compiler
+  may keep under `-undef`. From Lean, `Pinned.Manifest.predefines` and
+  `Env.predefines` (and `…Digest`, the SHA-256 of the text). The text is
+  checked to read back as the same set; one that does not (a trigraph in
+  a `-D` of a dialect with trigraphs, a `-D` ending in `\`), or a
+  malformed `-D`, gives no set, and the units of such a manifest are
+  refused (`pinned.predefines`, or the preprocessor's error). A C
+  compiler run with `-undef` and the set as an `-include` file starts from
+  exactly the set's definitions (checked with the Lean toolchain's Clang),
+  or a consumer compares the set with `clang -dM -E` at its own flags.
+  Records now have `"predefines":H` after `main`
+  (`Record.predefines : Option String`), the set's digest, so a frontend
+  that predefines otherwise for the manifest is a `pinned.drift`, and
+  `check`'s digest has the live set's digest (`check --text` prints what
+  it hashes). Records written before it have no such member: they are
+  read and accepted as before (compared without it), and `update` adds
+  it; a frontend from before #279 refuses a record with it. The literals
+  of `include_c` and `inline_c` change (the record in them has the field).
+- **Labels as values** (#229, decision 57; in place in version 1, from
+  the commit that fixes #229; docs/AST.md, *Labels as values*). New: the
+  expression `ExprNode.labelAddr function label` (GNU `&&label`, of type
+  `void *`; JSON `{"kind":"labelAddr",...,"function":S,"label":S}`), the
+  statement `Stmt.computedGoto target` (`goto *e;`, `target` converted to
+  `void *`; JSON `{"kind":"computedGoto","target":E}`) and the data item
+  `DataItem.labelAddr function label` (pointer-sized; JSON
+  `{"kind":"labelAddr","function":S,"label":S}`), in the AST and the typed
+  source tree alike. `function` is the symbol of the function the label is
+  in. A block-scope static whose initialiser takes a label's address has
+  `GlobalVar.labelOwner` (JSON `"labelOwner":S`, omitted otherwise), the C
+  name of the function definition that declares it. A consumer that matches the kinds exhaustively must handle them;
+  programs that do not use the extension are unchanged. The interpreter
+  makes label addresses allocations of their own (`docs/INTERP.md`,
+  *Labels as values*), with the UB reasons `computed-goto-target` and
+  `computed-goto-function`. Lua's `lvm.c` is now
+  elaborated with its jump table (`tests/realcode/run.sh` no longer
+  passes `-DLUA_USE_JUMPTABLE=0`).
+- **Generated libatomic calls are flagged** (#228, decision 58; in place
+  in version 1, from the commit that fixes #228; docs/AST.md, *Calls the
+  lowering generates*). Breaking: `ExprNode.call` (and the typed source
+  tree's `TypedSource.ExprNode.call`) has a new required last field
+  `generated : Bool`, with no default, so every match on `.call` needs one
+  more argument. It is true exactly for the calls of `__atomic_load`,
+  `__atomic_store`, `__atomic_exchange` and `__atomic_compare_exchange`
+  that the lowering of an atomic operation makes (`Ast.generatedHelpers`);
+  a call the program writes, even of the same symbol through an `asm`
+  label, is false. New: `Program.helperSites` (`Ast.HelperSite`: the
+  function's symbol, the helper and the call's position; the bodies of
+  `functions` and `sharedFunctions`). JSON: the
+  optional `"generated":true` on a `call` node, in both encodings, omitted
+  when false, so older documents decode as before and the output of a
+  program without such calls is unchanged. `WellTyped` change: a generated
+  call must be a direct call of one of the four helpers (or of one as the
+  linker renames an internal symbol, `h@N`; through a pointer conversion
+  only from a declaration without a prototype) with that helper's type
+  (`ExprWT.call`'s new premise `GeneratedCallOK`); the condition is
+  also the `Bool` `Check.generatedCallOK`. `--emit=c` erases the flag (and
+  so does the normalisation of *Idempotence*). The interpreter treats a
+  flagged call as any other.
+- **The widths of `bits` integer kinds outside the type table are
+  encoded** (#276; in place in version 1, from the commit that fixes #276;
+  docs/AST.md, *Types* and *The tables*). New optional JSON members
+  `EnumInfo`'s `"compatibleWidth":N` and `StringData`'s `"elemWidth":N`,
+  after `compatible` and `elem`, written only when the kind is
+  `IntKind.bits` (whose name the encoder writes as its carrier's, as in
+  the type table's `width`). Before, such a kind decoded as its carrier
+  (`.bits false 40` as `.ulong`), so two programs could have the same
+  encoding, and `Pinned.sameProgram`, `sameElaborated` and
+  `Pinned.checked` could accept an elaboration that differed only in such
+  a width; they now report `pinned.equivalence`. `sameProgram` also
+  compares the embedder builtins with `BEq`, as their encoding spells no
+  `bits` type. `encodeChecked` (and `--emit=json`, as
+  `internal.json-width`) refuses a `bits` kind of a width the decoder
+  refuses, which a program built in Lean may have. Documents written
+  before decode as before; no output
+  changes for a program without such a kind. No `WellTyped` change.
+- **Block-scope scope ends and per-member alignment specifiers** (#117;
+  in place in version 1, from the commit that fixes #117; docs/AST.md,
+  *Objects* and *The composite table*). New: `DeclLoc.scopeStart` and
+  `DeclLoc.scopeEnd : Option SrcPos` (JSON `"scopeStart":P`,
+  `"scopeEnd":P`, omitted when none): the last token of the declarator
+  that declares the identifier, after which its scope begins (C11
+  6.2.1p7), and, for a block-scope declaration, the last token of the
+  innermost block containing it, where the scope ends (6.2.1p4): a
+  reference with `loc.offset` above `scopeStart.offset` and at most
+  `scopeEnd.offset` is in its scope, so after a block whose `extern`
+  redeclares a file-scope object, a reference resolves to the file-scope
+  declarations again. An implicit declaration of a function has neither
+  (its binding is at file scope, as in GCC). The entry points set it from the tokens and the
+  syntax tree (`annotateScopes`, after `annotateProvenance`; since the
+  staged split, `annotateScopesTyped` on the typed source tree, at the end
+  of typing; since #305, typing itself, as it declares each declaration); `lean-cfront`
+  sets it for every output. None at file scope, and in a program from
+  `Elab.elaborate` alone. New: `Member.alignas` and `Member.gnuAligned :
+  Option Nat` (JSON `"alignas":N`, `"gnuAligned":N`, omitted when none),
+  each member's own `_Alignas` and `aligned` specifiers, as `DeclLoc`'s
+  for objects (#111), apart from `Member.align`; GNU `aligned` and
+  `packed` written before an anonymous structure or union member are
+  ignored, as GCC ignores them (they were applied to its layout before:
+  a layout fix). The JSON decoder rejects a `scopeStart` or `scopeEnd`
+  with line or column 0, on an implicit declaration or out of order, a
+  `scopeEnd` at file scope, a member's specifier above its `align` or not
+  a power of 2, an `alignas` below the alignment of the member's type
+  (C11 6.7.5p4), and `alignas` on a bit-field. Documents written before decode as before. No `WellTyped`
+  change.
+- **A host crash under `--cpp=external` is `cpp.failed`, even after a
+  located error** (#237; from the commit that fixes #237;
+  docs/PREPROCESSING.md, *Diagnostics from the host*). When the host exits
+  nonzero and its standard error has a crash notice (GCC's
+  `FILE:LINE: confused by earlier errors, bailing out`, an `internal
+  compiler error`, a pass killed by a signal, Clang's `PLEASE submit a bug
+  report`, each where the rules for diagnostics place a severity word), or
+  its status is that of a process killed by a signal (129 to 192), or GCC
+  exits with status 4, a `cpp.failed` error (quoting the crash line, if
+  any) now follows the source diagnostics. Before, a located source error
+  hid the crash, and the run read as an ordinary rejection. No AST, JSON or
+  `WellTyped` change.
+- **Static initialisers for flexible array members** (#214; in place in
+  version 1, from the commit that fixes #214; docs/AST.md, *Static and
+  thread storage*). New: the field `GlobalInit.flexCount : Nat` (default
+  0; JSON `"flexCount":N`, omitted when 0, so older documents decode as
+  before). When it is nonzero the object is a structure whose flexible
+  array member a GNU static initialiser gives `flexCount` elements:
+  `typed`'s last member entry is an `array` or `string` of that length,
+  and `flat` covers the extent, `sizeof` plus `flexCount` element sizes,
+  as the symbol GCC emits does. A core must allocate the extent, not
+  `sizeof`. `WellTyped` change: `GlobalWT.init` now requires
+  `GlobalInitAgrees`, which is the old `InitAgrees` when `flexCount = 0`
+  and the new `FlexInitAgrees` otherwise (with `flexMember?`), which also
+  bounds the extent by the largest `ptrdiff_t` (the JSON decoder rejects a
+  larger `flexCount` or extent); the checker (`globalInitAgreesB`, with
+  `flexInitAgreesB` comparing contents without sorting) and its soundness
+  proof follow. Empty braces after an initialiser of the member override
+  nothing, as in GCC.
+  `--emit=data` and the `--emit=summary` object line give the extent.
+  New diagnostics: `init.flexible-member` (ISO dialects) and
+  `init.flexible-nonstatic` (automatic objects); the nested forms are
+  `unsupported.flexible-init`.
+- **`return` of a void expression** (#231; from the commit that fixes
+  #231; docs/AST.md, *Statements*). In a function returning `void`,
+  `return e;` with `e` of type `void` is now accepted in the GNU dialects,
+  in system headers and under `__extension__`, as `block [] [expr e, ret
+  none]`; it is still `stmt.return-value` in the ISO dialects (as with
+  GCC's `-pedantic-errors`; the frontend has no `-Wpedantic` warnings), and
+  for a non-void `e` everywhere. No AST, JSON or `WellTyped` change.
+- **`<math.h>` builtins with nodes** (#230; in place in version 1, from
+  the commit that fixes #230; docs/AST.md, *Builtins*). New: the
+  constructors `Builtin.toIntegral (op : IntegralOp)`, with `IntegralOp`
+  (`floor`, `ceil`, `trunc`, `round`, `rint`), JSON
+  `{"kind":"toIntegral","op":"floor"|"ceil"|"trunc"|"round"|"rint"}`, and
+  `Builtin.copysign`, JSON `{"kind":"copysign"}` (the schema has both), for
+  `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+  `__builtin_round`, `__builtin_rint` and `__builtin_copysign` and their
+  `f` and `l` variants. Changed: `Builtin.fabs` is now of every real
+  floating type, for `__builtin_fabsf` and `__builtin_fabsl` too (was
+  `double` only). The operands and the result of each have the type of
+  the spelling's suffix (`BuiltinOK`, a `WellTyped` change); the roundings
+  are floating-point operations (`Builtin.floatingOp`), with the
+  `fenvAccess` flag in the scope of `FENV_ACCESS ON`. They are nodes, not
+  calls of libm, so that a backend may expand them inline (glibc's libm
+  defines `floor` with `__builtin_floor`). `__has_builtin` is 1 for them
+  (the `l` forms where `long double` values are accepted), with both
+  preprocessors. `Ast.mathBuiltin?` and `Ast.mathBuiltinNames` give the
+  spellings.
+- **The primary source in the value** (#220; no change to the manifest or
+  the record, whose digests stay valid; the literal of every `include_c`
+  changes). `Embed.Included` has a fourth field, `source : ByteArray`: the
+  primary source exactly as elaborated, for `include_c` the primary
+  file's bytes (whose SHA-256 is the record's first read), for `inline_c`
+  the unit's bytes as written in the Lean file. It is frozen as a byte
+  array literal, which the kernel reduces. So a consumer that compiles the
+  unit with a C compiler (a Lake facet) takes the bytes from the constant,
+  without reading the file or the Lean source again. docs/INTERFACE.md,
+  *`include_c`*.
+- **`inline_c`** (#220; new, nothing else changes: no change to the
+  manifest's or the record's format, and existing records and literals
+  stay valid). `inline_c ⸨c| … ⸩ using "m.json"` (or with `r#"…"#`, any
+  string literal) is `include_c` with the C source in the Lean file, and
+  gives an `Embed.Included`. The choices (docs/INTERFACE.md,
+  *`inline_c`*): the unit's logical name is `S.D.c` in the logical
+  directory of the Lean file `S.lean` in a package root of the manifest,
+  with `D` the declaration's name or `_LnCm` (line and column), so the
+  manifest is at the package's root
+  (`{"name":"Lib","package":"Lib","search":false}` gives
+  `Lib/Foo.unit.c`); quoted includes search the Lean file's directory;
+  the expected record is `M.inline-records/<logical name>.json` (a
+  directory of its own; the manifest not a symbolic link, as for
+  `include_c`), without an
+  observation of the unit, replayed by the same `check`, and written only
+  by `lake exe lean-cfront-embed update-inline F.lean` (which sets
+  `CFRONTEND_INLINE_REPORT` for its own `lake lean` only, and writes
+  nothing if Lean reports any other error; the elaborator never writes,
+  and a build with that variable fails); the unit's bytes are those Lean
+  reads, with LF line endings; its `__TIMESTAMP__` is the unknown
+  timestamp; C diagnostics in the unit are reported at their place in the
+  Lean file, unless it has a `#line` directive. The value carries the
+  unit's bytes (`source`, below).
+- **The manifest's locator in `include_c`'s value** (#247; no change to the
+  manifest or the record, whose digests stay valid; the literal of every
+  `include_c` changes). `Embed.Included` has a third field, `manifestPath :
+  String`: the manifest's path relative to the root of the Lake package of
+  the Lean file (`Embed.packageRoot`, `Embed.manifestLocator`; real paths,
+  `/`-separated, normalized), so a consumer goes from the constant to the
+  manifest, its records and its roots. New errors of `include_c`: a
+  manifest outside the Lean file's package, a Lean file in no Lake
+  package (no `lakefile.lean` or `lakefile.toml` above it), and a manifest
+  file that is a symbolic link. `lean-cfront-embed check` hashes each
+  manifest's locator too, so its digest (the lakefile pattern's trace)
+  changes when a symbolic link above the manifest is retargeted; the
+  digests of earlier commits' `check` differ.
+  `Embed.includeIO` now takes the Lean file, the manifest as written
+  after `using`, and the primary file. docs/INTERFACE.md, *`include_c`*.
+- **The frontend root on the disk** (#248; no change to the manifest or
+  the record). `lean-cfront-embed headers --out DIR` writes the files of
+  the root `frontend` into an empty directory and prints their SHA-256s,
+  which are those of a record's reads of `frontend/N`
+  (`Pinned.frontendHeaders`, `Pinned.writeFrontendHeaders`), so a consumer
+  materialises exactly those bytes, checks them against the record and
+  runs a C compiler with `-nostdinc` against them, in the manifest's
+  search order, with `CPATH` and `C_INCLUDE_PATH` unset. The directory is
+  staged privately and published by one rename, which fails on a
+  directory that another writer has filled; every file is flushed and
+  read back before its digest is printed. docs/INTERFACE.md, *The
+  frontend root on the disk*.
+- **The frontend's header directory is exclusive** (#243; no AST, record
+  or manifest change). The built-in preprocessor finds only the bundled
+  headers in `Env.frontendIncludeDir`, by their names (`Env.frontendPath?`;
+  `dir/./stddef.h` is the bundled `stddef.h`), and `elaborateIO`,
+  `elaborateBytesIO` and the CLI's built-in route never read a file there
+  from the disk (`Env.onDisk`, and `Env.onDiskIO`, which also refuses a
+  path that reaches the directory through another spelling or a symbolic
+  link, by its real path; `InternalCpp.ioHost` has a new argument,
+  `onDisk : String → IO Bool`, default every path), so a file placed in
+  the cache directory is never included. `Headers.materialiseIn` writes its temporary files in
+  a sibling directory (`Headers.tmpDirOf`) and fails, naming them, when
+  the directory has any entry other than the headers as regular files
+  (`Headers.strangers`): the probe, and so every compile through
+  `lean-cfront`, then fails with `cpp.probe` until they are removed; each
+  run of the external preprocessor checks the directory again before and
+  after the host compiler runs (`Headers.validate`,
+  `ExternalCpp.frontendHeadersCheck`), with the new diagnostic
+  `cpp.frontend-headers`, so a reused `CheckedEnv` never searches a file
+  added after its probe. The temporary directory of a directory spelled
+  with a trailing slash is its sibling (`Headers.tmpDirOf`). A
+  stale `host/` from an older layout is such an entry. A header that is a
+  symbolic link is replaced by the file. docs/PREPROCESSING.md, *The
+  frontend's headers*.
+- **Kernel reduction of frozen programs** (#253; in place in version 1,
+  from the commit that fixes #253). `decide +kernel` now decides
+  properties of a literal of `include_c` (or `Embed.freezeLit`), with no
+  `native_decide` and no axiom beyond the standard ones, and
+  `Check.wellTyped_of_isOk (by decide +kernel) : WellTyped t p` proves a
+  frozen program well typed through the checker. Changes:
+  the literal's arrays are `Array.mk` of a balanced tree of `List.append`s
+  of list literals (was `Array.append`s of `List.toArray`s, which the
+  kernel reduces in quadratic time: `functions.size` of a program of 1500
+  functions took 48 s and 8.7 GB, now 0.8 s and 1.8 GB), so literals
+  differ from those of earlier commits; the `BEq` of `CType`, `QualType`
+  and `FunType` is the structural `beqS` (was derived and `partial`, which
+  the kernel cannot unfold; same results), and `CType.beqS` and its
+  companions moved from `Check.WellTyped` to `Ast.Types`; the checker's
+  context keeps its symbol, variable and label indexes in `KMap` and
+  `KSet` (`LeanCFrontend/Util/KMap.lean`: a quotient of a trie, which the
+  kernel builds and reduces, and a `Std.HashMap`, which the compiled code
+  builds, never building a trie: `KMap.empty` is `emptyFast` through
+  `@[csimp]`) instead of `Std.HashMap` and `Std.HashSet`, and `Check.insertFresh` and `Check.checkGlobal` take
+  `KSet`s; the type memos' lookups (`Check.tyOKQ`, `tyOKP`, `isVMTyQ`,
+  `isVMTyP`, `askTy`) and `Check.rangesDisjointB` are defined as what they
+  decide, the compiled code using the memos and the sort through
+  `@[csimp]` (`tyOKQFast` and so on); `Check.contents` (the bytes of a
+  static initialiser's writes, which the checker compares when bit-fields
+  share a byte) sorts by insertion (`insSort`; was `List.mergeSort`,
+  which the kernel cannot unfold), the compiled code using
+  `contentsFast` (the merge sort) through `@[csimp]`; and the walks over static
+  initialisers and `Check.bitFieldRead?` recurse on a `Nat` measure. The
+  derived `BEq` of `Expr`, `Stmt`, `StaticInit` and the types that contain
+  them is still `partial`, so `==` on whole programs and functions does
+  not reduce; compare their parts. Kernel time grows faster than linearly
+  with the program for the checker (measured, x86_64: the two programs of
+  `tests/LeanCFrontendTests/Kernel.lean` in under 0.6 s and 1.1 s; 100
+  one-line functions over 100 structures 6.1 s and 2.1 GB, 300 of them 22 s
+  and 6.0 GB); simple properties are linear. A false property gives the
+  kernel's "application type mismatch" or `decide`'s "failed to reduce",
+  as a stuck one does: check it with `#eval` first.
+- **The interpreter's unsequenced-access rule is lean-verified-c-compiler's**
+  (#156, decision 61; no AST change; from the commit that fixes #156).
+  `--run` now reports `ub unsequenced` only for two unsequenced accesses
+  to the same scalar object, one a store, as the compiler's semantics
+  decides it (`Touch.Same` at the compiler's commit `ddef91282`: its PRs
+  #192, #167 and #217), not for any two overlapping accesses. Newly
+  defined: distinct overlapping members of a union
+  (`((g.i = 2) != 0) + g.c`, `g.i = (g.c = 1)`, an `int` member with a
+  `short` one), a bit-field with an overlapping scalar member, and a
+  bit-field store with a character read of its byte. Still undefined: a
+  one-byte access through a pointer into a wider object
+  (`*(unsigned char *)&g.i`; also, an imprecision shared with the
+  compiler, through a pointer to a byte member), members of the same size
+  at the same offset, a structure store with a read of one of its
+  members, and a part of a complex object with the whole. Where a leaf of
+  an unsequenced operand list touches a union member or a bit-field and
+  one has an effect, both orders are explored, so `--run` may report
+  more observations than before. In two places the interpreter is
+  stricter than the compiler's semantics, reporting undefined behaviour
+  it misses: zeroing a member holding a bit-field (compound literals),
+  and a part of a complex object reached through a stored pointer.
+  docs/INTERP.md, *The same scalar object* (with *Stricter than the
+  compiler*) and *Unspecified orders* (with the two gaps that remain);
+  `tests/interp/touch_rule.py` compares the rule with a later compiler
+  commit.
+- **Kernel proofs of large programs** (#269; from the commit that fixes
+  #269; `WellTyped` and the AST are unchanged). `Check.wellTyped_of_isOk
+  (by decide +kernel)` on a unit that includes `<lean/lean.h>` (1534
+  functions, 650 with bodies) now takes 40 s and 7.5 GB (was 149 s and
+  23.6 GB), and `Check.wellTyped_of_parts` (new, in
+  `LeanCFrontend.Check.Parts`, imported by `LeanCFrontend`) assembles
+  `WellTyped` from per-part `decide +kernel`s: `checkProgramFacts`,
+  `checkGlobalsFrom` and `checkFunctionsFrom` over chunks (and the
+  `shared` forms; the compiled code builds the program's context once
+  for a chunk, through `checkGlobalsIn` and `checkFunctionsIn`), whose
+  largest part for that unit, in chunks of 64
+  functions, takes 7.0 s and 1.8 GB (docs/INTERFACE.md, *Proofs by
+  reduction*; `tests/perf/kernel-wt.sh` measures both). Changes a
+  consumer may see: `KMap` and `KSet` compare names by `strKey`
+  (`LeanCFrontend/Util/KString.lean`: the UTF-8 bytes as one natural
+  number, which the kernel compares in one step) and hash them by
+  `strHashK` (`strKey` modulo a prime; for names over 32 bytes reduced
+  at each byte), and their
+  kernel representation is a digital search tree on the hash's bits, at
+  most 33 levels deep whatever the order of insertion (was a trie of
+  FNV-1a digits; `fnv1a32` is gone, `HTrie` is now `HTree` and
+  `KRep.trie` is `KRep.search`), with a third representation, a
+  `Std.TreeMap`, for `KMap.emptyTree` and `KSet.emptyTree`;
+  `Check.Ctx.scope` is a `KSet` (was a `Std.TreeSet String compare`), and
+  `Check.insertFreshT` and `Check.forAllA` are gone (`insertFresh` and
+  `forAllL` do their work); `Check.checkWellTyped` is
+  `checkProgramPre`, the objects and functions in the context
+  `programCtx`, `checkSharedNames` and `checkProgramPost`, with the same
+  results; and the checker decides `String` equality by `decEqK` (a local
+  instance, the same decision).
+- **Units that share a header** (#273; new, from the commit that fixes
+  #273; `WellTyped` and the AST are unchanged). `LeanCFrontend.Check.Extends`
+  (imported by `LeanCFrontend`): `p ≤ q` (`Check.Extends`: equal type
+  tables, `p`'s symbol tables prefixes of `q`'s, nothing thread-local or
+  weak undefined added) makes the judgements monotone
+  (`FunctionWT.extend`; `GlobalWT.extend`, with `ConstsExtend p q`),
+  `checkExtends` and `checkConstsExtend` decide the two by reduction,
+  and `wellTyped_of_extends` assembles `WellTyped` of a unit from the
+  parts of a header program, proved once, and the unit's own parts.
+  `LeanCFrontend.Check.Same` (imported by `LeanCFrontend`) has the
+  structural equalities `same` (with `same_sound`) of expressions,
+  statements, static initialisers and declarations, which the kernel
+  reduces, and `DecidableEq` instances for `OuterBound`, `StringData` and
+  `EnumInfo` (arrays compared through their lists), and the type
+  equalities `qtSame` and `ftSame` (compiled as `TypeMemo.typeEqDag`,
+  `@[csimp]`). A unit extends the header program when the elaborated
+  programs have equal type tables and the header's declarations
+  unchanged as prefixes of the unit's, recorded positions included,
+  whose offsets count bytes of the preprocessed unit: one way is the
+  header before any declaration, from a primary file whose name has the
+  same length. docs/INTERFACE.md,
+  *Proofs by reduction*, has the use and the conditions, and the times
+  on `<lean/lean.h>` (`checkExtends` 12.5 s and 2.5 GB; the unit with
+  it about 18 s, against 94 s for all its parts);
+  `tests/LeanCFrontendTests/KernelExtends.lean` is a kernel-checked
+  example with two units.
+- **The exact floating operations are never free** (#127; a change of
+  meaning in place in version 1, from the commit that fixes #127; no AST,
+  JSON or `WellTyped` change). `FloatBits.isFree exact ops rs` is now
+  `!exact && (ops.any isSNaN || rs.any isNaN)` (was `ops.any isSNaN ||
+  (!exact && rs.any isNaN)`), as in `lean-hardware-float`'s C view since
+  its #62: `-x`, `fabs`, `copysign`, `conj` and a conversion to the
+  operand's own type have one permitted result for every operand,
+  signalling NaNs included. So `GlobalInit.freeFloat` (JSON `freeFloat`)
+  and the interpreter's `floating:` line (`Interp.Result.freeFloat`) no
+  longer report these operations on a signalling-NaN operand (`double r
+  = -sNaN;` is now `floating: forced`). `Float.isFree_false` has the
+  new form, `Float.isFree_exact` is new, and `neg32_forced`,
+  `neg64_forced`, `fabs32_forced`, `fabs64_forced`, `convertSelf_forced`
+  and `unOp_exact_forced` lost their `isFree` or not-signalling
+  hypotheses (docs/INTERP.md, *Free floating results*).
+- **The host's floating-point environment** (#128; no AST, JSON or
+  `WellTyped` change, and no change of results in a process started
+  normally). New module `LeanCFrontend.Float.Host` (imported by
+  `LeanCFrontend.Float.CView`): its `@[csimp]` lemmas make the binary32 and
+  binary64 operations of the C views (`X86Float.C.Double.add` … and
+  `AArch64Float.C.Double.add` …) run `lean-hardware-float`'s integer
+  implementation instead of the host's `Float` in every module that
+  imports it, so a process whose rounding mode or flush-to-zero controls
+  were changed gets the model's results (docs/INTERP.md, *The host's
+  floating-point environment*). The unit-test runner takes
+  `--suite NAME` to run one suite.
 - **Tokens and CST nodes carry source spans** (milestone 17, first slice;
   the CST and `Syntax.Token` are not stable interfaces, but the changes
   are listed here). The AST and its JSON are unchanged: `--emit=json`,
   diagnostics and every other output are byte-identical on the corpus.
   `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
   the start), and `pp`, 1 + its index in the built-in preprocessor's
-  provenance (0 with `--cpp=external`, for pragma tokens, and for a token
+  provenance (0 with `--cpp=external`, and for a token
   that the lexer reads differently from the preprocessor, such as the `1`
   and `\u00e9` of the pp-number `1\u00e9`: the provenance is joined by the
   token's offset and length in the text).
@@ -782,6 +2740,26 @@ requirement `hardwarefloat`).
   `Expr.unparen` removes them, and `TranslationUnit.eraseParens` (in
   `RoundTrip`) removes them throughout, as the structural round trip
   does.
+- **Clang's elementwise builtins** (#195; in place in version 1, from the
+  commit that fixes #195; docs/AST.md, *Builtins*). New: the constructor
+  `Builtin.elementwise (op : MinMaxOp)`, with `MinMaxOp` (`minimum`,
+  `maximum`, `minimumNumber`, `maximumNumber`), JSON
+  `{"kind":"elementwise","op":"minimum"|"maximum"|"minimumNumber"|"maximumNumber"}`
+  (the schema has it); its operands are two values of the same type,
+  `float` or `double`, which is its type (`BuiltinOK`), and it has the
+  `fenvAccess` flag in the scope of `FENV_ACCESS ON`
+  (`Builtin.floatingOp`, true of it and `sqrt`). It occurs only in
+  programs elaborated with the new setting `elementwiseBuiltins`
+  (`Options`, `Env` with its JSON member `elementwiseBuiltins`,
+  `Pinned.Manifest`, the CLI's `--elementwise-builtins`, the built-in
+  preprocessor's `Config`; `Headers.acceptedBuiltinsFor`,
+  `InternalCpp.supportedBuiltins` and `InternalCpp.hasBuiltin` take it).
+  `Link.Remap` has a new field, `rewrite` (default: none), which may
+  replace any mapped expression. The external preprocessor's command now
+  always ends its feature macros with `-D` or `-U` of
+  `__lean_cfront_no_libc_builtins` and `__lean_cfront_elementwise_builtins`,
+  so a user's `-D` of either no longer changes `__has_builtin`. No new
+  diagnostics.
 - **New library `LeanCFrontendEmbed` and new entry points** (#191, #192; no
   AST change): `elaborateBytes` and `elaborateBytesIO` (and
   `elaborateBytesWith`) take the source as bytes; `elaborate` and
@@ -799,6 +2777,46 @@ requirement `hardwarefloat`).
   the lakefile pattern passes Lake's and runs it in the package's
   directory. New diagnostics: `pinned.path`,
   `pinned.record-missing`, `pinned.drift`, `pinned.equivalence`.
+- **Machine roots of a dependency's manifest** (#252; no change to the
+  manifest, the record or the binding file format): a machine root is
+  also bound by a roots file `cfrontend-roots.local.json` in the manifest's
+  real directory or one above it, up to the Lake workspace's root (`W` for
+  a manifest under `W/.lake/packages/P`, else the nearest directory with a
+  lakefile), and by the roots file that the new environment variable
+  `CFRONTEND_ROOTS` names (`Pinned.rootsFileName`, `Pinned.rootsEnvVar`,
+  `Pinned.bindingScope`, `Pinned.bindingFiles`, `Pinned.machineBinding`,
+  and `Pinned.loadWith`, which takes that variable's value). So the root
+  package of a Lake workspace binds its dependencies' machine roots with
+  one file in its own directory. `M.local.json` next to the manifest still
+  binds as before. Changes: binding files that bind a root to different
+  real directories are an error (an ambiguous binding), as is a bound
+  directory that does not resolve; the error for an unbound root names the
+  files looked at; a binding file must be a regular file of at most 1 MiB;
+  every root's directory is used through its real path for lookups
+  (`Loaded.dirs`), not its lexical normal form. docs/INTERFACE.md, *Pinned
+  environments*.
+- **Declaration provenance** (#194; in place in version 1, from the commit
+  that fixes #194; docs/AST.md, *Objects*, *Declaration provenance*). New:
+  `DeclLoc.provenance : Option DeclProvenance`, with `DeclProvenance`
+  (`system : Bool`, `origin : SysOrigin`, `include` or `marker`, and
+  `sha256 : Option String`), an optional JSON member of a declaration,
+  `"provenance":{"system":B,"origin":"include"|"marker","sha256":S}`
+  (omitted when none, `sha256` omitted when none; the schema has it; a
+  document written before it decodes as declarations without it). It is
+  set by `elaborate`, `elaborateBytes` (and the `IO` and `With` forms),
+  `elaborateFile`, `include_c` and `lean-cfront --emit=json`, from the
+  identifier's token (the new `Frontend.annotateProvenance`; since #305,
+  typing, from `Elab.DeclSource`), and is none after `Elab.elaborate`
+  alone. `system` is the expansion site's
+  system-header context: unlike `Token.sysHeader` it does not follow a
+  token's spelling, and unlike the profiles' rule (`Syntax.systemFiles`)
+  it counts the rest of a file after `#pragma GCC system_header` on the
+  built-in route. `sha256` is the SHA-256 of the raw bytes of the file the
+  preprocessor read there, whatever `#line` says; none with
+  `--cpp=external` and for the standard input. The built-in
+  preprocessor's `Provenance` has two new fields, `sites` and `sources`
+  (`Provenance.site?`), and its `Tok` one, `site`. `LeanCFrontend.Sha256` is about four times faster,
+  with the same digests (now tested against known answers).
 - **Typedef names are a stable field** (#193; in place in version 1, from
   the commit that fixes #193). `QualType.written` is no longer "used only
   in diagnostics": it is the outermost typedef name the type was written
@@ -819,6 +2837,250 @@ requirement `hardwarefloat`).
   unlinked units. `--emit=summary` shows the merged names (so
   `tests/elab/ok/typedef-aligned.summary` changed), and diagnostics still
   print an adjusted parameter as a pointer.
+- **Invocation ranges, pragma ranges and source pieces** (milestone 17,
+  second slice; the AST, its JSON, diagnostics and every other output are
+  unchanged, byte for byte). In `InternalCpp`: `ExpRec` has the physical
+  range of its invocation (`ofile`, `obeg`, `oend`: from the macro name
+  through the closing `)` when both are spelled where it is used; the
+  outermost record is extended when the arguments of a macro named in its
+  replacement run on past it, as in `#define F G` and `F(1)`) and, for an
+  argument record, `inv`, its invocation's record; `Tok.brec` and
+  `Provenance.direct` give a record to a token computed by a predefined
+  macro (`__LINE__`) or made by `_Pragma` outside every invocation, apart
+  from `exp`, so that diagnostics get no new expansion note;
+  `Provenance.dirs` lists where the directives start. `SpellKind` has
+  `pragma` (`_Pragma ( ... )`'s range). Pragma tokens now have a `Token.pp`
+  and a spelling range: a `#pragma` line's is the directive, from the `#`
+  to its last token (`spelled`). In `LeanCFrontend` (`Frontend.lean`):
+  `TokenOrigins.record`, `invocations` (the chain, innermost first, each an
+  `Invocation` with its range), `outermost?`, `unit?`, and the source text
+  of a node, `TokenOrigins.pieces toks first last` (`SourcePiece`s in
+  order: a range for each run of tokens spelled consecutively in a file
+  outside every invocation, one for each outermost invocation and each
+  `#embed`; `PieceKind`) and `TokenOrigins.exact?` (PLAN.md, *Source
+  fidelity*). The reconstruction test is `Reconstruct.checkBuiltin` and
+  `checkExternal`, `--emit=reconstruct` (a test aid) and
+  `tests/reconstruct/run.sh`; it uses `Syntax.parseLogged` (the context of
+  each token: `ParseLog`, `Context`), `Syntax.reparse` (an `Entry`),
+  `Syntax.TranslationUnit.nodes` and `InternalCpp.preprocessFragment`,
+  with `InternalCpp.Config.history` (`History`: the macro table's changes
+  and the files read). `Attribute.wrapper?` and `Attribute.args?` give the
+  `__attribute__((` ... `))` or `[[` ... `]]` around an attribute and the
+  parentheses of its arguments.
+  After the review of this slice: a `SourcePiece` has `inclusion`, the
+  reading of its file (`Provenance.incls`; each `#include` of a file is a
+  reading of its own), so pieces are in order in each reading; an
+  `#embed` directive's tokens, `prefix` and `suffix` too, are one `embed`
+  piece, the directive (`Provenance.embeds`); a `#pragma` line between a
+  macro's arguments is in that invocation's piece; `__has_builtin(x)` and
+  the other operators' ranges are through their `)`, and `_Pragma(... R`
+  with `#define R )` through `R`. `Provenance.direct` (and `Tok.brec`) now
+  also has computed tokens in replacement lists and arguments, so
+  `invocations` of `ID(__LINE__)` is `__LINE__` then `ID`. `ExpRec.root`
+  is the outermost record (`outermostRec`, which no longer stops after
+  4096 links). `History.macroLog` counts a change read while looking for
+  the `(` after a name as after that name. `Syntax.reparse` returns a
+  `Diagnostic` on failure, and `Entry.blockItem` re-parses a statement
+  that is a block item (`NodeRef.item`); `Names.base` holds read-only
+  bindings; `ParseLog.specifiers` lists every attribute specifier, empty
+  ones too; `TranslationUnit.nodes` also has each `declarator` and
+  `initializer item`; `Attribute.args?` and `wrapper?` skip pragmas.
+  `Reconstruct.check` requires the provenance and history with
+  `--cpp=internal`, `Report.diagnostics` gives `internal.reconstruct`, and
+  `--emit=reconstruct --time-phases` reports `preprocess`, `lex`, `parse`
+  and `reconstruct` (the perf shapes `reconstruct-*`; `scaling.py
+  --shape=NAME` measures one shape).
+- **Staged elaboration: the typed source tree, `typeSource` and `lower`**
+  (milestone 18, in progress; PLAN.md, *Staged elaboration*; docs/AST.md,
+  *The typed source tree*; docs/INTERFACE.md, *Staged elaboration*). The
+  AST, its JSON, diagnostics and every other output are unchanged, byte for
+  byte, on the corpus and real code, but for decision 56's deliberate
+  change (*Initialiser values are evaluated at their own steps*, above);
+  `Elaborated`, `elaborate` and its
+  forms keep their signatures. New public API: `TypedSource.Program`
+  (with `Expr`, `ExprNode`, `InitStep`, `Stmt`, `Span`, `FunctionBody`,
+  `FunctionDecl`), `TypedSource.lower` and `LowerError`, `Typed`,
+  `typeSource`, `typeSourceBytes`, `typeSourceIO`, `typeSourceBytesIO`,
+  `typeSourceBytesWith`, `typePreprocessed` and `finishTyped`, with the
+  theorems `elaborate_lower`, `elaborateBytes_lower`,
+  `elaboratePreprocessed_lower` and `elaborateOpts_lower` (each
+  elaboration's program is `lower` of its typing's tree, with its
+  diagnostics), `elaborateBytesWith_lower`, `elaborateBytesIO_lower` and
+  `elaborateIO_lower` (the same of a run of an IO form, with the run of
+  its typing form from the same state, whose tree is the pure
+  `typePreprocessed` of the preprocessor's output, and that run's
+  preprocessing, digests and recorded files: `TypedRun`, `RecordedRun`),
+  `elaborateFile_lower`, `Elab.elaborate_lower`,
+  `Elab.elaborateFull_lower` and `Elab.lowerOrReport_lower` (a failure
+  carries an error; the `_ok` corollaries), `Pinned.runFrom_lower`,
+  `Pinned.checked_lower` (about the result's own typing run, besides the
+  replay), `Pinned.runInline_checkRun_lower` and
+  `Pinned.checkRun_lower`, the outcomes of `finishTyped`
+  (`finishTyped_error`, `finishTyped_lowerError`, `finishTyped_checkError`,
+  `finishTyped_checked`, `finishTyped_ok`) and the defining equations
+  `elaborate_eq` and the rest. `lower` reaches no `partial def` or
+  `opaque` of the repository, so a proof can unfold it (the layout and
+  static data functions of `TypedSource/StaticData.lean` and the maps of
+  `Link.fixAtomics` are defined by well-founded recursion on the size of
+  their argument); `tests/LeanCFrontendTests/LowerTotal.lean` checks it
+  when it is compiled.
+  `TypedSource.JsonCodec` and `--emit=typed-json` (`--emit=typed-json-roundtrip`)
+  write the tree in the format `cfrontend/typed-source`
+  (docs/typed-source.schema.json). New diagnostics: `internal.lower` and
+  `internal.typed-json-roundtrip` (frontend bugs). The tree keeps
+  parentheses (`paren`, a call's designator included), spans and
+  `sizeof` operands (`sizeofExpr`, and `vlaSizeofExpr` with whether the
+  operand is evaluated), and static initialisers typed as written
+  (`globalInits`, `sharedGlobalInits`), besides the typedef names,
+  compound assignments and statement expressions that the AST already
+  kept. `encodeChecked` refuses a tree whose target is not the built-in
+  one of its name. `elaborateFile` is `typeFile` then `finishFile`
+  (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
+  the AST JSON, diagnostics and exit status on the corpus against hashes
+  recorded from main before the split (tests/staged/oracle.txt).
+  Moved to lowering since: initialisers, automatic and static, are kept
+  as written (`TypedSource.Init`, in `compoundLit`, the statement
+  `initObject` and `globalInits`: designators, braces and overridden
+  items included), and lowering resolves them and makes their steps and
+  static data; variably
+  modified declarators are kept as written (a variable length array
+  object as the statement `vlaObject`, whose size lowering computes, and
+  the bounds of a type name with its expression, `vmTypeName`, which
+  lowering makes `vlaBoundExpr`s); the evaluated operand of a `typeof`
+  of variably modified type is kept as written (`typeofOperand`), and
+  every other operand of `typeof`, not evaluated, is kept typed in the
+  `typeofOperands` of its function body or of the program;
+  `__builtin_offsetof` and `__builtin_types_compatible_p` are the nodes
+  `offsetof` (the type, the designators resolved, the index expressions
+  and the offset) and `typesCompatible` (the two types and the result); a
+  `_Generic` selection is a `generic` node with its controlling
+  expression and every association, typed; a block-scope typedef
+  declaration is the statement `typedef`, which lowering removes; a
+  call of a builtin that the AST has as another node (`__builtin_expect`,
+  `__builtin_constant_p`, the constants, the library builtins) is a
+  `builtinCall` node with its name, arguments (each stored once) and what
+  typing chose that it lowers to (the argument or its conversion, a
+  constant, the library function called), from which lowering builds the
+  AST; a
+  compound assignment, increment or decrement of an atomic object is an
+  `atomicCompound` node with the operator, its operands and the
+  read-modify-write typing made of it; an atomic builtin call is a
+  `builtinCall` node with its name and typing's expansion. What typing
+  makes for the expressions it checks but does not evaluate and whose
+  effects it does not keep (the payload string of `__builtin_nan`, and the
+  string literals of a generic selection's other associations and of the
+  operand of `__builtin_constant_p`, whose other effects are the
+  program's since #344) is kept in the tree's source-only storage
+  (`Program.sourceOnly`, composite and enumeration ids from 2^32, names of
+  typing's own), so the tree is self-contained and its JSON round-trips
+  while the AST is unchanged; a split GNU range's value is stored once.
+  The atomic operations (the atomic builtin calls, compound assignment,
+  increment and decrement of an atomic object, and the read and the
+  assignment of one that is not lock-free) are the atomic operation typing
+  resolved (`TypedSource.AtomicLowering`, in `builtinCall`'s `atomic`
+  lowering, `atomicCompound` and the node `atomicOp`: native or through
+  `libatomic`, with the functions declared, the operands converted, the
+  sizes, the orders constant or computed at run time and the temporaries
+  reserved), and lowering makes the expansions (`TypedSource/LowerAtomic.lean`:
+  the `libatomic` calls with their temporaries, the compare-exchange
+  loops and the unsequenced operands). The automatic objects are
+  declarations where typing made them (`TypedSource.LocalDecl`, below),
+  from which lowering builds the AST's lists of objects. The temporaries
+  that only lowering's expansions need (the hidden bounds `__vla_bound.N`,
+  `__stmt_expr_value.N`, `__va_list.N`, `__range.N`, `__atomic_tmp.N` and
+  `__atomic_val.N`) lowering makes and names (`TypedSource/Temps.lean`,
+  #404): the tree refers to each by an opaque id (`TypedSource.TempId`,
+  in its declaration, its references and, for a hidden bound, the types
+  that hold it, which lowering renames keeping their sharing), and typing
+  reserved its place in the counter of generated names, so that the AST
+  was unchanged (#405 has since numbered every generated name within its
+  owner and role, *Notes for consumers*). A statement expression's value temporary and a `va_list`
+  copy are the nodes `stmtExprValue` and `vaListCopy`. Inside
+  the library, `Elab.elaborateFull` is now `Elab.typeFull` then
+  `Elab.lowerOrReport`; `Elab.AExpr` is `TypedSource.Expr` (the
+  elaborator's state holds typed bodies), and the `elaborate` phase of
+  `--time-phases` covers typing and lowering.
+- **Typed source tree: declarations instead of lists of objects**
+  (milestone 18; in place, from the commit that adds `LocalDecl`; the
+  AST is unchanged; docs/AST.md, *The typed source tree*). The tree no
+  longer has lists of automatic objects: `TypedSource.FunctionBody.locals`,
+  and the `locals` of the statement `block` and of the expression
+  `stmtExpr`, are gone (in the JSON too; `SourceOnly.locals` stays). Each
+  automatic object is a declaration, `TypedSource.LocalDecl` (`var`, the
+  `LocalVar`; `index`, its place in the order typing made the function's
+  objects, which the AST's lists keep; `inBlock`, false for an object
+  only the function's list has: a variable length array object, and an
+  object of a scope in code typing drops, `int a[sizeof ({ int x; x;
+  })];`), where typing made it: the new statement
+  `declare`, and fields of the nodes that make temporaries
+  (`compoundLit` and `vlaBound` have `decl : Option LocalDecl`;
+  `Init.rangeValue`'s temporary and the temporaries of `AtomicLowering`
+  are `LocalDecl`s, not names). A
+  declaration may occur more than once (a value a split range copies): it
+  is one object. An object made in code typing drops (`int a[sizeof
+  (int){1}];`, an overridden initialiser) is declared by a `declare`
+  statement at the end of its scope, or of the body when its scope is
+  dropped too. `block` and `stmtExpr` have `scope`, the number of their
+  scope in the function, instead of `locals`. New: the
+  statement `seq` (statements in sequence in the enclosing scope, such as
+  a `#pragma` before a statement, which lowering makes a block without
+  objects; the tree's `block` is now always a scope) and
+  `FunctionBody.addressTaken` (the objects lowering marks
+  `notRegisterable`). Lowering builds every list in one traversal
+  (`TypedSource/Locals.lean`, `collectBody`), each in the order of
+  `index`. A test aid checks that typing declares every object it
+  makes, each in its scope, so that none is left out of the AST's lists
+  (an object is in no scope's list only when the body no longer has its
+  scope):
+  `--emit=locals-check` (`Options.checkLocals`, `TypedSource.checkDecls`;
+  a mismatch is `internal.locals`, a frontend bug), which the elaborator
+  suite runs over the corpus (each file with its suite's flags; the files
+  rejected, all in fail/ directories, counted apart) and a unit test over
+  each kind of code typing drops. Elaboration does not run it otherwise.
+- **Addresses in bit-fields of static initialisers, and integers computed
+  from addresses** (milestone 18; fixes: typing built a tree that
+  lowering refused, `internal.lower`, and refused what GCC folds). An
+  address converted to an integer initialising a bit-field of an integer
+  type of pointer size, as wide as a pointer and aligned as one, is
+  stored as GCC stores it, with a relocation (`DataItem.addr` at the
+  bit-field's byte; the checker's `bitFieldInit` accepts one starting at
+  any byte); in a narrower bit-field or one not aligned as a pointer it is
+  `init.not-constant`, as GCC refuses it. An integer-valued pointer
+  converted to an integer (`(unsigned long)(void *)5`) initialises a
+  bit-field with its value, as GCC does. The elaborator folds integers
+  computed from addresses converted to integers of pointer width as GCC
+  does (`Elab.addrSum`, docs/AST.md, *Static and thread storage*):
+  `(long)(unsigned long)&x`, `(unsigned long)&x + 3`, `(unsigned long)&a[3]
+  - (unsigned long)a`, `&a[2] - &a[0]`, `(int *)((unsigned long)&x + 4)`,
+  the truth of an address and comparisons of addresses, which were
+  `init.not-constant`. GCC folds a few more that the frontend still
+  refuses: a round trip through `__int128` (and an address in a 64-bit
+  bit-field of type `__int128`), a remainder or mask that only
+  the object's alignment decides (`(unsigned long)&x % 2`), a shift by
+  the width, and `&x + &t - &t` for a thread-local `t`
+  (tests/staticdata/bitfield-addresses.c, address-arithmetic.c and
+  bitfield-pointer-values.c, also on aarch64-linux).
+- **Typed source tree: static initialisers are lowered** (milestone 18;
+  in place, from the commit that adds `StaticObjInit`; the AST is
+  unchanged; docs/AST.md, *The typed source tree*). The tree's objects
+  with static storage no longer have their evaluated initialiser
+  (`Ast.GlobalVar.init` is `none` in the tree): lowering makes each
+  object's `Ast.GlobalInit` from its typed initialiser
+  (`TypedSource/StaticData.lean`, `StaticObjInit.lower`: the dense
+  `typed` form and the bytes, `flat`, with the program's layout facts,
+  `StaticCtx`). `Program.globalInits`, `sharedGlobalInits` and
+  `SourceOnly.globalInits` hold a `TypedSource.StaticObjInit` (`init`,
+  `freeFloat`, `flexCount`; in the JSON, an object with those members)
+  instead of a `StaticInit`, and a `StaticInit.scalar` has, besides the
+  expression as written, the value typing folded it to (`value`, an AST
+  expression) and the pointer constant the bytes hold (`pointer`,
+  `TypedSource.PtrConst`, optional in the JSON, and required there for a
+  value that is not an arithmetic constant). Lowering refuses an
+  initialiser that does not fit its object's type (`StaticInit.check`),
+  and the decoder an object of the tree whose `init` is not `null`. A
+  block-scope `static`
+  object without an initialiser has the initialiser `zero`. Typing
+  still folds each scalar, once, and reports what folding finds.
 - **Initialisation steps are in initialiser-list order** (#166; a change
   of meaning in place in version 1, from the commit that fixes #166; no
   new constructor or member). The steps of a `Stmt.init` and of a
@@ -844,7 +3106,26 @@ requirement `hardwarefloat`).
   `init` statement just before the object's (in a `for` statement's first
   clause, one of the `ForInit.decl` objects), so that performing the steps
   one by one, each value at its store, gives the results of evaluating
-  all the values before the stores.
+  all the values before the stores. (Undone by decision 56, above:
+  *Initialiser values are evaluated at their own steps*.)
+- **`sizeof *p` reads `p`** (#219, decision 55; a change of meaning in
+  place in version 1, from the commit that fixes #219; no new constructor
+  or member). The operand of `sizeof` of variably modified type is now
+  evaluated whenever it is not a named object or a designator through
+  null pointers only (C11 6.5.3.4p2), so `*p` and `(*p)[0]` for a named
+  pointer `p` that is not volatile now give `vlaSizeof` with
+  `((void) *p, size)`, which reads `p`, where they used to give the size
+  alone. Programs that use the idiom `int (*p)[n] = malloc(sizeof *p);`
+  now read `p` before its initialisation, which the interpreter reports
+  as `ub indeterminate-read` (docs/INTERP.md); `sizeof (int[n])` reads
+  nothing. `--emit=c` now prints every dimension of a parameter through
+  a null pointer, `sizeof (*(0 ? a_in : 0)) / sizeof (*(*(0 ? a_in :
+  0)))` (was `sizeof (*a_in) / sizeof (*a_in)[0]` for a pointer that is
+  not atomic), so its output adds no reads, and an element or a dimension
+  through an array as `*D`, not `D[0]` (whose subscript, evaluated when
+  `D[0]` is a variable length array, was arithmetic on a null pointer);
+  it is still a fixed point (docs/AST.md, *Variably modified types* and
+  *The C output*).
 - **A `typeof` operand designated through null pointers is not
   evaluated** (#164; in place in version 1, from the commit that fixes
   #164's review; no new constructor or member). An operand of
@@ -1058,6 +3339,18 @@ requirement `hardwarefloat`).
   `writeBack` to be on an integer or pointer object, with `seqCst`
   orders, without `buffer`.
   Documents written before have no `writeBack` members: regenerate them.
+- `__sync_val_compare_and_swap` on an object that is not lock-free (#163;
+  no new constructor or member, no `WellTyped` change): such as a pointer
+  member of a packed structure. It was a call of the generic
+  `__atomic_compare_exchange` followed by the value of a compound literal
+  holding the expected operand, which the call does not write on success,
+  so the result was the expected operand. It is now the operands bound
+  to `__atomic_tmp.N` temporaries, then (a comma expression) a statement
+  expression: a call of `__atomic_load` into a temporary `v`, then
+  `while (v == e && !__atomic_compare_exchange(n, p, &v, &d, 5, 5));`,
+  with value `v`, the
+  value read from the object, with its own provenance (`docs/AST.md`,
+  *Builtins*). `__sync_bool_compare_and_swap` is unchanged.
 - Volatile `atomic_flag` accesses (#177; no new constructor or member):
   the byte that `__atomic_test_and_set` and `__atomic_clear` access, and
   so `atomic_flag_test_and_set` and `atomic_flag_clear` (and their
@@ -1861,8 +4154,9 @@ requirement `hardwarefloat`).
   initialiser is evaluated once, through a temporary (`docs/AST.md`,
   *Initialisers*); an initialised array of more than 2^24 elements is
   rejected (`unsupported.init-size`); `--emit=data` gives each object's
-  defined-bit mask; a statement expression that is only an lvalue is an
-  lvalue. A typedef with `aligned` that shares its anonymous structure with
+  defined-bit mask (an initialised object of more than 2^24 bytes, whose
+  mask it does not build, is refused: `unsupported.data-size`, #262); a statement expression that is only an lvalue is an
+  lvalue (as GCC 14 decides, since #392). A typedef with `aligned` that shares its anonymous structure with
   other declarators is rejected (`unsupported.attribute`; accepted since
   #45).
 - `tests/perf` measures the preprocessing phase (the built-in
@@ -1938,22 +4232,34 @@ requirement `hardwarefloat`).
   `sqlite3.c` takes 25% more instructions to elaborate and check than the
   original (16.0 against 12.8 billion), the largest difference in parsing
   (its explicit casts and parentheses).
+- A shape of `OPT_IN` in `tests/perf/scaling.py` is measured only when
+  named (`--shape=NAME`): a reproducer of a known superlinear cost,
+  without a baseline until its fix (`constant-p-splits`, #397).
 - The `measured:` line, and so the baseline, records every phase, also
   those under the 40 ms floor; the floor applies to the current
   measurement only. A shape without a baseline fails the performance
   check (in CI) when it has a phase over the floor; a phase missing from
   its shape's baseline is not compared.
-- The scaling check measures each phase's growth over two consecutive
-  doublings (the geometric mean) where three sizes are long enough to
-  measure, and over the one doubling where only two are. The
-  checker on `declarations` executes exactly twice the instructions for
+- The scaling check measures each phase's growth at each pair of
+  adjacent sizes long enough to measure, and fails a phase only if every
+  pair exceeds 2.5 per doubling (decision 75; before, it took the
+  geometric mean over each window of two doublings). A step where the
+  program outgrows the caches affects one pair (on some CI runners two:
+  hence the sizes of `qualified-array-typedefs`, `typedef-pointers`,
+  `array-typedefs`, `late-definition` and the `emit-c-`/`decls-` shapes
+  of `typedef-pointers` and `pointer-function-chain`); every shape has at least three sizes, and
+  the phases a shape is for (`COVERED`) must be measurable at three
+  (perf-baselines run 50488425876 resized 18 shapes for this, each with
+  exactly twice the instructions per doubling). The checker on
+  `declarations` executes exactly twice the instructions for
   twice the input, but between 4000 and 32000 declarations its time grows
   by 2.1 to 2.8 per doubling on AMD Zen 4 (2.66 from 8000 to 16000 on one
   CI runner type; 2.0 to 2.1 per doubling from 32000 to 128000 on a
   development host): its passes over the program are bound by memory
   latency while the program outgrows the caches. Removing half of the
   passes does not change the growth. The `declarations` shape is
-  therefore measured at 32000 and 64000 declarations, where every phase
+  therefore measured at 16000, 32000 and 64000 declarations; from 32000
+  to 64000 every phase
   (the JSON encoder included) grows by 1.7 to 2.2 per doubling on a
   development host; a run there takes 3 to 10 s and at most 1.1 GB.
 - Open follow-up from the review of the checker: named pointer
@@ -1981,8 +4287,9 @@ requirement `hardwarefloat`).
   compared with a pointer-equality shortcut at every level (`withPtrEq`,
   through `Ast.ptrEqOr`), and otherwise with one structural step, so no part
   of a type is compared twice: `CType.same`, and in the checker `eqEraseC`
-  and `eqEraseQ`, run compiled as `CType.sameP` and `Check.eqEraseCP`
-  (`@[csimp]`), each of which returns its result with the proof that it is
+  and `eqEraseQ`, run compiled as `CType.sameP` (`@[csimp]`; `eqEraseC`
+  and `eqEraseQ` are proved equal to `CType.same` and `QualType.same`),
+  which returns its result with the proof that it is
   the structural comparison's, so the shortcut needs only that comparison's
   reflexivity, and no proof about the checker changes. The checker's
   `scalarWrites` (static initialisers of pointers to such a type),
@@ -1992,9 +4299,36 @@ requirement `hardwarefloat`).
   compatibility is now total and structural (`compatSpecC`, reflexive:
   `compatSpecC_refl`) and walked the same way (`compatCP`), qualifiers
   first; the composite type is computed together with whether the two
-  types are equal (`compC`, `Ast.ptrEqOrPair`), so the composite of two
+  types are equal (`compCM`), so the composite of two
   equal types is the first, shared as it was (with an unprototyped
   function type without parameters, as the elaborator builds every one).
+  Types built separately share nothing, though: two chains of typedefs of
+  the same function types, `T{k}` and `U{k}`, took time exponential in k
+  wherever they met (issue #329: a cast `(U27)g` of a `T26 g(T26)`, 2.7 s
+  to elaborate and 5.4 s to check; conditionals, assignments, calls,
+  equalities, `_Generic`, redeclarations, `--emit=decls` and the JSON and
+  C output too; the interpreter's case was issue #328). Now these
+  comparisons (`CType.same`, the elaborator's compatibility and composite
+  type, the checker's `compatB`, and `TypeNames.sameNoAlign`) compare the
+  components of function types through a memo of the pairs of nodes
+  compared so far, by address (`Ast.PairMemo`), so each pair is compared
+  once, proved equal to the structural specifications as before (the
+  checker's `compatB` is compiled as `compatBP`, `@[csimp]`, and the
+  elaborator's `compatibleType`, `compositeType` and the printer's
+  `sameNoAlign` are their structural specifications, compiled as the
+  walks), one memo for each function type whose components are not all
+  flat, so that parameters repeating a pair of nodes compare it once; a
+  composite whose components are the first type's own, flat ones included,
+  is the first type's node (`Ast.preferOld`), so the checker's memos of
+  types find it. Measured
+  (ms, elaborate and check): a conditional between the chains at k = 16
+  and 18, before 39.5 and 30.6, 209 and 198; now, every use and
+  redeclaration at k = 128, 1.9 and 0.75. The `separate-chains` scaling
+  shape (500 to 2000 deep, from `TI *` and `UI *`, with function types of
+  as many parameters, 64 functions of uses) and the unit tests of
+  `SeparateChains.lean` (64 deep) test them; sqlite3.c and the
+  `declarations` and `functions` shapes execute at most 0.09% more
+  user-space instructions.
   A parameter's type in a function type is no longer copied along its
   pointers and return types unless it is variably modified (a copy
   defeated the shortcut, and made the checker's `tyOK` on the k-th such
@@ -2303,9 +4637,35 @@ requirement `hardwarefloat`).
     without parameters scanned its body). New shapes `global-refs` and
     `block-vla-sizeof` (summary only, COVERED check). A type that is in
     neither memo (a cast to a block typedef no object has) is still
-    walked at each use, as before. The elaborator is still quadratic on a
-    definition with n parameters of such a type (132 and 502 ms at 4000
-    and 8000).
+    walked at each use, as before. The elaborator was still quadratic on
+    a definition with n parameters of such a type (132 and 502 ms at 4000
+    and 8000); fixed below (#206).
+  - The elaborator on a definition with n parameters of a deep shared
+    pointer-chain typedef (#206): for each parameter it walked the type
+    to look for `[*]` and for the bounds it sets, and the summary walked
+    it to list the variably modified parameters; a K&R declaration list
+    also looked each name up in the identifier list. These are now
+    decided through the memo of the types found not variably modified
+    (`isVMM`, a local `TypeMemo` cache in the summary), and the names
+    through a set. New shape `def-chain-params` (summary only, COVERED
+    elaborate): 32 definitions, half of them K&R, each with n/32
+    parameters of its own typedef n/32 deep. Elaborate 291, 1012 and 4175
+    ms at 32000, 64000 and 128000 before (3.76 per doubling), and the
+    summary's serialise 129, 499 and 2130; 56, 119 and 249, and 17, 36
+    and 81, now.
+  - `--emit=c` of definitions with many parameters (review of #207):
+    the search for the parameter whose declarator prints a `typeof`
+    operand of the entry was cubic in the parameters, and each declarator
+    shared the map of the bounds' texts, so that each later insertion
+    copied it. New shape `emit-c-typeof-params` (32 definitions, each
+    with n/32 pairs `__typeof__ (p[m ()]) q, int (*r)[n]`), summary only,
+    COVERED serialise: 94, 196 and 431 ms at 6400, 12800 and 25600 (762
+    and 5649 ms at 3200 and 6400 before).
+  - `--emit=c` of K&R definitions with many parameters (review of #216):
+    the K&R prototype rescanned every parameter for each. New shape
+    `emit-c-knr-params` (32 K&R definitions with n/32 `int` parameters),
+    summary only, COVERED serialise: 91, 195 and 392 ms at 51200, 102400
+    and 204800 (175, 552 and 1871 ms before).
   The new shapes' baselines are in "default" only, from a development
   host (AMD EPYC 9R14), until CI's are added from its logs; taking
   "default" again (`--update`, `--from-logs`) keeps a shape no machine's

@@ -31,7 +31,7 @@ mutual
 /-- Every expression node in an expression, outermost first. -/
 partial def exprNodes (e : Expr) : Array Expr :=
   #[e] ++ match e.node with
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => exprNodes x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
@@ -39,7 +39,7 @@ partial def exprNodes (e : Expr) : Array Expr :=
   | .vlaBoundExpr _ a b => exprNodes a ++ exprNodes b
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b | .vmPtrCompoundAssign c a b _ =>
     exprNodes c ++ exprNodes a ++ exprNodes b
-  | .call f args _ => exprNodes f ++ args.flatMap exprNodes
+  | .call f args _ _ => exprNodes f ++ args.flatMap exprNodes
   | .builtin _ args _ _ => args.flatMap exprNodes
   | .compoundLit _ steps => steps.flatMap stepNodes
   | .stmtExpr _ body v => body.flatMap stmtNodes ++ (v.map exprNodes).getD #[]
@@ -167,6 +167,25 @@ def stmtExprTests : List TestCase :=
            | _ => false
        | _ => false)]
 
+/-- The items after the value of a statement expression with a variable
+length array (null statements, pragmas, static assertions: its value is
+the last other item, as in GCC) are after the statements that compute
+it in `--emit=c` (#392, Codex review of the commit
+that placed them). -/
+def stmtExprTrailTests : List TestCase :=
+  let src := "void g(int *a);\n" ++
+    "int f(int n) { int r = 0; ({ int a[n]; g(a);\n#pragma GCC diagnostic push\n}); " ++
+    "int q = ({ int a[n]; a[0] = r; a[0] + 1;\n#pragma GCC diagnostic pop\n; }); return q; }"
+  let (p, d) := elabC src
+  let o := Emit.emitC Target.x86_64_linux Dialect.default p
+  let has (s : String) : Bool := (o.splitOn s).length > 1
+  -- (tests/emitc/progs/stmt_expr_trailing_pragma.c checks that the output
+  -- is a fixed point.)
+  [checkEq "trailing items of a statement expression with a VLA: no errors" (errorIds d) [],
+   check "a trailing pragma after the final void call" (has "g(a); _Pragma(\"lean_cfront inert GCC diagnostic push\")"),
+   check "a trailing pragma after the store to the value temporary"
+     (has "+ 1); _Pragma(\"lean_cfront inert GCC diagnostic pop\") ; __stmt_expr_value_")]
+
 /-- A call's argument for a parameter of an enumerated type that a later
 argument completes is converted after it, as in GCC (#176). -/
 def enumArgTests : List TestCase :=
@@ -219,7 +238,7 @@ def warningIds (ds : Array Diagnostic) : List String :=
   (ds.filter (·.severity == .warning)).toList.map (·.id)
 
 def miscTests : List TestCase :=
-  let va := "void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, 0); __builtin_va_end(ap); }"
+  let va := "void f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, 1); __builtin_va_end(ap); }"
   let (_, d23) := elabC va "c23"
   let (_, d17) := elabC va "gnu17"
   let (_, dc) := elabC "void f(int *p) { (void)(1 ? p : (void)0); (void)(1 ? (void)0 : p); }"
@@ -479,7 +498,7 @@ def vmPtrUpdateTests : List TestCase :=
 where
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let atV (e : Expr) : Expr := match e with
-      | .mk (.conv k x c fe) ty cat loc => .mk (.conv k (g x) c fe) ty cat loc
+      | .mk (.conv k x c fe _) ty cat loc => .mk (.conv k (g x) c fe []) ty cat loc
       | _ => g e
     let rec go : Stmt → Stmt
       | .block ls ss => .block ls (ss.map go)
@@ -501,14 +520,14 @@ def typeQueryTests : List TestCase :=
     }"
   let ns := nodesOf p "f"
   let sizeofs := ns.filterMap fun e => match e.node with
-    | .sizeofType t v => some (t.ty, v)
+    | .sizeofType t v _ => some (t.ty, v)
     | _ => none
   let aligns := ns.filterMap fun e => match e.node with
-    | .alignofType t v => some (t.ty, v)
+    | .alignofType t v _ => some (t.ty, v)
     | _ => none
   let vla := ns.filter (·.node matches .vlaSizeof ..)
   let casts := ns.filter fun e => match e.node with
-    | .conv .cast x _ _ => e.ty.ty.same x.ty.ty
+    | .conv .cast x _ _ _ => e.ty.ty.same x.ty.ty
     | _ => false
   let (z, _) := elabC "int g(int *p) { return (void *)0 == (void *)(void *)0 && p != (void *)(void *)0; }"
   let (enumC, _) := elabC "enum E { A = sizeof (long), B = _Alignof (int) }; int a[sizeof (short)];"
@@ -525,18 +544,22 @@ def typeQueryTests : List TestCase :=
        | .vlaSizeof t _ => (t.ty matches .array _ (.variable _))
        | _ => false),
    checkEq "identity casts are kept, typedef'd ones too" casts.size 3,
-   checkEq "a cast null pointer constant is still one" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
+   checkEq "a cast of a null pointer constant initialises a void *" (errorIds (elabC "void *p = (void *)(void *)0;").2) [],
    check "and compares" (ok z),
    -- In C11 a function pointer compares only with a null pointer constant,
-   -- not with an object pointer such as `(void *)p`.
-   (let (fp, dfp) := elabC "int (*fp)(void); int g(void) { return fp == (void *)(void *)0 && (void *)(void *)0 != fp; }" "c11"
-    check "a function pointer compares with a cast null pointer constant in C11"
-      (errorIds dfp == [] && ok fp && !(errorIds (elabC "int (*fp)(void); void *p; int g(void) { return fp == (void *)(void *)p; }" "c11").2).isEmpty)
+   -- not with an object pointer such as `(void *)p`; and a cast of a null
+   -- pointer constant, even to its own type, is not one (6.3.2.3p3, #494).
+   (let (fp, dfp) := elabC "int (*fp)(void); int g(void) { return fp == (void *)0 && (void *)0 != fp; }" "c11"
+    check "a function pointer compares with a null pointer constant in C11, not with a cast of one"
+      (errorIds dfp == [] && ok fp &&
+        !(errorIds (elabC "int (*fp)(void); void *p; int g(void) { return fp == (void *)(void *)p; }" "c11").2).isEmpty &&
+        !(errorIds (elabC "int (*fp)(void); int g(void) { return fp == (void *)(void *)0; }" "c11").2).isEmpty &&
+        !(errorIds (elabC "typedef void *V; int (*fp)(void); int g(void) { return (V)(V)0 != fp; }" "c11").2).isEmpty)
       s!"{errorIds dfp}"),
    check "a constant query reading a hidden bound is rejected"
      (let (q, _) := elabC "unsigned long f(int n) { return sizeof (int (*)[n]); }"
       ok q && !ok (mapRet (fun e => match e.node with
-        | .sizeofType _ v => (.mk (.sizeofType (.ofType (.pointer (.ofType (.array (.ofType (.int .int)) (.variable "missing"))))) v) e.ty e.cat e.loc)
+        | .sizeofType _ v m => (.mk (.sizeofType (.ofType (.pointer (.ofType (.array (.ofType (.int .int)) (.variable "missing"))))) v m) e.ty e.cat e.loc)
         | _ => e) q)),
    check "a VLA sizeof reading a bound out of scope is rejected"
      -- The bound under the pointer is not part of the size expression, so
@@ -556,10 +579,10 @@ def typeQueryTests : List TestCase :=
    check "_Alignof of an array of void is rejected"
      (let (q, _) := elabC "unsigned long f(void) { return _Alignof (char); }"
       ok q && !ok (mapRet (fun e => match e.node with
-        | .alignofType _ v => (.mk (.alignofType (.ofType (.array (.ofType .void) (.fixed 2))) v) e.ty e.cat e.loc)
+        | .alignofType _ v m => (.mk (.alignofType (.ofType (.array (.ofType .void) (.fixed 2))) v m) e.ty e.cat e.loc)
         | _ => e) q) &&
         ok (mapRet (fun e => match e.node with
-        | .alignofType _ v => (.mk (.alignofType (.ofType .void) v) e.ty e.cat e.loc)
+        | .alignofType _ v m => (.mk (.alignofType (.ofType .void) v m) e.ty e.cat e.loc)
         | _ => e) q)),
    check "integer constant expressions still fold"
      (enumC.enums.any (·.enumerators.toList.map (·.2) == [8, 4]) && ok enumC),
@@ -568,14 +591,14 @@ where
   w : Program := (elabC "unsigned long w(void) { return sizeof (int); }").1
   /-- The program with its `return sizeof` values plus one. -/
   bump (q : Program) : Program := mapRet (fun e => match e.node with
-    | .sizeofType t v => (.mk (.sizeofType t (v + 1)) e.ty e.cat e.loc)
+    | .sizeofType t v m => (.mk (.sizeofType t (v + 1) m) e.ty e.cat e.loc)
     | _ => e) q
   /-- The program with `g` applied to the value of each `return` (and to
   the operand of a conversion there, the right operand of a comma, or the
   operand of the bounds a type name sets). -/
   mapRet (g : Expr → Expr) (q : Program) : Program :=
     let rec atV (e : Expr) : Expr := match e with
-      | .mk (.conv k x c _) ty cat loc => .mk (.conv k (g x) c false) ty cat loc
+      | .mk (.conv k x c _ _) ty cat loc => .mk (.conv k (g x) c false []) ty cat loc
       | .mk (.comma x y) ty cat loc => .mk (.comma x (g y)) ty cat loc
       | .mk (.vlaBoundExpr b x r) ty cat loc => .mk (.vlaBoundExpr b x (atV r)) ty cat loc
       | _ => g e
@@ -617,8 +640,8 @@ def builtinTests : List TestCase :=
   -- The program with the builtin returned (or converted there) renamed.
   let rename (nm : String) (q : Program) : Program :=
     let fix (e : Expr) : Expr := match e with
-      | .mk (.conv k (.mk (.builtin bb xs _ fe) T c l) fc fa) T' c' l' =>
-        .mk (.conv k (.mk (.builtin bb xs nm fe) T c l) fc fa) T' c' l'
+      | .mk (.conv k (.mk (.builtin bb xs _ fe) T c l) fc fa _) T' c' l' =>
+        .mk (.conv k (.mk (.builtin bb xs nm fe) T c l) fc fa []) T' c' l'
       | .mk (.builtin bb xs _ fe) T c l => .mk (.builtin bb xs nm fe) T c l
       | e => e
     let rec go : Stmt → Stmt
@@ -713,8 +736,8 @@ def builtinTests : List TestCase :=
 by `g` (for the checker's must-fail tests). -/
 def mapAssignConv (g : ConvKind → Bool → Option Bool) (q : Program) : Program :=
   mapBodies q fun
-    | .expr (.mk (.assign l (.mk (.conv k x c _) rt rc rl)) t cat loc) =>
-      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c) false) rt rc rl)) t cat loc)]
+    | .expr (.mk (.assign l (.mk (.conv k x c _ _) rt rc rl)) t cat loc) =>
+      #[.expr (.mk (.assign l (.mk (.conv k x ((g k c).getD c) false []) rt rc rl)) t cat loc)]
     | s => #[s]
 
 /-- Variadic embedder builtins (`BuiltinDecl.variadic`, #77). -/
@@ -737,7 +760,7 @@ def variadicBuiltinTests : List TestCase :=
   let unpromote (q : Program) : Program := mapBodies q fun
     | .expr (.mk (.builtin .embedder args n _) t c l) =>
       #[.expr (.mk (.builtin .embedder (args.map fun a => match a.node with
-        | .conv .defaultArgPromotion x _ _ => x
+        | .conv .defaultArgPromotion x _ _ _ => x
         | _ => a) n false) t c l)]
     | s => #[s]
   let rt (q : Program) : Bool := (JsonCodec.roundTrip q).toOption.isSome
@@ -766,6 +789,105 @@ def variadicBuiltinTests : List TestCase :=
         | _ => none
       errorIds ds2 == [] && argTys2 == argTys && ok p2)]
 
+/-- `typeof` operands among the parameters that `--emit=c` leaves in the
+body (as before #207), where printing them in a declarator would lose
+the order of the entry's evaluations or a bound the body needs (review of
+#207 and #227). The output is then the one GCC rejects, as before: these
+check that the operand is not moved. -/
+def typeofFallbackTests : List TestCase :=
+  let out (src : String) : String := Emit.emitC Target.x86_64_linux Dialect.default (elabC src).1
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  -- An outermost bound after the operand: both in the declarator, the
+  -- operand first (#207; it fell back to the body, which GCC rejected,
+  -- `int (*a_in)[__vla_bound_0]`).
+  let o1 := out "int m(int);
+    int g(void *p, __typeof__(*(int (*)[m(1)])p) a[1 + m(2)], int (*r)[m(3)]) { return a != 0; }"
+  -- A bound with elements of size 0, which a split parameter's body
+  -- could not recompute: the parameter is not split, and the body refers
+  -- to the bound through its type (#207 and its Codex review; it fell
+  -- back to the body, which GCC rejected, `struct E (*q_in)[__vla_bound_0]`,
+  -- and then stored it to a thread-local object, which a recursive call
+  -- overwrote).
+  let src2 := "struct E {}; int m(int);
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)])p) *q, int (*r)[m(n)]) {
+      struct E (*z)[sizeof *q + 1] = 0; __typeof__ (*q) *w = q; return (int)sizeof *q + (z != 0) + (w != 0); }"
+  let p2 := (elabC src2).1
+  let o2 := out src2
+  let (p2b, ds2b) := elabC o2
+  -- Two such bounds.
+  let src4 := "struct E {}; int m(int);
+    int f(int n, void *p, __typeof__(*(struct E (*)[m(n)][m(n + 1)])p) *q, int (*r)[m(n)]) { return (int)sizeof *q; }"
+  let p4 := (elabC src4).1
+  let o4 := out src4
+  -- (A program's own object `__asm__`-labelled as a declarator sink is
+  -- not one: `--emit=decls` keeps the assignment to it.)
+  let d3 (bound : String) := Emit.Normal.decls Target.x86_64_linux (elabC ("static _Thread_local volatile int saved __asm__(\"__lcf_fenv_s\");
+    int f(int n, int (*r)[" ++ bound ++ "]) { return r != 0; }")).1
+  let src5 := "static int o; static int m(int d, int v) { o = o * 10 + d; return v; }
+    int g(void *p, __typeof__(*(int (*)[m(1, 1)])p) a[1 + m(2, 2)], int (*r)[m(3, 3)]) { return a != 0; }
+    int main(void) { int x[8]; g(x, (void *)x, 0); return o; }"
+  let runs (q : Program) : List String :=
+    (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
+  [check "an operand before an outermost bound is printed in the declarator with it"
+     (has o1 "__typeof__ (*((int (*)[(m(1))])p)) a_in[(1 + (m(2)))], int (*r)[(m(3))]" &&
+      !has o1 "(void)(*((__vla_bound_0 = (m(1)))") o1,
+   check "a parameter with a bound of elements of size 0 is not split; the body uses its type"
+     (has o2 "__typeof__ (*((struct E (*)[(m(n))])p)) *q, int (*r)[(m(n))]" && !has o2 "q_in" &&
+      has o2 "sizeof (*(0 ? q : 0))" && has o2 "__typeof__ ((*(0 ? q : 0))) *w" && !has o2 "__lcf_bound") o2,
+   checkEq "and the output elaborates without errors" (errorIds ds2b) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2b)
+     (Emit.Normal.decls Target.x86_64_linux p2),
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2b) o2,
+   check "two bounds of elements of size 0: not split either" (!has o4 "q_in" && has o4 "sizeof (*(0 ? q : 0))") o4,
+   checkEq "and the output has the original's declarations and bodies"
+     (Emit.Normal.decls Target.x86_64_linux (elabC o4).1) (Emit.Normal.decls Target.x86_64_linux p4),
+   check "an object labelled as a declarator sink is the program's own" (d3 "saved = n" != d3 "n") (d3 "saved = n"),
+   -- The order of the evaluations: the operand, the outermost bound,
+   -- then the later parameter's bound, in the original and in the output,
+   -- as the interpreter runs them (Codex review of #207).
+   checkEq "the operand, the outer bound and the later bound run in order" (runs (elabC src5).1) ["exit 123"],
+   checkEq "and so in the output" (runs (elabC (out src5)).1) ["exit 123"]]
+
+/-- Outermost parameter bounds with floating-point operations in the scope
+of `#pragma STDC FENV_ACCESS ON`, printed in their declarators, before the
+bounds of later variably modified parameters (#227); a discarded
+operation is stored to a file-scope `volatile` object there
+(`Emit.fenvDeclSink`), which `--emit=decls` lists as the operation. -/
+def fenvDeclaratorTests : List TestCase :=
+  let src := "int m(int, int);\n#pragma STDC FENV_ACCESS ON\n" ++
+    "int k1(double d, int a[m(1, (int)(d * 2.0))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
+    "int k2(double d, int a[((void)(1.0 / d), m(1, 2))], int (*r)[m(2, 1)]) { return a != 0; }\n" ++
+    "int t1(double d, int n, int (*p)[m(1, n)], __typeof__(p[m(2, (int)(d * 0.5))]) *q, int (*r)[m(3, n)]) " ++
+    "{ return (int)sizeof *q; }\n"
+  let (p, ds) := elabC src
+  let out := Emit.emitC Target.x86_64_linux Dialect.default p
+  let (p2, ds2) := elabC out
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  let p4 := (elabC ("#pragma STDC FENV_ACCESS ON\nstatic int two(int a, int b) { return a + b; }\n" ++
+    "int k(double d, int a[two(((void)(1.0 / d), 1), ((void)(2.0 / d), 2))], int (*r)[two(1, 1)]) " ++
+    "{ return a != 0; }\nint main(void) { int x[4]; return k(2.0, x, 0) + 4; }\n")).1
+  let out4 := Emit.emitC Target.x86_64_linux Dialect.default p4
+  let runs (q : Program) : List String :=
+    (Interp.run q Target.x86_64_linux {}).observations.toList.map (·.outcome.render)
+  [checkEq "no errors" (errorIds ds) [],
+   check "the outer bound with a floating-point operation is the declarator's"
+     (has out "int a[(m(1, ((int)(d * __lcf_fenv))))]" && !has out "__vla_bound_param1 =") out,
+   check "a discarded operation is stored to a volatile object in the declarator"
+     (has out "_Thread_local volatile double __lcf_fenv_s;" &&
+      has out "int a[(((void)(__lcf_fenv_s = (__lcf_fenv_1 / d))), (m(1, 2)))]") out,
+   check "a typeof operand with one is the declarator's too (#207)"
+     (has out "__typeof__ (p_in[(m(2, ((int)(d * __lcf_fenv_2))))]) *q_in") out,
+   checkEq "the output elaborates without errors" (errorIds ds2) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
+     (Emit.Normal.decls Target.x86_64_linux p),
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2) out,
+   -- Two discarded operations in unsequenced arguments: each has its own
+   -- object, so the output does not write one object unsequenced (Codex
+   -- review of #227: it did, `ub unsequenced`, with one object per type).
+   check "two discarded operations in unsequenced operands have objects of their own"
+     (has out4 "__lcf_fenv_s = " && has out4 "__lcf_fenv_s_1 = ") out4,
+   checkEq "and the output runs as the original does" (runs (elabC out4).1) (runs p4)]
+
 /-- The conversions of cast expressions (`fromCast`, #77). -/
 def castFlagTests : List TestCase :=
   let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
@@ -779,11 +901,11 @@ def castFlagTests : List TestCase :=
   let (p, ds) := elabC src
   let ns := nodesOf p "f"
   let flagged := ns.filterMap fun e => match e.node with
-    | .conv k _ true _ => some k
+    | .conv k _ true _ _ => some k
     | _ => none
-  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false _
+  let unflaggedPtr := count ns fun e => e.node matches .conv .pointerToPointer _ false _ _
   let castKinds (q : Program) : Array ConvKind := (nodesOf q "f").filterMap fun e => match e.node with
-    | .conv k _ true _ => some k
+    | .conv k _ true _ _ => some k
     | _ => none
   let out := Emit.emitC Target.x86_64_linux Dialect.default p
   let (p2, ds2) := elabC out
@@ -801,7 +923,7 @@ def castFlagTests : List TestCase :=
    checkEq "the implicit conversion of q = vp is not flagged" unflaggedPtr 1,
    check "no implicit conversion is flagged"
      (ns.all fun e => match e.node with
-       | .conv .lvalue _ c _ | .conv .arrayDecay _ c _ | .conv .functionDecay _ c _ | .conv .assign _ c _ => !c
+       | .conv .lvalue _ c _ _ | .conv .arrayDecay _ c _ _ | .conv .functionDecay _ c _ _ | .conv .assign _ c _ _ => !c
        | _ => true),
    check "the JSON round trip keeps the flags" ((JsonCodec.roundTrip p).toOption.isSome),
    check "fromCast is written only when true"
@@ -815,8 +937,8 @@ def castFlagTests : List TestCase :=
      (errorIds ds2 == [] && flagged.all fun k => (castKinds p2).contains k) s!"{out}",
    check "a flagged lvalue conversion is rejected (must fail)"
      (!ok (mapBodies p fun
-        | .expr (.mk (.assign l (.mk (.conv .lvalue x _ _) rt rc rl)) t cat loc) =>
-          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true false) rt rc rl)) t cat loc)]
+        | .expr (.mk (.assign l (.mk (.conv .lvalue x _ _ _) rt rc rl)) t cat loc) =>
+          #[.expr (.mk (.assign l (.mk (.conv .lvalue x true false []) rt rc rl)) t cat loc)]
         | s => #[s])),
    check "a flagged assign conversion is rejected (must fail)"
      (!ok (mapAssignConv (fun k _ => if k == .assign then some true else none) p)),
@@ -827,8 +949,8 @@ def castFlagTests : List TestCase :=
    check "a floating operand of an integer constant needs a cast (review of #86)"
      (let (z, dz) := elabC "int *f(void) { return (int)0.5; }"
       let unflag (q : Program) : Program := mapBodies q fun
-        | .ret (some (.mk (.conv k (.mk (.conv k' x _ _) t' c' l') c0 _) t c l)) =>
-          #[.ret (some (.mk (.conv k (.mk (.conv k' x false false) t' c' l') c0 false) t c l))]
+        | .ret (some (.mk (.conv k (.mk (.conv k' x _ _ _) t' c' l') c0 _ _) t c l)) =>
+          #[.ret (some (.mk (.conv k (.mk (.conv k' x false false []) t' c' l') c0 false []) t c l))]
         | s => #[s]
       errorIds dz == [] && ok z && !ok (unflag z) &&
         errorIds (elabC "int a[(int)1.5]; _Static_assert((_Bool)0.5, \"\");").2 == []),
@@ -877,7 +999,7 @@ def sourceFactTests : List TestCase :=
       let rec go (e : Expr) : Expr := match e with
         | .mk (.deref x _) t c l => .mk (.deref (go x) flag) t c l
         | .mk (.arith op k a b fe) t c l => .mk (.arith op k (go a) (go b) fe) t c l
-        | .mk (.conv k x f fe) t c l => .mk (.conv k (go x) f fe) t c l
+        | .mk (.conv k x f fe _) t c l => .mk (.conv k (go x) f fe []) t c l
         | .mk (.member x i j) t c l => .mk (.member (go x) i j) t c l
         | e => e
       #[.ret (some (go e))]
@@ -1093,7 +1215,7 @@ def transparentTests : List TestCase :=
     "void f(int k, char *cp) { iv((void *)&k); iv(&k); iv(cp); iv(0); bx((unsigned char)1); bx(s.u8);" ++
     " bx(3); tb(__atomic_test_and_set(&flag, 5)); }")
   let ops := (nodesOf p "f").filterMap fun e => match e.node with
-    | .conv .toTransparentUnion x _ _ => some x
+    | .conv .toTransparentUnion x _ _ _ => some x
     | _ => none
   let intP : CType := .pointer (.ofType (.int .int))
   let voidP : CType := .pointer (.ofType .void)
@@ -1196,7 +1318,7 @@ def declPointTests : List TestCase :=
        | _ => false),
    check "declaration points: the checker accepts them" ((Check.checkWellTyped Target.x86_64_linux p).isOk),
    check "declaration points: --emit=c declares x where it was, and the output is a fixed point"
-     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_1 = n;" && o1.contains "for (int i;;)" &&
+     (o1.contains "  struct E e;\n  int x;\n  __vla_bound_0 = n;" && o1.contains "for (int i;;)" &&
        emit (elabC o1).1 == o1) o1]
 
 /-- The `--emit=decls` listing keeps the place of a declaration without an
@@ -1224,10 +1346,18 @@ def declListingTests : List TestCase :=
       "__ATOMIC_SEQ_CST" "5"
     let out := (elabC txt).1
     check "declaration listing: an _Atomic float store and compare-exchange, printed as generic builtins, list as the original"
-      (decls out == decls p) s!"{decls p}\n{decls out}")]
+      (decls out == decls p) s!"{decls p}\n{decls out}"),
+   -- Issue #405 (Codex review): a lifted static `y.f.0` is listed by its
+   -- base, `y`, but an internal object's dotted `asm` label whole.
+   (let d := decls (elabC ("static int a __asm__(\"lab.first\") = 1; static int b __asm__(\"lab.second\") = 2;\n" ++
+      "int f(void) { static int y = 3; return a + b + y; }")).1
+    check "declaration listing: a generated object by its base, an asm label whole"
+      ((d.splitOn "object lab_first#0 ").length == 2 && (d.splitOn "object lab_second#0 ").length == 2 &&
+       (d.splitOn "object y#0 ").length == 2) d)]
 
-/-- `sizeof *p` of a volatile pointer `p` to a variable length array reads
-`p` (#141), and the normalised listing of `--emit=c` round trips does not
+/-- `sizeof *p` of a pointer `p` to a variable length array reads `p`
+(#141, and for a pointer that is not volatile, decision 55, #219), and the
+normalised listing of `--emit=c` round trips does not
 equate different volatile accesses. -/
 def vlaFixTests : List TestCase :=
   -- The `vlaSizeof` returned by `f`, if `src` elaborates without errors.
@@ -1249,13 +1379,29 @@ def vlaFixTests : List TestCase :=
      (evaluated "unsigned long f(int n, int (*volatile p)[n]) { return sizeof *p; }") (some true),
    checkEq "and sizeof (*p)[0] of one to a VLA of VLAs"
      (evaluated "unsigned long f(int n, int (*volatile p)[n][n]) { return sizeof (*p)[0]; }") (some true),
-   checkEq "sizeof *p of a pointer to a volatile VLA does not"
-     (evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }") (some false),
-   checkEq "nor of a plain pointer to a VLA"
-     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }") (some false),
+   -- (Decision 55, #219: the read of a named pointer is evaluated too.)
+   checkEq "sizeof *p of a pointer to a volatile VLA evaluates *p (it reads p)"
+     (evaluated "unsigned long f(int n, volatile int (*p)[n]) { return sizeof *p; }") (some true),
+   checkEq "and of a plain pointer to a VLA"
+     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *p; }") (some true),
+   checkEq "nor of one through a null pointer, *(0 ? p : 0), --emit=c's form"
+     (evaluated "unsigned long f(int n, int (*p)[n]) { return sizeof *(0 ? p : 0); }") (some false),
    (let d := decls "int f(int n, int (*p)[n]) { int (*volatile q)[sizeof *p / sizeof (*p)[0]] = p; return p == q; }"
     check "a volatile local initialised from a parameter is not listed as a volatile parameter"
-      ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d)]
+      ((d.splitOn "v2 : volatile").length == 1 && (d.splitOn "volatile").length == 2) d),
+   -- (A local initialised from a parameter that the body writes later is
+   -- not the parameter: the two programs differ, #217 review.)
+   (let src (r : String) := "int f(int n, _Atomic(int (*)[(n)]) p_in) { unsigned long __vla_bound_0; " ++
+      "__vla_bound_0 = sizeof (*(0 ? p_in : 0)) / sizeof (*(*(0 ? p_in : 0))); " ++
+      s!"_Atomic(int (*)[__vla_bound_0]) p = ((int (*)[__vla_bound_0])p_in); p_in = 0; return {r} != 0; }"
+    let (dq, dp) := (decls (src "p"), decls (src "p_in"))
+    check "a local initialised from a parameter written later is not listed as the parameter"
+      (dq != dp) s!"{dq}\n{dp}"),
+   (let src (r : String) := "int f(int n, int (*p)[n]) { int (*q)[sizeof *p / sizeof (*p)[0]] = p; " ++
+      s!"p = 0; return {r} != 0; }"
+    let (dq, dp) := (decls (src "q"), decls (src "p"))
+    check "nor one of a plain pointer"
+      (dq != dp) s!"{dq}\n{dp}")]
 
 /-- Parameters keep their outermost array bound, with `static` (#148,
 decision 37): a constant one directly, a variable one as the hidden bound
@@ -1275,7 +1421,7 @@ def outerBoundTests : List TestCase :=
       let ss := match b.body with
         | .block _ ss => ss
         | s => #[s]
-      let set := Elab.entrySetBounds (b.params.toList.map (·.var.name)) ss
+      let set := Elab.entrySetBounds (b.params.toList.map (·.var.name)) (ss.map TypedSource.Stmt.ofAst)
       let anywhere := Elab.VLA.boundsIn ss
       b.params.toList.map fun pa => match pa.outerBound with
         | none => "-"
@@ -1422,21 +1568,35 @@ def initOrderTests : List TestCase :=
    checkEq "list order: empty braces then an implicit zero"
      (shapes "struct P { int x, y; }; void f(void) { struct P p[2] = { [1] = {}, [0].y = 1 }; }" "f" "p")
      ["z0.m0", "z1", "s0.m1"],
-   -- A value that names the object, after the first step, is evaluated
-   -- into a temporary first, so that the steps performed one by one (as
-   -- the --emit=c output does) evaluate it before every store, as the
-   -- interpreter does.
-   checkEq "a value naming the object is evaluated first"
-     (shapes "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }" "f" "__initv.0")
-     ["s"],
-   checkEq "a value naming the object, in the interpreter"
+   -- Each value is evaluated at its own step, after the stores before it
+   -- (decision 56): a value that names the object stays in its step, and
+   -- the body has no temporary for it.
+   (let src := "int f(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }"
+    let locals := ((((elabC src).1.functions.find? (·.name == "f")).bind (·.body)).map (·.locals.map (·.name))).getD #[]
+    checkEq "a value naming the object stays in its step"
+      (shapes src "f" "a", locals.toList) (["s1", "s0"], ["a"])),
+   checkEq "a value naming the object, in the interpreter: after the store before it"
      (exits "int main(void) { int a[2] = { [1] = 1, [0] = (a[1] = 9, 2) }; return a[1]; }")
+     ["exit 9"],
+   checkEq "a value reading the object, in the interpreter: an earlier step's store"
+     (exits "int main(void) { int a[2] = { 1, a[0] }; return a[1]; }")
      ["exit 1"],
+   checkEq "a value writing the object, in the interpreter: after the zero step before it"
+     (exits "int main(void) { int a[3] = { [0] = 1, [2] = (a[1] = 9, 2) }; return a[1]; }")
+     ["exit 9"],
    checkEq "a value naming the object in a for clause, in the interpreter"
-     (exits "int main(void) { int r = 0;
+     (exits "int main(void) { int r = 5;
                for (int b[2] = { [1] = 1, [0] = (b[1] = 7, 2) }; b[1] == 1; b[1] = 0) r = b[1];
                return r; }")
+     ["exit 5"],
+   checkEq "values with effects are evaluated in step order only, in the interpreter"
+     (exits "int main(void) { int i = 0; int a[2] = { i++, i++ }; return a[0] * 10 + a[1]; }")
      ["exit 1"],
+   checkEq "a nested aggregate reads its earlier members, in the interpreter"
+     (exits "struct P { int x, y; }; struct Q { struct P p; int a[2]; int z; };
+             int main(void) { struct Q q = { { 1, q.p.x + 1 }, { q.p.y * 10, q.a[0] + 1 }, q.a[1] + q.p.x };
+               return q.p.y * 100 + q.a[1] - q.z; }")
+     ["exit 199"],
    -- The example of issue #166: `a[1]`'s initialiser writes 9 into `a[0]`,
    -- whose own initialisation, later in the list, gives it 1.
    checkEq "list order in the interpreter: the issue's example"
@@ -1447,22 +1607,358 @@ def initOrderTests : List TestCase :=
                return a[0] * 32 + a[1] * 16 + a[2] * 8 + a[3] - 7 + i; }")
      ["exit 185"]]
 
+/-- Labels on the same statement (`A: B: s`) share one address in the
+interpreter (docs/INTERP.md, *Labels as values*). That is the
+interpreter's choice: label addresses are a GNU extension, which does not
+promise that stacked labels have one address, and GCC's choice varies with
+version and flags, so tests/interp/progs cannot compare against GCC here. -/
+def labelTests : List TestCase :=
+  [checkEq "stacked labels share one address"
+     (exits "int main(void) { void *volatile a = &&A, *volatile b = &&B, *volatile c = &&C;
+               int r = (a == b) * 2 + (a == c); goto *b; A: B: r += 4; C: return r; }")
+     ["exit 6"]]
+
+/-- The outcome kinds of the interpreter's observations (`ub REASON`,
+`abort`, `exit N`), without locations and messages. -/
+def outcomeKinds (src : String) : List String :=
+  (exits src).map fun o => " ".intercalate ((o.splitOn " ").take 2)
+
+/-- A `__builtin_trap` unsequenced with a call of a pure function that
+stops with undefined behaviour: both orders are explored, so both
+outcomes are observed (issue #241). -/
+def trapOrderTests : List TestCase :=
+  [checkEq "a trap and a pure function returning a missing value"
+     (outcomeKinds "int f(int x) { if (x) return 1; }
+       int g(void) { return f(0); }
+       int main(void) { return g() + (__builtin_trap(), 0); }")
+     ["ub no-return-value", "abort"],
+   checkEq "a trap and a pure function that overflows"
+     (outcomeKinds "int g(void) { int x = 2147483647; return x + 1; }
+       int main(void) { return g() + (__builtin_trap(), 0); }")
+     ["ub signed-overflow", "abort"]]
+
+/-- The round trip of `src` in the dialect `std`: the output elaborates
+without errors to the same declarations and bodies, and is a fixed point. -/
+def roundTripChecks (what src : String) (std : String := "gnu17") : List TestCase :=
+  let d := (Dialect.parse? std).getD Dialect.default
+  let (p, ds) := elabC src std
+  let out := Emit.emitC Target.x86_64_linux d p
+  let (p2, ds2) := elabC out std
+  [checkEq s!"{what}: no errors" (errorIds ds) [],
+   checkEq s!"{what}: the output elaborates without errors" (errorIds ds2) [],
+   checkEq s!"{what}: to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2)
+     (Emit.Normal.decls Target.x86_64_linux p),
+   checkEq s!"{what}: as a fixed point" (Emit.emitC Target.x86_64_linux d p2) out]
+
+/-- Regressions from the review of the generated names (Codex, #258). (A
+pragma's U+0001 characters: tests/cli/run.sh.) -/
+def regressions : List TestCase :=
+  let chainFrom (pre base : String) (d : Nat) : String :=
+    s!"typedef {base}{pre}0;\n" ++
+      String.join ((List.range d).map fun i => s!"typedef {pre}{i} (*{pre}{i + 1})({pre}{i});\n")
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  -- Two types whose 128-bit hashes are equal (the two halves of
+  -- `Info.classHex` come from one 64-bit node key): a volatile pointer to
+  -- `A`, and an array of 2124182947206603992 `A`; each is given its own
+  -- class (`TypeNames.samePrint`), and `q` is not printed as a pointer to a
+  -- pointer.
+  let coll := "typedef int T0;\n" ++
+    String.join ((List.range 11).map fun i => s!"typedef T{i} (*T{i + 1})(T{i});\n") ++
+    "typedef T11 A[0];\nA *volatile p;\nA (*q)[2124182947206603992UL];\n"
+  let outC := Emit.emitC Target.x86_64_linux Dialect.default (elabC coll).1
+  let dC := Emit.Normal.decls Target.x86_64_linux (elabC coll).1
+  -- In a strict dialect, a typedef that spells an array of zero elements
+  -- (here under pointers and in parameters) gets `__extension__`, as the
+  -- declaration it is taken out of had; and so does a declaration whose
+  -- type has one only under a pointer or in a parameter.
+  let ext := "__extension__ typedef int (*T0)[0];\n" ++
+    String.join ((List.range 9).map fun i => s!"typedef T{i} (*T{i + 1})(T{i});\n") ++
+    "__extension__ T9 x[0];\n__extension__ int (*p)[0];\n__extension__ int (*f)(int (*)[0]);\n"
+  let outE := Emit.emitC Target.x86_64_linux { std := .c17, gnu := false } (elabC ext "c17").1
+  -- The sorting keys of the composites the listing does not reach do not
+  -- depend on the numbers of the composites in the table, which the output
+  -- changes (the anonymous member is defined in its structure, after the
+  -- forward declarations).
+  let keys := "struct Outer { int k; struct { int a; }; };\nstruct A; struct B;\n" ++
+    chainFrom "A" "struct A *" 9 ++ chainFrom "B" "struct B *" 9 ++
+    "struct U1 { A9 m; };\nstruct U2 { B9 m; };\nstruct A { int x; };\nstruct B { long y; };\nstruct Outer o;\n"
+  roundTripChecks "a hash shared by two types" coll ++
+  [check "each is printed as itself" (has outC "__lcf_t13[2124182947206603992];" && has dC "[2124182947206603992]") outC] ++
+  roundTripChecks "zero-length arrays under pointers, strict" ext "c17" ++
+  [check "the typedef spelling them has __extension__" (has outE "__extension__ typedef int (*") outE,
+   check "and the declarations" (has outE "__extension__ int (*p)[0];" && has outE "__extension__ int (*f)(int (*)[0]);") outE] ++
+  roundTripChecks "unreached composites naming large types" keys
+
+/-- Generated type names (#258, docs/AST.md, *Generated type names*): a type
+of more than `TypeNames.limit` nodes as a tree is printed by a generated
+name, `--emit=c`'s `typedef ... __lcf_tN;` and `--emit=decls`' `Tk`, so
+that the output of a chain of typedefs of function types, exponentially
+larger as a tree than in memory, stays linear in the input. -/
+def typeNameTests : List TestCase :=
+  let chain (d : Nat) (f : String) : String :=
+    s!"void {f}(void) \{\n  typedef int T0;\n" ++
+      String.join ((List.range d).map fun i => s!"  typedef T{i} (*T{i + 1})(T{i});\n") ++
+      s!"  T{d} x; (void)x;\n}\n"
+  -- The fixture of tests/embed (`c/src/chains.c`): two blocks build equal
+  -- types separately, 2^40 nodes as trees.
+  let src := chain 40 "f0" ++ chain 40 "f1"
+  let (p, ds) := elabC src
+  let out := Emit.emitC Target.x86_64_linux Dialect.default p
+  let (p2, ds2) := elabC out
+  let has (t s : String) : Bool := (t.splitOn s).length > 1
+  let d1 := Emit.Normal.decls Target.x86_64_linux p
+  -- A name the program declares is not generated.
+  let taken := "int __lcf_t1;\n" ++ chain 12 "g"
+  let (pt, _) := elabC taken
+  let outT := Emit.emitC Target.x86_64_linux Dialect.default pt
+  -- Below the limit, types are printed in full.
+  let small := chain 6 "h"
+  let outS := Emit.emitC Target.x86_64_linux Dialect.default (elabC small).1
+  -- Arrays of them (qualified), members, parameters and casts, at file
+  -- scope.
+  let wide := String.join ((List.range 12).map fun i =>
+      if i == 0 then "typedef int T0;\n" else s!"typedef T{i - 1} (*T{i})(T{i - 1});\n") ++
+    "typedef const T11 A[3];\nstruct S { A a; T11 (*m)(T11); int n; };\nstruct S s;\n" ++
+    "T11 h(T11 x, A *y) { return (T11)(void *)x; }\nA *q = 0;\n"
+  let (pw, dsw) := elabC wide
+  let outW := Emit.emitC Target.x86_64_linux Dialect.default pw
+  let (pw2, dsw2) := elabC outW
+  [checkEq "no errors" (errorIds ds) [],
+   check "the output is linear in the input" (out.length < 20000) s!"{out.length} characters",
+   check "with generated typedefs" (has out "typedef " && has out "__lcf_t1 *__lcf_t2;") out,
+   checkEq "the output elaborates without errors" (errorIds ds2) [],
+   checkEq "to the same declarations and bodies" (Emit.Normal.decls Target.x86_64_linux p2) d1,
+   checkEq "and is a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2) out,
+   check "--emit=decls is linear too, with one definition per type" (d1.length < 20000 && has d1 "\ntype T1 = ") d1,
+   check "a generated name skips the names the program declares" (has outT "__lcf_t2" && !has outT "typedef int (*(*__lcf_t1") outT,
+   check "types of at most the limit's nodes are printed in full" (!has outS "__lcf_t") outS,
+   checkEq "file-scope uses: no errors" (errorIds dsw) [],
+   check "a member's type is defined before its structure"
+     (match (outW.splitOn "struct S {") with
+      | [before, _] => has before "typedef "
+      | _ => false) outW,
+   checkEq "and elaborate again without errors" (errorIds dsw2) [],
+   checkEq "to the same declarations" (Emit.Normal.decls Target.x86_64_linux pw2)
+     (Emit.Normal.decls Target.x86_64_linux pw),
+   checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pw2) outW] ++
+  regressions
+
+/-- The expression of the `return` statement of `fn`. -/
+def retOf (p : Program) (fn : String) : Option Expr := do
+  let b ← body? p fn
+  (stmts b).findSome? fun
+    | .ret (some e) => some e
+    | _ => none
+
+/-- A null pointer constant converts to another pointer type by
+`nullToPointer` (C17 6.3.2.3p3), in a comparison, a cast and a conditional
+as by assignment; the other operand is not converted (#327). -/
+def nullPointerTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let src := "typedef int (*F)(int);
+    F p; int *ip; const void *cvp; void *vp; int c;
+    int f1(void) { return p == (void *)0; }
+    int f2(void) { return (void *)0 != p; }
+    F f3(void) { return (F)(void *)0; }
+    F f4(void) { return c ? p : (void *)0; }
+    F f5(void) { return c ? (void *)0 : p; }
+    int g1(void) { return ip == (void *)0; }
+    int g2(void) { return (void *)0 != ip; }
+    int *g3(void) { return (int *)(void *)0; }
+    int *g4(void) { return c ? ip : (void *)0; }
+    int *g5(void) { return c ? (void *)0 : ip; }
+    const void *h1(void) { return c ? cvp : (void *)0; }
+    const void *h2(void) { return (const void *)(void *)0; }
+    int h3(void) { return vp == (void *)0; }
+    int h4(void) { return (void *)0 == cvp; }
+    int h5(void) { const void *q = (void *)0; return q == 0; }
+    static F sf = (F)(void *)0;
+    static int *sip = (int *)(void *)0;
+    int main(void) {
+      return f1() + f2() + (f3() == 0) + (f4() == 0) + (f5() == 0) + g1() + g2() + !g3() + !g4() + !g5()
+        + !h1() + !h2() + h3() + h4() + h5() + (sf == 0) + (sip == 0) - 15;
+    }"
+  let (pr, ds) := elabC src
+  let fT : CType := match pr.globals.find? (·.name == "p") with
+    | some g => g.type.ty
+    | none => .void
+  let intP : CType := .pointer (.ofType (.int .int))
+  let cvoidP : CType := .pointer (.mk .void { const := true } none)
+  -- `nullToPointer` of `(void *)0` at `t`, with the cast flag `c`.
+  let nullAt (t : CType) (c : Bool) (e : Expr) : Bool :=
+    match e.node with
+    | .conv .nullToPointer x c' _ _ =>
+      c' == c && e.ty.ty.same t && x.ty.ty.same (.pointer (.ofType .void)) &&
+        (x.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _ _)
+    | _ => false
+  -- The value of a named pointer, not converted.
+  let read (t : CType) (e : Expr) : Bool := (e.node matches .conv .lvalue ..) && e.ty.ty.same t
+  let cmp (fn : String) (l r : Expr → Bool) : Bool :=
+    match retOf pr fn with
+    | some (.mk (.cmp _ .pointer a b _) ..) => l a && r b
+    | _ => false
+  let cond (fn : String) (l r : Expr → Bool) : Bool :=
+    match retOf pr fn with
+    | some (.mk (.cond _ a b) ..) => l a && r b
+    | _ => false
+  let ret (fn : String) (f : Expr → Bool) : Bool := ((retOf pr fn).map f).getD false
+  let ptrToPtr := count (pr.functions.flatMap fun f =>
+      ((f.body.map (·.body)).map stmtNodes).getD #[]) fun e => e.node matches .conv .pointerToPointer ..
+  let out := Emit.emitC Target.x86_64_linux Dialect.default pr
+  let (pr2, ds2) := elabC out
+  let flat (q : Program) (n : String) := ((q.globals.find? (·.name == n)).bind (·.init)).map (·.flat)
+  [checkEq "no errors" (errorIds ds) [],
+   check "the checker accepts it" (ok pr),
+   check "F is a function pointer" (fT matches .pointer (.mk (.function _) ..)),
+   check "p == (void *)0: the constant converts to F, p is not converted"
+     (cmp "f1" (read fT) (nullAt fT false)),
+   check "(void *)0 != p: likewise" (cmp "f2" (nullAt fT false) (read fT)),
+   check "(F)(void *)0 is a cast by nullToPointer" (ret "f3" (nullAt fT true)),
+   check "c ? p : (void *)0" (cond "f4" (read fT) (nullAt fT false)),
+   check "c ? (void *)0 : p" (cond "f5" (nullAt fT false) (read fT)),
+   check "ip == (void *)0" (cmp "g1" (read intP) (nullAt intP false)),
+   check "(void *)0 != ip" (cmp "g2" (nullAt intP false) (read intP)),
+   check "(int *)(void *)0" (ret "g3" (nullAt intP true)),
+   check "c ? ip : (void *)0" (cond "g4" (read intP) (nullAt intP false)),
+   check "c ? (void *)0 : ip" (cond "g5" (nullAt intP false) (read intP)),
+   check "c ? cvp : (void *)0, to a differently qualified void *"
+     (cond "h1" (read cvoidP) (nullAt cvoidP false)),
+   check "(const void *)(void *)0" (ret "h2" (nullAt cvoidP true)),
+   check "vp == (void *)0 converts nothing"
+     (cmp "h3" (read (.pointer (.ofType .void))) (fun e => e.node matches .conv .nullToPointer (.mk (.intConst 0) ..) true _ _)),
+   check "(void *)0 == cvp" (cmp "h4" (nullAt cvoidP false) (read cvoidP)),
+   check "const void *q = (void *)0"
+     (match ((initOf pr "h5" "q")[0]? : Option InitStep) with
+      | some (.store _ v) => nullAt cvoidP false v
+      | _ => false),
+   checkEq "no pointerToPointer conversion" ptrToPtr 0,
+   checkEq "static F sf = (F)(void *)0 is a null pointer" (flat pr "sf") (some #[.zeros 8]),
+   checkEq "and static int *sip = (int *)(void *)0" (flat pr "sip") (some #[.zeros 8]),
+   checkEq "the interpreter runs it" (exits src) ["exit 0"],
+   checkEq "--emit=c output elaborates without errors" (errorIds ds2) [],
+   check "and the checker accepts it" (ok pr2),
+   checkEq "and runs the same" ((Interp.run pr2 Target.x86_64_linux {}).observations.toList.map (·.outcome.render))
+     ["exit 0"],
+   checkEq "as a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default pr2) out,
+   check "the JSON round trip" ((JsonCodec.roundTrip pr).toOption.isSome)] ++
+  -- `--emit=c` prints the implicit conversion as the bare constant: a cast
+  -- would read a bound that only the other operand sets, or name an array
+  -- type that the output completes before the comparison.
+  let roundTrip (name src : String) (want : List String) : List TestCase :=
+    let (q, dq) := elabC src
+    let o := Emit.emitC Target.x86_64_linux Dialect.default q
+    let (q2, dq2) := elabC o
+    [checkEq s!"{name}: no errors" (errorIds dq ++ errorIds dq2) [],
+     check s!"{name}: the constant is printed bare" (want.all fun w => (o.splitOn w).length > 1) o,
+     checkEq s!"{name}: the same declarations" (Emit.Normal.decls Target.x86_64_linux q2)
+       (Emit.Normal.decls Target.x86_64_linux q),
+     checkEq s!"{name}: a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default q2) o]
+  roundTrip "a bound the other operand sets"
+    "int f(int n) { return (void *)0 != (int (*)[n++])0; } int g(int n) { return (int (*)[n++])0 == (void *)0; }"
+    ["return ((void *)0) != (", "== ((void *)0);"] ++
+  roundTrip "an array type completed later"
+    "extern int a[]; int f(void) { return (void *)0 == &a; } int g(int c) { return (c ? &a : (void *)0) != 0; } int a[2];"
+    ["return ((void *)0) == (&a);", ": ((void *)0)) != 0;"]
+
+/-- The composite behind `__builtin_va_list` (`Elab.vaListComposite`, entry
+0 of every composite table) is the composite of the written-out structure,
+apart from the tag (#420): on x86-64 System V's `__va_list_tag`, on AArch64
+AAPCS64's `__va_list`. The members are compared exactly, `align` included,
+but for `declRange`, the source range of the written-out declaration. -/
+def vaListCompositeTests : List TestCase :=
+  let case (tg : Target) (src : String) : List TestCase :=
+    let (p, ds) := elabC src "gnu17" tg
+    let (c, _) := Elab.vaListComposite tg
+    let w? := p.composites[1]?
+    let ms := (w?.map (·.members.map ({ · with declRange := none }))).getD #[]
+    [checkEq s!"{tg.name}: the written-out va_list structure: no errors" (errorIds ds) [],
+     checkEq s!"{tg.name}: va_list members as written out" c.members ms,
+     checkEq s!"{tg.name}: va_list member alignments" (c.members.map (·.align))
+       (ms.map (·.align)),
+     checkEq s!"{tg.name}: va_list composite as written out, apart from the tag"
+       (some { c with tag := none })
+       (w?.map ({ · with tag := none, members := ms, defRange := none }))]
+  case .x86_64_linux
+    "struct s { unsigned gp_offset, fp_offset; void *overflow_arg_area, *reg_save_area; };" ++
+  case .aarch64_linux
+    "struct s { void *__stack, *__gr_top, *__vr_top; int __gr_offs, __vr_offs; };" ++
+  [checkEq "x86-64: va_list member alignments" ((Elab.vaListComposite .x86_64_linux).1.members.map (·.align))
+     #[4, 4, 8, 8],
+   checkEq "aarch64-linux: va_list member alignments"
+     ((Elab.vaListComposite .aarch64_linux).1.members.map (·.align)) #[8, 8, 8, 4, 4]]
+
+/-- Pointers to character types of different signedness converted as if by
+assignment (#418): accepted with `conv.char-pointer-sign`, and converted by
+the node the cast to the target type gives. The two sources differ only in
+the casts, written in the second where the first has spaces, so the
+positions agree and the programs are equal. -/
+def charSignTests : List TestCase :=
+  let ok (q : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux q).isOk
+  let src (cast : String → String) : String :=
+    "typedef unsigned char byte; struct S { int n; byte *p; signed char *q[1]; };\n" ++
+    s!"char buf[4]; static unsigned char *gp = {cast "unsigned char *"}buf;\n" ++
+    s!"static struct S gs = \{ 1, {cast "byte *"}&buf[1], \{ {cast "signed char *"}buf } };\n" ++
+    "int sprintf(char *, const char *, ...);\n" ++
+    s!"byte *f(char *c, byte *b, struct S *s, unsigned char *u) \{ b = {cast "byte *"}c; " ++
+    s!"sprintf({cast "char *"}u, \"%d\", 1); " ++
+    s!"struct S t = \{ 1, {cast "byte *"}c, \{ {cast "signed char *"}c } }; *s = t; " ++
+    s!"static signed char *w = {cast "signed char *"}buf; (void)w; (void)gp; (void)gs; " ++
+    s!"return {cast "byte *"}c; }"
+  let (pi, dsi) := elabC (src fun t => String.mk (List.replicate (t.length + 2) ' '))
+  let (pc, dsc) := elabC (src fun t => "(" ++ t ++ ")")
+  let casts (q : Program) := count (nodesOf q "f") fun e => e.node matches .conv .pointerToPointer _ true _ _
+  let out := Emit.emitC Target.x86_64_linux Dialect.default pi
+  let (p2, ds2) := elabC out
+  let (pv, dsv) := elabC
+    "int printf(const char *, ...); int g(); void f(unsigned char *u) { printf(\"%s\", u); g(u); }"
+  [checkEq "no errors" (errorIds dsi) [],
+   checkEq "one warning for each conversion" (warningIds dsi) (List.replicate 9 "conv.char-pointer-sign"),
+   checkEq "none with the casts" (warningIds dsc ++ errorIds dsc) [],
+   check "the checker accepts it" (ok pi),
+   checkEq "each conversion in the body is a pointerToPointer with fromCast" (casts pi) 5,
+   check "the function is the one with the casts" (pi.functions == pc.functions),
+   check "the static initialisers are those with the casts (address constants)"
+     (pi.globals == pc.globals),
+   check "the program is the one with the casts" (pi == pc),
+   checkEq "--emit=c: elaborates without diagnostics" (warningIds ds2 ++ errorIds ds2) [],
+   check "--emit=c: a fixed point" (Emit.emitC Target.x86_64_linux Dialect.default p2 == out),
+   checkEq "variadic and unprototyped arguments: no diagnostic" (warningIds dsv ++ errorIds dsv) [],
+   checkEq "variadic and unprototyped arguments: no conversion but the format string's"
+     (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer ..) 1,
+   checkEq "variadic and unprototyped arguments: no cast"
+     (count (nodesOf pv "f") fun e => e.node matches .conv .pointerToPointer _ true _ _) 0,
+   checkEq "_Generic matches by compatibility (C17)"
+     (errorIds (elabC "int f(char *c) { return _Generic(c, unsigned char *: 1, signed char *: 2); }").2)
+     ["expr.generic-no-match"],
+   check "redeclarations keep the C17 compatibility (composite types)"
+     ((errorIds (elabC "void h(char *); void h(unsigned char *);").2 != []) &&
+      (errorIds (elabC "extern char *x; extern signed char *x;").2 != [])),
+   checkEq "a compound assignment is not an assignment conversion"
+     (errorIds (elabC "void f(char *c, unsigned char *u) { u += c - u; }").2) ["expr.pointer-diff"],
+   checkEq "the value argument of an atomic builtin keeps the C17 rule"
+     (errorIds (elabC "void f(char *c) { _Atomic(unsigned char *) a; __c11_atomic_store(&a, c, 5); }").2)
+     ["conv.incompatible-pointer"]]
+
 def suites : List (String × List TestCase) :=
-  [("initialiser-list order", initOrderTests),
+  [("initialiser-list order", initOrderTests), ("trap order", trapOrderTests),
+   ("labels as values", labelTests),
    ("GNU range initialisers", rangeTests), ("compound assignment", compoundTests),
-   ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests),
+   ("case ranges", caseRangeTests), ("statement expressions", stmtExprTests), ("statement expression trailing items", stmtExprTrailTests),
    ("enum arguments", enumArgTests),
    ("array bounds from initialisers", boundTests), ("__func__", funcTests),
    ("symbols", symbolTests), ("miscellaneous", miscTests), ("sparse initialisers", sparseTests),
    ("named constants", constexprTests), ("constexpr bit-fields", constexprBitFieldTests),
    ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
+   ("the va_list composite", vaListCompositeTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),
-   ("cast expressions", castFlagTests), ("variadic embedder builtins", variadicBuiltinTests),
+   ("cast expressions", castFlagTests), ("--emit=c typeof fallbacks", typeofFallbackTests),
+   ("--emit=c FENV_ACCESS in declarators", fenvDeclaratorTests), ("variadic embedder builtins", variadicBuiltinTests),
    ("transparent unions", transparentTests), ("#pragma STDC FENV_ACCESS", fenvTests),
    ("source facts", sourceFactTests), ("declaration points", declPointTests),
    ("declaration listing", declListingTests), ("variably modified fixes", vlaFixTests),
-   ("outermost parameter bounds", outerBoundTests)]
+   ("outermost parameter bounds", outerBoundTests), ("generated type names", typeNameTests),
+   ("null pointer constants", nullPointerTests), ("character pointer signedness", charSignTests)]
 
 end LeanCFrontendTests.BodyTests

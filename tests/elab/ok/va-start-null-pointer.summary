@@ -1,0 +1,1 @@
+function dw: int (int, ...), external linkage, external definition

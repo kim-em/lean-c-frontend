@@ -1,0 +1,4 @@
+function alloca: void *(size_t), external linkage, no definition
+function use: void (void *, void *, void *, void *), external linkage, no definition
+function f: void (size_t, int), external linkage, external definition
+function g: void (void), external linkage, external definition

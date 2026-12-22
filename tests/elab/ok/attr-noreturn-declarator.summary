@@ -1,0 +1,9 @@
+function nr_pointer: int *(void), external linkage, no definition, noreturn
+function nr_pointer2: int **(void), external linkage, no definition, noreturn
+function nr_pointer_const: int *(void), external linkage, no definition, noreturn
+function nr_paren_pointer: int *(void), external linkage, no definition, noreturn
+function nr_array_pointer: int (*(void))[2], external linkage, no definition, noreturn
+function nr_paren: int (void), external linkage, no definition, noreturn
+function nr_nested: int *(void), external linkage, no definition, noreturn
+function nr_specifier: int (void), external linkage, no definition, noreturn
+function nr_specifier2: int (void), external linkage, no definition, noreturn

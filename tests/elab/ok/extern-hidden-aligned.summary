@@ -1,0 +1,6 @@
+object a: long [2], external linkage, tentative definition, align 4
+object b: long [2], external linkage, tentative definition, align 8
+object c: long [2], external linkage, tentative definition, align 8
+function fa: int (void), external linkage, external definition
+function fb: int (void), external linkage, external definition
+function fc: int (void), external linkage, external definition

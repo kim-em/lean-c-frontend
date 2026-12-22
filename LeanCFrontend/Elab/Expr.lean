@@ -6,6 +6,7 @@ import LeanCFrontend.Elab.Types
 import LeanCFrontend.Elab.Symbols
 import LeanCFrontend.Float.Literal
 import LeanCFrontend.Ast.LibcBuiltins
+import LeanCFrontend.Ast.HelperSites
 
 /-!
 # Elaboration of expressions
@@ -24,14 +25,22 @@ operands of `++`, `--` and assignment wants.
 namespace LeanCFrontend.Elab
 
 open Syntax
+open LeanCFrontend.TypedSource (ExprNode)
 open LeanCFrontend.Ast (QualType CType FunType Quals ArrayLen Member Composite EnumInfo
-  ExprNode ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
+  ConvKind ArithKind CmpKind ArithOp CmpOp UnaryArith VarRef ValueCat StringData
   CompositeId EnumId)
 
-abbrev AExpr := Ast.Expr
+def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat) (pos : SrcPos) (span : TypedSource.Span := {}) :
+    AExpr :=
+  .mk node ty cat pos span
 
-def mkE (node : ExprNode) (ty : QualType) (cat : ValueCat) (pos : SrcPos) : AExpr :=
-  .mk node ty cat pos
+/-- The local object and the member path a designator `x.m.n` names
+(`FnCtx.freeConstants`). -/
+partial def localMemberPath (x : AExpr) : Option (String × List Nat) :=
+  match x.node with
+  | .var (.local n) => some (n, [])
+  | .member y _ i => (localMemberPath y).map fun (n, p) => (n, p ++ [i])
+  | _ => none
 
 def intConstE (v : Int) (k : IntKind) (pos : SrcPos) : AExpr :=
   mkE (.intConst v) (intType k) .rvalue pos
@@ -46,7 +55,7 @@ def isBitField (e : AExpr) : Bool :=
 /-- The conversion `k` of `e` to `t`; `fromCast` for the conversion of a cast
 expression (`ExprNode.conv`). -/
 def conv (k : ConvKind) (e : AExpr) (t : QualType) (fromCast := false) : AExpr :=
-  mkE (.conv k e fromCast false) t .rvalue e.loc
+  mkE (.conv k e fromCast false []) t .rvalue e.loc e.span
 
 /-! ## Atomic objects -/
 
@@ -65,22 +74,25 @@ mutual
 its composite than its type (a packed member). -/
 partial def underAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.member x c i) _ _ _ =>
-    (match s.composites[c]?.bind (·.members[i]?) with
-     | some m =>
-       match typeLayout s m.type.ty with
-       | some l => decide (m.align < l.align)
-       | none => true
-     | none => true) || underAligned s n x
-  | n + 1, .mk (.deref q _) _ _ _ => ptrUnderAligned s n q
-  | n + 1, .mk (.complexPart _ x) _ _ _ => underAligned s n x
-  | _ + 1, _ => false
+  | n + 1, e =>
+    match e.node with
+    | .member x c i =>
+      (match s.composites[c]?.bind (·.members[i]?) with
+       | some m =>
+         match typeLayout s m.type.ty with
+         | some l => decide (m.align < l.align)
+         | none => true
+       | none => true) || underAligned s n x
+    | .deref q _ => ptrUnderAligned s n q
+    | .complexPart _ x => underAligned s n x
+    | _ => false
 partial def ptrUnderAligned (s : State) : Nat → AExpr → Bool
   | 0, _ => true
-  | n + 1, .mk (.addrOf x) _ _ _ | n + 1, .mk (.conv .arrayDecay x _ _) _ _ _ => underAligned s n x
-  | n + 1, .mk (.conv .pointerToPointer q _ _) _ _ _ | n + 1, .mk (.ptrAdd q _ _ _) _ _ _ =>
-    ptrUnderAligned s n q
-  | _ + 1, _ => false
+  | n + 1, e =>
+    match e.node with
+    | .addrOf x | .conv .arrayDecay x _ _ _ => underAligned s n x
+    | .conv .pointerToPointer q _ _ _ | .ptrAdd q _ _ _ => ptrUnderAligned s n q
+    | _ => false
 end
 
 /-- The fuel of `underAligned`, as the checker's. -/
@@ -93,26 +105,10 @@ def lockFreeObj (s : State) (x : AExpr) : Bool :=
   lockFreeType s x.ty.ty && !underAligned s underAlignedFuel x
 
 
-/-- The generic `libatomic` functions (GCC manual, *__atomic Builtins*, and
-the libatomic ABI): every argument after the size is a pointer, the orders
-are `int`s.
-* `void __atomic_load (size_t, void *obj, void *ret, int order)`
-* `void __atomic_store (size_t, void *obj, void *val, int order)`
-* `void __atomic_exchange (size_t, void *obj, void *val, void *ret, int order)`
-* `_Bool __atomic_compare_exchange (size_t, void *obj, void *expected, void *desired, int success, int failure)`
-* `_Bool __atomic_is_lock_free (size_t, void *obj)` -/
+/-- The generic `libatomic` functions (`Ast.libatomicType`), with the
+target's `size_t`. -/
 def libatomicType (s : State) (name : String) : Option FunType :=
-  let sz := intType s.target.sizeT
-  let vp : QualType := .ofType (.pointer (.ofType .void))
-  let i := intType .int
-  let v : QualType := .ofType .void
-  let b := intType .bool
-  match name with
-  | "__atomic_load" | "__atomic_store" => some (.mk v [sz, vp, vp, i] false true)
-  | "__atomic_exchange" => some (.mk v [sz, vp, vp, vp, i] false true)
-  | "__atomic_compare_exchange" => some (.mk b [sz, vp, vp, vp, i, i] false true)
-  | "__atomic_is_lock_free" => some (.mk b [sz, vp] false true)
-  | _ => none
+  Ast.libatomicType s.target.sizeT name
 
 /-- A call of the external function `name` of type `ft`, which the
 frontend calls on the program's behalf (a generic `libatomic` function, or
@@ -123,17 +119,24 @@ assembler name; it must give a compatible type. Otherwise (and when there is
 no such declaration) the callee is the program's function of the symbol
 `name`, or, when there is none, a declaration made on first use, without
 making `name` visible to the program; a symbol of an object is an error
-(`inUseId`). The prototype is recorded (`State.builtinProtos`), so that a
+(`inUseId`, an `unsupported.*` identifier: GCC accepts such a program and
+emits the call regardless, #64). The prototype is recorded (`State.builtinProtos`), so that a
 later declaration of `name` is checked against it. The call has the type
 `ft`, even when the program declares the function without a prototype. The
-arguments are already of the parameter types. -/
-def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
-    (inUseId : String := "decl.asm-label") (byName : Bool := false) : ElabM AExpr := do
+arguments are already of the parameter types. The function is named by its
+key (`linkKey`), as the program's references are, so that the reference
+follows a later declaration that renames its symbol (`__asm__("l")`), and
+one made on first use is the one the program's first declaration of `name`
+declares (`State.madeFunctions`, #389). -/
+def externFunction (name what : String) (ft : FunType) (pos : SrcPos)
+    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false) : ElabM (String × FunType) := do
   let st ← get
   let conflict {α} : ElabM α :=
     fail pos "decl.conflicting-types" s!"'{name}' is declared with a type other than {what}'s"
-  -- The program's declaration of the C name, found as `priorLinked` finds
-  -- it (a block-scope `static` object has no linkage).
+  -- The program's visible declaration of the C name with linkage (a
+  -- block-scope `static` object has no linkage). One that a local
+  -- declaration hides does not count, as in GCC: the call is to the C
+  -- library's function, by its symbol (#363 review).
   let byC : Option OrdBinding ← if !byName then pure none else
     match ← lookupOrdinary name with
     | some b@(.global idx) =>
@@ -141,64 +144,126 @@ def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : S
     | some b@(.function _) => pure (some b)
     | some _ => pure none
     | none => pure st.linked[name]?
+  -- A function with internal linkage, of the C name or of the symbol, is
+  -- not supported as a libc builtin's callee: GCC 14 calls it at `-O0` and
+  -- the C library's function at `-O2`, or the library's at both when it
+  -- has an assembler label (black-box tests, #372, #477), as for a later
+  -- `static` declaration (`unsupported.builtin`, `Declare.lean`).
+  let internal (idx : Nat) : ElabM Unit := do
+    if byName && (st.functions[idx]?.map (·.linkage)) == some .internal then
+      fail pos "unsupported.builtin"
+        s!"a call of the {what} builtin of '{name}' where '{name}' is a function with internal linkage, or one has that symbol, is not supported (GCC 14 calls the C library's function or that one, depending on the optimisation level)"
   let idx ← match byC with
     | some (.function idx) =>
+      internal idx
       if !compatibleFun st st.functions[idx]!.type ft then conflict
       pure idx
-    | some _ => fail pos inUseId s!"the {what} name '{name}' is declared as an object"
+    | some _ =>
+      fail pos inUseId s!"the {what} name '{name}' is declared as an object, which is not supported"
     | none =>
       match st.symbols[name]? with
       | some (.function idx) =>
+        internal idx
         if !compatibleFun st st.functions[idx]!.type ft then conflict
         pure idx
-      | some _ => fail pos inUseId s!"the {what} name '{name}' is already in use"
+      | some _ =>
+        fail pos inUseId s!"the {what} name '{name}' is already in use, which is not supported"
       | none =>
         let idx := st.functions.size
-        let fd : Ast.FunctionDecl :=
+        let fd : TypedSource.FunctionDecl :=
           { name, symbol := name, type := ft, linkage := .external, definition := .none,
             isInline := false, noreturn := false, loc := pos }
-        modify fun s => { s with functions := s.functions.push fd }
+        modify fun s => { s with functions := s.functions.push fd,
+                                 madeFunctions := s.madeFunctions.insert name (idx, what, inUseId) }
+        if let some aux := builtinFunAux? (← dialect) name then
+          modify fun s => { s with funAux := s.funAux.insert idx aux }
         addSymbol name (.function idx)
         pure idx
   if byName then modify fun s => { s with builtinProtos := s.builtinProtos.insert name ft }
   let f := (← get).functions[idx]!
-  let fty : QualType := .ofType (.function f.type)
-  let fe := mkE (.conv .functionDecay (mkE (.var (.global f.symbol)) fty .lvalue pos) false false)
-    (.ofType (.pointer fty)) .rvalue pos
-  -- Through a pointer to the prototype when the declaration has none, so
-  -- that the arguments are passed as the prototype's parameters.
-  let fe := if f.type.prototyped then fe else
-    mkE (.conv .pointerToPointer fe true false) (.ofType (.pointer (.ofType (.function ft)))) .rvalue pos
-  let rt := if f.type.prototyped then f.type else ft
-  return mkE (.call fe args rt) rt.ret .rvalue pos
+  return (linkKey true idx, f.type)
 
-/-- A call of a generic `libatomic` function (`externCall`). -/
-def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+/-- The type of a call of a function declared with the type `declared`
+with the prototype `ft` (`TypedSource.BuiltinLowering.libCall`): through
+a pointer to the prototype when the declaration has none, so that the
+arguments are passed as the prototype's parameters. -/
+def externCallType (declared ft : FunType) : FunType := if declared.prototyped then declared else ft
+
+/-- A call of the external function `name` (declared, as `what`'s, with
+the prototype `ft` if the program does not declare it,
+`externFunction`), with the arguments `args`; `generated` is the call's
+flag (`ExprNode.call`, #228). -/
+def externCall (name what : String) (ft : FunType) (args : Array AExpr) (pos : SrcPos)
+    (inUseId : String := "unsupported.libatomic-name") (byName : Bool := false)
+    (generated : Bool := false) : ElabM AExpr := do
+  let (sym, declared) ← externFunction name what ft pos inUseId byName
+  return match TypedSource.Expr.builtinValue (.libCall (.global sym) declared ft) args
+      (externCallType declared ft).ret .rvalue pos {} with
+    | .mk (.call fe xs t _) ty c l s => .mk (.call fe xs t generated) ty c l s
+    | v => v
+
+/-- The generic `libatomic` function `name`, declared on first use
+(`externFunction`), for an atomic operation that calls it
+(`TypedSource.AtomicLowering`); its calls are generated
+(`ExprNode.call`) when it is one of `Ast.generatedHelpers` (#228). -/
+def libFn (name : String) (pos : SrcPos) : ElabM TypedSource.LibFn := do
   let some ft := libatomicType (← get) name | fail pos "internal.libatomic" s!"no libatomic function '{name}'"
-  externCall name "libatomic" ft args pos
+  let (sym, declared) ← externFunction name "libatomic" ft pos
+  return { fn := .global sym, declared, called := ft, generated := Ast.generatedHelpers.contains name }
 
-/-- A fresh automatic object of type `t`, uninitialised, for the value a
-generic `libatomic` function reads or writes; the current function must
-exist. An lvalue. -/
-def atomicTemp (t : QualType) (pos : SrcPos) : ElabM AExpr := do
+/-- The type of a call of a `libatomic` function. -/
+def libFnRet (f : TypedSource.LibFn) : QualType := (externCallType f.declared f.called).ret
+
+/-- An atomic operation that lowering expands, of type `ty` at `pos`. -/
+def atomicOpE (a : TypedSource.AtomicLowering) (ty : QualType) (pos : SrcPos) : AExpr :=
+  mkE (.atomicOp a) ty .rvalue pos
+
+/-- The atomic operation of an expression typing made of one: the one
+lowering expands (`atomicOpE`), or the expression itself, native. -/
+def atomicChoice : AExpr → TypedSource.AtomicLowering
+  | .mk (.atomicOp a) .. => a
+  | e => .native e
+
+/-- A call of a generic `libatomic` function (`libFn`) with arguments of
+its parameters' types. -/
+def libatomicCall (name : String) (args : Array AExpr) (pos : SrcPos) : ElabM AExpr := do
+  let f ← libFn name pos
+  return atomicOpE (.libCall f args) (libFnRet f) pos
+
+/-- Whether the temporaries of an atomic operation (`atomicTemp`,
+`valueTemp`) have somewhere to go: inside a function. At file scope the
+operation is not evaluated, or must be constant, and needs none
+(`fileScopeObj` in `Body.lean`): false. In a parameter declarator
+(prototype scope), whose size expressions a definition evaluates on entry
+before its function exists, such an operation is not supported
+(`unsupported.atomic-param-bound`, #62 review): its lock-free form, which
+needs no temporaries, is. -/
+def tempsAvailable (pos : SrcPos) : ElabM Bool := do
+  if (← getFn).isSome then return true
+  if (← currentScopeKind) == .prototype then
+    fail pos "unsupported.atomic-param-bound"
+      "an atomic operation that needs a temporary object (a libatomic call or the operands of a __sync compare-and-swap) is not supported in a parameter declaration"
+  return false
+
+/-- The declaration of a fresh automatic object of type `t`, uninitialised, for
+the value a generic `libatomic` function reads or writes
+(`TypedSource.AtomicLowering`), which lowering makes; the current
+function must exist. -/
+def reserveTemp (t : QualType) (pos : SrcPos) : ElabM TypedSource.LocalDecl := do
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
-  let name ← freshName "__atomic_tmp"
-  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  let name ← freshTemp .atomicTmp
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return mkE (.var (.local name)) t .lvalue pos
 
-/-- A fresh automatic object initialised with the rvalue `v`, for a value a
-generic `libatomic` function reads: a compound literal, so that `v` is
-evaluated as part of the call argument `&literal`, unsequenced with the
-other arguments, as the operands of the operation are (C11 6.5.2.2p10,
-6.5.16p3). Returns the literal and a later reference to its object. -/
-def valueTemp (v : AExpr) (pos : SrcPos) : ElabM (AExpr × AExpr) := do
+/-- The declaration of a fresh automatic object initialised with the rvalue `v`,
+for a value a generic `libatomic` function reads: a compound literal
+lowering makes, so that `v` is evaluated as part of the call argument
+`&literal`, unsequenced with the other arguments, as the operands of the
+operation are (C11 6.5.2.2p10, 6.5.16p3). -/
+def reserveVal (v : AExpr) (pos : SrcPos) : ElabM TypedSource.LocalDecl := do
   let t := v.ty
   let some lay ← qualLayoutOf? t | fail pos "expr.incomplete" "atomic access to an object of incomplete type"
-  let name ← freshName "__atomic_val"
-  modifyFn fun c => { c with usedNames := c.usedNames.insert name }
+  let name ← freshTemp .atomicVal
   addLocal { name, type := t, align := lay.align, loc := pos }
-  return (mkE (.compoundLit name #[.store #[] v]) t .lvalue pos, mkE (.var (.local name)) t .lvalue pos)
 
 /-- `(void *)&x`, for an lvalue `x`. -/
 def voidAddr (x : AExpr) : AExpr :=
@@ -229,8 +294,68 @@ def OrderArg.expr (o : OrderArg) (pos : SrcPos) : AExpr :=
   | .const o => orderArg o pos
   | .runtime e => e
 
+/-- What is evaluated before an atomic operation: the operands bound
+unsequenced with each other (`bindUnseq` in `Body.lean`; each with the
+temporary it is stored in, if any), or an expression without temporaries,
+already converted to `void`. -/
+inductive AtomicPre where
+  | unseq (ops : Array (AExpr × Option TypedSource.LocalDecl))
+  | expr (e : AExpr)
+
+/-- `pre, e`, with the value of `e`: when `e` is an atomic operation
+lowering expands, or `pre` binds operands, an operation lowering expands
+(`TypedSource.AtomicLowering.unseq`, `withPre`). -/
+def withPre (pre : Option AtomicPre) (e : AExpr) : AExpr :=
+  match pre with
+  | none => e
+  | some (.expr p) => match e with
+    | .mk (.atomicOp a) t c l s => .mk (.atomicOp (.withPre p a)) t c l s
+    | _ => mkE (.comma p e) e.ty .rvalue e.loc
+  | some (.unseq ops) => atomicOpE (.unseq ops (atomicChoice e)) e.ty e.loc
+
+/-- An order argument as an operand of an atomic operation lowering
+expands. -/
+def OrderArg.atomic : OrderArg → TypedSource.AtomicOrder
+  | .const o => .const o
+  | .runtime e => .runtime e
+
 /-- The plain rvalue read of an lvalue of non-atomic type. -/
-def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc
+def readLvalue (x : AExpr) : AExpr := mkE (.conv .lvalue x false false []) (x.ty.unqual.withWritten x.ty.written) .rvalue x.loc x.span
+
+/-- The read of the temporary `d` of type `t` (`reserveTemp`). -/
+def tempRead (d : TypedSource.LocalDecl) (t : QualType) (pos : SrcPos) : AExpr :=
+  readLvalue (mkE (.var (.local d.name)) t .lvalue pos)
+
+/-- `&x`, for an lvalue `x`. -/
+def addrOfE (x : AExpr) : AExpr := mkE (.addrOf x) (.ofType (.pointer x.ty)) .rvalue x.loc
+
+/-- The decay `d` of a function designator of type `t`, as GCC types it:
+for a qualified function type (`const` or `volatile`, which GCC reads as
+`__attribute__((const))` and `__attribute__((noreturn))`), the decay to
+the pointer to the unqualified type (which `functionDecay` gives),
+converted (`pointerToPointer`) to the pointer to the qualified one. -/
+def qualFnDecay (d : AExpr) (t : QualType) : AExpr :=
+  let qs : Quals := { const := t.quals.const, volatile := t.quals.volatile }
+  if qs.isNone then d
+  else
+    let pt : CType := .pointer (t.withQuals qs)
+    if d.ty.ty.same pt then d else conv .pointerToPointer d (.ofType pt)
+
+/-- The callee `f` of a call (a pointer to a function), as a pointer to
+the unqualified function type: `qualFnDecay`'s conversion undone, or a
+pointer to a qualified function type (`const FT *p`, `p(1)`) converted to
+it, as GCC calls through it (the qualifiers are attributes, which do not
+change the call). -/
+def unqualCallee (f : AExpr) : AExpr :=
+  match f.ty.ty with
+  | .pointer p =>
+    if p.quals.cvr.isNone || !p.ty.isFunction then f
+    else match f.node with
+      | .conv .pointerToPointer d false false _ =>
+        if d.node matches .conv .functionDecay .. then d
+        else conv .pointerToPointer f (.ofType (.pointer p.unqual))
+      | _ => conv .pointerToPointer f (.ofType (.pointer p.unqual))
+  | _ => f
 
 /-- Lvalue conversion and decay (C11 6.3.2.1). The lvalue conversion of
 an atomic object is an atomic load, sequentially consistent (6.3.2.1p2,
@@ -242,9 +367,16 @@ of the value type. -/
 def lvalueConv (e : AExpr) : ElabM AExpr := do
   match e.ty.ty with
   | .array elem _ =>
-    return mkE (.conv .arrayDecay e false false) (.ofType (.pointer elem)) .rvalue e.loc
+    -- The decay takes the array's address (`LocalVar.notRegisterable`).
+    noteAddress e.loc e true
+    return mkE (.conv .arrayDecay e false false []) (.ofType (.pointer elem)) .rvalue e.loc e.span
   | .function _ =>
-    return mkE (.conv .functionDecay e false false) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc
+    let d := mkE (.conv .functionDecay e false false []) (.ofType (.pointer e.ty.unqual)) .rvalue e.loc e.span
+    -- A designator of a qualified function type (`*p`, with `p` a `const
+    -- FT *`; C17 6.7.3p9 leaves it undefined) decays, as in GCC, to a
+    -- pointer to that qualified type: the decay to the unqualified one,
+    -- converted (`qualFnDecay`; docs/AST.md, *Qualified function types*).
+    return qualFnDecay d (fnDesignatorType (← get) e)
   | .atomic base _ _ =>
     if e.cat != .lvalue then return e
     let some lay ← layoutOf? e.ty.ty
@@ -252,13 +384,14 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     let size := lay.size
     requireLongDouble e.loc base
     let vt := e.ty.valueType
+    -- The load, and the expansion of a libatomic one, have the span of
+    -- the object (`TypedSource.fillE`).
     if lockFreeObj (← get) e then
-      return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc
-    if (← getFn).isNone then return mkE (.conv .lvalue e false false) vt .rvalue e.loc
-    let tmp ← atomicTemp vt e.loc
-    let c ← libatomicCall "__atomic_load"
-      #[← sizeArg size e.loc, voidAddr e, voidAddr tmp, orderArg .seqCst e.loc] e.loc
-    return mkE (.comma c (readLvalue tmp)) vt .rvalue e.loc
+      return mkE (.atomicLoad e .seqCst false) vt .rvalue e.loc e.span
+    if !(← tempsAvailable e.loc) then return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
+    let tmp ← reserveTemp vt e.loc
+    let f ← libFn "__atomic_load" e.loc
+    return TypedSource.fillE e.span (atomicOpE (.load f (addrOfE e) size (.const .seqCst) tmp) vt e.loc)
   | ty =>
     if e.cat == .lvalue then
       requireLongDouble e.loc ty
@@ -273,21 +406,30 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       -- or an `IntKind.bits` type), which `_Generic`, `typeof` and `sizeof`
       -- see and which promotes by the field's width (6.3.1.1p2).
       let vt := e.ty.unqual.withWritten e.ty.written
+      -- (Each with the read as written, `folded`, #508.)
+      let folded (v : AExpr) : AExpr := .mk (.folded e v) v.ty v.cat v.loc e.span
       if let .bitField _ c i := e.node then
         let s ← get
         if let some ot := (s.composites[c]?.bind (·.members[i]?)).bind (bitFieldOwnType s) then
-          let v? : Option Int := match namedConstant s e with
+          let v? : Option Int := match namedConstantT s e with
             | some (.scalar (.mk (.intConst v) _ _ _)) => some v
             | some .zero => some 0
             | _ => none
           if let some v := v? then
-            return mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc
+            return folded (mkE (.intConst v) (if ot == ty then vt else .ofType ot) .rvalue e.loc e.span)
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
-        let n? : Option ExprNode := match namedConstant s e with
+        -- A constant whose folding had a free floating result: its
+        -- initialiser, left for the run (`FnCtx.freeConstants`).
+        if let some (n, p) := localMemberPath e then
+          if let some leaves := s.fn.bind (·.freeConstants[n]?) then
+            match leaves.find? (·.1 == p) with
+            | some (_, .mk node _ _ loc span) => return folded (.mk node vt .rvalue loc span)
+            | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
+        let n? : Option ExprNode := match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
-          | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some n
+          | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some (TypedSource.ExprNode.ofAst n)
           | some .zero =>
             match ty with
             | .float fk => some (.floatConst (.zero (s.target.floatFormat fk)))
@@ -296,8 +438,15 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
             | _ => some (.intConst 0)
           | _ => none
         if let some n := n? then
-          return mkE n vt .rvalue e.loc
-      return mkE (.conv .lvalue e false false) vt .rvalue e.loc
+          -- GCC gives the value of a named constant read whole the
+          -- object's type, aligned types included (not that of one of its
+          -- members, `s.m`).
+          if e.ty.quals.align > 0 && e.node matches .var _ then
+            modify fun s => { s with valueAligns := s.valueAligns.insert e.loc e.ty.quals.align }
+          -- (With the read's span: the constant is where the object is
+          -- named.)
+          return folded (mkE n vt .rvalue e.loc e.span)
+      return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
     else return e
 
 /-- Store the rvalue `v` (of `x`'s value type) into the atomic object `x`,
@@ -311,11 +460,12 @@ def atomicAssign (x v : AExpr) (pos : SrcPos) : ElabM AExpr := do
   if lockFreeObj (← get) x then
     return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
   let some lay ← layoutOf? x.ty.ty | fail pos "expr.incomplete" "assignment to an object of incomplete type"
-  if (← getFn).isNone then fail pos "expr.not-constant" "assignment outside a function"
-  let (lit, tmp) ← valueTemp v pos
-  let c ← libatomicCall "__atomic_store"
-    #[← sizeArg lay.size pos, voidAddr x, voidAddr lit, orderArg .seqCst pos] pos
-  return mkE (.comma c (readLvalue tmp)) vt .rvalue pos
+  -- Outside a function, the node of a lock-free object (`fileScopeObj` in
+  -- `Body.lean`, #62).
+  if !(← tempsAvailable pos) then return mkE (.atomicStore x v .seqCst false) vt .rvalue pos
+  let val ← reserveVal v pos
+  let f ← libFn "__atomic_store" pos
+  return atomicOpE (.store f (addrOfE x) v lay.size (.const .seqCst) val true) vt pos
 
 
 /-- The arithmetic of an arithmetic type (after promotion). -/
@@ -432,30 +582,39 @@ def usualArith (a b : AExpr) (pos : SrcPos) (split : Bool := false) :
     return (convTo .usualArith a (dom a), convTo .usualArith b (dom b), t)
   return (convTo .usualArith a t, convTo .usualArith b t, t)
 
-/-- The operand of a pointer cast that needs no conversion (an identity
-`conv cast`, `castTo`), through any number of them. -/
-def stripPointerIdentityCasts (e : AExpr) : AExpr :=
-  match _h : e.node with
-  | .conv .cast x _ _ => if e.ty.ty.isPointer then stripPointerIdentityCasts x else e
-  | _ => e
-termination_by e
-decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt e; rw [_h] at this; simp at this; omega)
-
-/-- Whether an rvalue is a null pointer constant (C11 6.3.2.3p3). A cast of
-one to `void *` that needs no conversion is one too (`(void *)NULL`), as
-in GCC. -/
+/-- Whether an rvalue is a null pointer constant (C17 6.3.2.3p3): an integer
+constant expression with value 0, or one cast (once) to `void *`, a
+typedef of it or `void * const` included, but not to `const void *`. A
+cast of a null pointer constant, even to its own type, is not one
+(`(void *)(void *)0`, `(void *)NULL`, `(V)(V)0`), as in GCC 14 (#494;
+black-box `_Generic` and `sizeof` tests on `1 ? &x : e`). -/
 def isNullPointerConstant (e : AExpr) : ElabM Bool := do
-  let e := stripPointerIdentityCasts e
   let s ← get
   let isZero (x : AExpr) : Bool :=
-    x.ty.ty.isInteger && (match (evalIntConstExpr s x).run false with
+    x.ty.ty.isInteger && (match (evalIntConstExpr s x.toAstConst).run false with
       | .ok (0, _) => true
       | _ => false)
   if isZero e then return true
   if e.ty.ty == .nullptr then return true
   match e.node, e.ty.ty with
-  | .conv .nullToPointer x _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
+  | .conv .nullToPointer x _ _ _, .pointer p => return p.ty.isVoid && p.quals.isNone && isZero x
   | _, _ => return false
+
+/-- Whether `e` is a null pointer constant, or one converted (explicitly
+or not) to pointer and integer types: what GCC 14 accepts silently as
+`va_start`'s second argument before C23 (`0`, `(int *)0`, `(long)(int
+*)0`; #389). -/
+partial def isZeroScalarConstant (e : AExpr) : ElabM Bool := do
+  if ← isNullPointerConstant e then return true
+  let scalar (t : CType) : Bool := t.isInteger || t matches .pointer _
+  match e.node with
+  | .conv _ x _ _ _ => if scalar e.ty.ty && scalar x.ty.ty then isZeroScalarConstant x else return false
+  | _ => return false
+
+/-- The conversion of a null pointer constant `e` to the pointer type `t`
+(6.3.2.3p3): none when it has that type already. -/
+def nullTo (e : AExpr) (t : QualType) : AExpr :=
+  if e.ty.ty.same t.ty then e else conv .nullToPointer e t
 
 /-- Pointees of which one is `void` and the other an object type. -/
 def voidAndObject (p q : QualType) : Bool :=
@@ -470,9 +629,54 @@ def isVoidPointer (t : CType) : Bool :=
   | .pointer p => p.ty.isVoid
   | _ => false
 
+/-- Whether `p` and `q`, the pointees of two pointer types, are two
+distinct types among `char`, `signed char` and `unsigned char` with the
+same `const` and `volatile` qualifiers, neither `_Atomic`: the pointer
+mismatch that `convertAssign` accepts with the warning
+`conv.char-pointer-sign` where `charSign` asks it to (#418). -/
+def charPointeeSignMismatch (p q : QualType) : Bool :=
+  let charKind (t : CType) : Bool := t matches .int .char | .int .schar | .int .uchar
+  charKind p.ty && charKind q.ty && !p.ty.same q.ty &&
+    p.quals.const == q.quals.const && p.quals.volatile == q.quals.volatile
+
+/-- Whether `p`, the pointee of the target of a conversion as if by
+assignment, and `q`, that of its operand, are integer types that differ
+only in signedness, with every qualifier of `q` on `p`: the mismatch GCC
+14 reports with -Wpointer-sign alone (black-box tests, #473), not
+-Wincompatible-pointer-types. The character types are one family;
+`_Bool`, enumerated types, atomic types and the bit-precise types are in
+none; `long` and `long long` are different families. -/
+def signOnlyPointees (p q : QualType) : Bool :=
+  let family : IntKind → Option Nat
+    | .char | .schar | .uchar => some 0
+    | .short | .ushort => some 1
+    | .int | .uint => some 2
+    | .long | .ulong => some 3
+    | .llong | .ullong => some 4
+    | .int128 | .uint128 => some 5
+    | _ => none
+  let same (a b : IntKind) := a != b && (family a).isSome && family a == family b
+  match p.ty, q.ty with
+  | .int a, .int b => same a b && p.quals.includes q.quals
+  -- Also atomic ones (GCC 14: `_Atomic int *` to `_Atomic unsigned *`).
+  | .atomic (.int a) _ _, .atomic (.int b) _ _ => same a b && p.quals.includes q.quals
+  | _, _ => false
+
 /-- Convert an rvalue as if by assignment to `target` (C11 6.5.16.1),
-reporting constraint violations. `what` names the context. -/
-def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr := do
+reporting constraint violations. `what` names the context. With
+`charSign` (simple assignment, a fixed parameter of a prototyped call,
+`return` and a scalar initialiser), pointers to two distinct character
+types that 6.5.16.1p1 refuses (`char *` to `unsigned char *`, with the same
+qualifiers) are accepted with the warning `conv.char-pointer-sign`, as
+GCC's -Wpointer-sign, and converted as by a cast: the node is the
+`pointerToPointer` conversion with `fromCast` that `(T *)e` gives (#418),
+to the target type with the typedef name `castWritten` (the target's as
+written, which callers that pass the unqualified target give apart) when
+it names a typedef of the target's pointer type, as a cast to that name
+gives, and otherwise none (a parameter declared with an array or function
+typedef, adjusted to a pointer, has no such cast). -/
+def convertAssign (e : AExpr) (target : QualType) (what : String) (charSign : Bool := false)
+    (castWritten : Option String := target.written) : ElabM AExpr := do
   let s ← get
   -- The value stored in an atomic object has its non-atomic type.
   let target := if target.ty.isAtomic then target.valueType else target
@@ -502,7 +706,9 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   | .pointer p, .pointer q =>
     -- `(void *)0` is a null pointer constant, which converts to every
     -- pointer type, including function pointers (6.3.2.3p3).
-    if q.ty.isVoid && !p.ty.isVoid then
+    -- Also to a differently qualified `void *`: every conversion of a null
+    -- pointer constant to another pointer type is `nullToPointer`.
+    if !et.same tt then
       if ← isNullPointerConstant e then return conv .nullToPointer e t
     -- Between `void *` and a function pointer is a GNU extension (ISO C
     -- 6.5.16.1p1 allows `void *` only with object pointers).
@@ -510,11 +716,47 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
     let okPointee := compatibleType s p.ty q.ty || gnuFn ||
       (p.ty.isVoid && !q.ty.isFunction) || (q.ty.isVoid && !p.ty.isFunction)
     if !okPointee then
+      if charSign && charPointeeSignMismatch p q then
+        discard <| namedDiag .pointerSign false pos "conv.char-pointer-sign"
+          s!"pointer targets in {what} from '{← showType e.ty}' to '{← showType target}' differ in signedness"
+        let written ← match castWritten with
+          | some n => do
+            match ← lookupOrdinary n with
+            | some (.typedef w) => pure (if w.ty.same tt then some n else none)
+            | _ => pure none
+          | none => pure none
+        return conv .pointerToPointer e (t.withWritten written) (fromCast := true)
       if transparentParamsDiffer s p.ty q.ty then
         fail pos "unsupported.transparent-union"
           s!"{what} converts between function types that differ in a parameter of a transparent union type and one of a member's type (GCC treats them as compatible; not supported)"
-      permissiveError pos "conv.incompatible-pointer"
-        s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
+      let msg := s!"incompatible pointer types in {what}: '{← showType e.ty}' to '{← showType target}'"
+      -- Between `void *` and a function pointer (ISO C), GCC's -Wpedantic;
+      -- otherwise -Wincompatible-pointer-types, but -Wpointer-sign alone
+      -- where the pointees are integer types that differ only in
+      -- signedness (`int *` to `unsigned *`), which GCC accepts by default:
+      -- an error if either makes it one (#473).
+      if voidAndFunction p q then permissiveError pos "conv.incompatible-pointer" msg
+      else
+        let ipt ← namedOutcome .incompatiblePointerTypes (!s.opts.permissive) pos
+        let o ← if signOnlyPointees p q then
+            pure (WarningState.worse ipt (← namedOutcome .pointerSign false pos))
+          else pure ipt
+        reportOutcome o (.warning "conv.incompatible-pointer" msg (rangeAt pos))
+    else if p.ty.isFunction && q.ty.isFunction then
+      -- Qualifiers of a function type (C17 6.7.3p9 leaves them undefined)
+      -- are, to GCC, attributes the function has (`const`, and `volatile`
+      -- for `noreturn`): dropping them is silent, and adding them is
+      -- GCC's warning (-Wdiscarded-qualifiers) that the conversion makes
+      -- a qualified function pointer from an unqualified one (#384).
+      let added := (if p.quals.const && !q.quals.const then ["'const' (__attribute__((const)))"] else []) ++
+        (if p.quals.volatile && !q.quals.volatile then ["'volatile' (__attribute__((noreturn)))"] else [])
+      if !added.isEmpty then
+        warn pos "conv.qualified-function-pointer"
+          s!"{what} makes a pointer to a function type qualified {" and ".intercalate added} from a pointer to one not so qualified"
+    else if gnuFn then
+      -- Between `void *` and a function pointer, GCC compares no
+      -- qualifiers (`const void *` to `FT *`, `const FT *` to `void *`).
+      pure ()
     else if !p.quals.includes q.quals then
       error pos "conv.discards-qualifiers" s!"{what} discards qualifiers from the pointed-to type"
     if et.same tt then return e
@@ -522,14 +764,26 @@ def convertAssign (e : AExpr) (target : QualType) (what : String) : ElabM AExpr 
   | .pointer _, _ =>
     if ← isNullPointerConstant e then return conv .nullToPointer e t
     if et.isInteger then
-      permissiveError pos "conv.int-to-pointer" s!"{what} makes a pointer from an integer without a cast"
+      -- GCC's -Wint-conversion, but from a `_Bool` or an enumerated type,
+      -- which GCC rejects in every mode.
+      if (match et with | .int k => k != .bool | _ => false : Bool) then
+        discard <| permerror .intConversion pos "conv.int-to-pointer"
+          s!"{what} makes a pointer from an integer without a cast"
+      else
+        permissiveError pos "conv.int-to-pointer" s!"{what} makes a pointer from an integer without a cast"
       return conv .intToPointer e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, .pointer _ =>
     if tt.isInteger then
       -- GCC 14 and later make this an error, which `-fpermissive` makes a
       -- warning again (#78); the conversion is then that of a cast.
-      permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
+      -- GCC's -Wint-conversion, but to an enumerated type, which GCC
+      -- rejects in every mode.
+      if tt matches .int _ then
+        discard <| permerror .intConversion pos "conv.pointer-to-int"
+          s!"{what} makes an integer from a pointer without a cast"
+      else
+        permissiveError pos "conv.pointer-to-int" s!"{what} makes an integer from a pointer without a cast"
       return conv .pointerToInt e t
     fail pos "conv.incompatible" s!"incompatible types in {what}"
   | _, _ =>
@@ -558,10 +812,12 @@ GCC 13 and 15, and GCC's manual), with the type of the values it receives
 (`transparentMemberType`): the first member whose type is compatible with
 the argument's; or a pointer member, for a pointer argument, when either
 pointee is `void` or the pointees are compatible, and the member's pointee
-has all the qualifiers of the argument's; or the first pointer member, for
-a null pointer constant (`null`). A pointer member that would need its
-qualifiers dropped is taken only if no member fits better, and is then
-marked marginal (`true`; `convertAssign` reports it, as GCC warns). -/
+has all the qualifiers of the argument's (between function types, none
+that the argument's lacks, #384); or the first pointer member, for a null
+pointer constant (`null`). A pointer member that would need its
+qualifiers dropped (between function types, added) is taken only if no
+member fits better, and is then marked marginal (`true`; `convertAssign`
+reports it, as GCC warns). -/
 def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) :
     Option (Member × CType × Bool) := Id.run do
   let mut marginal : Option (Member × CType × Bool) := none
@@ -571,7 +827,12 @@ def transparentChoice (s : State) (c : Composite) (argTy : CType) (null : Bool) 
     let .pointer l := mt | continue
     if let .pointer r := argTy then
       if l.ty.isVoid || r.ty.isVoid || compatibleType s l.ty r.ty then
-        if l.quals.includes r.quals then return some (m, mt, false)
+        -- Between function types, a member that adds no qualifier to the
+        -- argument's (`convertAssign`, #384).
+        let fits := if l.ty.isFunction && r.ty.isFunction then
+            (!l.quals.const || r.quals.const) && (!l.quals.volatile || r.quals.volatile)
+          else l.quals.includes r.quals
+        if fits then return some (m, mt, false)
         if marginal.isNone then marginal := some (m, mt, true)
     if null then return some (m, mt, false)
   return marginal
@@ -581,7 +842,8 @@ as if by assignment, or, for a parameter of a transparent union type (or
 an atomic one) and an argument of another type, to the type of the values
 of the member `transparentChoice` chooses and then into the union
 (`ConvKind.toTransparentUnion`). `what` names the argument. -/
-def convertArgument (e : AExpr) (target : QualType) (what : String) : ElabM AExpr := do
+def convertArgument (e : AExpr) (target : QualType) (what : String) (charSign : Bool := false) :
+    ElabM AExpr := do
   if let .composite id := target.ty.nonAtomic then
     let c ← getComposite id
     let same := match e.ty.ty with
@@ -602,7 +864,7 @@ def convertArgument (e : AExpr) (target : QualType) (what : String) : ElabM AExp
       | none =>
         fail e.loc "conv.incompatible"
           s!"incompatible type for {what}: '{← showType e.ty}' is not the type of a member of the transparent union '{← showType target}'"
-  convertAssign e target what
+  convertAssign e target what charSign
 
 /-- Default argument promotions (C11 6.5.2.2p6). -/
 def defaultArgPromote (e : AExpr) : ElabM AExpr := do
@@ -633,8 +895,33 @@ partial def hasConstMember (id : CompositeId) : ElabM Bool := do
       if e.quals.const then return true
   return false
 
+/-- Whether `e` is, through parentheses, generic selections, members and
+`__real__` or `__imag__`, a statement expression that GCC folds to an
+lvalue past a `sizeof` or `_Alignof` marked `erasedVM`, which the frontend
+keeps as a value (`State.erasedVMLvalues`), or a statement expression that
+is the lvalue of one. -/
+partial def erasedVMLvalue (s : State) (e : AExpr) : Bool :=
+  match e.rawNode with
+  | .paren x _ | .generic _ x _ _ _ | .complexPart _ x | .member x _ _ | .bitField x _ _ =>
+    erasedVMLvalue s x
+  | .stmtExpr _ _ v =>
+    if e.cat == .lvalue then (v.map (erasedVMLvalue s)).getD false
+    else s.erasedVMLvalues.contains e.loc
+  | _ => false
+
+/-- Refuse, where an lvalue is required (`what`), one that GCC makes and
+the frontend does not (`erasedVMLvalue`): `({ (sizeof (int (*)[++n]), x);
+}) = 1` (#447). -/
+def erasedVMLvalueUse (e : AExpr) (what : String) : ElabM Unit := do
+  if erasedVMLvalue (← get) e then
+    fail e.loc "unsupported.stmt-expr-lvalue-erased-vm"
+      (s!"a statement expression that GCC folds to an lvalue past a 'sizeof' or '_Alignof' of a " ++
+       s!"variably modified type that is not evaluated, as {what}, is not supported (its value " ++
+       "keeps the dropped size expression's marker, and is not an lvalue)")
+
 /-- Check that an expression is a modifiable lvalue. -/
 def checkModifiable (e : AExpr) (what : String) : ElabM Unit := do
+  erasedVMLvalueUse e what
   if e.cat != .lvalue || e.ty.ty.isFunction then
     fail e.loc "expr.not-lvalue" s!"lvalue required as {what}"
   if e.ty.ty.isArray then fail e.loc "expr.not-modifiable" s!"{what} of an array"
@@ -665,7 +952,7 @@ def memberAccess (obj : AExpr) (path : List (CompositeId × Nat)) (pos : SrcPos)
     let m := c.members[i]!
     -- The member's own alignment (`Quals.align`) stays; the object's is
     -- not the member's.
-    let ty := (qualify m.type e.ty.quals.cvr).withWritten m.type.written
+    let ty := (← qualifyShared m.type e.ty.quals.cvr).withWritten m.type.written
     let node := if m.bitField.isSome then ExprNode.bitField e cid i else .member e cid i
     e := mkE node ty e.cat pos
   return e
@@ -691,7 +978,7 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
 
 def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
   let (units, ek) ← stringUnits pos lit
-  let sym ← freshName ".str"
+  let sym ← freshOwned ".str"
   modify fun s => { s with strings := s.strings.push { symbol := sym, elem := ek, units } }
   addSymbol sym .string
   let elemTy := intType ek
@@ -741,6 +1028,19 @@ partial def vmSizeOf? (t : QualType) (pos : SrcPos) : ElabM (Option AExpr) := do
     | none => pure (intConstE (← sizeOfType e pos "sizeof") tg.sizeT pos)
   return some (mkE (.arith .mul (.unsigned (tg.intWidth tg.sizeT)) len el false) st .rvalue pos)
 
+/-- The size of the innermost element of a variable length array type
+`t` that is not one (`Stmt.vlaObject`, whose size lowering computes as
+`vmSizeOf?` does), with the checks `vmSizeOf?` makes. -/
+partial def vlaElemSize (t : QualType) (pos : SrcPos) : ElabM Nat := do
+  let .array e n := t.ty | sizeOfType t pos "sizeof"
+  match n with
+  | .unspecified =>
+    if (← currentScopeKind) != .prototype then
+      fail pos "unsupported.vla-unspecified" "use of the size of a variable length array of unspecified size '[*]' is not supported"
+  | .incomplete => fail pos "expr.sizeof-incomplete" s!"the size of an incomplete type '{← showType t}'"
+  | _ => pure ()
+  if e.ty.isVLA then vlaElemSize e pos else sizeOfType e pos "sizeof"
+
 /-- A constant `sizeof` or `_Alignof` node (`ExprNode.sizeofType`,
 `alignofType`) of the operand type `t` and value `n`, of type `size_t`. The
 bounds of a variably modified operand are not evaluated, nor need they be in
@@ -753,7 +1053,9 @@ def sizeConstE (mk : QualType → Nat → ExprNode) (t : QualType) (n : Nat) (po
 def alignOfType (t : QualType) (pos : SrcPos) : ElabM Nat := do
   match t.ty with
   | .function _ | .void =>
-    if ← gnuOk pos then return 1
+    if ← gnuOk pos then
+      let fa := (← target).functionAlign
+      return (if t.ty matches .function _ then fa else 1)
     fail pos "expr.alignof-incomplete" "_Alignof applied to an incomplete type"
   | _ =>
     -- With the alignment of an aligned typedef (`Quals.align`).
@@ -885,7 +1187,21 @@ def comparison (op : CmpOp) (a b : AExpr) (pos : SrcPos) : ElabM AExpr := do
       error pos "conv.incompatible-pointer" "comparison of distinct pointer types"
     if !eq && (p.ty.isFunction || q.ty.isFunction) then
       error pos "expr.type" "ordered comparison of function pointers"
-    -- Convert both to a common pointer type when they differ.
+    -- A null pointer constant converts to the other operand's type
+    -- (6.3.2.3p3), which is not converted: so a function pointer compared
+    -- with `(void *)0` stays one (C17 has no conversion between function
+    -- pointers and `void *`, #327).
+    if ← isNullPointerConstant b then
+      return mkE (.cmp op .pointer a (nullTo b a.ty.unqual) false) res .rvalue pos
+    if ← isNullPointerConstant a then
+      return mkE (.cmp op .pointer (nullTo a b.ty.unqual) b false) res .rvalue pos
+    -- An object pointer compared with a `void *` converts to the `void *`
+    -- (6.5.9p5), not the other way round: so `(void *)(void *)0`, which
+    -- is not a null pointer constant (#494), never converts to a pointer
+    -- to a variable length array. Otherwise both convert to the left
+    -- operand's type when they differ.
+    if q.ty.isVoid && !p.ty.isVoid && !p.ty.isFunction then
+      return mkE (.cmp op .pointer (conv .pointerToPointer a b.ty.unqual) b false) res .rvalue pos
     let b := if bt.same at_ then b else conv .pointerToPointer b a.ty.unqual
     return mkE (.cmp op .pointer a b false) res .rvalue pos
   | .pointer _, _ =>

@@ -3,6 +3,7 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Program
+import LeanCFrontend.Ast.ProgramEq
 import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import LeanCFrontend.Util.Json
@@ -33,6 +34,12 @@ The main points:
   in place, so a document should be read by a decoder of the commit that
   wrote it. The decoder ignores the members it does not know, and
   refuses unknown kinds and constructors.
+* The third member, `"capabilities"`, lists what the producer guarantees
+  beyond the version (`capabilities`; docs/AST.md, *Versioning*):
+  `"sizeof-erased-vm"`, every `sizeofType` and `alignofType` node whose
+  operand had a size expression that the AST does not keep is marked
+  (`erasedVM`). The encoder always writes it; the decoder accepts a
+  document without it (one written before it existed).
 * Every structure is an object whose keys are its Lean field names, in
   declaration order. A value of an inductive type whose constructors all
   lack arguments is a string, the constructor name; a value of any other
@@ -49,7 +56,8 @@ The main points:
 * Integers are JSON numbers when their magnitude is at most `2^53 - 1`
   (exactly representable as an IEEE double, so every JSON consumer reads
   them exactly), and decimal strings otherwise. Floating-point bit patterns
-  are hexadecimal strings, `0x` and 8 digits (binary32) or 16 (binary64).
+  are hexadecimal strings, `0x` and 8 digits (binary32), 16 (binary64), 20
+  (x87 extended) or 32 (binary128).
 
 The encoding is total and deterministic: object keys are in a fixed order,
 and the tables are in order of first use in a fixed traversal. The encoder
@@ -66,6 +74,27 @@ open Std
 def formatName : String := "cfrontend/ast"
 /-- The version of the encoding this module writes and reads. -/
 def formatVersion : Nat := 1
+
+/-- The capabilities the encoder declares in every document, its
+`"capabilities"` member (docs/AST.md, *Versioning*): guarantees of the
+producer that a consumer can check on the raw document before decoding it,
+without a new version. `"sizeof-erased-vm"`: every `sizeofType` and
+`alignofType` node whose operand as written had a size expression of a
+variable length array declarator, or a `typeof` operand of variably
+modified type, that the AST does not keep, has `erasedVM` set; a document
+without it may have such nodes unmarked. The typed source tree's encoding
+declares the same. A program decoded from a document is encoded again with
+the capabilities that document declares (`declaredCapabilities`), which the
+program keeps, not these: `--decode-json --emit=json` of a document without
+them writes `"capabilities":[]`. `"used-externals"`: the program's
+`usedExternals` member lists every external symbol the unit uses in the
+sense of C11 6.9p5 (`Program.usedExternals`), and its absence means there
+are none; a document without the capability may omit some, or all. -/
+def capabilities : Array String := #["sizeof-erased-vm", "used-externals"]
+
+/-- The `"capabilities"` member `caps`, as written after `"version"`. -/
+def capabilitiesText (caps : Array String := capabilities) : String :=
+  ",\"capabilities\":[" ++ ",".intercalate (caps.toList.map fun c => "\"" ++ c ++ "\"") ++ "]"
 
 /-- The largest magnitude written as a JSON number. -/
 def maxSafe : Nat := 2 ^ 53 - 1
@@ -130,6 +159,16 @@ instance : JsonEnum OverflowOp where
   all := [.add, .sub, .mul]
   name | .add => "add" | .sub => "sub" | .mul => "mul"
 
+instance : JsonEnum MinMaxOp where
+  all := MinMaxOp.all
+  name
+    | .minimum => "minimum" | .maximum => "maximum" | .minimumNumber => "minimumNumber"
+    | .maximumNumber => "maximumNumber"
+
+instance : JsonEnum IntegralOp where
+  all := IntegralOp.all
+  name op := op.suffix
+
 instance : JsonEnum Linkage where
   all := [.external, .internal, .none]
   name | .external => "external" | .internal => "internal" | .none => "none"
@@ -145,6 +184,10 @@ instance : JsonEnum DeclScope where
 instance : JsonEnum DeclStorage where
   all := [.none, .extern, .static]
   name | .none => "none" | .extern => "extern" | .static => "static"
+
+instance : JsonEnum SysOrigin where
+  all := [.include, .marker]
+  name | .include => "include" | .marker => "marker"
 
 instance : JsonEnum FunctionDef where
   all := [.none, .external, .inlineOnly, .internal]
@@ -267,7 +310,8 @@ def encInt (v : Int) : Json := if v.natAbs ≤ maxSafe then .num v else .str (to
 /-- The qualifiers of a type. -/
 def encQuals (q : Quals) : Json :=
   .obj (#[("const", .bool q.const), ("volatile", .bool q.volatile), ("restrict", .bool q.restrict)] ++
-    (if q.align == 0 then #[] else #[("align", .num q.align)]))
+    (if q.align == 0 then #[] else #[("align", .num q.align)]) ++
+    (if q.mayAlias then #[("mayAlias", .bool true)] else #[]))
 
 /-- The length of the chain of pointer and array types that starts at a
 type, and a hash of the first levels of the type it ends at. Types with
@@ -310,6 +354,95 @@ theorem spineInfo_pointer (a : QualType) (qs : Quals) (w : Option String) :
 theorem spineInfo_array (a : QualType) (len : ArrayLen) (qs : Quals) (w : Option String) :
     spineInfo (.mk (.array a len) qs w) = ((spineInfo a).1 + 1, (spineInfo a).2) := by
   simp [spineInfo]
+
+instance (q : QualType) : Inhabited { i : Nat × UInt64 // i = spineInfo q } := ⟨⟨_, rfl⟩⟩
+
+instance (q : QualType) : Subsingleton { i : Nat × UInt64 // i = spineInfo q } :=
+  ⟨fun ⟨a, ha⟩ ⟨b, hb⟩ => by subst ha; subst hb; rfl⟩
+
+/-- The `spineInfo` of the pointer and array types the encoder has met, by
+address (`TypeMemo.key`), each with its type (which keeps the address from
+being reused) and the proof of its value: every `infoStride`-th level of
+the chains `infoOf` walks. -/
+abbrev InfoMemo := HashMap UInt64 (Σ q : QualType, { i : Nat × UInt64 // i = spineInfo q })
+
+instance : Inhabited (Squash InfoMemo) := ⟨Squash.mk {}⟩
+
+/-- Whether `a` and `b` are the same type: at once when they are the same
+value in memory (a memo's entry found under the key of its own address),
+compared otherwise. -/
+def sameQ (a b : QualType) : Bool :=
+  withPtrEq a b (fun _ => TypeIntern.typeEq a b) (fun h => h ▸ TypeIntern.typeEq_refl _)
+
+theorem sameQ_eq {a b : QualType} (h : sameQ a b = true) : a = b := by
+  simp only [sameQ, withPtrEq] at h
+  exact TypeIntern.typeEq_iff.1 h
+
+/-- How far apart the levels of a chain `infoOf` records are. -/
+def infoStride : Nat := 8
+
+/-- Whether `q` starts a chain of at least `n` pointer and array types: at
+most `n` steps, so that a short chain over a wide function type is told
+apart without hashing the function type (`spineInfo`'s end). -/
+def chainAtLeast : Nat → QualType → Bool
+  | 0, _ => true
+  | n + 1, .mk (.pointer a) _ _ | n + 1, .mk (.array a _) _ _ => chainAtLeast n a
+  | _ + 1, _ => false
+
+/-- `spineInfo q`, through the memo `M`, which it does not change (so that
+`M` may be shared): walking down `q` to the first type recorded. -/
+partial def infoPeek (M : InfoMemo) (q : QualType) : { i : Nat × UInt64 // i = spineInfo q } :=
+  match q with
+  | .mk (.pointer a) qs w => peekStep (.mk (.pointer a) qs w) a (spineInfo_pointer a qs w)
+  | .mk (.array a len) qs w => peekStep (.mk (.array a len) qs w) a (spineInfo_array a len qs w)
+  | q => ⟨spineInfo q, rfl⟩
+where
+  peekStep (q a : QualType) (h : spineInfo q = ((spineInfo a).1 + 1, (spineInfo a).2)) :
+      { i : Nat × UInt64 // i = spineInfo q } :=
+    withPtrAddr q (fun u =>
+      match M[TypeMemo.key u]? with
+      | some ⟨e, i⟩ => if hs : sameQ e q then ⟨i.1, by rw [i.2, sameQ_eq hs]⟩ else ⟨spineInfo q, rfl⟩
+      | none =>
+        let ia := infoPeek M a
+        ⟨(ia.1.1 + 1, ia.1.2), by rw [h, ia.2]⟩)
+      (fun _ _ => Subsingleton.elim _ _)
+
+mutual
+/-- `spineInfo q`, through the memo `M`, and the memo with `q` and the
+pointer and array types below it recorded (every `infoStride`-th level):
+a chain met again, or one below a type met before (the pointee of a
+typedef of a pointer type met before it, issue #259), costs at most
+`infoStride` lookups, and each pointer or array type is walked down once. -/
+partial def infoOf (M : InfoMemo) (q : QualType) (asked : Bool := false) :
+    Squash InfoMemo × { i : Nat × UInt64 // i = spineInfo q } :=
+  match hq : q.ty with
+  | .pointer a => infoStep M q a asked (by
+      obtain ⟨t, qs, w⟩ := q; cases hq; exact spineInfo_pointer a qs w)
+  | .array a len => infoStep M q a asked (by
+      obtain ⟨t, qs, w⟩ := q; cases hq; exact spineInfo_array a len qs w)
+  | _ => (Squash.mk M, ⟨spineInfo q, rfl⟩)
+
+/-- `infoOf` of a pointer or array type `q` whose component is `a`. -/
+partial def infoStep (M : InfoMemo) (q a : QualType) (asked : Bool)
+    (h : spineInfo q = ((spineInfo a).1 + 1, (spineInfo a).2)) :
+    Squash InfoMemo × { i : Nat × UInt64 // i = spineInfo q } :=
+  withPtrAddr q (fun u =>
+    let k := TypeMemo.key u
+    match M[k]? with
+    | some ⟨e, i⟩ =>
+      if hs : sameQ e q then (Squash.mk M, ⟨i.1, by rw [i.2, sameQ_eq hs]⟩)
+      else (Squash.mk M, ⟨spineInfo q, rfl⟩)
+    | none =>
+      let (M', ia) := infoOf M a
+      let v : { i : Nat × UInt64 // i = spineInfo q } := ⟨(ia.1.1 + 1, ia.1.2), by rw [h, ia.2]⟩
+      -- Only every `infoStride`-th level is recorded, and the type asked
+      -- for (`asked`, when its chain is that long): a lookup below one
+      -- walks down at most `infoStride - 1` levels to the next.
+      if v.1.1 % infoStride == 0 || asked && v.1.1 ≥ infoStride then
+        (Squash.lift M' fun M'' => Squash.mk (M''.insert k ⟨q, v⟩), v)
+      else (M', v))
+    (fun _ _ => Subsingleton.elim _ _)
+end
 
 open TypeMemo (EqMemo EqRes) in
 /-- Type equality: at once when `a` and `b` are the same value in memory;
@@ -392,9 +525,60 @@ instance : BEq PackedKey := inferInstanceAs (BEq Nat)
 instance : Hashable PackedKey where
   hash (k : Nat) := mixHash (UInt64.ofNat (k % 268435456)) (UInt64.ofNat (k >>> 28))
 
-structure EncState where
-  /-- The text written so far. -/
-  out : String := ""
+/-- Parameter lists of function types and their lengths, by key (their
+address: one list per key). -/
+def ArityMemo :=
+  { M : HashMap UInt64 (List QualType × Nat) // ∀ (k : UInt64) (e : List QualType × Nat),
+      M[k]? = some e → e.2 = e.1.length }
+
+def ArityMemo.empty : ArityMemo := ⟨{}, fun k e he => by simp at he⟩
+
+instance : Inhabited (Squash ArityMemo) := ⟨Squash.mk .empty⟩
+
+instance (ps : List QualType) : Subsingleton { n : Nat // n = ps.length } :=
+  ⟨fun ⟨a, ha⟩ ⟨b, hb⟩ => by subst ha; subst hb; rfl⟩
+
+/-- Whether two parameter lists are the same value in memory, with the
+structural comparison the proof needs as the fallback (not taken: an
+entry is found under the key of its own address, and the memo keeps it
+alive). -/
+def sameList (a b : List QualType) : Bool :=
+  withPtrEq a b (fun _ => TypeIntern.listEq TypeIntern.typeEq a b)
+    (fun h => h ▸ TypeIntern.listEq_refl _ TypeIntern.typeEq_refl a)
+
+theorem sameList_eq {a b : List QualType} (h : sameList a b = true) : a = b := by
+  simp only [sameList, withPtrEq] at h
+  exact TypeIntern.listEq_eq (fun _ _ h => TypeIntern.typeEq_iff.1 h) h
+
+/-- The length of `ps`, through the memo `S` where it has `ps` (without
+adding to it): counted once per list in memory (`ArityMemo.record`), so
+that a typedef of a function type with many parameters, which the types
+written with it share, is not counted again at each lookup (issue #245). -/
+def arityOf (S : Squash ArityMemo) (ps : List QualType) : Nat :=
+  (Squash.lift S fun M => withPtrAddr ps (fun u =>
+    match h : M.1[TypeMemo.key u]? with
+    | some e =>
+      if hs : sameList e.1 ps then (⟨e.2, by rw [M.2 _ e h, sameList_eq hs]⟩ : { n // n = ps.length })
+      else ⟨ps.length, rfl⟩
+    | none => ⟨ps.length, rfl⟩)
+    (fun _ _ => Subsingleton.elim _ _)).1
+
+/-- Record the length of `ps` in the memo `S`. -/
+def ArityMemo.record (S : Squash ArityMemo) (ps : List QualType) : Squash ArityMemo :=
+  Squash.lift S fun M => withPtrAddr ps (fun u =>
+    let k := TypeMemo.key u
+    if M.1.contains k then Squash.mk M
+    else Squash.mk ⟨M.1.insert k (ps, ps.length), fun k' x hx => by
+      simp only [Std.HashMap.getElem?_insert] at hx
+      split at hx
+      next => simp only [Option.some.injEq] at hx; rw [← hx]
+      next => exact M.2 k' x hx⟩)
+    (fun _ _ => Subsingleton.elim _ _)
+
+/-- The part of `EncState` that is not written for every piece of text:
+the type table, the caches and the files. Apart, so that appending text
+(`raw`) rebuilds a state of four fields rather than of all of them. -/
+structure EncCold where
   /-- The type table entries written so far, separated by commas. -/
   types : String := ""
   ntypes : Nat := 0
@@ -413,9 +597,20 @@ structure EncState where
   again. A type is looked up at every level, but the pointer and array
   types below the one asked for are not added (see `lookupIdx`). -/
   typeCache : HashMap Nat (List CacheEntry) := {}
+  /-- The pointer and array types asked for, and every `infoStride`-th
+  level of the chains below them, with their index, by `spineKey` (most
+  recent first, at most `typeCacheCap` per key), looked up after
+  `typeCache` (see `lookupIdx`, issue #259). Its key has the chain's
+  length, so the levels of one chain do not share an entry. -/
+  spineCache : HashMap Nat (List CacheEntry) := {}
+  /-- The `spineInfo`s of the pointer and array types met (`infoOf`). -/
+  infos : Squash InfoMemo := default
   /-- The pairs of types the cache's comparisons have found equal
   (`TypeMemo.eqQM`), kept from one comparison to the next. -/
   eqMemo : Squash TypeMemo.EqMemo := Squash.mk TypeMemo.EqMemo.empty
+  /-- The lengths of the parameter lists of the function types in the
+  table (`ArityMemo.record`), for `cacheHash` (`arityOf`). -/
+  arities : Squash ArityMemo := Squash.mk .empty
   files : Array String := #[]
   fileIds : HashMap String Nat := {}
   /-- The file of the last position written, and its index. -/
@@ -423,16 +618,12 @@ structure EncState where
   /-- The first floating constant met whose format is not its type's,
   which the decoder would read back in the type's format. -/
   badFloat : Option String := none
+  /-- The first integer kind met of a width no `bits` kind has
+  (`IntKind.bitsWidthOK`), which the decoder refuses (`decIntKind`). -/
+  badWidth : Option String := none
   /-- The `long double` format of the program's target (`ldFormatOf`),
   in which the decoder reads a `long double` constant. -/
   ldFormat : FloatFormat := .binary64
-  /-- How many arrays and objects are open where the text is written, in
-  the document (the top-level object is open; a type table entry is
-  written inside the `types` array), and the most so far: every bracket is
-  written by `kindObj`, `openObj`, `close`, `wArr` or `wPos`, which keep
-  them, so that `encodeChecked` need not scan the text (`textDepth`). -/
-  depth : Nat := 1
-  deepest : Nat := 2
   /-- Whether to keep `entries`. -/
   recordEntries : Bool := false
   /-- With `recordEntries`, each type added to the table since `entries`
@@ -442,6 +633,38 @@ structure EncState where
   freeze of `include_c` (`LeanCFrontendEmbed`) builds one literal per entry
   from them. -/
   entries : Array (QualType × Array Nat) := #[]
+
+structure EncState where
+  /-- The text written so far. -/
+  out : String := ""
+  /-- How many arrays and objects are open where the text is written, in
+  the document (the top-level object is open; a type table entry is
+  written inside the `types` array), and the most so far: every bracket is
+  written by `kindObj`, `openObj`, `close`, `wArr` or `wPos`, which keep
+  them, so that `encodeChecked` need not scan the text (`textDepth`). -/
+  depth : Nat := 1
+  deepest : Nat := 2
+  cold : EncCold := {}
+
+/-! Reading the fields of `EncCold` from the state. -/
+
+@[inline] def EncState.types (st : EncState) := st.cold.types
+@[inline] def EncState.ntypes (st : EncState) := st.cold.ntypes
+@[inline] def EncState.entryIds (st : EncState) := st.cold.entryIds
+@[inline] def EncState.packedIds (st : EncState) := st.cold.packedIds
+@[inline] def EncState.typeCache (st : EncState) := st.cold.typeCache
+@[inline] def EncState.spineCache (st : EncState) := st.cold.spineCache
+@[inline] def EncState.infos (st : EncState) := st.cold.infos
+@[inline] def EncState.eqMemo (st : EncState) := st.cold.eqMemo
+@[inline] def EncState.arities (st : EncState) := st.cold.arities
+@[inline] def EncState.files (st : EncState) := st.cold.files
+@[inline] def EncState.fileIds (st : EncState) := st.cold.fileIds
+@[inline] def EncState.lastFile (st : EncState) := st.cold.lastFile
+@[inline] def EncState.badFloat (st : EncState) := st.cold.badFloat
+@[inline] def EncState.badWidth (st : EncState) := st.cold.badWidth
+@[inline] def EncState.ldFormat (st : EncState) := st.cold.ldFormat
+@[inline] def EncState.recordEntries (st : EncState) := st.cold.recordEntries
+@[inline] def EncState.entries (st : EncState) := st.cold.entries
 
 abbrev EncM := StateM EncState
 
@@ -486,6 +709,39 @@ def wHex (digits : Nat) (n : Nat) : EncM Unit :=
   let h := Nat.toDigits 16 n
   raw ("\"0x" ++ String.ofList (List.replicate (digits - h.length) '0' ++ h) ++ "\"")
 def wEnum [JsonEnum α] (a : α) : EncM Unit := do raw "\""; raw (JsonEnum.name a); raw "\""
+/-- An integer kind, by name, then, for GCC's type of a bit-field width
+(`IntKind.bits`), whose name is its carrier's (which has its signedness),
+the member `w` with the width: the value of the previous key, so that the
+caller writes the key of the kind first. -/
+def wIntKind (w : String) (k : IntKind) : EncM Unit := do
+  wEnum k
+  if let .bits _ n := k then
+    key w; wNat n
+    unless IntKind.bitsWidthOK n do
+      modify fun st => if st.badWidth.isSome then st else
+        { st with cold.badWidth := some s!"an integer kind of {n} bits (as \"{JsonEnum.name k}\", member \"{w}\"), a width no bit-field type has" }
+/-- The width of a `bits` kind in `t` that no bit-field type has
+(`IntKind.bitsWidthOK`), whose spelling `BuiltinType.parse?` refuses. -/
+def builtinTypeBadWidth? : BuiltinType → Option Nat
+  | .int (.bits _ n) => if IntKind.bitsWidthOK n then none else some n
+  | .pointer p _ => builtinTypeBadWidth? p
+  | _ => none
+
+/-- `builtinTypeBadWidth?`, of the signature of the embedder builtin `d`. -/
+def builtinBadWidth? (d : BuiltinDecl) : Option Nat :=
+  let tys := d.params.filterMap (fun | .typed t => some t | _ => none) ++
+    (match d.result with | .typed t => #[t] | .common => #[])
+  tys.findSome? builtinTypeBadWidth?
+
+/-- `wIntKind`'s check, of the signatures of the embedder builtins `ds`
+(`builtinToJson`): a `bits` kind of a width no bit-field type has spells a
+type the decoder refuses. -/
+def noteBuiltinWidths (ds : Array BuiltinDecl) : EncM Unit := do
+  for d in ds do
+    if let some n := builtinBadWidth? d then
+      modify fun st => if st.badWidth.isSome then st else
+        { st with cold.badWidth := some s!"an integer kind of {n} bits (in the signature of the builtin '{d.name}'), a width no bit-field type has" }
+
 def wOpt (f : α → EncM Unit) : Option α → EncM Unit | some a => f a | none => wNull
 def wStrOpt : Option String → EncM Unit := wOpt wStr
 
@@ -500,18 +756,19 @@ def wQuals (q : Quals) : EncM Unit := do
   openObj "const"; wBool q.const; key "volatile"; wBool q.volatile
   key "restrict"; wBool q.restrict
   if q.align != 0 then key "align"; wNat q.align
+  if q.mayAlias then key "mayAlias"; wBool true
   close
 
 /-- The index of file `f`, adding it when it is new. -/
 def fileId (f : String) : EncM Nat := do
   match ← modifyGet fun st => (st.fileIds.get? f, st) with
-  | some i => modify fun st => { st with lastFile := some (f, i) }; return i
+  | some i => modify fun st => { st with cold.lastFile := some (f, i) }; return i
   | none =>
-    let (files, ids) ← modifyGet fun st => ((st.files, st.fileIds), { st with files := #[], fileIds := {} })
+    let (files, ids) ← modifyGet fun st => ((st.files, st.fileIds), { st with cold.files := #[], cold.fileIds := {} })
     let i := files.size
     let files := files.push f
     let ids := ids.insert f i
-    modify fun st => { st with files, fileIds := ids, lastFile := some (f, i) }
+    modify fun st => { st with cold.files := files, cold.fileIds := ids, cold.lastFile := some (f, i) }
     return i
 
 -- The state is only ever read inside `modifyGet`, never with `get`: a
@@ -554,13 +811,38 @@ def spinePrefixHash (t : QualType) (n : Nat) (h : UInt64) : UInt64 :=
   | n + 1, .mk (.array a len) q _ => spinePrefixHash a n (mixHash (mixHash h (hash len)) (hash q))
   | _, _ => h
 
+/-- `TypeIntern.hashQ`, with the number of parameters of each function
+type through the memo `S` (`arityOf`): the hash of a type with a wide
+function type in its first levels takes bounded time once the function
+type is in the table, and keeps their number (types that differ only in
+it are not all put in one entry of the cache, issue #245). -/
+def hashQA (S : Squash ArityMemo) : Nat → QualType → UInt64
+  | 0, _ => 7
+  | d + 1, .mk t q w =>
+    let ht : UInt64 := match t with
+      | .void => 11
+      | .int k => mixHash 13 (hash k)
+      | .enum i => mixHash 17 (hash i)
+      | .float k => mixHash 19 (hash k)
+      | .complex k => mixHash 47 (hash k)
+      | .pointer a => mixHash 23 (hashQA S d a)
+      | .array a n => mixHash 29 (mixHash (hashQA S d a) (hash n))
+      | .function (.mk r ps v p) =>
+        let hp := (ps.take TypeIntern.hashParams).foldl (fun h a => mixHash h (hashQA S d a))
+          (hash (arityOf S ps))
+        mixHash 31 (mixHash (hashQA S d r) (mixHash hp (mixHash (hash v) (hash p))))
+      | .composite i => mixHash 37 (hash i)
+      | .nullptr => 41
+      | .atomic b s a => mixHash 43 (mixHash (hashQA S d (.ofType b)) (mixHash (hash s) (hash a)))
+    mixHash ht (mixHash (hash q) (hash w))
+
 /-- The key of a type in `EncState.typeCache`, as a scalar `Nat`: a hash
 of its first three levels (`TypeIntern.hashQ`) and of the qualifiers and
 array lengths of its first 12 levels of pointer and array types
 (`spinePrefixHash`; `int (****)[N]` for many `N` then have different
 keys): a bounded amount of work whatever the type's depth. -/
-@[inline] def cacheHash (q : QualType) : Nat :=
-  (spinePrefixHash q 12 (TypeIntern.hashQ 3 q) >>> 2).toNat
+@[inline] def cacheHash (S : Squash ArityMemo) (q : QualType) : Nat :=
+  (spinePrefixHash q 12 (hashQA S 3 q) >>> 2).toNat
 
 mutual
 /-- `n` minus the number of nodes of the tree of a type (counted with
@@ -594,8 +876,9 @@ most of the types looked up, which are compared directly
   | t => TypeMemo.isLeaf t || fuelC t 9 != 0
 
 /-- The index of `q` in `EncState.typeCache`, if it is there. -/
-def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Nat) := do
-  if shallowType q then
+def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) (shallow := shallowType q) :
+    EncM (Option Nat) := do
+  if shallow then
     return ← modifyGet fun st => (((st.typeCache.getD h []).find? fun e =>
       withPtrEq e.ty q (fun _ => TypeIntern.typeEq e.ty q)
         (fun h => h ▸ TypeIntern.typeEq_refl _)).map (·.idx), st)
@@ -603,18 +886,53 @@ def cacheFind (h : Nat) (q : QualType) (qi : Option (QInfo q)) : EncM (Option Na
   let (es, M?) ← modifyGet fun st =>
     match st.typeCache.getD h [] with
     | [] => (([], none), st)
-    | es => ((es, some st.eqMemo), { st with eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+    | es => ((es, some st.eqMemo), { st with cold.eqMemo := Squash.mk TypeMemo.EqMemo.empty })
   let some M := M? | return none
   let (r, M) := findEntry M q qi es
-  modify fun st => { st with eqMemo := M }
+  modify fun st => { st with cold.eqMemo := M }
   return r
+
+/-- The key of a pointer or array type in `EncState.spineCache`: its
+`cacheHash` `h` and its `spineInfo`. -/
+@[inline] def spineKey (h : Nat) (i : Nat × UInt64) : Nat :=
+  (mixHash (mixHash (UInt64.ofNat h) (UInt64.ofNat i.1)) i.2 >>> 2).toNat
+
+/-- The index of `q` in `EncState.spineCache`, if it is there. -/
+def spineFind (k : Nat) (q : QualType) (qi : QInfo q) : EncM (Option Nat) := do
+  let (es, M?) ← modifyGet fun st =>
+    match st.spineCache.getD k [] with
+    | [] => (([], none), st)
+    | es => ((es, some st.eqMemo), { st with cold.eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+  let some M := M? | return none
+  let (r, M) := findEntry M q (some qi) es
+  modify fun st => { st with cold.eqMemo := M }
+  return r
+
+/-- Record a type in `EncState.spineCache`. -/
+def spineAdd (k : Nat) (e : CacheEntry) : EncM Unit := do
+  let cache ← modifyGet fun st => (st.spineCache, { st with cold.spineCache := {} })
+  let l := cache.getD k []
+  modify fun st => { st with cold.spineCache := cache.insert k (e :: l.take (typeCacheCap - 1)) }
+
+/-- The `spineInfo` of `q`, through `EncState.infos` (`infoOf`). -/
+def infoM (q : QualType) : EncM (QInfo q) := do
+  let S ← modifyGet fun st => (st.infos, { st with cold.infos := default })
+  let (S, i) := Squash.lift S fun M => infoOf M q true
+  modify fun st => { st with cold.infos := S }
+  return Thunk.pure i
+
+/-- Whether `t` is a pointer or array type (the types `spineInfo` walks
+down). -/
+@[inline] def onChain : CType → Bool
+  | .pointer _ | .array .. => true
+  | _ => false
 
 /-- Record a type in `EncState.typeCache`. -/
 def cacheAdd (h : Nat) (e : CacheEntry) : EncM Unit := do
-  let cache ← modifyGet fun st => (st.typeCache, { st with typeCache := {} })
+  let cache ← modifyGet fun st => (st.typeCache, { st with cold.typeCache := {} })
   let l := cache.getD h []
   let cache := cache.insert h (e :: l.take (typeCacheCap - 1))
-  modify fun st => { st with typeCache := cache }
+  modify fun st => { st with cold.typeCache := cache }
 
 /-- Bounds for the fields of a `packedKey`. -/
 def packedBound : Nat := 2 ^ 28
@@ -627,7 +945,7 @@ and a key is below `2 ^ 62` (a scalar `Nat`). -/
 @[inline] def packedKey (tag : Nat) (q : QualType) (n kid : Nat) : Option PackedKey :=
   match q with
   | .mk _ qs none =>
-    if qs.align == 0 && n < packedBound && kid < packedBound then
+    if qs.align == 0 && !qs.mayAlias && n < packedBound && kid < packedBound then
       let qb := (if qs.const then 1 else 0) + (if qs.volatile then 2 else 0) + (if qs.restrict then 4 else 0)
       some (kid + packedBound * (n + packedBound * (qb + 8 * tag)))
     else none
@@ -642,16 +960,16 @@ def entryTail (q : QualType) : EncM Unit := do
 the table, at the depth of the `types` array), and return its index. -/
 def addEntry (m : EncM Unit) : EncM Nat := do
   let (i, saved, types, depth) ← modifyGet fun st =>
-    ((st.ntypes, st.out, st.types, st.depth), { st with out := "", types := "", depth := 2 })
+    ((st.ntypes, st.out, st.types, st.depth), { st with out := "", cold.types := "", depth := 2 })
   modify fun st => { st with out := if i == 0 then types else types.push ',' }
   m
-  modify fun st => { st with types := st.out, out := "", ntypes := i + 1 }
+  modify fun st => { st with cold.types := st.out, out := "", cold.ntypes := i + 1 }
   modify fun st => { st with out := saved, depth }
   return i
 
 /-- Record a new entry (`EncState.entries`). -/
 @[inline] def noteEntry (q : QualType) (kids : Array Nat) : EncM Unit :=
-  modify fun st => if st.recordEntries then { st with entries := st.entries.push (q, kids) } else st
+  modify fun st => if st.recordEntries then { st with cold.entries := st.entries.push (q, kids) } else st
 
 /-- The index of the entry written by `m` (the whole entry of `q`, whose
 components already have their indices `kids`): `packed` is its
@@ -661,17 +979,17 @@ def intern (q : QualType) (packed : Option PackedKey) (kids : Array Nat) (m : En
   | some k =>
     if let some j ← modifyGet fun st => (st.packedIds.get? k, st) then return j
     let i ← addEntry (do m; entryTail q)
-    let ids ← modifyGet fun st => (st.packedIds, { st with packedIds := {} })
-    modify fun st => { st with packedIds := ids.insert k i }
+    let ids ← modifyGet fun st => (st.packedIds, { st with cold.packedIds := {} })
+    modify fun st => { st with cold.packedIds := ids.insert k i }
     noteEntry q kids
     return i
   | none =>
     let entry ← capture (do m; entryTail q)
     if let some j ← modifyGet fun st => (st.entryIds.get? entry, st) then return j
     let (i, types, ids) ← modifyGet fun st =>
-      ((st.ntypes, st.types, st.entryIds), { st with types := "", entryIds := {} })
+      ((st.ntypes, st.types, st.entryIds), { st with cold.types := "", cold.entryIds := {} })
     let types := if i == 0 then types ++ entry else types.push ',' ++ entry
-    modify fun st => { st with types, entryIds := ids.insert entry i, ntypes := i + 1 }
+    modify fun st => { st with cold.types := types, cold.entryIds := ids.insert entry i, cold.ntypes := i + 1 }
     noteEntry q kids
     return i
 
@@ -689,6 +1007,84 @@ def wArrayLen : ArrayLen → EncM Unit
   | .variable b => do kindObj "variable"; key "bound"; wStr b; close
   | .unspecified => kindOnly "unspecified"
 
+/-- The index of the pointer type `q` whose pointee has index `i`. -/
+@[inline] def internPointer (q : QualType) (i : Nat) : EncM Nat :=
+  intern q (packedKey 1 q 0 i) #[i] do kindObj "pointer"; key "pointee"; wNat i
+
+/-- The index of the array type `q` of length `len` whose element has
+index `i`. -/
+@[inline] def internArray (q : QualType) (len : ArrayLen) (i : Nat) : EncM Nat :=
+  let packed := match len with
+    | .fixed n => packedKey 2 q n i
+    | .incomplete => packedKey 3 q 0 i
+    | .unspecified => packedKey 4 q 0 i
+    | .variable _ => none
+  intern q packed #[i] do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
+
+/-- The first of `es` that is `q` (`sameQ`), with the proof. -/
+def findSame (q : QualType) : List CacheEntry → Option { e : CacheEntry // e.ty = q }
+  | [] => none
+  | e :: es => if h : sameQ e.ty q then some ⟨e, sameQ_eq h⟩ else findSame q es
+
+/-- `findEntry`, giving the entry found with the proof that it is `q`. -/
+def findEntryP (M : Squash TypeMemo.EqMemo) (q : QualType) (qi : Option (QInfo q)) :
+    List CacheEntry → Option { e : CacheEntry // e.ty = q } × Squash TypeMemo.EqMemo
+  | [] => (none, M)
+  | e :: es =>
+    let r := e.is M q qi
+    if h : r.1.1 then (some ⟨e, r.2.1 h⟩, r.1.2) else findEntryP r.1.2 q qi es
+
+/-- `cacheFind`, giving the entry found with the proof that it is `q`. -/
+def cacheFindP (h : Nat) (q : QualType) (qi : Option (QInfo q)) :
+    EncM (Option { e : CacheEntry // e.ty = q }) := do
+  if shallowType q then
+    return ← modifyGet fun st => (findSame q (st.typeCache.getD h []), st)
+  let (es, M?) ← modifyGet fun st =>
+    match st.typeCache.getD h [] with
+    | [] => (([], none), st)
+    | es => ((es, some st.eqMemo), { st with cold.eqMemo := Squash.mk TypeMemo.EqMemo.empty })
+  let some M := M? | return none
+  let (r, M) := findEntryP M q qi es
+  modify fun st => { st with cold.eqMemo := M }
+  return r
+
+/-- The `spineInfo` of `q`, read from `EncState.infos` without changing it,
+when a comparison needs it. -/
+@[inline] def peekInfo (S : Squash InfoMemo) (q : QualType) : QInfo q :=
+  Thunk.mk fun _ => Squash.lift S fun M => infoPeek M q
+
+/-- The index of a pointer or array type `q` asked for whose component is
+written with a typedef name and in `EncState.typeCache` (a typedef of a
+pointer to a typedef met before), from the component's entry, which also
+gives `q`'s `spineInfo`: no lookup in `EncState.infos` or
+`EncState.spineCache`. `none` otherwise (a component without a typedef
+name, such as one level of a chain `__typeof__(*x)` walks down, is not
+looked for: the levels of a chain agree in their first levels, so their
+entries in `typeCache` share a hash and each lookup would compare them).
+`q` is added to `typeCache` when `keep` holds. -/
+def overCached (q : QualType) (h : Nat) (keep : Bool) : EncM (Option Nat) := do
+  let S := (← get).infos
+  match hq : q.ty with
+  | .pointer a =>
+    if a.written.isNone then return none
+    let some ⟨e, he⟩ ← cacheFindP (cacheHash (← get).arities a) a (some (peekInfo S a)) | return none
+    let v := (he ▸ e.info : QInfo a).get
+    let qi : QInfo q := Thunk.pure ⟨(v.1.1 + 1, v.1.2), by
+      obtain ⟨t, qs, w⟩ := q; cases hq; rw [spineInfo_pointer, v.2]⟩
+    let j ← internPointer q e.idx
+    if keep then cacheAdd h ⟨q, j, qi⟩
+    return some j
+  | .array a len =>
+    if a.written.isNone then return none
+    let some ⟨e, he⟩ ← cacheFindP (cacheHash (← get).arities a) a (some (peekInfo S a)) | return none
+    let v := (he ▸ e.info : QInfo a).get
+    let qi : QInfo q := Thunk.pure ⟨(v.1.1 + 1, v.1.2), by
+      obtain ⟨t, qs, w⟩ := q; cases hq; rw [spineInfo_array, v.2]⟩
+    let j ← internArray q len e.idx
+    if keep then cacheAdd h ⟨q, j, qi⟩
+    return some j
+  | _ => return none
+
 mutual
 /-- The index of `q` in the type table, adding it (after its component
 types) when it is new; `qi` is its `spineInfo`, if known. `q` is looked
@@ -696,12 +1092,50 @@ up in `EncState.typeCache` first (which finds a type met before in a
 bounded number of steps when it is the same value in memory or shares its
 components, and otherwise compares the `spineInfo`s first), and added to
 it when it is not there and `keep` holds. The pointer and array types below the type asked for
-are looked up but not added: a walk down a pointer chain n deep would
-otherwise fill the cache with its levels, which agree with each other in
-their first levels, and push out the types asked for. -/
+are not added there: a walk down a pointer chain n deep would otherwise
+fill the cache with its levels, which agree with each other in their first
+levels, and push out the types asked for. They are looked up, and every
+`infoStride`-th level of a chain added, in `EncState.spineCache` instead,
+whose key has the chain's length: so a type below one met before (the
+pointee of a typedef of a pointer type met first, or `__typeof__(*x)`) is
+found within `infoStride` levels, not by walking down its whole chain
+again (issue #259). -/
 partial def lookupIdx (q : QualType) (qi : Option (QInfo q)) (keep : Bool) : EncM Nat := do
-  let h := cacheHash q
-  if let some j ← cacheFind h q qi then return j
+  let h := cacheHash (← get).arities q
+  -- A pointer or array type asked for that is not small: looked up in
+  -- `typeCache` with its `spineInfo` read from `EncState.infos`, computed
+  -- only if a comparison needs it (most finds are by address), and then
+  -- computed through it (`infoM`).
+  let (qi, searched) ← match qi with
+    | some qi => pure (some qi, false)
+    | none =>
+      if !onChain q.ty || shallowType q then pure (none, false) else
+      -- (Its `spineInfo` only when its component is on a chain too: the
+      -- comparisons need none otherwise.)
+      let S := (← get).infos
+      let qi := match q.ty with
+        | .pointer a | .array a _ => if onSpine a.ty then some (peekInfo S q) else none
+        | _ => none
+      if let some j ← cacheFind h q qi (shallow := false) then return j
+      if let some j ← overCached q h keep then return j
+      if chainAtLeast infoStride q then pure (some (← infoM q), true) else pure (none, true)
+  -- A pointer or array type whose chain is at least `infoStride` long is
+  -- looked up in `EncState.spineCache`, where the types asked for and every
+  -- `infoStride`-th level of a chain walked down are added: a walk down a
+  -- chain met before stops within `infoStride` levels. (A component is
+  -- looked for there only, and only at those levels.)
+  if let some qi := qi then
+    if onChain q.ty && chainAtLeast infoStride q then
+      let level := qi.get.1.1 % infoStride == 0
+      let k := spineKey h qi.get.1
+      if searched || level then
+        if let some j ← spineFind k q qi then return j
+      let j ← internIdx q qi
+      if keep then cacheAdd h ⟨q, j, qi⟩
+      if keep || level then spineAdd k ⟨q, j, qi⟩
+      return j
+  if !searched then
+    if let some j ← cacheFind h q qi then return j
   let qi := qi.getD (.of q)
   let j ← internIdx q qi
   if keep then cacheAdd h ⟨q, j, qi⟩
@@ -719,29 +1153,27 @@ partial def internIdx (q : QualType) (qi : QInfo q) : EncM Nat := do
   | .mk (.pointer a) qs w, qi =>
     let q := QualType.mk (.pointer a) qs w
     let i ← kidIdx a (qi.down (spineInfo_pointer a qs w))
-    intern q (packedKey 1 q 0 i) #[i] do kindObj "pointer"; key "pointee"; wNat i
+    internPointer q i
   | .mk (.array a len) qs w, qi =>
     let q := QualType.mk (.array a len) qs w
     let i ← kidIdx a (qi.down (spineInfo_array a len qs w))
-    let packed := match len with
-      | .fixed n => packedKey 2 q n i
-      | .incomplete => packedKey 3 q 0 i
-      | .unspecified => packedKey 4 q 0 i
-      | .variable _ => none
-    intern q packed #[i] do kindObj "array"; key "elem"; wNat i; key "len"; wArrayLen len
+    internArray q len i
   -- The base type is unqualified: its entry is that of `QualType.ofType`.
   | q@(.mk (.atomic b sz al) _ _), _ =>
     let i ← kidIdx (.ofType b) (.of _)
     intern q none #[i] do kindObj "atomic"; key "base"; wNat i; key "size"; wNat sz; key "align"; wNat al
   | q@(.mk (.function f) _ _), _ =>
+    -- (Its parameters counted once, for `cacheHash`.)
+    modify fun st =>
+      let S := st.arities
+      let st := { st with cold.arities := Squash.mk .empty }
+      { st with cold.arities := ArityMemo.record S f.params }
     let r ← typeIdx f.ret
     let ps ← f.params.toArray.mapM typeIdx
     intern q none (#[r] ++ ps) do kindObj "function"; key "f"; wFunTypeIdx f r ps
   | q@(.mk .void _ _), _ => intern q none #[] (kindObj "void")
   | q@(.mk (.int k) _ _), _ => intern q none #[] do
-    kindObj "int"; key "k"; wEnum k
-    -- GCC's type of a bit-field width: its carrier's kind and the width.
-    if let .bits _ w := k then key "width"; wNat w
+    kindObj "int"; key "k"; wIntKind "width" k
   | q@(.mk (.enum id) _ _), _ => intern q (packedKey 5 q id 0) #[] do kindObj "enum"; key "id"; wNat id
   | q@(.mk (.float k) _ _), _ => intern q none #[] do kindObj "float"; key "k"; wEnum k
   | q@(.mk (.complex k) _ _), _ => intern q none #[] do kindObj "complex"; key "k"; wEnum k
@@ -823,6 +1255,14 @@ def wBuiltin : Builtin → EncM Unit
   | .vaArgPack => kindOnly "vaArgPack"
   | .vaArgPackLen => kindOnly "vaArgPackLen"
   | .complex => kindOnly "complex"
+  | .elementwise op => do kindObj "elementwise"; key "op"; wEnum op; close
+  | .toIntegral op => do kindObj "toIntegral"; key "op"; wEnum op; close
+  | .copysign => kindOnly "copysign"
+  | .alloca a m => do
+    kindObj "alloca"
+    if let some a := a then key "align"; wNat a
+    if let some m := m then key "max"; wNat m
+    close
   | .embedder => kindOnly "embedder"
 
 def wRMWOp : AtomicRMWOp → EncM Unit
@@ -898,7 +1338,8 @@ def nodeKind : ExprNode → String
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
   | .logNot .. => "logNot" | .arith .. => "arith" | .cmp .. => "cmp" | .ptrAdd .. => "ptrAdd"
   | .ptrDiff .. => "ptrDiff" | .vmPtrAdd .. => "vmPtrAdd" | .vmPtrDiff .. => "vmPtrDiff" | .logAnd .. => "logAnd" | .logOr .. => "logOr" | .cond .. => "cond"
-  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .member .. => "member"
+  | .comma .. => "comma" | .deref .. => "deref" | .addrOf .. => "addrOf" | .labelAddr .. => "labelAddr"
+  | .member .. => "member"
   | .bitField .. => "bitField" | .assign .. => "assign" | .compoundAssign .. => "compoundAssign"
   | .ptrCompoundAssign .. => "ptrCompoundAssign" | .intPtrAddAssign .. => "intPtrAddAssign"
   | .incDec .. => "incDec"
@@ -921,6 +1362,14 @@ def ldFormatOf (name : String) : FloatFormat :=
   | some t => t.floatFormat .longDouble
   | none => .binary64
 
+/-- The largest object size of the target named `name`, the largest
+`ptrdiff_t` (as the elaborator bounds an object, `decl.array-too-large`);
+`2 ^ 63 - 1` for a target the frontend does not know. -/
+def objectMaxOf (name : String) : Nat :=
+  match Target.byName? name with
+  | some t => t.intMax t.ptrdiffT
+  | none => 2 ^ 63 - 1
+
 /-- Whether a floating constant's bit pattern `v` has the format the
 decoder reads for type `ty` (`decFloatBits`), where `long double` has the
 format `ld`. -/
@@ -937,7 +1386,7 @@ def floatTagOK (ld : FloatFormat) (ty : QualType) (v : FloatBits) : Bool :=
 def noteFloat (ty : QualType) (vs : List FloatBits) (loc : SrcPos) : EncM Unit := do
   if vs.all (floatTagOK (← get).ldFormat ty) then return
   modify fun st => if st.badFloat.isSome then st else
-    { st with badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
+    { st with cold.badFloat := some s!"a floating constant at {loc.file}:{loc.line}:{loc.col} whose format is not that of its type" }
 
 mutual
 partial def wExpr : Expr → EncM Unit
@@ -965,12 +1414,17 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .complexConst re im => do key "re"; wFloatBits re; key "im"; wFloatBits im
   | .complexPart im x => do bool "imag" im; e "e" x
   | .stringLit s => do key "symbol"; wStr s
-  | .sizeofType t v | .alignofType t v => do key "operand"; typeRef t; nat "value" v
+  | .sizeofType t v m | .alignofType t v m => do
+    key "operand"; typeRef t; nat "value" v
+    -- Written only when set.
+    if m then bool "erasedVM" true
   | .vlaSizeof t x => do key "operand"; typeRef t; e "size" x
-  | .conv k x c fe => do
+  | .conv k x c fe rp => do
     key "convKind"; wEnum k; e "e" x
     if c then bool "fromCast" true
     fenv fe
+    -- Written only when not empty.
+    if !rp.isEmpty then key "replaced"; wArr rp.toArray wEnum
   | .unary op k x => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "e" x
   | .logNot x => e "e" x
   | .arith op k a b fe => do key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b; fenv fe
@@ -983,6 +1437,7 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .cond c t f => do e "c" c; e "t" t; e "e" f
   | .deref x sb => do e "e" x; if sb then bool "subscript" true
   | .addrOf x => e "e" x
+  | .labelAddr f l => do key "function"; wStr f; key "label"; wStr l
   | .member x c i | .bitField x c i => do e "e" x; nat "composite" c; nat "index" i
   | .compoundAssign op k a b ct tc fc fe => do
     key "op"; wEnum op; key "arithKind"; wArithKind k; e "lhs" a; e "rhs" b
@@ -996,7 +1451,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vmPtrCompoundAssign a i sz sub => do e "lhs" a; e "idx" i; e "elemSize" sz; bool "subtract" sub
   | .vmPtrIncDec pre inc a sz => do bool "pre" pre; bool "inc" inc; e "lhs" a; e "elemSize" sz
   | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
-  | .call f args ft => do e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+  | .call f args ft g => do
+    e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+    -- Optional, written only when true (#228).
+    if g then bool "generated" true
   | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
   | .compoundLit n init => do key "name"; wStr n; key "init"; wArr init wInitStep
@@ -1039,6 +1497,7 @@ partial def wStmt : Stmt → EncM Unit
   | .default s => do kindObj "default"; key "s"; wStmt s; close
   | .label n s => do kindObj "label"; key "name"; wStr n; key "s"; wStmt s; close
   | .goto n => do kindObj "goto"; key "name"; wStr n; close
+  | .computedGoto e => do kindObj "computedGoto"; key "target"; wExpr e; close
   | .break => kindOnly "break"
   | .continue => kindOnly "continue"
   | .ret e => do kindObj "ret"; key "e"; wOpt wExpr e; close
@@ -1062,7 +1521,13 @@ def wBitField (b : BitFieldLayout) : EncM Unit := do
 
 def wMember (m : Member) : EncM Unit := do
   openObj "name"; wStrOpt m.name; key "type"; typeRef m.type; key "offset"; wNat m.offset
-  key "bitField"; wOpt wBitField m.bitField; key "align"; wNat m.align; close
+  key "bitField"; wOpt wBitField m.bitField; key "align"; wNat m.align
+  -- Optional, omitted when absent (#117).
+  if let some n := m.alignas then key "alignas"; wNat n
+  if let some n := m.gnuAligned then key "gnuAligned"; wNat n
+  -- Optional, omitted when absent.
+  if let some r := m.declRange then key "declRange"; wRange r
+  close
 
 def wComposite (c : Composite) : EncM Unit := do
   openObj "tag"; wStrOpt c.tag; key "isUnion"; wBool c.isUnion
@@ -1073,10 +1538,12 @@ def wComposite (c : Composite) : EncM Unit := do
   -- Optional, omitted when absent.
   if let some r := c.defRange then key "defRange"; wRange r
   if c.transparentUnion then key "transparentUnion"; wBool true
+  if c.mayAlias then key "mayAlias"; wBool true
+  if !c.linkedForward.isEmpty then key "linkedForward"; wArr c.linkedForward wNat
   close
 
 def wEnumInfo (e : EnumInfo) : EncM Unit := do
-  openObj "tag"; wStrOpt e.tag; key "compatible"; wEnum e.compatible
+  openObj "tag"; wStrOpt e.tag; key "compatible"; wIntKind "compatibleWidth" e.compatible
   key "fixedUnderlying"; wBool e.fixedUnderlying
   key "enumerators"; wArr e.enumerators fun (n, v) => do openObj "name"; wStr n; key "value"; wInt v; close
   key "constantsHaveEnumType"; wBool e.constantsHaveEnumType; key "complete"; wBool e.complete
@@ -1105,11 +1572,13 @@ def wDataItem : DataItem → EncM Unit
   | .float80 b => do kindObj "float80"; key "bits"; wHex 20 b.toNat; close
   | .float128 b => do kindObj "float128"; key "bits"; wHex 32 b.toNat; close
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
+  | .labelAddr f l => do kindObj "labelAddr"; key "function"; wStr f; key "label"; wStr l; close
 
 def wGlobalInit (g : GlobalInit) : EncM Unit := do
   openObj "typed"; wStaticInit g.typed; key "flat"; wArr g.flat wDataItem
   -- Optional, omitted when absent.
   if let some l := g.freeFloat then key "freeFloat"; wPos l
+  if g.flexCount != 0 then key "flexCount"; wNat g.flexCount
   close
 
 /-- A declaration's typedef names (`DeclLoc.spelling`), not the empty
@@ -1124,6 +1593,13 @@ def wSpelling (sp : Spelling) : EncM Unit := do
     ms[i].2
   close
 
+/-- A declaration's provenance (`DeclLoc.provenance`), its hash omitted
+when absent. -/
+def wDeclProvenance (pv : DeclProvenance) : EncM Unit := do
+  openObj "system"; wBool pv.system; key "origin"; wEnum pv.origin
+  if let some h := pv.sha256 then key "sha256"; wStr h
+  close
+
 def wDeclLoc (d : DeclLoc) : EncM Unit := do
   openObj "loc"; wPos d.loc; key "scope"; wEnum d.scope; key "status"; wEnum d.status
   key "storage"; wEnum d.storage
@@ -1133,6 +1609,11 @@ def wDeclLoc (d : DeclLoc) : EncM Unit := do
   if let some n := d.gnuAligned then key "gnuAligned"; wNat n
   -- Optional, omitted when it has no typedef name (#193).
   if d.spelling != {} then key "spelling"; wSpelling d.spelling
+  -- Optional, omitted when absent (#194).
+  if let some pv := d.provenance then key "provenance"; wDeclProvenance pv
+  -- Optional, omitted when absent (#117).
+  if let some e := d.scopeStart then key "scopeStart"; wPos e
+  if let some e := d.scopeEnd then key "scopeEnd"; wPos e
   close
 
 def wGlobal (g : GlobalVar) : EncM Unit := do
@@ -1146,7 +1627,9 @@ def wGlobal (g : GlobalVar) : EncM Unit := do
   if !g.declLocs.isEmpty then key "declLocs"; wArr g.declLocs wDeclLoc
   if let some n := g.explicitAlign then key "explicitAlign"; wNat n
   if g.common then key "common"; wBool true
+  if g.nocommon then key "nocommon"; wBool true
   if let some a := g.ownAttrs then key "ownAttrs"; wAttrs a
+  if let some n := g.labelOwner then key "labelOwner"; wStr n
   close
 
 def wLocal (v : LocalVar) : EncM Unit := do
@@ -1155,6 +1638,7 @@ def wLocal (v : LocalVar) : EncM Unit := do
   -- Optional, omitted when absent.
   if let some n := v.explicitAlign then key "explicitAlign"; wNat n
   if let some r := v.asmRegister then key "asmRegister"; wStr r
+  if v.notRegisterable then key "notRegisterable"; wBool true
   close
 
 def wBody (b : FunctionBody) : EncM Unit := do
@@ -1181,18 +1665,22 @@ def wFunction (f : FunctionDecl) : EncM Unit := do
   if let some l := f.outputLoc then key "outputLoc"; wPos l
   if !f.declLocs.isEmpty then key "declLocs"; wArr f.declLocs wDeclLoc
   if let some a := f.ownAttrs then key "ownAttrs"; wAttrs a
+  if !f.typeQuals.isNone then key "typeQuals"; wQuals f.typeQuals
   close
 
 def wStringData (s : StringData) : EncM Unit := do
-  openObj "symbol"; wStr s.symbol; key "elem"; wEnum s.elem; key "units"; wUnits s.units
+  openObj "symbol"; wStr s.symbol; key "elem"; wIntKind "elemWidth" s.elem; key "units"; wUnits s.units
   -- Optional, written only when true.
   if s.func then key "func"; wBool true
   close
 
 /-- The encoding of a program as text (compact, with a final newline), its
 `textDepth`, and the first floating constant whose format is not its type's
-(`EncState.badFloat`). -/
-def encodeStringAux (p : Program) : String × Nat × Option String :=
+(`EncState.badFloat`), or else the first integer kind of a width no
+`bits` kind has (`EncState.badWidth`). `caps`: the capabilities the
+document declares (`capabilities`, those of the encoder, unless `p` was
+decoded from a document that declares fewer, `declaredCapabilities`). -/
+def encodeStringAux (p : Program) (caps : Array String := capabilities) : String × Nat × Option String :=
   let body : EncM Unit := do
     key "composites"; wArr p.composites wComposite
     key "enums"; wArr p.enums wEnumInfo
@@ -1207,19 +1695,29 @@ def encodeStringAux (p : Program) : String × Nat × Option String :=
         openObj "template"; wStr a.template; key "loc"; wPos a.loc; wTemplateHex a.bytes; close
     -- Optional too, omitted when empty.
     if !p.builtins.isEmpty then
+      noteBuiltinWidths p.builtins
       key "builtins"; wArr p.builtins fun d => raw (Json.render (builtinToJson d))
     -- Optional too, omitted when empty.
     if !p.pragmas.isEmpty then key "pragmas"; wArr p.pragmas wPragma
     -- Optional too, omitted when empty: the other names of the symbols.
     if !p.sharedGlobals.isEmpty then key "sharedGlobals"; wArr p.sharedGlobals wGlobal
     if !p.sharedFunctions.isEmpty then key "sharedFunctions"; wArr p.sharedFunctions wFunction
+    -- Optional too, omitted when empty: the external symbols used.
+    if !p.usedExternals.isEmpty then key "usedExternals"; wArr p.usedExternals wStr
+    -- Optional too, omitted when empty (#402): the order of the positions
+    -- of different files, each section as `[file, offset]`.
+    if !p.sections.isEmpty then
+      key "sections"; wArr p.sections fun (f, o) => do
+        let i ← fileId f
+        opened; raw "["; wNat i; raw ","; wNat o; closed; raw "]"
     close
-  let ((), st) := body.run { ldFormat := ldFormatOf p.target }
+  let ((), st) := body.run { cold := { ldFormat := ldFormatOf p.target } }
   let head := Json.renderString
-    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ ",\"target\":")
+    ("{\"format\":\"" ++ formatName ++ "\",\"version\":" ++ toString formatVersion ++ capabilitiesText caps ++
+      ",\"target\":")
     p.target
   let head := Json.renderTo (head ++ ",\"files\":") (.arr (st.files.map .str))
-  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat)
+  (head ++ ",\"types\":[" ++ st.types ++ "]" ++ st.out ++ "\n", st.deepest, st.badFloat <|> st.badWidth)
 
 /-- The encoding of a program as text, compact, with a final newline, and
 its `textDepth`. -/
@@ -1256,15 +1754,20 @@ def textDepth (s : String) : Nat := textDepthAux s 0 0 0 false false
 /-- The start of `encodeChecked`'s error for a floating constant whose
 format is not its type's. -/
 def badFloatPrefix : String := "cannot encode a floating constant"
+/-- The start of `encodeChecked`'s refusal of an integer kind of a width
+no `bits` kind has (`EncState.badWidth`). -/
+def badWidthPrefix : String := "cannot encode an integer kind"
 
 /-- The encoding of a program as text, refused when it has a floating
 constant whose bit pattern's format is not its type's (the decoder would
-read it back in the type's format, `EncState.badFloat`), or when it nests
+read it back in the type's format, `EncState.badFloat`), or an integer
+kind of a width no `bits` kind has (which the decoder refuses,
+`EncState.badWidth`), or when it nests
 arrays and objects more deeply than the decoder accepts
 (`Json.Limits.maxDepth`): then the document could not be read back.
 Otherwise `decodeString` inverts it. -/
-def encodeChecked (p : Program) : Except String String :=
-  let (s, d, bad) := encodeStringAux p
+def encodeChecked (p : Program) (caps : Array String := capabilities) : Except String String :=
+  let (s, d, bad) := encodeStringAux p caps
   if let some why := bad then .error s!"cannot encode {why}" else
   let lim : Json.Limits := {}
   if d > lim.maxDepth then
@@ -1295,6 +1798,11 @@ structure DecCtx where
   files : Array String
   /-- The `long double` format of the program's target (`ldFormatOf`). -/
   ldFormat : FloatFormat := .binary64
+  /-- The largest object size of the program's target (`objectMaxOf`). -/
+  objectMax : Nat := 2 ^ 63 - 1
+  /-- The order of the program's positions (`Program.sections`), for the
+  checks of the declarations' scopes. -/
+  order : SectionIndex := {}
 
 abbrev DecM := ReaderT DecCtx (Except DecError)
 
@@ -1465,20 +1973,31 @@ def decPos (j : Json) : DecM SrcPos := do
   return { file, line := ← within "[1]" (decNat l), col := ← within "[2]" (decNat c),
            offset := ← within "[3]" (decNat o) }
 
+/-- A section (`Program.sections`): `[file, offset]`. -/
+def decSection (j : Json) : DecM (String × Nat) := do
+  let #[f, o] ← decArr j | fail "expected a section [file, offset]"
+  let fi ← within "[0]" (decNat f)
+  let some file := (← read).files[fi]? | within "[0]" (fail s!"file index {fi} is out of range")
+  return (file, ← within "[1]" (decNat o))
+
 def decRange (j : Json) : DecM SrcRange := do
   let #[a, b] ← decArr j | fail "expected a range [start, stop]"
   return { start := ← within "[0]" (decPos a), stop := ← within "[1]" (decPos b) }
 
 def decQuals (j : Json) : DecM Quals := do
-  let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align"]
+  let fs ← fieldsOpt j "qualifiers" #["const", "volatile", "restrict"] #["align", "mayAlias"]
   -- An alignment is present only when it is not the type's own (0), and is
   -- a power of 2.
   let align ← fldD fs "align" 0 fun v => do
     let n ← decNat v
     unless n ≥ 2 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2, at least 2"
     pure n
+  -- `mayAlias` is present only when it holds.
+  let mayAlias ← fldD fs "mayAlias" false fun v => do
+    unless (← decBool v) do fail "'mayAlias' is present only when true"
+    pure true
   return { const := ← fld fs "const" decBool, volatile := ← fld fs "volatile" decBool,
-           restrict := ← fld fs "restrict" decBool, align }
+           restrict := ← fld fs "restrict" decBool, align, mayAlias }
 
 def decFunType (j : Json) : DecM FunType := do
   let fs ← fields j "a function type" #["ret", "params", "variadic", "prototyped"]
@@ -1494,6 +2013,19 @@ def decArrayLen (j : Json) : DecM ArrayLen := do
   | "unspecified" => let _ ← fields j "an array length" #["kind"]; return .unspecified
   | k => fail s!"unknown array length kind \"{k}\""
 
+/-- The integer kind `k` of the member `kk` of `fs`, and the width of the
+member `w`, which GCC's type of a bit-field's width (`IntKind.bits`) has:
+the kind of its carrier, and the width (`wIntKind`). -/
+def decIntKind (fs : Array (String × Json)) (kk w : String) : DecM IntKind := do
+  let k : IntKind ← fld fs kk (decEnum "integer kind")
+  match ← fldD fs w none (fun v => some <$> decNat v) with
+  | none => pure k
+  | some n =>
+    let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) n
+    unless IntKind.bitsWidthOK n && b.carrier == k do
+      within s!".{w}" (fail s!"no {n}-bit integer type is carried by \"{JsonEnum.name k}\"")
+    pure b
+
 /-- A type table entry. -/
 def decTypeEntry (j : Json) : DecM QualType := do
   let k ← kindOf j "a type"
@@ -1502,16 +2034,7 @@ def decTypeEntry (j : Json) : DecM QualType := do
     | "void" => do let fs ← fields j "a type" (ks #[]); pure (fs, CType.void)
     | "int" => do
       let fs ← fieldsOpt j "a type" (ks #["k"]) #["width"]
-      let k : IntKind ← fld fs "k" (decEnum "integer kind")
-      -- GCC's type of a bit-field's width (`IntKind.bits`): the kind of its
-      -- carrier, and the width.
-      match ← fldD fs "width" none (fun v => some <$> decNat v) with
-      | none => pure (fs, .int k)
-      | some w =>
-        let b := IntKind.bits ([IntKind.schar, .short, .int, .long, .int128].contains k) w
-        unless IntKind.bitsWidthOK w && b.carrier == k do
-          within ".width" (fail s!"no {w}-bit integer type is carried by \"{JsonEnum.name k}\"")
-        pure (fs, .int b)
+      pure (fs, .int (← decIntKind fs "k" "width"))
     | "enum" => do let fs ← fields j "a type" (ks #["id"]); pure (fs, .enum (← fld fs "id" decNat))
     | "float" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .float (← fld fs "k" (decEnum "floating kind")))
     | "complex" => do let fs ← fields j "a type" (ks #["k"]); pure (fs, .complex (← fld fs "k" (decEnum "floating kind")))
@@ -1611,6 +2134,18 @@ def decBuiltin (j : Json) : DecM Builtin := do
     return .objectSize (← fld fs "type" decNat) (← fldD fs "dynamic" false decBool)
   | "vaArgPack" => plain .vaArgPack
   | "vaArgPackLen" => plain .vaArgPackLen
+  | "elementwise" =>
+    let fs ← fields j "a builtin" #["kind", "op"]
+    return .elementwise (← fld fs "op" (decEnum "elementwise operation"))
+  | "toIntegral" =>
+    let fs ← fields j "a builtin" #["kind", "op"]
+    return .toIntegral (← fld fs "op" (decEnum "rounding to an integral value"))
+  | "copysign" => plain .copysign
+  | "alloca" =>
+    let fs ← fieldsOpt j "a builtin" #["kind"] #["align", "max"]
+    let a ← fldD fs "align" none (some <$> decNat ·)
+    let m ← fldD fs "max" none (some <$> decNat ·)
+    return .alloca a m
   | k => within ".kind" (fail s!"unknown builtin \"{k}\"")
 
 def decRMWOp (j : Json) : DecM AtomicRMWOp := do
@@ -1726,12 +2261,13 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "complexConst" => fields j "an expression" (ks #["re", "im"])
     | "complexPart" => fields j "an expression" (ks #["imag", "e"])
     | "stringLit" => fields j "an expression" (ks #["symbol"])
-    | "sizeofType" | "alignofType" => fields j "an expression" (ks #["operand", "value"])
+    | "sizeofType" | "alignofType" => fieldsOpt j "an expression" (ks #["operand", "value"]) #["erasedVM"]
     | "vlaSizeof" => fields j "an expression" (ks #["operand", "size"])
-    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess"]
+    | "conv" => fieldsOpt j "an expression" (ks #["convKind", "e"]) #["fromCast", "fenvAccess", "replaced"]
     | "unary" => fields j "an expression" (ks #["op", "arithKind", "e"])
     | "deref" => fieldsOpt j "an expression" (ks #["e"]) #["subscript"]
     | "logNot" | "addrOf" => fields j "an expression" (ks #["e"])
+    | "labelAddr" => fields j "an expression" (ks #["function", "label"])
     | "arith" => fieldsOpt j "an expression" (ks #["op", "arithKind", "lhs", "rhs"]) #["fenvAccess"]
     | "cmp" => fieldsOpt j "an expression" (ks #["op", "cmpKind", "lhs", "rhs"]) #["fenvAccess"]
     | "ptrAdd" => fields j "an expression" (ks #["ptr", "idx", "elemSize", "subtract"])
@@ -1751,7 +2287,7 @@ partial def decExpr (j : Json) : DecM Expr := do
     | "vmPtrCompoundAssign" => fields j "an expression" (ks #["lhs", "idx", "elemSize", "subtract"])
     | "vmPtrIncDec" => fields j "an expression" (ks #["pre", "inc", "lhs", "elemSize"])
     | "vlaBoundExpr" => fields j "an expression" (ks #["bound", "size", "rest"])
-    | "call" => fields j "an expression" (ks #["fn", "args", "fnType"])
+    | "call" => fieldsOpt j "an expression" (ks #["fn", "args", "fnType"]) #["generated"]
     | "builtin" => fieldsOpt j "an expression" (ks #["b", "args"]) #["name", "fenvAccess"]
     | "vaArg" => fields j "an expression" (ks #["ap"])
     | "compoundLit" => fields j "an expression" (ks #["name", "init"])
@@ -1787,12 +2323,19 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "complexConst" => return .complexConst (← fld fs "re" (decFloatBits ty)) (← fld fs "im" (decFloatBits ty))
   | "complexPart" => return .complexPart (← bool "imag") (← e "e")
   | "stringLit" => return .stringLit (← fld fs "symbol" decStr)
-  | "sizeofType" => return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value")
-  | "alignofType" => return .alignofType (← fld fs "operand" decTypeRef) (← nat "value")
+  | "sizeofType" =>
+    return .sizeofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
+  | "alignofType" =>
+    return .alignofType (← fld fs "operand" decTypeRef) (← nat "value") (← fldD fs "erasedVM" false decBool)
   | "vlaSizeof" =>
     let t ← fld fs "operand" decTypeRef
     return .vlaSizeof t (← e "size")
-  | "conv" => return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool) (← fenv)
+  | "conv" =>
+    return .conv (← conv "convKind") (← e "e") (← fldD fs "fromCast" false decBool) (← fenv)
+      (← fldD fs "replaced" [] fun v => do
+        let a ← decArrayOf (decEnum "conversion kind") v
+        if a.isEmpty then fail "'replaced' is present only when not empty"
+        pure a.toList)
   | "unary" =>
     let op ← fld fs "op" (decEnum "unary operator")
     return .unary op (← ak) (← e "e")
@@ -1818,6 +2361,7 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "comma" => return .comma (← e "lhs") (← e "rhs")
   | "deref" => return .deref (← e "e") (← fldD fs "subscript" false decBool)
   | "addrOf" => return .addrOf (← e "e")
+  | "labelAddr" => return .labelAddr (← fld fs "function" decStr) (← fld fs "label" decStr)
   | "member" => return .member (← e "e") (← nat "composite") (← nat "index")
   | "bitField" => return .bitField (← e "e") (← nat "composite") (← nat "index")
   | "assign" => return .assign (← e "lhs") (← e "rhs")
@@ -1854,7 +2398,8 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) :
   | "call" =>
     let f ← e "fn"
     let args ← fld fs "args" (decArrayOf decExpr)
-    return .call f args (← fld fs "fnType" decFunType)
+    let ft ← fld fs "fnType" decFunType
+    return .call f args ft (← fldD fs "generated" false decBool)
   | "builtin" =>
     let b ← fld fs "b" decBuiltin
     -- Absent in the documents written before the spelling was kept.
@@ -1933,6 +2478,7 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "default" => let fs ← fields j w #["kind", "s"]; return .default (← s fs "s")
   | "label" => let fs ← fields j w #["kind", "name", "s"]; return .label (← fld fs "name" decStr) (← s fs "s")
   | "goto" => let fs ← fields j w #["kind", "name"]; return .goto (← fld fs "name" decStr)
+  | "computedGoto" => let fs ← fields j w #["kind", "target"]; return .computedGoto (← e fs "target")
   | "break" => let _ ← fields j w #["kind"]; return .break
   | "continue" => let _ ← fields j w #["kind"]; return .continue
   | "ret" => let fs ← fields j w #["kind", "e"]; return .ret (← fld fs "e" (decOpt decExpr))
@@ -1968,16 +2514,56 @@ def decBitField (j : Json) : DecM BitFieldLayout := do
            bitPos := ← fld fs "bitPos" decNat, width := ← fld fs "width" decNat,
            signed := ← fld fs "signed" decBool }
 
+/-- An explicit alignment (`GlobalVar.explicitAlign`, `DeclLoc.alignas`,
+`DeclLoc.gnuAligned`, `Member.alignas`, `Member.gnuAligned`): a power of 2. -/
+def decExplicitAlign (v : Json) : DecM (Option Nat) := do
+  let n ← decNat v
+  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
+  pure (some n)
+
+/-- The alignment of a complete object type for target `t` with the
+composite and enum tables `cs` and `es`, as the checker computes it
+(`Check.alignOfTy`), raised by an aligned typedef's (`Quals.align`) at
+each level; `none` for an incomplete type. For `Member.alignas`'s lower
+bound (C11 6.7.5p4). -/
+def qualAlignOf (t : Target) (cs : Array Composite) (es : Array EnumInfo) : QualType → Option Nat
+  | .mk ty q _ => (tyAlignOf ty).map (max · q.align)
+where
+  tyAlignOf : CType → Option Nat
+    | .void | .function _ => none
+    | .int k => some (t.intLayout k).align
+    | .enum id => (es[id]?).bind fun e => if e.complete then some (t.intLayout e.compatible).align else none
+    | .float k => some (t.floatLayout k).align
+    | .complex k => some (t.complexLayout k).align
+    | .pointer _ | .nullptr => some t.pointer.align
+    | .array (.mk e q _) (.fixed _) | .array (.mk e q _) (.variable _) => (tyAlignOf e).map (max · q.align)
+    | .array _ _ => none
+    | .composite id => (cs[id]?).bind fun c => if c.complete then some c.align else none
+    | .atomic _ _ al => if al = 0 then none else some al
+
 def decMember (j : Json) : DecM Member := do
-  let fs ← fields j "a member" #["name", "type", "offset", "bitField", "align"]
-  return { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
-           offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField),
-           align := ← fld fs "align" decNat }
+  let fs ← fieldsOpt j "a member" #["name", "type", "offset", "bitField", "align"]
+    #["alignas", "gnuAligned", "declRange"]
+  let m : Member :=
+    { name := ← fld fs "name" (decOpt decStr), type := ← fld fs "type" decTypeRef,
+      offset := ← fld fs "offset" decNat, bitField := ← fld fs "bitField" (decOpt decBitField),
+      align := ← fld fs "align" decNat,
+      alignas := ← fldD fs "alignas" none decExplicitAlign,
+      gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
+      declRange := ← fldD fs "declRange" none (some <$> decRange ·) }
+  -- C11 6.7.5p2: no alignment specifier on a bit-field. A member is placed
+  -- at least as aligned as its specifiers ask, packed or not (#117).
+  if m.bitField.isSome && m.alignas.isSome then fail "a bit-field has an alignment specifier (alignas)"
+  for n in [m.alignas, m.gnuAligned].filterMap id do
+    unless n ≤ m.align do
+      fail s!"a member specifies the alignment {n}, above its alignment {m.align}"
+  return m
 
 def decComposite (j : Json) : DecM Composite := do
   let fs ← fieldsOpt j "a composite" #["tag", "isUnion", "members", "size", "align", "complete",
-    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion"]
-  return { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
+    "hasFlexibleArray", "packed", "fileScope", "inFunction"] #["defRange", "transparentUnion", "mayAlias", "linkedForward"]
+  let c : Composite :=
+         { tag := ← fld fs "tag" (decOpt decStr), isUnion := ← fld fs "isUnion" decBool,
            members := ← fld fs "members" (decArrayOf decMember), size := ← fld fs "size" decNat,
            align := ← fld fs "align" decNat, complete := ← fld fs "complete" decBool,
            hasFlexibleArray := ← fld fs "hasFlexibleArray" decBool,
@@ -1985,7 +2571,13 @@ def decComposite (j : Json) : DecM Composite := do
            fileScope := ← fld fs "fileScope" decBool,
            inFunction := ← fld fs "inFunction" decBool,
            defRange := ← fldD fs "defRange" none (some <$> decRange ·),
-           transparentUnion := ← fldD fs "transparentUnion" false decBool }
+           transparentUnion := ← fldD fs "transparentUnion" false decBool,
+           mayAlias := ← fldD fs "mayAlias" false decBool,
+           linkedForward := ← fldD fs "linkedForward" #[] (decArrayOf decNat) }
+  -- Linking's entry of forward declarations is incomplete and tagged.
+  if !c.linkedForward.isEmpty && (c.complete || c.tag.isNone) then
+    fail "a composite with linkedForward entries is complete or untagged"
+  return c
 
 def decEnumerator (j : Json) : DecM (String × Int) := do
   let fs ← fields j "an enumerator" #["name", "value"]
@@ -1993,9 +2585,9 @@ def decEnumerator (j : Json) : DecM (String × Int) := do
 
 def decEnumInfo (j : Json) : DecM EnumInfo := do
   let fs ← fieldsOpt j "an enum" #["tag", "compatible", "fixedUnderlying", "enumerators",
-    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["defRange"]
+    "constantsHaveEnumType", "complete", "fileScope", "inFunction"] #["compatibleWidth", "defRange"]
   return { tag := ← fld fs "tag" (decOpt decStr),
-           compatible := ← fld fs "compatible" (decEnum "integer kind"),
+           compatible := ← decIntKind fs "compatible" "compatibleWidth",
            fixedUnderlying := ← fld fs "fixedUnderlying" decBool,
            enumerators := ← fld fs "enumerators" (decArrayOf decEnumerator),
            constantsHaveEnumType := ← fld fs "constantsHaveEnumType" decBool,
@@ -2034,19 +2626,32 @@ def decDataItem (j : Json) : DecM DataItem := do
   | "float80" => let fs ← fields j w #["kind", "bits"]; return .float80 (← fld fs "bits" (decBits 80))
   | "float128" => let fs ← fields j w #["kind", "bits"]; return .float128 (← fld fs "bits" (decBits 128))
   | "addr" => let fs ← fields j w #["kind", "symbol", "offset"]; return .addr (← fld fs "symbol" decStr) (← fld fs "offset" decInt)
+  | "labelAddr" =>
+    let fs ← fields j w #["kind", "function", "label"]
+    return .labelAddr (← fld fs "function" decStr) (← fld fs "label" decStr)
   | k => within ".kind" (fail s!"unknown data item kind \"{k}\"")
 
 def decGlobalInit (j : Json) : DecM GlobalInit := do
-  let fs ← fieldsOpt j "an initialiser" #["typed", "flat"] #["freeFloat"]
-  return { typed := ← fld fs "typed" decStaticInit, flat := ← fld fs "flat" (decArrayOf decDataItem),
-           freeFloat := ← fldD fs "freeFloat" none (some <$> decPos ·) }
-
-/-- An explicit alignment (`GlobalVar.explicitAlign`, `DeclLoc.alignas`,
-`DeclLoc.gnuAligned`): a power of 2. -/
-def decExplicitAlign (v : Json) : DecM (Option Nat) := do
-  let n ← decNat v
-  unless n ≥ 1 && n &&& (n - 1) == 0 do fail "an alignment must be a power of 2"
-  pure (some n)
+  let fs ← fieldsOpt j "an initialiser" #["typed", "flat"] #["freeFloat", "flexCount"]
+  let typed ← fld fs "typed" decStaticInit
+  let flat ← fld fs "flat" (decArrayOf decDataItem)
+  let freeFloat ← fldD fs "freeFloat" none (some <$> decPos ·)
+  let flexCount ← fldD fs "flexCount" 0 fun v => do
+    let n ← decNat v
+    if n == 0 then fail "flexCount is omitted when 0"
+    if n > (← read).objectMax then fail "flexCount exceeds the target's largest object size"
+    pure n
+  let gi : GlobalInit := { typed, flat, freeFloat, flexCount }
+  -- The extent of an object whose flexible array member is initialised,
+  -- which its flattened items cover (`docs/AST.md`, *Static and thread
+  -- storage*), is an object size too.
+  if gi.flexCount != 0 then
+    let size := gi.flat.foldl (fun n it => n + match it with
+      | .zeros k => k | .int w _ => w | .float32 _ => 4 | .float64 _ => 8
+      | .float80 _ | .float128 _ => 16 | .addr .. | .labelAddr .. => 8) 0
+    if size > (← read).objectMax then
+      within ".flat" (fail s!"the object's extent, {size} bytes, exceeds the target's largest object size")
+  return gi
 
 /-- A declaration's typedef names (`wSpelling`): not empty, and `params`
 not empty and not without a name. -/
@@ -2060,9 +2665,26 @@ def decSpelling (j : Json) : DecM Spelling := do
     fail "the parameters' typedef names (params) are omitted when none has one"
   return sp
 
+/-- A SHA-256 digest: 64 lower-case hexadecimal digits. -/
+def decSha256 (j : Json) : DecM String := do
+  let h ← decStr j
+  unless h.length == 64 && h.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')) do
+    fail "a SHA-256 digest is 64 lower-case hexadecimal digits"
+  return h
+
+/-- A declaration's provenance (`wDeclProvenance`). -/
+def decDeclProvenance (j : Json) : DecM DeclProvenance := do
+  let fs ← fieldsOpt j "a declaration's provenance" #["system", "origin"] #["sha256"]
+  let pv : DeclProvenance :=
+    { system := ← fld fs "system" decBool, origin := ← fld fs "origin" (decEnum "provenance origin"),
+      sha256 := ← fldD fs "sha256" none (some <$> decSha256 ·) }
+  if pv.origin == .marker && pv.sha256.isSome then
+    fail "a declaration whose provenance comes from line markers has no file hash"
+  return pv
+
 def decDeclLoc (j : Json) : DecM DeclLoc := do
   let fs ← fieldsOpt j "a declaration" #["loc", "scope", "status", "storage"]
-    #["implicit", "alignas", "gnuAligned", "spelling"]
+    #["implicit", "alignas", "gnuAligned", "spelling", "provenance", "scopeStart", "scopeEnd"]
   let d : DeclLoc :=
     { loc := ← fld fs "loc" decPos, scope := ← fld fs "scope" (decEnum "declaration scope"),
       status := ← fld fs "status" (decEnum "definition status"),
@@ -2070,7 +2692,30 @@ def decDeclLoc (j : Json) : DecM DeclLoc := do
       implicit := ← fldD fs "implicit" false decBool,
       alignas := ← fldD fs "alignas" none decExplicitAlign,
       gnuAligned := ← fldD fs "gnuAligned" none decExplicitAlign,
-      spelling := ← fldD fs "spelling" {} decSpelling }
+      spelling := ← fldD fs "spelling" {} decSpelling,
+      provenance := ← fldD fs "provenance" none (some <$> decDeclProvenance ·),
+      scopeStart := ← fldD fs "scopeStart" none (some <$> decPos ·),
+      scopeEnd := ← fldD fs "scopeEnd" none (some <$> decPos ·) }
+  -- Both are positions of tokens: lines and columns count from 1.
+  for (k, e) in [("scopeStart", d.scopeStart), ("scopeEnd", d.scopeEnd)] do
+    if let some e := e then
+      unless e.line ≥ 1 && e.col ≥ 1 do fail s!"{k} is not a token's position (line or column 0)"
+  if d.scope == .file && d.scopeEnd.isSome then
+    fail "a file-scope declaration has no scope end (scopeEnd)"
+  if d.implicit && (d.scopeStart.isSome || d.scopeEnd.isSome) then
+    fail "an implicit declaration has no scope start or end (scopeStart, scopeEnd)"
+  -- In the order of the unit (`SectionIndex.key`; in one file, by offset).
+  -- Positions of two files that the sections do not order, as after
+  -- linking, are not checked.
+  let x := (← read).order
+  let le (a b : SrcPos) : Bool := !x.ordered a b || x.le a b
+  let lt (a b : SrcPos) : Bool := !x.ordered a b || x.lt a b
+  if let some st := d.scopeStart then
+    unless le d.loc st do
+      fail "a declaration's declarator ends (scopeStart) before its identifier"
+  if let some e := d.scopeEnd then
+    unless lt d.loc e && d.scopeStart.all (lt · e) do
+      fail "a declaration's scope ends (scopeEnd) before its identifier or its declarator"
   if d.implicit && (d.status, d.storage) != (.declaration, .none) then
     fail "an implicit declaration is a declaration without a storage-class specifier"
   if d.implicit && (d.alignas.isSome || d.gnuAligned.isSome) then
@@ -2105,7 +2750,7 @@ def checkExplicitAlign (e : Option Nat) (align : Nat) : DecM Unit := do
 def decGlobal (j : Json) : DecM GlobalVar := do
   let fs ← fieldsOpt j "an object" #["name", "symbol", "type", "linkage", "status", "threadLocal",
     "tlsModel", "align", "attrs", "init", "readOnly", "loc"] #["outputLoc", "declLocs", "explicitAlign", "common",
-    "ownAttrs"]
+    "nocommon", "ownAttrs", "labelOwner"]
   let g : GlobalVar :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decTypeRef, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2121,7 +2766,11 @@ def decGlobal (j : Json) : DecM GlobalVar := do
       common := ← fldD fs "common" false fun v => do
         unless ← decBool v do fail "'common' is present only when true"
         pure true,
-      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
+      nocommon := ← fldD fs "nocommon" false fun v => do
+        unless ← decBool v do fail "'nocommon' is present only when true"
+        pure true,
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·),
+      labelOwner := ← fldD fs "labelOwner" none (some <$> decStr ·) }
   checkExplicitAlign g.explicitAlign g.align
   within ".declLocs" (checkObjectDecls g.declLocs)
   -- `explicitAlign` is at least each declaration's own (#111).
@@ -2131,17 +2780,22 @@ def decGlobal (j : Json) : DecM GlobalVar := do
         within ".declLocs" (fail s!"a declaration specifies the alignment {n}, above the object's explicitAlign {g.explicitAlign}")
   if g.common && !(g.status == .tentative && g.linkage == .external && !g.threadLocal) then
     fail "a common object is an external tentative definition that is not thread-local"
+  if g.nocommon && !(g.status == .tentative && g.linkage == .external && !g.threadLocal && !g.common) then
+    fail "a nocommon object is an external tentative definition that is not thread-local or common"
   return g
 
 def decLocal (j : Json) : DecM LocalVar := do
   let fs ← fieldsOpt j "a local variable" #["name", "source", "type", "align", "loc"]
-    #["explicitAlign", "asmRegister"]
+    #["explicitAlign", "asmRegister", "notRegisterable"]
   let v : LocalVar :=
     { name := ← fld fs "name" decStr, source := ← fld fs "source" decStr,
       type := ← fld fs "type" decTypeRef, align := ← fld fs "align" decNat,
       loc := ← fld fs "loc" decPos,
       explicitAlign := ← fldD fs "explicitAlign" none decExplicitAlign,
-      asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·) }
+      asmRegister := ← fldD fs "asmRegister" none (some <$> decStr ·),
+      notRegisterable := ← fldD fs "notRegisterable" false fun j => do
+        unless ← decBool j do fail "'notRegisterable' is present only when true"
+        pure true }
   checkExplicitAlign v.explicitAlign v.align
   return v
 
@@ -2164,7 +2818,7 @@ def decBody (j : Json) : DecM FunctionBody := do
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
     "noreturn", "alwaysInline", "noinline", "attrs", "align", "body", "loc"] #["outputLoc", "declLocs",
-    "ownAttrs"]
+    "ownAttrs", "typeQuals"]
   let f : FunctionDecl :=
     { name := ← fld fs "name" decStr, symbol := ← fld fs "symbol" decStr,
       type := ← fld fs "type" decFunType, linkage := ← fld fs "linkage" (decEnum "linkage"),
@@ -2176,7 +2830,8 @@ def decFunction (j : Json) : DecM FunctionDecl := do
       body := ← fld fs "body" (decOpt decBody), loc := ← fld fs "loc" decPos,
       outputLoc := ← fldD fs "outputLoc" none (some <$> decPos ·),
       declLocs := ← fldD fs "declLocs" #[] (decArrayOf decDeclLoc),
-      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·) }
+      ownAttrs := ← fldD fs "ownAttrs" none (some <$> decAttrs ·),
+      typeQuals := ← fldD fs "typeQuals" {} decQuals }
   within ".declLocs" (checkFunctionDecls f.declLocs)
   return f
 
@@ -2185,9 +2840,42 @@ def decTypedef (j : Json) : DecM (String × QualType) := do
   return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
 
 def decStringData (j : Json) : DecM StringData := do
-  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["func"]
-  return { symbol := ← fld fs "symbol" decStr, elem := ← fld fs "elem" (decEnum "integer kind"),
+  let fs ← fieldsOpt j "a string literal object" #["symbol", "elem", "units"] #["elemWidth", "func"]
+  return { symbol := ← fld fs "symbol" decStr, elem := ← decIntKind fs "elem" "elemWidth",
            units := ← fld fs "units" (decArrayOf decNat), func := ← fldD fs "func" false decBool }
+
+/-- Check the `"capabilities"` member of a document (`capabilities`): an
+array of distinct strings. Those this decoder does not know are accepted
+(each is a guarantee of the producer that the decoder does not rely on);
+the member is optional, as in a document written before it existed. -/
+def decCapabilities (j : Json) : DecM Unit := do
+  let cs ← decArrayOf decStr j
+  let mut seen : Std.HashSet String := {}
+  for h : i in [0:cs.size] do
+    if seen.contains cs[i] then
+      within s!"[{i}]" (fail s!"duplicate capability {Json.render (.str cs[i])}")
+    seen := seen.insert cs[i]
+
+/-- The capabilities of this encoder (`capabilities`) that the document
+`j` declares, in that order: those a program decoded from it keeps when it
+is encoded again (`encodeStringAux`). None for a document without the
+member, written before it existed, and none this decoder does not know
+(their members, which it ignores, would be lost). -/
+def declaredCapabilities (j : Json) : Array String :=
+  match j with
+  | .obj top => match top.find? (·.1 == "capabilities") with
+    | some (_, .arr cs) => capabilities.filter fun c => cs.contains (.str c)
+    | _ => #[]
+  | _ => #[]
+
+/-- The `usedExternals` member: strings, strictly increasing (each once,
+sorted by code point, `Program.usedExternals`). -/
+def decUsedExternals (j : Json) : DecM (Array String) := do
+  let us ← decArrayOf decStr j
+  for h : i in [1:us.size] do
+    if !(us[i - 1]! < us[i]) then
+      within s!"[{i}]" (fail s!"{Json.render (.str us[i])} is not after {Json.render (.str us[i - 1]!)}: the symbols are sorted, each once")
+  return us
 
 /-- Decode a program. The format and version are checked first, so a
 document of another version is refused with that reason. -/
@@ -2211,17 +2899,22 @@ def decode (j : Json) : Except DecError Program := do
   | none => throw { id := "json.version", msg := "no \"version\" member" }
   let m : DecM Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
-      "enums", "globals", "functions", "strings", "typedefs"] #["fileAsms", "builtins", "pragmas",
-      "sharedGlobals", "sharedFunctions"]
+      "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
+      "pragmas", "sharedGlobals", "sharedFunctions", "usedExternals", "sections"]
+    fldD fs "capabilities" () decCapabilities
     let target ← fld fs "target" decStr
     let files ← fld fs "files" (decArrayOf decStr)
+    let sections ← withReader (fun c => { c with files }) <|
+      fldD fs "sections" #[] (decArrayOf decSection)
+    if let some e := sectionsError? sections then fail s!"sections: {e}"
+    let order := SectionIndex.of sections
     let entries ← fld fs "types" decArr
     -- Each entry may refer only to the entries before it.
     let mut types : Array QualType := Array.mkEmpty entries.size
     for h : i in [0:entries.size] do
-      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ldFormatOf target }
+      let q ← within s!".types[{i}]" fun _ => decTypeEntry entries[i] { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target }
       types := types.push q
-    withReader (fun _ => { types, files, ldFormat := ldFormatOf target }) do
+    withReader (fun _ => { types, files, ldFormat := ldFormatOf target, objectMax := objectMaxOf target, order }) do
       let composites ← fld fs "composites" (decArrayOf decComposite)
       let enums ← fld fs "enums" (decArrayOf decEnumInfo)
       -- Every composite and enum a type entry names exists, whether or
@@ -2235,6 +2928,32 @@ def decode (j : Json) : Except DecError Program := do
           if id ≥ enums.size then
             within s!".types[{i}].id" (fail s!"enum index {id} is out of range")
         | _ => pure ()
+      -- The completions of a linked forward declaration (`linkedForward`)
+      -- are other entries, complete, not local to a function, of its kind
+      -- and tag.
+      for h : i in [0:composites.size] do
+        let c := composites[i]
+        for j in c.linkedForward do
+          let ok := match composites[j]? with
+            | some d => j != i && d.complete && !d.inFunction && d.isUnion == c.isUnion && d.tag == c.tag
+            | none => false
+          if !ok then
+            within s!".composites[{i}].linkedForward" (fail s!"entry {j} is not a completion of the composite's tag")
+      -- C11 6.7.5p4: a member's `_Alignas` does not reduce the alignment of
+      -- its type (of its element type, for a flexible array member), on a
+      -- target the decoder knows (the checker refuses the others).
+      if let some t := Target.byName? target then
+        for h : ci in [0:composites.size] do
+          for h' : mi in [0:composites[ci].members.size] do
+            let m := composites[ci].members[mi]
+            let some n := m.alignas | continue
+            let ty := match m.type with
+              | .mk (.array e .incomplete) _ _ => e
+              | q => q
+            if let some a := qualAlignOf t composites enums ty then
+              unless a ≤ n do
+                within s!".composites[{ci}].members[{mi}]"
+                  (fail s!"alignas {n} is below the alignment {a} of the member's type")
       return { target, composites, enums,
                globals := ← fld fs "globals" (decArrayOf decGlobal),
                functions := ← fld fs "functions" (decArrayOf decFunction),
@@ -2245,7 +2964,9 @@ def decode (j : Json) : Except DecError Program := do
                  match builtinOfJson v (ignoreUnknown := true) with | .ok d => pure d | .error e => fail e),
                pragmas := ← fldD fs "pragmas" #[] (decArrayOf decPragma),
                sharedGlobals := ← fldD fs "sharedGlobals" #[] (decArrayOf decGlobal),
-               sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction) }
+               sharedFunctions := ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction),
+               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals,
+               sections }
   m { types := #[], files := #[] }
 
 /-- Parse and decode a document. A syntax error has the identifier
@@ -2256,6 +2977,13 @@ def decodeBytes (bs : ByteArray) : Except DecError Program :=
   | .ok j => decode j
 
 def decodeString (s : String) : Except DecError Program := decodeBytes s.toUTF8
+
+/-- `decodeBytes`, with the capabilities the document declares that the
+program keeps (`declaredCapabilities`), to encode it again with. -/
+def decodeBytesWithCapabilities (bs : ByteArray) : Except DecError (Program × Array String) :=
+  match Json.parseBytes bs with
+  | .error e => .error { id := "json.parse", msg := e }
+  | .ok j => return (← decode j, declaredCapabilities j)
 
 /-- Where two programs differ, roughly: the first table entry, object or
 function that is not equal, for messages. -/
@@ -2269,16 +2997,21 @@ def firstDifference (p q : Program) : Option String :=
     arr "strings" p.strings q.strings <|> arr "typedefs" p.typedefs q.typedefs <|>
     arr "fileAsms" p.fileAsms q.fileAsms <|> arr "builtins" p.builtins q.builtins <|>
     arr "pragmas" p.pragmas q.pragmas <|> arr "sharedGlobals" p.sharedGlobals q.sharedGlobals <|>
-    arr "sharedFunctions" p.sharedFunctions q.sharedFunctions
+    arr "sharedFunctions" p.sharedFunctions q.sharedFunctions <|>
+    arr "usedExternals" p.usedExternals q.usedExternals <|>
+    arr "sections" p.sections q.sections
 
-/-- Encode `p`, decode the text, and check that the result is `p`. Returns
-the text. -/
+/-- Encode `p`, decode the text, and check that the result is `p`
+(`ProgramEq.progEq`, which implies equality, `ProgramEq.progEq_sound`, in
+time linear in the programs' sizes in memory: the decoded program shares
+no type node with `p`, and the derived `BEq` compares types as trees,
+issue #298). Returns the text. -/
 def roundTrip (p : Program) : Except String String := do
   let s := encodeString p
   match decodeString s with
   | .error e => throw s!"the encoding does not decode: {e}"
   | .ok q =>
-    if q == p then return s
+    if ProgramEq.progEq q p then return s
     throw s!"decoding the encoding gives a different program (at {(firstDifference p q).getD "?"})"
 
 end LeanCFrontend.Ast.JsonCodec

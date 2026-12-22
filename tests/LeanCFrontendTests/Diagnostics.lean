@@ -128,7 +128,7 @@ def limits : List TestCase := [
   treeFails "initializer nested more than 4096 levels"
     (String.join ((List.range 9).map fun k =>
         s!"typedef {if k == 0 then "int" else s!"T{k - 1}"} T{k}{dims 512};\n") ++ "T8 v = { 1 };")
-    "init.too-deep",
+    "unsupported.init-depth",
   -- C23 6.4.4.5p2, a constraint: a UTF-16 or UTF-32 character constant is
   -- one code unit (GCC only warns; before C23, a warning here too,
   -- tests/elab/warn/char16-too-long.c).
@@ -142,7 +142,7 @@ def limits : List TestCase := [
   -- load calls (GCC emits the call regardless).
   treeFails "libatomic name taken by an object"
     "struct big { char c[32]; };\nint x __asm__(\"__atomic_load\") = 0;\n_Atomic struct big a;\nstruct big f(void) { return a; }"
-    "decl.asm-label",
+    "unsupported.libatomic-name",
   -- On aarch64-linux `va_list` is a structure, so a function can return
   -- one; such a value is not supported outside a function, even where it
   -- is not evaluated.

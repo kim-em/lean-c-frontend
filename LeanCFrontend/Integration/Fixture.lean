@@ -67,11 +67,11 @@ def glob (sym : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.global 
 /-- A local object (here, only parameters). -/
 def loc (name : String) (t : QualType) (l : SrcPos) : Expr := lv (.var (.local name)) t l
 /-- Lvalue conversion: the value of an object, of the unqualified type. -/
-def load (e : Expr) : Expr := rv (.conv .lvalue e false false) e.ty.unqual e.loc
+def load (e : Expr) : Expr := rv (.conv .lvalue e false false []) e.ty.unqual e.loc
 /-- A conversion of kind `k` to `t`, at the operand's position. -/
-def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false false) t e.loc
+def conv (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e false false []) t e.loc
 /-- The conversion of a cast expression, of kind `k` to `t` (`fromCast`). -/
-def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true false) t e.loc
+def castE (k : ConvKind) (t : QualType) (e : Expr) : Expr := rv (.conv k e true false []) t e.loc
 def int (v : Int) (l : SrcPos) : Expr := rv (.intConst v) intT l
 def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bits)) doubleT l
 
@@ -79,7 +79,7 @@ def dbl (bits : BitVec 64) (l : SrcPos) : Expr := rv (.floatConst (.binary64 bit
 `(`, where the call is, and `fnAt` that of the function's name. -/
 def call (sym : String) (ft : FunType) (args : Array Expr) (fnAt at_ : SrcPos) : Expr :=
   let callee := conv .functionDecay (ptrT (q (.function ft))) (glob sym (q (.function ft)) fnAt)
-  rv (.call callee args ft) ft.ret at_
+  rv (.call callee args ft false) ft.ret at_
 
 /-- The parameter `name` of type `t`, declared at `l`. -/
 def param (name : String) (t : QualType) (align : Nat) (l : SrcPos) : Param :=
@@ -120,16 +120,20 @@ structure, which every program carries (`docs/AST.md`, *Builtins*). -/
 def vaListTag : Composite :=
   { tag := some "__va_list_tag", isUnion := false,
     members := #[
-      { name := some "gp_offset", type := q (.int .uint), offset := 0 },
-      { name := some "fp_offset", type := q (.int .uint), offset := 4 },
-      { name := some "overflow_arg_area", type := ptrT (q .void), offset := 8 },
-      { name := some "reg_save_area", type := ptrT (q .void), offset := 16 }],
+      { name := some "gp_offset", type := q (.int .uint), offset := 0, align := 4 },
+      { name := some "fp_offset", type := q (.int .uint), offset := 4, align := 4 },
+      { name := some "overflow_arg_area", type := ptrT (q .void), offset := 8, align := 8 },
+      { name := some "reg_save_area", type := ptrT (q .void), offset := 16, align := 8 }],
     size := 24, align := 8, complete := true, hasFlexibleArray := false, packed := false }
 
 def program (globals : Array GlobalVar) (functions : Array FunctionDecl)
-    (strings : Array StringData := #[]) : Program :=
+    (strings : Array StringData := #[]) (usedExternals : Array String := #[]) : Program :=
   { target := "x86_64-linux", composites := #[vaListTag], enums := #[], globals, functions,
-    strings }
+    strings, usedExternals }
+
+/-- The program `p` of the unit `file`: one section, the whole file
+(`Program.sections`, #402). -/
+def inFile (file : String) (p : Program) : Program := { p with sections := #[(file, 0)] }
 
 /-- `int (int, int)` -/
 def addType : FunType := .mk intT [intT, intT] false true
@@ -162,7 +166,7 @@ def mainResult : Expr :=
   rv (.cond (rv (.cmp .eq (.signed 32) sum (int 42 (a 3 44 82)) false) intT (a 3 41 79))
     (int 0 (a 3 49 87)) (int 1 (a 3 53 91))) intT (a 3 47 85)
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program
     #[externObj "counter" intT 4 (a 1 12 11)]
     #[externFn "add" addType (a 2 5 24),
@@ -170,8 +174,9 @@ def unitA : Program :=
       -- elaborator adds that `return 0`, at the definition's start.
       defFn "main" mainType #[] #[.ret (some mainResult), .ret (some (int 0 (a 3 1 39)))]
         (a 3 5 43)]
+    (usedExternals := #["add", "counter"])
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   program
     #[{ asDefined (externObj "counter" intT 4 (b 1 5 4)) with
         init := some { typed := .scalar (int 40 (b 1 15 14)), flat := #[.int 4 40] } }]
@@ -268,7 +273,7 @@ def mainResult : Expr :=
   rv (.cond (and_ (and_ (and_ c1 c2 (a 13 37 299)) c3 (a 13 57 319)) c4 (a 13 70 332))
     (int 0 (a 13 86 348)) (int 1 (a 13 90 352))) intT (a 13 84 346)
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program
     #[externObj "counter" intT 4 (a 2 12 35),
       externObj "ticks" intT 4 (a 3 26 69) (threadLocal := true),
@@ -282,15 +287,16 @@ def unitA : Program :=
         #[.expr hitsPlus2, .expr ticksUpdate, .expr putsGreeting, .ret (some mainResult),
           .ret (some (int 0 (a 9 1 190)))]
         (a 9 5 194)]
+    (usedExternals := #["add", "counter", "greeting", "half", "hits", "puts", "third", "ticks"])
 
 /-- The string literal `"hello from b.c"`, as the anonymous read-only array
-`.str.0` (a name no C identifier can have). -/
+`.str.greeting.0`, owned by `greeting` (a name no C identifier can have). -/
 def greetingText : StringData :=
-  { symbol := ".str.0", elem := .char, units := "hello from b.c".toList.toArray.map (·.toNat) |>.push 0 }
+  { symbol := ".str.greeting.0", elem := .char, units := "hello from b.c".toList.toArray.map (·.toNat) |>.push 0 }
 
 def strArrayT : QualType := q (.array charT (.fixed 15))
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   let defn (g : GlobalVar) (typed : StaticInit) (flat : Array DataItem) : GlobalVar :=
     { asDefined g with init := some { typed, flat } }
   program
@@ -301,8 +307,8 @@ def unitB : Program :=
       asDefined (externObj "hits" atomicLongT 8 (b 3 14 60)) .tentative,
       defn (externObj "greeting" (ptrT constCharT) 8 (b 4 13 78))
         (.scalar (conv .pointerToPointer (ptrT constCharT)
-          (conv .arrayDecay (ptrT charT) (lv (.stringLit ".str.0") strArrayT (b 4 24 89)))))
-        #[.addr ".str.0" 0],
+          (conv .arrayDecay (ptrT charT) (lv (.stringLit ".str.greeting.0") strArrayT (b 4 24 89)))))
+        #[.addr ".str.greeting.0" 0],
       { defn (externObj "table" (q (.array intT (.fixed 3))) 4 (b 5 12 118))
           (.array #[.scalar (int 1 (b 5 24 130)), .scalar (int 2 (b 5 27 133)), .scalar (int 3 (b 5 30 136))])
           #[.int 4 1, .int 4 2, .int 4 3] with
@@ -363,7 +369,7 @@ def sizeT : QualType := q (.int .ulong)
 def bound : String := "__vla_bound.0"
 def vlaT : QualType := q (.array intT (.variable bound))
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program #[]
     #[externFn "total" totalType (a 1 5 4),
       defFn "main" mainType #[]
@@ -373,6 +379,7 @@ def unitA : Program :=
             (int 0 (a 2 42 59)) (int 1 (a 2 46 63))) intT (a 2 40 57))),
           .ret (some (int 0 (a 2 1 18)))]
         (a 2 5 22)]
+    (usedExternals := #["total"])
 
 /-- The canonical size of `v`: its length times the element size, in
 `size_t`. -/
@@ -386,7 +393,7 @@ def elem (i : Expr) (vAt at_ : SrcPos) : Expr :=
 
 def nAt (l : SrcPos) : Expr := load (loc "n" intT l)
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   let total := defFn "total" totalType #[param "n" intT 4 (b 1 15 14)]
     #[.vlaBound bound (nAt (b 2 9 27)),
       .vlaAlloc "v" (vSize (b 2 7 25)) 4,
@@ -407,7 +414,9 @@ def unitB : Program :=
     #[{ total with body := some { body with
         -- The bound is at the array declarator's `[`.
         locals := #[{ name := bound, type := sizeT, align := 8, loc := b 2 8 26 },
-                    { name := "v", source := "v", type := vlaT, align := 4, loc := b 2 7 25 }],
+                    -- (Subscripted: the array decays, #285.)
+                    { name := "v", source := "v", type := vlaT, align := 4, loc := b 2 7 25,
+                      notRegisterable := true }],
         body := match body.body with
           | .block _ ss => .block #[bound] ss
           | s => s } }]
@@ -443,7 +452,7 @@ def b := pos "b.c"
 /-- `int (int)` -/
 def twiceType : FunType := .mk intT [intT] false true
 
-def unitA : Program :=
+def unitA : Program := inFile "a.c" <|
   program #[]
     #[externFn "twice" twiceType (a 1 5 4),
       defFn "main" mainType #[]
@@ -453,6 +462,7 @@ def unitA : Program :=
             (int 0 (a 2 43 58)) (int 1 (a 2 47 62))) intT (a 2 41 56))),
           .ret (some (int 0 (a 2 1 16)))]
         (a 2 5 20)]
+    (usedExternals := #["twice"])
 
 /-- The `asm` statement: one output in a general register, written, and
 one input in a general register; not volatile (it has an output and is
@@ -463,7 +473,7 @@ def asmInfo : AsmInfo :=
     inputs := #[{ constraint := { places := [.reg .r] } }],
     loc := b 3 3 30 }
 
-def unitB : Program :=
+def unitB : Program := inFile "b.c" <|
   let twice := defFn "twice" twiceType #[param "x" intT 4 (b 1 15 14)]
     #[.init "r" #[],
       .asm asmInfo #[loc "r" intT (b 3 37 64)] #[load (loc "x" intT (b 3 46 73))],

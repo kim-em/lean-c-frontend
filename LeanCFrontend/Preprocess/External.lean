@@ -8,6 +8,7 @@ import LeanCFrontend.Preprocess.Predefined
 import LeanCFrontend.Preprocess.Headers
 import LeanCFrontend.Util.Str
 import Std.Data.HashSet
+import Std.Data.HashMap
 
 /-!
 # The external preprocessor
@@ -82,12 +83,17 @@ structure CppEnv where
   predefined macros of this frontend (GCC 15's `__STDC_EMBED_FOUND__`, for
   example): the command line undefines them. -/
   hostOnlyMacros : Array String := #[]
-  /-- The directories of `CPATH` from the frontend's environment. -/
+  /-- The directories of `CPATH` from the frontend's environment, as
+  written. Each run drops those that are then the directory of the
+  frontend's own headers (`CppEnv.forRun`). -/
   cpathDirs : Array String := #[]
-  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment. -/
+  /-- The directories of `C_INCLUDE_PATH` from the frontend's environment,
+  as written. Each run drops those that are then the directory of the
+  frontend's own headers (`CppEnv.forRun`). -/
   cIncludePathDirs : Array String := #[]
   /-- The directory of the frontend's own headers (`Headers.materialise`);
-  empty for none. -/
+  empty for none. A run with the setting `minimalMath` uses its sibling of
+  the minimal headers instead (`CppEnv.forRunWith`). -/
   frontendIncludeDir : String := ""
   deriving Repr, Inhabited, BEq
 
@@ -135,6 +141,76 @@ current directory. An empty value contributes nothing. -/
 def splitSearchPath (v : String) : Array String :=
   if v.isEmpty then #[] else
   (v.splitOn ":").toArray.map fun d => if d.isEmpty then "." else d
+
+/-- An operand that the host driver must read as a path: one that starts
+with `@` would be an `@file` response file, and one that starts with `-` an
+option (`-I -` is GCC's obsolete `-I-`), so both are passed as `./...`. -/
+def protectAt (s : String) : String :=
+  if s.startsWith "@" || s.startsWith "-" then "./" ++ s else s
+
+/-- A directory of `CPATH` or `C_INCLUDE_PATH`, or the directory of the
+frontend's own headers, as an operand of `-I` or `-isystem` that the host
+driver reads as the very path (`protectAt`), and not under the sysroot: as
+`-I` and `-isystem` operands, GCC reads a leading `=` or `$SYSROOT` as the
+sysroot (GCC manual, *Directory Options*), and Clang a leading `=` of `-I`.
+GCC reads the directories of `CPATH` and `C_INCLUDE_PATH` literally, and
+Clang those of `C_INCLUDE_PATH` (established with both as black boxes,
+with and without `--sysroot`; Clang reads a `CPATH` directory as `-I`).
+The frontend gives the variables GCC's meaning on both, so such a path is
+passed as `./...` too. The alias filter (`dropOwnDir`) resolves the same
+operand. -/
+def literalDir (s : String) : String :=
+  if s.startsWith "=" || s.startsWith "$SYSROOT" then "./" ++ s else protectAt s
+
+/-- The directories of `dirs` (from `CPATH` or `C_INCLUDE_PATH`) but those
+that are now the directory `own` of the frontend's own headers (#288), by
+real path (`realpath`) of the path the command line passes (`literalDir`):
+a symbolic link to it, a spelling with `..` or `.`, the directory under its
+own name, and its real path when its own name has a symbolic link in it.
+The command line passes the directory once, under its own name and at its
+own place (`cppArgs`), so that the bundled headers are found there, before
+the directories after it, and named by it, as without such an entry. A
+directory that `realpath` does not show to be the same (under a bind
+mount) is kept. The paths are resolved when called, against the working
+directory and the links of that moment, so a probed environment keeps the
+variables' directories as they are written and each run filters them
+(`CppEnv.forRun`). -/
+def dropOwnDir (own : String) (dirs : Array String) : IO (Array String) := do
+  let real (p : String) : IO (Option String) := do
+    try
+      if ← System.FilePath.isDir p then return some (← IO.FS.realPath p).toString
+      return none
+    catch _ => return none
+  if own.isEmpty then return dirs
+  let some r ← real (literalDir own) | return dirs
+  dirs.filterM fun d => return (← real (literalDir d)) != some r
+
+/-- The environment for one preprocessing run or command line: `env` with
+the `CPATH` and `C_INCLUDE_PATH` directories that are the directory of the
+frontend's own headers at this moment dropped (`dropOwnDir`, #288). The
+probed environment keeps them as written, since it can be reused after the
+working directory or a symbolic link changes. -/
+def CppEnv.forRun (env : CppEnv) : IO CppEnv := do
+  return { env with cpathDirs := ← dropOwnDir env.frontendIncludeDir env.cpathDirs,
+                    cIncludePathDirs := ← dropOwnDir env.frontendIncludeDir env.cIncludePathDirs }
+
+/-- `forRun`, and with the setting `minimalMath` (`minimal`) the directory
+of the minimal headers (`Headers.headersFor true`) in place of the probed
+one: its sibling `Headers.minimalSibling`, which is written first (see
+`Headers.materialiseIn`) for `write`, and also dropped from the `CPATH`
+and `C_INCLUDE_PATH` directories. The probed environment names the
+directory of the full headers alone, so one probe serves both settings,
+and the full headers' directory, and so its name, are those of a run
+without the setting. -/
+def CppEnv.forRunWith (env : CppEnv) (minimal : Bool) (write : Bool := false) :
+    IO (Except String CppEnv) := do
+  let env ← env.forRun
+  if !minimal || env.frontendIncludeDir.isEmpty then return .ok env
+  let d := Headers.minimalSibling env.frontendIncludeDir
+  if write then
+    if let .error e ← Headers.materialiseIn d (minimal := true) then return .error e
+  return .ok { env with frontendIncludeDir := d, cpathDirs := ← dropOwnDir d env.cpathDirs,
+                        cIncludePathDirs := ← dropOwnDir d env.cIncludePathDirs }
 
 /-- The marker that starts each output line of the `-undef` probe. -/
 def probeMarker : String := "__lean_cfront_probe__"
@@ -204,6 +280,10 @@ structure LimitedOutput where
   /-- Whether the standard error exceeded its limit; the process was then
   killed, and `stdout` and `stderr` are empty. -/
   errExceeded : Bool := false
+  /-- The bytes of the standard output when they are not UTF-8: `stdout` is
+  then their decoding with each byte that is not UTF-8 replaced by U+FFFD
+  (`String.fromUTF8Lossy`), which `nonUtf8Diagnostics` locates. -/
+  stdoutBytes : Option ByteArray := none
 
 /-- Read `h` to its end, but at most `limit` bytes: `none` beyond that. -/
 def readAtMost (h : IO.FS.Handle) (limit : Nat) : IO (Option ByteArray) :=
@@ -243,23 +323,25 @@ def runLimited (cmd : String) (args : Array String) (limit errLimit : Nat)
     if out?.isNone then child.kill
     let err? ← IO.ofExcept errTask.get
     let exitCode ← child.wait
-    let decode (what : String) (b : ByteArray) : IO String :=
-      match String.fromUTF8? b with
-      | some s => pure s
-      | none => throw (IO.userError s!"the {what} of '{cmd}' is not valid UTF-8")
     match err?, out? with
     | none, _ => return .ok { exitCode, stdout := "", stderr := "", errExceeded := true }
     | some err, none =>
-      return .ok { exitCode, stdout := "", stderr := ← decode "standard error" err, exceeded := true }
+      return .ok { exitCode, stdout := "", stderr := String.fromUTF8Lossy err, exceeded := true }
     | some err, some out =>
-      return .ok { exitCode, stdout := ← decode "standard output" out,
-                   stderr := ← decode "standard error" err }
+      -- Diagnostics that are not UTF-8 (a `#warning` with such a byte) are
+      -- kept, with U+FFFD, so that the output is still checked.
+      let stderr := String.fromUTF8Lossy err
+      match String.fromUTF8? out with
+      | some stdout => return .ok { exitCode, stdout, stderr }
+      | none => return .ok { exitCode, stdout := String.fromUTF8Lossy out, stderr, stdoutBytes := some out }
   catch e =>
     return .error s!"cannot run '{cmd}': {e}"
 
-/-- The macros that an elaboration profile adds to `predefinedMacros`. -/
+/-- The macros that an elaboration profile, or the minimal `<math.h>`, adds to
+`predefinedMacros`. -/
 def profileMacroNames : List String :=
-  ((predefinedMacros Target.x86_64_linux Dialect.default (p := Profile.rejectAll)).map (·.name)).filter
+  ((predefinedMacros Target.x86_64_linux Dialect.default (p := Profile.rejectAll) (minimalMath := true)).map
+    (·.name)).filter
     fun n => !((predefinedMacros Target.x86_64_linux Dialect.default).map (·.name)).contains n
 
 /-- Probe the host compiler for the options `opts` (compiler, dialect and
@@ -463,17 +545,13 @@ def macroAction (env : CppEnv) (m : MacroDef) : MacroAction :=
 over a host definition. GCC warns about each of these; the warning is
 filtered out (`filterRedefinitions`). -/
 def redefinedMacros (env : CppEnv) (opts : Options) : List String :=
-  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile)).filter
+  ((standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath)).filter
     (macroAction env · == .redefine)).map (·.name)
 
-/-- An operand that the host driver must read as a path: one that starts
-with `@` would be an `@file` response file, and one that starts with `-` an
-option (`-I -` is GCC's obsolete `-I-`), so both are passed as `./...`. -/
-def protectAt (s : String) : String :=
-  if s.startsWith "@" || s.startsWith "-" then "./" ++ s else s
-
 /-- The arguments (after the compiler name) of the preprocessing command for
-`file`. The output goes to standard output. -/
+`file`. The output goes to standard output. The `CPATH` and
+`C_INCLUDE_PATH` directories are passed as `env` has them: a run filters
+them first (`CppEnv.forRun`). -/
 def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id.run do
   let caret := match env.family with
     | .gcc => "-fno-diagnostics-show-caret"
@@ -481,12 +559,12 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   let mut args : Array String :=
     opts.target.ccFlags.toArray ++ #["-E", "-x", "c", env.stdFlag, "-undef", "-nostdinc", caret]
   for d in env.cIncludePathDirs do
-    args := args ++ #["-isystem", protectAt d]
+    args := args ++ #["-isystem", literalDir d]
   if !env.frontendIncludeDir.isEmpty then
-    args := args ++ #["-isystem", protectAt env.frontendIncludeDir]
+    args := args ++ #["-isystem", literalDir env.frontendIncludeDir]
   for d in env.systemIncludeDirs do
     args := args ++ #["-isystem", d]
-  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) do
+  for m in standardMacros opts.dialect ++ predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath) do
     match macroAction env m with
     | .define => args := args.push ("-D" ++ m.toDefineArg)
     | .keep => pure ()
@@ -500,7 +578,7 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   -- A macro the host keeps under `-undef` that is not ours for these options
   -- (one that the profile omits, such as `__SIZEOF_INT128__`).
   let ours := (standardMacros opts.dialect ++
-    predefinedMacros opts.target opts.dialect (p := opts.profile)).map (·.name)
+    predefinedMacros opts.target opts.dialect (p := opts.profile) (minimalMath := opts.minimalMath)).map (·.name)
   for (n, _) in env.undefKept do
     if !ours.contains n then args := args.push ("-U" ++ n)
   -- The host's own macros describe the host, not this frontend.
@@ -511,7 +589,7 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   for d in opts.includeDirs do
     args := args ++ #["-I", protectAt d]
   for d in env.cpathDirs do
-    args := args ++ #["-I", protectAt d]
+    args := args ++ #["-I", literalDir d]
   -- A joined `-D`/`-U` keeps the option and its operand in one argument;
   -- an empty operand is passed separately so it is not lost.
   let joined (opt a : String) : Array String := if a.isEmpty then #[opt, a] else #[opt ++ a]
@@ -524,8 +602,28 @@ def cppArgs (env : CppEnv) (opts : Options) (file : String) : Array String := Id
   -- through a macro after the user's `-D` and `-U`, which the features
   -- header removes (`Headers.features`), as the built-in preprocessor
   -- answers from the profile (`InternalCpp.Config.noLibcBuiltins`).
-  if !env.frontendIncludeDir.isEmpty && opts.profile.rejects .libcBuiltin then
-    args := args.push ("-D" ++ Headers.noLibcBuiltinsMacro)
+  -- The macro is removed, then defined when the profile says so, so that
+  -- a user's `-D` or `-U` of it cannot change the answers, and its `-D`
+  -- never redefines the user's (which the host would warn about). The
+  -- header removes it, so the source never sees it, as with the built-in
+  -- preprocessor, which removes the user's (`Headers.privateFlags`).
+  let flag (on : Bool) (m : String) (args : Array String) : Array String :=
+    let args := args.push ("-U" ++ m)
+    if on then args.push ("-D" ++ m) else args
+  if !env.frontendIncludeDir.isEmpty then
+    args := flag (opts.profile.rejects .libcBuiltin) Headers.noLibcBuiltinsMacro args
+  -- So do the alloca builtins, from the alloca class alone
+  -- (`InternalCpp.Config.noAllocaBuiltins`).
+  if !env.frontendIncludeDir.isEmpty then
+    args := flag (opts.profile.rejects .alloca) Headers.noAllocaMacro args
+  -- So does `__has_extension(c_atomic)`, from the atomics class alone, in
+  -- the same way (`InternalCpp.Config.noAtomics`).
+  if !env.frontendIncludeDir.isEmpty then
+    args := flag (opts.profile.rejects .atomics) Headers.noAtomicsMacro args
+  -- So do the elementwise builtins, from the option alone, in the same way
+  -- (`InternalCpp.Config.elementwiseBuiltins`).
+  if !env.frontendIncludeDir.isEmpty then
+    args := flag opts.elementwiseBuiltins Headers.elementwiseBuiltinsMacro args
   if !env.frontendIncludeDir.isEmpty then
     args := args ++ #["-include", protectAt (env.frontendIncludeDir ++ "/" ++ Headers.featuresName)]
   for f in opts.preIncludes do
@@ -589,9 +687,10 @@ def isExcerpt (s : String) : Bool :=
 kept verbatim, including leading spaces (GCC and Clang print a relative
 name such as `' leading.c'` as it was given), but a source-excerpt line is
 not a location unless `excerptOk` (for a file name known from the line
-markers, such as `'  27 | warn.c'`). -/
+markers, such as `'  27 | warn.c'`), and neither is an empty name, unless
+`excerptOk` (`#line 5 "\0.c"` names the empty file, as GCC reads it). -/
 def parseLocation? (s : String) (excerptOk := false) : Option SrcPos :=
-  let ok (f : String) := !f.isEmpty && (excerptOk || !isExcerpt f)
+  let ok (f : String) := excerptOk || (!f.isEmpty && !isExcerpt f)
   match (s.splitOn ":").reverse with
   | c :: l :: fileRev =>
     let f := ":".intercalate fileRev.reverse
@@ -620,11 +719,12 @@ def isDriverName (compiler s : String) : Bool :=
 /-- The base name of a command. -/
 def baseName (cmd : String) : String := ((cmd.splitOn "/").getLast?).getD cmd
 
-/-- The file name of a line marker of the preprocessed text (`# 20 "name"`,
-optionally followed by flags), with its escapes undone: GCC escapes `"` and
-`\`, and Clang also writes other characters as C escapes (`\t`, octal).
-`none` for any other line. -/
-def lineMarkerFile? (line : String) : Option String := do
+/-- The bytes of the file name of a line marker of the preprocessed text
+(`# 20 "name"`, optionally followed by flags), with its escapes undone:
+GCC escapes `"`, `\` and a newline, and Clang also writes other characters
+as C escapes (`\t`, octal: `"f\351.c"` for the byte 0xE9). `none` for any
+other line. -/
+def lineMarkerBytes? (line : String) : Option ByteArray := do
   -- Every other line is rejected before it is decoded: a line can be as long
   -- as the whole preprocessed text (a string literal of many megabytes).
   if !line.startsWith "# " then none
@@ -650,8 +750,11 @@ def lineMarkerFile? (line : String) : Option String := do
           | 't' => '\t' | 'v' => '\x0b' | c => c
         go fuel rest (acc ++ e.toString.toUTF8)
     | fuel + 1, c :: rest => go fuel rest (acc ++ c.toString.toUTF8)
-  let bytes ← go (cs.length + 1) cs ByteArray.empty
-  String.fromUTF8? bytes
+  go (cs.length + 1) cs ByteArray.empty
+
+/-- The file name of a line marker (`lineMarkerBytes?`), if it is UTF-8. -/
+def lineMarkerFile? (line : String) : Option String :=
+  (lineMarkerBytes? line).bind String.fromUTF8?
 
 /-- The file names of the line markers of preprocessed text: the presumed
 names of every file that the host preprocessor was in. -/
@@ -666,6 +769,122 @@ def lineMarkerFiles (text : String) : Array String := Id.run do
           seen := seen.insert f
           files := files.push f
   return files
+
+/-- The presumed line of a line marker (`# 20 "name"`): the line of the
+line that follows it. -/
+def lineMarkerLine? (line : String) : Option Nat := do
+  if !line.startsWith "# " then none
+  let num := ((line.drop 2).takeWhile Char.isDigit).toString
+  if num.isEmpty then none
+  num.toNat?
+
+/-- Whether `b` can be part of an identifier in the preprocessed text. -/
+@[inline] private def isIdByte (b : UInt8) : Bool :=
+  (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122) || (b ≥ 48 && b ≤ 57) || b == 95 || b == 36 ||
+  b ≥ 0x80
+
+/-- Scan the bytes from `i` to `stop` of one line of preprocessed text for
+the start of a GNU raw string literal (`R"x(`, also with the prefixes `L`,
+`u`, `U` and `u8`) that the line does not close, outside other literals:
+its closing `)x"`, if there is one. `open?` is the closing of a raw string
+that an earlier line opened. GCC keeps the line breaks of a raw string, so
+its lines are not line markers. -/
+def rawStringOpen (bs : ByteArray) (i stop : Nat) (open? : Option ByteArray) :
+    Option ByteArray := Id.run do
+  let at_ (j : Nat) : UInt8 := if j < stop then bs[j]! else 0
+  -- `close` at `j`?
+  let isAt (j : Nat) (close : ByteArray) : Bool := Id.run do
+    if j + close.size > stop then return false
+    for k in [0:close.size] do
+      if bs[j + k]! != close[k]! then return false
+    return true
+  let mut j := i
+  let mut cur := open?
+  for _ in [i:stop + 1] do
+    if j ≥ stop then break
+    if let some close := cur then
+      if isAt j close then
+        j := j + close.size
+        cur := none
+      else j := j + 1
+      continue
+    let b := at_ j
+    if b == 34 || b == 39 then
+      -- An ordinary literal, to its closing quote.
+      let mut k := j + 1
+      while k < stop && at_ k != b do
+        k := if at_ k == 92 then k + 2 else k + 1
+      j := k + 1
+    else if isIdByte b then
+      let mut k := j
+      while k < stop && isIdByte (at_ k) do k := k + 1
+      let word := bs.extract j k
+      let raw := word.size ≤ 3 && word.size ≥ 1 && word[word.size - 1]! == 82 &&
+        (word.size == 1 || word == "LR".toUTF8 || word == "uR".toUTF8 || word == "UR".toUTF8 ||
+         word == "u8R".toUTF8)
+      if raw && at_ k == 34 then
+        -- The delimiter, up to `(`.
+        let mut e := k + 1
+        while e < stop && e < k + 18 && at_ e != 40 && at_ e != 34 && at_ e != 32 do e := e + 1
+        if at_ e == 40 then
+          cur := some (ByteArray.mk #[41] ++ bs.extract (k + 1) e ++ ByteArray.mk #[34])
+          j := e + 1
+        else j := k
+      else j := k
+    else j := j + 1
+  return cur
+
+/-- The diagnostics `Str.nonUtf8Id` for preprocessed text `bs` that is not
+UTF-8: one for each line with such a byte, at the first one, located by the
+line markers (its column is its byte column in the preprocessed line, as
+for the other diagnostics of the external preprocessor), and at most
+`Str.nonUtf8Limit`, as with the built-in preprocessor. A line marker whose
+file name has such a byte is one of those lines, at the line where it is.
+Comments are gone from the preprocessed text, so each such byte is in a
+token or a file name (docs/PREPROCESSING.md, *Source bytes*). -/
+def nonUtf8Diagnostics (bs : ByteArray) : Array Diagnostic := Id.run do
+  let mut diags : Array Diagnostic := #[]
+  let mut file := ""
+  let mut line := 1
+  let mut start := 0
+  let mut raw : Option ByteArray := none
+  for _ in [0:bs.size + 1] do
+    if start ≥ bs.size || diags.size ≥ Str.nonUtf8Limit then break
+    let mut stop := start
+    while h : stop < bs.size do
+      if bs[stop] == 10 then break
+      stop := stop + 1
+    let bad := Str.firstNonUtf8 bs start stop
+    if let some p := bad then
+      let pos : SrcPos := { file, line, col := p - start + 1 }
+      diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message bs[p]!)
+        (some ⟨pos, pos⟩))
+    -- A line marker (not inside a raw string literal), whose name is
+    -- decoded: an escape can make it not UTF-8 (Clang's `"f\351.c"`).
+    let marker := if raw.isSome || stop - start < 3 || bs[start]! != 35 || bs[start + 1]! != 32
+      then none else
+      let text := String.fromUTF8Lossy (bs.extract start stop)
+      match lineMarkerLine? text, lineMarkerBytes? text with
+      | some n, some f => some (n, f)
+      | _, _ => none
+    match marker with
+    | some (n, f) =>
+      if bad.isNone then
+        if let some q := Str.firstNonUtf8 f 0 f.size then
+          -- At the name's first character.
+          let col := ((List.range (stop - start)).find? (bs[start + ·]! == 34)).getD 0 + 2
+          let pos : SrcPos := { file, line, col }
+          diags := diags.push (Diagnostic.error Str.nonUtf8Id (Str.nonUtf8Message f[q]!)
+            (some ⟨pos, pos⟩))
+      file := String.fromUTF8Lossy f; line := n
+    | none =>
+      raw := rawStringOpen bs start stop raw
+      line := line + 1
+    start := stop + 1
+  if diags.size ≥ Str.nonUtf8Limit then
+    diags := diags.modify (diags.size - 1) fun d =>
+      { d with notes := d.notes ++ [{ message := Str.nonUtf8LimitNote }] }
+  return diags
 
 /-- The known file names of a preprocessing run (`lineMarkerFiles`), indexed
 once for all its diagnostics: the names, and their lengths. -/
@@ -704,41 +923,68 @@ lines are diagnostics, recognised in this order:
 
 The message may be empty (Clang prints `f.c:1:2: error:` for a bare
 `#error`). Context lines (`In file included from`, source excerpts, counts)
-are not diagnostics. `compiler` is the base name of the host compiler. -/
-def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
-    Option Diagnostic :=
+are not diagnostics. `compiler` is the base name of the host compiler.
+
+The same rules find the host's notices that it crashed (`parseHostLine`):
+`internal compiler error` or `confused by earlier errors, bailing out`
+takes the place of the severity word. -/
+inductive HostLine where
+  | diag (d : Diagnostic)
+  | crash
+  deriving Inhabited
+
+/-- The kind of the `: `-separated part `s` of a host line: a severity
+word, or a crash marker (`none`; `HostLine.crash`). -/
+def lineKindOf? (s : String) : Option (Option Severity) :=
+  match severityOf? s with
+  | some sev => some (some sev)
+  | none =>
+    if s == "internal compiler error" || s == "confused by earlier errors, bailing out" then some none
+    else none
+
+/-- One line of host-compiler stderr as a diagnostic or a crash notice, by
+the rules of `parseHostDiagnostic`, with a crash marker (`lineKindOf?`)
+counting as a severity word, except after an arbitrary program prefix
+(the last rule), where only a severity word counts. -/
+def parseHostLine (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
+    Option HostLine :=
   let line := Str.trimRight line
   if line.isEmpty then none else
   -- A trailing `severity:` has an empty message.
   let parts := ((if line.endsWith ":" then line ++ " " else line).splitOn ": ").toArray
   let n := parts.size
-  -- Each candidate is a position `k` where `parts[k]` names a severity. The
+  -- Each candidate is a position `k` where `parts[k]` names a severity or
+  -- a crash marker (which may end the line). The
   -- work per line is linear in its length (it can be megabytes long): every
   -- rule below looks at `O(1)` candidates in full, or at candidates that
   -- pass a test on `parts[k-1]` alone.
   let candidates := (Array.range n).filterMap fun k =>
-    match severityOf? parts[k]! with
-    | some s => if k + 1 < n then some (k, s) else none
+    match lineKindOf? parts[k]! with
+    | some (some s) => if k + 1 < n then some (k, some s) else none
+    | some none => some (k, none)
     | none => none
   -- `prefixLen[k]` is the length of `prefixOf k`.
   let prefixLen := (Array.range n).foldl (init := #[0]) fun acc i =>
     acc.push (acc.back! + parts[i]!.length + (if i == 0 then 0 else 2))
   let prefixOf (k : Nat) := ": ".intercalate (parts.extract 0 k).toList
   let messageOf (k : Nat) := ": ".intercalate (parts.extract (k + 1) n).toList
-  let make (s : Severity) (range : Option SrcRange) (msg : String) : Diagnostic :=
-    let id := match s with
-      | .error => "cpp.error"
-      | .warning => "cpp.warning"
-      | .note => "cpp.note"
-    { id, severity := s, range, message := msg }
-  let unlocated (k : Nat) (s : Severity) : Diagnostic :=
+  let make (s : Option Severity) (range : Option SrcRange) (msg : String) : HostLine :=
+    match s with
+    | none => .crash
+    | some s =>
+      let id := match s with
+        | .error => "cpp.error"
+        | .warning => "cpp.warning"
+        | .note => "cpp.note"
+      .diag { id, severity := s, range, message := msg }
+  let unlocated (k : Nat) (s : Option Severity) : HostLine :=
     if k == 0 then make s none (messageOf k) else make s none (prefixOf k ++ ": " ++ messageOf k)
   let at1 := candidates.find? (·.1 == 1)
   -- `prefixOf k` contains `: ` for `k ≥ 2`, so it is neither a driver name
   -- nor a program prefix: only `k = 1` can be.
   let driver := at1.bind fun (k, s) =>
     if isDriverName compiler parts[0]! then some (unlocated k s) else none
-  let located (k : Nat) (s : Severity) (known : Bool) : Option Diagnostic :=
+  let located (k : Nat) (s : Option Severity) (known : Bool) : Option HostLine :=
     -- A known file is a location even if its name looks like an excerpt.
     (parseLocation? (prefixOf k) (excerptOk := known)).bind fun p =>
       if !known || knownFiles.files.contains p.file then some (make s (some ⟨p, p⟩) (messageOf k))
@@ -763,7 +1009,7 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFi
   -- once `fileLengths` holds, the file name is not empty and starts with
   -- `parts[0]` and `:`, so whether it looks like an excerpt is the same for
   -- every such `k`: after one failure there, none can succeed.
-  let locatedOther : Option Diagnostic := Id.run do
+  let locatedOther : Option HostLine := Id.run do
     for (k, s) in candidates do
       if k == 0 || (fileLengths k).isNone then continue
       match located k s false with
@@ -771,9 +1017,110 @@ def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFi
       | none => if k ≥ 2 then return none
     return none
   let bare := (candidates.find? (·.1 == 0)).map fun (k, s) => unlocated k s
+  -- After an arbitrary program prefix, only a severity word counts.
   let other := at1.bind fun (k, s) =>
-    if isProgramPrefix parts[0]! then some (unlocated k s) else none
+    if s.isSome && isProgramPrefix parts[0]! then some (unlocated k s) else none
   locatedKnown <|> driver <|> locatedOther <|> bare <|> other
+
+/-- One line of host-compiler stderr as a diagnostic (`parseHostLine`). -/
+def parseHostDiagnostic (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
+    Option Diagnostic :=
+  match parseHostLine line compiler knownFiles with
+  | some (.diag d) => some d
+  | _ => none
+
+/-- The lines of the host's standard error, with each diagnostic in a file
+whose presumed name has line breaks (`#line 1 "a\n.c"`, which the host
+prints as they are) joined again into one line, so that it keeps its
+location: a run of lines that are the parts of one of `names` before its
+last line break is joined with the line after it when the result is a
+diagnostic located in such a file, as `parseHostLine` reads it with
+`compiler` and `known` (so a line that merely starts with the last part and
+`:` is not joined). The names are indexed by their parts, so a line that
+starts none of them costs one lookup; a run is followed only as long as its
+lines are parts of some name, with one reading of the joined line where a
+name can end. The lines are unchanged when no name has a line break. -/
+def joinSplitNames (names : Array String) (lines : List String) (compiler := "cc")
+    (known : KnownFiles := {}) : List String := Id.run do
+  let split := names.filter (·.contains '\n')
+  if split.isEmpty then return lines
+  -- A trie of the parts before the last line break: node 0 is the root; a
+  -- node is `terminal` when a name's last part follows it.
+  let mut children : Std.HashMap (Nat × String) Nat := {}
+  let mut terminal : Std.HashSet Nat := {}
+  let mut count := 1
+  for f in split do
+    let parts := (f.splitOn "\n").toArray
+    let mut node := 0
+    for part in parts.extract 0 (parts.size - 1) do
+      match children.get? (node, part) with
+      | some c => node := c
+      | none =>
+        children := children.insert (node, part) count
+        node := count
+        count := count + 1
+    terminal := terminal.insert node
+  let located (l : String) : Bool :=
+    match parseHostLine l compiler known with
+    | some (.diag d) => (d.range.map fun r => r.start.file.contains '\n').getD false
+    | _ => false
+  let ls := lines.toArray
+  let mut out : Array String := Array.mkEmpty ls.size
+  let mut i := 0
+  -- Each step consumes at least one line.
+  for _ in [0:ls.size] do
+    if i ≥ ls.size then break
+    let mut found : Option Nat := none
+    if let some first := children.get? (0, ls[i]!) then
+      let mut node := first
+      let mut t := 1
+      for _ in [0:ls.size] do
+        if i + t ≥ ls.size then break
+        if terminal.contains node &&
+            located ("\n".intercalate (ls.extract i (i + t + 1)).toList) then
+          found := some t
+          break
+        match children.get? (node, ls[i + t]!) with
+        | some c => node := c; t := t + 1
+        | none => break
+    match found with
+    | some t =>
+      out := out.push ("\n".intercalate (ls.extract i (i + t + 1)).toList)
+      i := i + t + 1
+    | none =>
+      out := out.push ls[i]!
+      i := i + 1
+  return out.toList
+
+/-- Whether an unlocated host diagnostic (`parseHostLine`) is the driver's
+report that a compiler pass died: its message mentions `signal terminated
+program`, `got fatal signal` or `frontend command failed` (Clang). -/
+def isDriverCrashMessage (d : Diagnostic) : Bool :=
+  d.range.isNone && ["signal terminated program", "got fatal signal", "frontend command failed"].any
+    fun m => (d.message.splitOn m).length > 1
+
+/-- Whether `line` of the host compiler's standard error says that the host
+tool crashed, rather than reporting on the source: a crash notice
+(`HostLine.crash`: `internal compiler error` or `confused by earlier errors,
+bailing out` where a diagnostic has its severity word, so after a location,
+a driver name or nothing), a driver diagnostic about a pass that died
+(`isDriverCrashMessage`), or Clang's `PLEASE submit a bug report`. A
+diagnostic whose message merely contains the words is none of these, and
+neither is a source excerpt; the location of a crash notice follows the
+rules of a diagnostic's (`knownFiles`). The work is linear in the line's
+length, as for `parseHostDiagnostic`. -/
+def isHostCrashLine (line : String) (compiler := "cc") (knownFiles : KnownFiles := {}) : Bool :=
+  line.startsWith "PLEASE submit a bug report" ||
+    match parseHostLine line compiler knownFiles with
+    | some .crash => true
+    | some (.diag d) => isDriverCrashMessage d
+    | none => false
+
+/-- The first line of the host compiler's standard error that says the host
+tool crashed (`isHostCrashLine`), if any. -/
+def hostCrashLine? (lines : List String) (compiler := "cc") (knownFiles : KnownFiles := {}) :
+    Option String :=
+  (lines.find? (isHostCrashLine · compiler knownFiles)).map Str.trim
 
 /-- Remove GCC's warning about each deliberately redefined macro: the pair
 `<command-line>: warning: "M" redefined` (GCC 15 quotes `'M'`) and
@@ -831,18 +1178,120 @@ def CheckedEnv.mismatch? (checked : CheckedEnv) (opts : Options) : Option Diagno
         -std={opts.dialect}; probe it again for the selected dialect"
   else none
 
+/-- The error `cpp.frontend-headers` when the directory `dir` of the
+frontend's headers holds anything but them, or a header with other bytes
+(`Headers.validate`); none for no directory (`""`). -/
+def frontendHeadersCheck (dir : String) (minimal : Bool := false) : IO (Option Diagnostic) := do
+  if dir.isEmpty then return none
+  return (← Headers.validate dir minimal).map (Diagnostic.error "cpp.frontend-headers")
+
+/-- The file name that the quoted operand `raw` of a line marker spells,
+without its quotes: GCC writes `\\` and `\"` for a backslash and a quote,
+and an octal escape `\ooo` for other bytes (decoded here as GCC's own
+`# line` does, C11 6.4.4.4). -/
+def decodeMarkerName (raw : String) : String := Id.run do
+  let bs := raw.toUTF8
+  let mut out := ByteArray.empty
+  let mut i := 0
+  for _ in [0:bs.size] do
+    if i ≥ bs.size then break
+    let b := bs[i]!
+    if b == 92 && i + 1 < bs.size then
+      let c := bs[i + 1]!
+      if c ≥ 48 && c ≤ 55 then
+        let mut v : Nat := 0
+        let mut j := i + 1
+        for _ in [0:3] do
+          if j < bs.size && bs[j]! ≥ 48 && bs[j]! ≤ 55 then
+            v := v * 8 + (bs[j]! - 48).toNat; j := j + 1
+        out := out.push v.toUInt8; i := j
+      else
+        out := out.push c; i := i + 2
+    else
+      out := out.push b; i := i + 1
+  return (String.fromUTF8? out).getD raw
+
+/-- The quoted operand of the line marker `l` (`# N "name" flags`), as
+written, and the rest of the line after its closing quote. -/
+def markerOperand? (l : String) : Option (String × String × String) := do
+  _ ← lineMarkerLine? l
+  let digits := ((l.drop 2).takeWhile Char.isDigit).toString
+  let head := "# " ++ digits ++ " \""
+  if !l.startsWith head then none
+  let body := (l.drop head.length).toString
+  let cs := body.toList
+  -- The closing quote: the first `"` that no backslash escapes.
+  let rec close : List Char → Nat → Option Nat
+    | [], _ => none
+    | '\\' :: _ :: r, n => close r (n + 2)
+    | '"' :: _, n => some n
+    | _ :: r, n => close r (n + 1)
+  let n ← close cs 0
+  return (head, String.ofList (cs.take n), String.ofList (cs.drop n))
+
+/-- The preprocessed text `text` with the frontend's own headers, found in
+`dir`, named as in `Headers.presumedDir` in its line markers (#290), as the
+built-in preprocessor names them (`InternalCpp.Config.frontendName`): a
+marker `# N "dir/stdarg.h" ...` becomes `# N "<cfrontend-include>/stdarg.h"
+...`. A marker names a header there when the directory of the file it
+names, decoded (`decodeMarkerName`), has the real path of `dir`
+(`IO.FS.realPath`): the compiler may spell the directory otherwise than the
+command line did, with escapes, and with `.`, `..` and repeated slashes
+taken out or kept. Other lines are kept as they are. -/
+def presumeFrontendNames (dir text : String) : IO String := do
+  let name := Headers.presumedDir
+  if dir.isEmpty || dir == name then return text
+  let real ← try IO.FS.realPath dir catch _ => pure dir
+  let mut own : Std.HashMap String Bool := {}
+  let mut out := ""
+  let mut changed := false
+  let mut first := true
+  for line in text.split '\n' do
+    if !first then out := out.push '\n'
+    first := false
+    let l := line.toString
+    if l.startsWith "# " then
+      if let some (head, raw, rest) := markerOperand? l then
+        -- `/` is never escaped: the operand's directory is all before its last one.
+        let parts := raw.splitOn "/"
+        if parts.length ≥ 2 then
+          let rawDir := "/".intercalate parts.dropLast
+          let base := parts.getLast!
+          let d := decodeMarkerName (if rawDir.isEmpty then "/" else rawDir)
+          let isOwn ← match own.get? d with
+            | some b => pure b
+            | none => do
+              let b ← try pure ((← IO.FS.realPath d) == real) catch _ => pure false
+              own := own.insert d b
+              pure b
+          if isOwn then
+            out := out ++ head ++ name ++ "/" ++ base ++ rest
+            changed := true
+            continue
+    out := out ++ l
+  return if changed then out else text
+
 /-- Run the external preprocessor on `file`; `-` is the frontend's standard
 input. The environment must have been checked for the target of `opts`,
 and probed for its host compiler and dialect (`CheckedEnv.mismatch?`). -/
 def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := do
-  let env := checked.env
   if let some d := checked.mismatch? opts then
     return { text := "", ok := false, diagnostics := #[d] }
+  let env ← match ← checked.env.forRunWith opts.minimalMath (write := true) with
+    | .ok env => pure env
+    | .error e => return { text := "", ok := false, diagnostics := #[Diagnostic.error "cpp.frontend-headers" e] }
+  -- The directory of the frontend's headers holds them alone, before the
+  -- run and after it (#243): a file another process adds there after the
+  -- probe is refused, and so is one present at any time during the run
+  -- unless it is gone again by its end.
+  let headersOk := frontendHeadersCheck env.frontendIncludeDir opts.minimalMath
+  if let some d ← headersOk then return { text := "", ok := false, diagnostics := #[d] }
   match ← runLimited env.compiler (cppArgs env opts file) opts.maxPreprocessedBytes
       opts.maxDiagnosticBytes (inheritStdin := file == "-") with
   | .error e =>
     return { text := "", diagnostics := #[Diagnostic.error "cpp.failed" e], ok := false }
   | .ok out =>
+    if let some d ← headersOk then return { text := "", ok := false, diagnostics := #[d] }
     let name := if file == "-" then "<stdin>" else file
     if out.errExceeded then
       return { text := "", ok := false, diagnostics := #[Diagnostic.error "cpp.diagnostic-limit"
@@ -857,16 +1306,55 @@ def run (checked : CheckedEnv) (opts : Options) (file : String) : IO Result := d
       (filterRedefinitions (redefinedMacros env opts) (out.stderr.splitOn "\n"))
     let rest := Str.trim ("\n".intercalate lines)
     -- The line markers locate diagnostics; without any, they are not read.
-    let known := KnownFiles.ofArray (if rest.isEmpty then #[] else lineMarkerFiles out.stdout)
+    let files := if rest.isEmpty then #[] else lineMarkerFiles out.stdout
+    let known := KnownFiles.ofArray files
+    let lines := joinSplitNames files lines (baseName env.compiler) known
     let mut diags : Array Diagnostic :=
       lines.toArray.filterMap (parseHostDiagnostic · (baseName env.compiler) known)
     -- Unrecognised output is kept whole, so nothing is lost.
     if diags.isEmpty && !rest.isEmpty then
       diags := #[Diagnostic.warning "cpp.output" rest]
+    -- Output that is not UTF-8 is refused, at each line with such a byte,
+    -- and so is a line marker whose name an escape makes not UTF-8 (as a
+    -- Clang host writes it), even in output that is UTF-8.
+    let escapedBad := out.stdoutBytes.isNone &&
+      (out.stdout.split '\n').any fun l =>
+        l.startsWith "# " && l.contains '\\' &&
+          ((lineMarkerBytes? l.toString).map fun f => (Str.firstNonUtf8 f 0 f.size).isSome).getD false
+    let nonUtf8 := match out.stdoutBytes with
+      | some bs => nonUtf8Diagnostics bs
+      | none => if escapedBad then nonUtf8Diagnostics out.stdout.toUTF8 else #[]
     let ok := out.exitCode == 0
-    if !ok && !(diags.any (·.severity == .error)) then
+    -- A crash of the host tool is reported even after a located error
+    -- (lean-c-frontend#237): GCC's `cc1` can fail internally after a source
+    -- diagnostic, and the result must not read as an ordinary rejection.
+    -- GCC exits with status 4 after an internal compiler error.
+    -- A status above 128 is how the death of a process by a signal is
+    -- reported (`128 + signal`): the driver itself may have died, so that no
+    -- process was left to print a crash notice.
+    let crash := if ok then none else
+      match hostCrashLine? lines (baseName env.compiler) known with
+      | some l => some s!": {l}"
+      | none =>
+        if out.exitCode > 128 && out.exitCode ≤ 128 + 64 then
+          some s!" (signal {out.exitCode - 128}: the host was killed)"
+        else if env.family == .gcc && out.exitCode == 4 then
+          some " (GCC's status after an internal compiler error)" else none
+    if let some what := crash then
+      diags := diags.push (Diagnostic.error "cpp.failed"
+        s!"the external preprocessor failed, exiting with status {out.exitCode}{what}")
+    else if !ok && !(diags.any (·.severity == .error)) then
       diags := diags.push (Diagnostic.error "cpp.failed"
         s!"the external preprocessor exited with status {out.exitCode}")
-    return { text := if ok then out.stdout else "", diagnostics := diags, ok }
+    -- After the host's own diagnostics, in the order of the text (as the
+    -- built-in preprocessor reports them while reading it).
+    diags := diags ++ nonUtf8
+    if out.stdoutBytes.isSome && nonUtf8.isEmpty then
+      diags := diags.push (Diagnostic.error Str.nonUtf8Id
+        "the output of the external preprocessor is not UTF-8")
+    let ok := ok && out.stdoutBytes.isNone && !escapedBad
+    let text ← if ok then presumeFrontendNames env.frontendIncludeDir out.stdout else pure ""
+    return { text,
+             diagnostics := diags, ok }
 
 end LeanCFrontend.ExternalCpp

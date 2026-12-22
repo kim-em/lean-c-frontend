@@ -12,9 +12,9 @@ object tl6: int, internal linkage, definition, align 4, thread-local, tls model 
   data: int4 6
 object ts: struct S, external linkage, definition, align 4, thread-local
   data: int4 1 int4 2
-object counter: int, none linkage, definition, align 4, symbol counter.0, thread-local
+object counter: int, none linkage, definition, align 4, symbol counter.f.0, thread-local
   data: zeros 4
-object p: int *, none linkage, definition, align 8, symbol p.1, thread-local
+object p: int *, none linkage, definition, align 8, symbol p.f.0, thread-local
   data: zeros 8
 function f: int (void), external linkage, external definition
   atomic operations: fetch-add seq_cst

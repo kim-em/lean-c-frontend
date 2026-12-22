@@ -46,8 +46,9 @@ partial def exprM {m : Type → Type} [Monad m] (g : Array Stmt → m (Array Stm
 where
   nodeM (g : Array Stmt → m (Array Stmt)) (ob : String → m Unit) : ExprNode → m ExprNode
     | n@(.var _) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
-    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..) => pure n
-    | .conv k e c fa => return .conv k (← exprM g ob e) c fa
+    | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
+    | n@(.labelAddr ..) => pure n
+    | .conv k e c fa rp => return .conv k (← exprM g ob e) c fa rp
     | .vlaSizeof t e => return .vlaSizeof t (← exprM g ob e)
     | .unary op k e => return .unary op k (← exprM g ob e)
     | .logNot e => return .logNot (← exprM g ob e)
@@ -76,7 +77,7 @@ where
       return .vmPtrCompoundAssign (← exprM g ob a) (← exprM g ob i) (← exprM g ob sz) sub
     | .vmPtrIncDec pre inc e sz => return .vmPtrIncDec pre inc (← exprM g ob e) (← exprM g ob sz)
     | .vlaBoundExpr b x r => do ob b; return .vlaBoundExpr b (← exprM g ob x) (← exprM g ob r)
-    | .call fn args ft => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft
+    | .call fn args ft gen => return .call (← exprM g ob fn) (← args.mapM (exprM g ob)) ft gen
     | .builtin b args n fa => return .builtin b (← args.mapM (exprM g ob)) n fa
     | .vaArg e => return .vaArg (← exprM g ob e)
     | .compoundLit n steps => return .compoundLit n (← steps.mapM (stepM g ob))
@@ -110,6 +111,7 @@ partial def stmtM {m : Type → Type} [Monad m] (onLabel : String → Live → m
   | .label n s => do onLabel n live; return .label n (← stmtM onLabel onGoto live s)
   | .goto n => onGoto live n
   | .ret e => return .ret (← e.mapM (ex live))
+  | .computedGoto e => return .computedGoto (← ex live e)
   | .vlaBound b e => return .vlaBound b (← ex live e)
   | .vlaAlloc x e al => return .vlaAlloc x (← ex live e) al
   | .vlaExit ns j => return .vlaExit ns (← stmtM onLabel onGoto live j)
@@ -160,14 +162,15 @@ where
 partial def sameSize (a b : Expr) : Bool :=
   a.ty == b.ty && match a.node, b.node with
   | .intConst x, .intConst y => x == y
-  | .sizeofType t x, .sizeofType t' y => t == t' && x == y
+  | .sizeofType t x _, .sizeofType t' y _ => t == t' && x == y
   | .var x, .var y => x == y
-  | .conv k x _ _, .conv k' y _ _ => k == k' && sameSize x y
+  | .conv k x _ _ _, .conv k' y _ _ _ => k == k' && sameSize x y
   | .arith op k x y _, .arith op' k' x' y' _ => op == op' && k == k' && sameSize x x' && sameSize y y'
   | _, _ => false
 
 /-- The parameter bound whose dimension a bound's expression computes, as
-`sizeof (*p) / sizeof (*p)[0]` elaborates (`Emit.dimOf`): the division of a size
+`sizeof (*(0 ? p : 0)) / sizeof (*(*(0 ? p : 0)))` elaborates (`Emit.dimOf`; a
+named pointer's `sizeof (*p)` reads `p`, a comma before the size, #219): the division of a size
 that reads the bound (a `vlaSizeof` of it), `pb * E`, by the element's size
 `E` (a `sizeofType` of its value when constant, a `vlaSizeof` of `E`
 otherwise), so that the quotient is the bound's value. Another divisor
@@ -176,12 +179,12 @@ def dimQuotient (e : Expr) : Option String :=
   -- (`et`: the element type, from the dividend's operand, when known.)
   let elemIs (et : Option QualType) (elem d : Expr) : Bool :=
     match elem.node, d.node with
-    | .intConst v, .sizeofType t w => v == (w : Int) && (et.map (·.ty.same t.ty)).getD true
+    | .intConst v, .sizeofType t w _ => v == (w : Int) && (et.map (·.ty.same t.ty)).getD true
     | _, .vlaSizeof t s => sameSize elem s && (et.map (·.ty.same t.ty)).getD true
     | _, _ => false
   let size (et : Option QualType) (x d : Expr) : Option String :=
     match x.node with
-    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _) _ _ _) elem _ =>
+    | .arith .mul _ (.mk (.conv .lvalue (.mk (.var (.local pb)) _ _ _) _ _ _) _ _ _) elem _ =>
       if elemIs et elem d then some pb else none
     | _ => none
   match e.node with
@@ -204,10 +207,10 @@ partial def nullDesignator (e : Expr) : Bool :=
 where
   nullPtr (p : Expr) : Bool :=
     match p.node with
-    | .conv .arrayDecay x _ _ => nullDesignator x
+    | .conv .arrayDecay x _ _ _ => nullDesignator x
     | .ptrAdd a i _ _ | .vmPtrAdd a i _ _ => (i.node matches .intConst 0) && nullPtr a
     | .cond c _ z =>
-      (c.node matches .intConst 0) && (z.node matches .conv .nullToPointer (.mk (.intConst 0) _ _ _) _ _)
+      (c.node matches .intConst 0) && (z.node matches .conv .nullToPointer (.mk (.intConst 0) _ _ _) _ _ _)
     | _ => false
 
 end LeanCFrontend.Elab.VLA

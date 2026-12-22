@@ -5,6 +5,12 @@
 # 2. Semantic: `lake exe audit` checks the axioms and attributes of every
 #    compiled constant of every Lean module in the repository (the library,
 #    the CLI, the tests and the audit itself).
+# The semantic check is incremental: a module's result is reused from the
+# previous run in this worktree (.lake/audit-cache/) when nothing it depends
+# on has changed, as scripts/audit-cache.py describes; the output and exit
+# status are those of a full run. AUDIT_FULL=1 checks every module, without
+# the cache (CI does). AUDIT_JOBS sets the parallelism (by default the number of
+# processors, at most 4; at most 8 in any case).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pattern='\bsorry\b|\badmit\b|^\s*(private |protected |noncomputable |unsafe )*axiom\b|@\[\s*extern|implemented_by'
@@ -57,15 +63,16 @@ for r in $roots; do
   esac
 done
 # The parallelism of the module checks below (checked before building).
-jobs=${AUDIT_JOBS:-$(nproc 2> /dev/null || echo 1)}
+jobs=${AUDIT_JOBS:-$(n=$(nproc 2> /dev/null || echo 1); [ "$n" -le 4 ] && echo "$n" || echo 4)}
 case $jobs in ""|*[!0-9]*|0*) echo "audit: AUDIT_JOBS must be a positive integer, not '$jobs'"; exit 2;; esac
 [ "$jobs" -le 8 ] || jobs=8
+case ${AUDIT_FULL:-0} in 0|1) ;; *) echo "audit: AUDIT_FULL must be 0 or 1, not '$AUDIT_FULL'"; exit 2;; esac
 lake build LeanCFrontend LeanCFrontendEmbed LeanCFrontendTests lean-cfront lean-cfront-embed tests audit
 # One process per module: each import of a module's environment stays mapped
 # until its process exits, so auditing every module in one process needs the
 # sum of their environments (over 50 GB), more than a CI runner has. The
-# processes run in parallel, AUDIT_JOBS at a time (by default the number of
-# processors, at most 8), and their reports are printed in module order.
+# processes run in parallel, AUDIT_JOBS at a time, and their reports are
+# printed in module order.
 out_dir=$(mktemp -d "${TMPDIR:-/tmp}/audit.XXXXXX")
 trap 'rm -rf "$out_dir"' EXIT
 export AUDIT_OUT="$out_dir"
@@ -86,8 +93,63 @@ mirrors=$(python3 -I scripts/cached-oleans.py "$out_dir/oleans" "$cache_dir" "${
 lean_path=$mirrors
 for e in "${rest[@]}"; do lean_path="$lean_path:$e"; done
 export AUDIT_LEAN_PATH="$lean_path"
-printf '%s\0' "${modules[@]}" | lake env xargs -0 -P "$jobs" -n 1 sh -c '
-  LEAN_PATH=$AUDIT_LEAN_PATH .lake/build/bin/audit "$1" > "$AUDIT_OUT/$1.out" 2>&1; echo $? > "$AUDIT_OUT/$1.rc"' audit
+# The cache (scripts/audit-cache.py, which explains why a reused result is
+# the result a check would give): `audit --deps` lists the import graph,
+# `snapshot` copies its files into a private search-path directory (under
+# .lake, for cheap reflinks; never .lake/build), `audit --deps` lists the
+# graph again from the snapshot alone, and `keys` keys every module whose
+# graph lies in the snapshot. Modules with a cached result for their key are
+# not checked again; the other modules with a key are checked on the
+# snapshot, and their results stored; a module without a key is checked as
+# without the cache. Any failure of this machinery falls back to checking
+# every module without the cache. AUDIT_FULL=1 skips the cache entirely.
+cache=.lake/audit-cache
+key_inputs=(.lake/build/bin/audit lean-toolchain scripts/audit.sh scripts/audit-cache.py)
+for f in $tracked; do case $f in scripts/Audit/*) key_inputs+=("$f");; esac; done
+deps() {  # deps <search path> <module...>: `audit --deps` with that LEAN_PATH
+  local sp=$1; shift
+  AUDIT_DEPS_PATH=$sp lake env sh -c 'LEAN_PATH=$AUDIT_DEPS_PATH exec .lake/build/bin/audit --deps "$@"' audit "$@"
+}
+printf '%s\0' "${modules[@]}" > "$out_dir/mirror-todo"
+: > "$out_dir/snap-todo"
+cached=0
+if [ "${AUDIT_FULL:-0}" != 1 ]; then
+  snap=$(mktemp -d "$(pwd -P)/.lake/audit-snapshot.XXXXXX")
+  trap 'rm -rf "$out_dir" "$snap"' EXIT
+  if deps "$AUDIT_LEAN_PATH" "${modules[@]}" > "$out_dir/deps-mirror.json" &&
+     python3 -I scripts/audit-cache.py snapshot "$out_dir/deps-mirror.json" "$snap" &&
+     deps "$snap" "${modules[@]}" > "$out_dir/deps.json" &&
+     python3 -I scripts/audit-cache.py keys "$out_dir/deps.json" "$snap" "$jobs" "${key_inputs[@]}" > "$out_dir/keys.json" &&
+     python3 -I scripts/audit-cache.py lookup "$cache" "$out_dir/keys.json" "$out_dir" \
+       "$out_dir/snap-todo.new" "$out_dir/mirror-todo.new"; then
+    mv "$out_dir/snap-todo.new" "$out_dir/snap-todo"
+    mv "$out_dir/mirror-todo.new" "$out_dir/mirror-todo"
+    cached=1
+  else
+    echo "audit: the cache failed (see above); checking every module without it" >&2
+  fi
+fi
+count() { tr '\0' '\n' < "$1" | grep -c . || true; }
+n_snap=$(count "$out_dir/snap-todo"); n_mirror=$(count "$out_dir/mirror-todo")
+if [ $cached = 1 ]; then
+  echo "audit: checking $((n_snap + n_mirror)) of ${#modules[@]} modules," \
+    "reusing $((${#modules[@]} - n_snap - n_mirror)) cached results ($cache; AUDIT_FULL=1 checks all)" >&2
+fi
+check() {  # check <search path> <todo file>
+  [ -s "$2" ] || return 0
+  AUDIT_CHECK_PATH=$1 lake env xargs -0 -P "$jobs" -n 1 sh -c '
+    LEAN_PATH=$AUDIT_CHECK_PATH .lake/build/bin/audit "$1" > "$AUDIT_OUT/$1.out" 2>&1; echo $? > "$AUDIT_OUT/$1.rc"' audit \
+    < "$2"
+}
+if [ $cached = 1 ]; then check "$snap" "$out_dir/snap-todo"; fi
+check "$AUDIT_LEAN_PATH" "$out_dir/mirror-todo"
+if [ $cached = 1 ]; then
+  mapfile -d '' ran < "$out_dir/snap-todo"
+  if ! { python3 -I scripts/audit-cache.py store "$cache" "$out_dir/keys.json" "$out_dir" ${ran[@]+"${ran[@]}"} &&
+         python3 -I scripts/audit-cache.py prune "$cache" "${modules[@]}"; }; then
+    echo "audit: could not update the cache (see above)" >&2
+  fi
+fi
 total=0; problems=0; status=0
 for m in "${modules[@]}"; do
   out=$(cat "$out_dir/$m.out" 2> /dev/null || true)

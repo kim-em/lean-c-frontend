@@ -1,0 +1,3 @@
+object x: int, external linkage, tentative definition, align 4, weak, own attributes none
+function f: int (void), external linkage, external definition
+shared object wx: int, external linkage, declaration, align 4, symbol x, weak

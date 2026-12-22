@@ -388,7 +388,67 @@ def cppTests : List TestCase :=
      (ExternalCpp.lineMarkerFile? "# 5 \"q\\\"x\\\\y\\tz.c\" 1 3") (some "q\"x\\y\tz.c"),
    checkEq "line marker file with octal escapes"
      (ExternalCpp.lineMarkerFile? "# 1 \"\\344\\270\\255.c\"") (some "中.c"),
+   checkEq "line marker file with a newline (GCC's \\n)"
+     (ExternalCpp.lineMarkerFile? "# 1 \"a\\n.c\"") (some "a\n.c"),
+   -- A diagnostic in a file whose name has a line break, which the host
+   -- prints over two lines, keeps its location (lean-c-frontend#345).
+   checkEq "split file names are joined"
+     (ExternalCpp.joinSplitNames #["a\nb\nc.c", "x.c"]
+       ["a", "b", "c.c:6:2: warning: #warning hi", "a", "x.c:1:1: error: e", "c.c:1:1: note: n"])
+     ["a\nb\nc.c:6:2: warning: #warning hi", "a", "x.c:1:1: error: e", "c.c:1:1: note: n"],
+   -- Joined only when the result is a diagnostic in that file (the review
+   -- of lean-c-frontend#345): `b:more` merely starts with `b:`.
+   checkEq "split names are joined only into a located header"
+     (ExternalCpp.joinSplitNames #["a\nb", "a\nb:more\nc"] ["a", "b:more", "c:7:2: warning: w"]
+       "cc" #["a\nb", "a\nb:more\nc"])
+     ["a\nb:more\nc:7:2: warning: w"],
+   checkEq "a known empty file name is a location"
+     ((ExternalCpp.parseHostDiagnostic ":5:2: warning: w" "cc" #[""]).bind
+       (·.range.map (·.start))) (some { file := "", line := 5, col := 2 }),
+   checkEq "a marker name that an escape makes not UTF-8 (Clang's octal)"
+     ((ExternalCpp.nonUtf8Diagnostics "# 1 \"m.c\"\nint a;\n# 5 \"f\\351.c\"\nint x;\n".toUTF8).map
+       fun d => (d.message, d.range.map (·.start)))
+     #[(Str.nonUtf8Message 0xE9, some { file := "m.c", line := 2, col := 6 })],
+   checkEq "marker bytes" (ExternalCpp.lineMarkerBytes? "# 5 \"f\\351.c\"") (some (ByteArray.mk #[102, 0xE9, 46, 99])),
+   checkEq "a joined line keeps its location"
+     ((ExternalCpp.parseHostDiagnostic "a\n.c:6:2: warning: hi" "cc" #["a\n.c"]).bind
+       (·.range.map (·.start))) (some { file := "a\n.c", line := 6, col := 2 }),
    checkEq "not a line marker" (ExternalCpp.lineMarkerFile? " # 1 \"a.c\"") none,
+   -- Bytes that are not UTF-8 (lean-c-frontend#264): the first one, as
+   -- `String.fromUTF8?` decodes (stray, truncated, overlong, surrogate).
+   checkEq "first non-UTF-8 byte"
+     ([[0x61, 0xC3, 0xA9, 0x62], [0x61, 0xE9, 0xFF], [0x80], [0xC3], [0xC0, 0x80],
+       [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xF0, 0x9F, 0x98, 0x80, 0xBF]].map
+       fun l => Str.firstNonUtf8 ⟨l.toArray⟩ 0 l.length)
+     [none, some 1, some 0, some 0, some 0, some 0, some 0, some 4],
+   checkEq "first non-UTF-8 byte in a range"
+     (Str.firstNonUtf8 ⟨#[0xE9, 0x61, 0xC3, 0xA9]⟩ 1 3) (some 2),
+   checkEq "non-UTF-8 output located by its line markers"
+     ((ExternalCpp.nonUtf8Diagnostics ("# 1 \"a.c\"\nint x;\n# 1 \"h.h\" 1\n\nchar *s = \"".toUTF8
+         ++ ⟨#[0xE9, 0x22, 0xFF, 0x3B, 0x0A]⟩ ++ "# 3 \"a.c\" 2\nint y = 'x".toUTF8 ++ ⟨#[0xFF, 0x27]⟩)).map
+       fun d => (d.id, d.range.map (·.start)))
+     #[("unsupported.non-utf8", some ⟨"h.h", 2, 12, 0⟩),
+       ("unsupported.non-utf8", some ⟨"a.c", 3, 11, 0⟩)],
+   -- A line marker whose file name is not UTF-8 is such a line, where it is.
+   checkEq "non-UTF-8 line marker"
+     ((ExternalCpp.nonUtf8Diagnostics ("# 1 \"a.c\"\nint x;\n# 7 \"".toUTF8 ++ ⟨#[0xE9]⟩ ++
+         ".c\"\nchar c = '".toUTF8 ++ ⟨#[0xFF, 0x27, 0x0A]⟩)).map
+       fun d => (d.id, d.range.map (·.start)))
+     #[("unsupported.non-utf8", some ⟨"a.c", 2, 6, 0⟩),
+       ("unsupported.non-utf8", some ⟨"\uFFFD.c", 7, 11, 0⟩)],
+   -- Lines inside a GNU raw string literal are not line markers.
+   checkEq "non-UTF-8 output in a raw string literal"
+     ((ExternalCpp.nonUtf8Diagnostics ("# 1 \"a.c\"\nconst char *r = R\"x(\n# 123 \"fake.c\"\n".toUTF8
+         ++ ⟨#[0xE9]⟩ ++ ")x\";\n# 9 \"b.c\"\nchar *s = \"R\\\"x(\";\n# 20 \"c.c\"\n".toUTF8
+         ++ ⟨#[0xE9, 0x0A]⟩)).map
+       fun d => (d.id, d.range.map (·.start)))
+     #[("unsupported.non-utf8", some ⟨"a.c", 3, 1, 0⟩),
+       ("unsupported.non-utf8", some ⟨"c.c", 20, 1, 0⟩)],
+   checkEq "at most nonUtf8Limit errors from the external output"
+     (let ds := ExternalCpp.nonUtf8Diagnostics
+        ((List.replicate 150 (ByteArray.mk #[0xE9, 0x0A])).foldl (· ++ ·) .empty)
+      (ds.size, ds.back?.map (·.notes.map (·.message))))
+     (Str.nonUtf8Limit, some [Str.nonUtf8LimitNote]),
    checkEq "line marker files"
      (ExternalCpp.lineMarkerFiles "# 1 \"a.c\"\nint x;\n# 1 \"<built-in>\"\n# 3 \"a.c\" 2\n")
      #["a.c", "<built-in>"],
@@ -407,6 +467,45 @@ def cppTests : List TestCase :=
    checkEq "lone warning kept"
      (ExternalCpp.filterRedefinitions ["__STDC_VERSION__"]
        ["<command-line>: warning: \"__STDC_VERSION__\" redefined", "x"]).length 2,
+   -- lean-c-frontend#237: a host crash, recognised even after a located
+   -- error, and only in the shapes the host prints.
+   check "crash: confused after an error"
+     (ExternalCpp.isHostCrashLine "x.c:3: confused by earlier errors, bailing out"),
+   check "crash: located ICE"
+     (ExternalCpp.isHostCrashLine "x.c:1:2: internal compiler error: Segmentation fault"),
+   check "crash: driver ICE"
+     (ExternalCpp.isHostCrashLine "cc1: internal compiler error: in f, at g.c:12"),
+   check "crash: driver signal"
+     (ExternalCpp.isHostCrashLine "gcc: fatal error: program cc1 got fatal signal 11"),
+   check "crash: Clang notice"
+     (ExternalCpp.isHostCrashLine "PLEASE submit a bug report to somewhere"),
+   check "not a crash: excerpt"
+     (!ExternalCpp.isHostCrashLine "    1 | #error a: internal compiler error: b"),
+   check "not a crash: diagnostic message"
+     (!ExternalCpp.isHostCrashLine "x.c:1:2: error: #error a: internal compiler error"),
+   check "not a crash: confused in a message"
+     (!ExternalCpp.isHostCrashLine "x.c:1:2: error: #error confused by earlier errors, bailing out"),
+   check "not a crash: a location and a marker inside a diagnostic's message"
+     (!ExternalCpp.isHostCrashLine
+       "detail.c:1:2: error: #error detail.c:1: internal compiler error: not a crash"),
+   check "not a crash: a marker after an arbitrary program prefix"
+     (!ExternalCpp.isHostCrashLine "label: internal compiler error: x"),
+   check "crash: in a known file whose name looks like an excerpt"
+     (ExternalCpp.isHostCrashLine "  27 | warn.c:3: confused by earlier errors, bailing out" "cc"
+       #["  27 | warn.c"]),
+   check "not a crash: an excerpt-like name that is not a known file"
+     (!ExternalCpp.isHostCrashLine "  27 | warn.c:3: confused by earlier errors, bailing out"),
+   check "crash: Clang's frontend failure"
+     (ExternalCpp.isHostCrashLine "clang: error: clang frontend command failed with exit code 139" "clang"),
+   -- Linear in the line's length: many marker fragments after a prefix that
+   -- is not a location (quadratic before the fix: minutes for this line).
+   check "a long line of marker fragments is scanned in linear time"
+     (!ExternalCpp.isHostCrashLine
+       ("  1 | a.c:1" ++ String.join (List.replicate 40000 ": internal compiler error: a.c:1"))),
+   checkEq "crash line"
+     (ExternalCpp.hostCrashLine? ["x.c:1:2: error: #error boom", "    1 | #error boom",
+       "x.c:3: confused by earlier errors, bailing out"])
+     (some "x.c:3: confused by earlier errors, bailing out"),
    check "empty TU" (isEmptyTranslationUnit "# 1 \"a.c\"\n# 1 \"<built-in>\" 1\n\n  \n# 3 \"a.c\" 2\n"),
    check "non-empty TU" (!isEmptyTranslationUnit "# 1 \"a.c\"\nint x;\n"),
    check "pragma is not empty" (!isEmptyTranslationUnit "#pragma once\n")]
@@ -439,6 +538,30 @@ def cliTests : List TestCase :=
    check "missing argument" (p ["-o"]).toOption.isNone,
    check "emit json" ((p ["--emit=json"]).toOption.map (·.emit == .json) == some true),
    check "permissive" ((p ["-fpermissive"]).toOption.map (·.opts.permissive) == some true),
+   check "-fcommon is off by default" ((p []).toOption.map (·.opts.fcommon) == some false),
+   check "-fcommon" ((p ["-fcommon"]).toOption.map (·.opts.fcommon) == some true),
+   check "-fno-common after -fcommon" ((p ["-fcommon", "-fno-common"]).toOption.map (·.opts.fcommon) == some false),
+   check "-fcommon after -fno-common" ((p ["-fno-common", "-fcommon"]).toOption.map (·.opts.fcommon) == some true),
+   check "--empty-params-as-void is off by default" ((p []).toOption.map (·.opts.emptyParamsAsVoid) == some false),
+   check "--empty-params-as-void" ((p ["--empty-params-as-void"]).toOption.map (·.opts.emptyParamsAsVoid) == some true),
+   check "--capabilities" ((p ["--capabilities"]).toOption.map (·.action == .capabilities) == some true),
+   check "the capability empty-ident-list-as-void" (frontendCapabilities.contains "empty-ident-list-as-void"),
+   check "the capability warning-options" (frontendCapabilities.contains "warning-options"),
+   check "--warning-names" ((p ["--warning-names"]).toOption.map (·.action == .warningNames) == some true),
+   check "warning options, in order (#473)"
+     ((p ["-Werror=int-conversion", "-Wno-error=pointer-sign", "-Wall", "-Wno-foo", "-Werror", "-pedantic-errors"]).toOption.map (·.opts.warnings) ==
+       some #[.error "int-conversion", .noError "pointer-sign", .enable "all", .disable "foo", .allErrors, .pedanticErrors]),
+   check "-Wl, is not a warning option" ((p ["-Wl,foo"]).toOption.isNone),
+   check "the state of a warning (#473)"
+     (let st := warningState #[.error "int-conversion", .disable "int-conversion", .enable "int-conversion"] .intConversion
+      st.enabled && st.asError == some true),
+   check "-Wno-error=NAME does not enable NAME"
+     (let st := warningState #[.disable "pointer-sign", .noError "pointer-sign"] .pointerSign
+      !st.enabled && st.asError == some false),
+   check "-w suppresses only what is not an error both ways"
+     (({ asError := some true } : WarningState).outcome false true == none &&
+      ({ asError := some true } : WarningState).outcome true true == some true &&
+      ({ asError := some false } : WarningState).outcome true true == none),
    check "target" ((p ["--target=x86_64-linux"]).toOption.isSome),
    check "bad target" ((p ["--target=vax"]).toOption.isNone)]
 
@@ -463,8 +586,236 @@ def concurrentMaterialise : TestCase :=
               failure := failure <|> some s!"{name} has the wrong text"
           let left := (← dir.readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
           if !left.isEmpty then failure := failure <|> some "a temporary file is left"
+          let leftTmp := (← (Headers.tmpDirOf dir).readDir).filter fun e => (e.fileName.splitOn ".tmp-").length > 1
+          if !leftTmp.isEmpty then failure := failure <|> some "a temporary file is left in the sibling directory"
         return failure
       finally
+        try IO.FS.removeDirAll base catch _ => pure () }
+
+/-- The directory of the frontend's own headers is exclusive (#243): a file
+placed there, a directory of an older layout (`host/`) and a symbolic link
+in place of a header are refused or replaced by `Headers.materialiseIn`
+(for the external preprocessor, which searches the directory), and the
+built-in preprocessor finds only the bundled headers in it, by their names,
+whatever the disk holds. -/
+def exclusiveHeaderCache : TestCase :=
+  { name := "the frontend's header directory holds only the bundled headers (#243)", run := do
+      let base ← IO.FS.createTempDir
+      try
+        let dir := base / "include"
+        let .ok _ ← Headers.materialiseIn dir | return some "a fresh directory is refused"
+        let .ok _ ← Headers.materialiseIn dir | return some "a second materialise is refused"
+        -- A placed file: refused, naming it, for the external preprocessor.
+        IO.FS.writeFile (dir / "site-length.h") "int site_length = sizeof __FILE__;\n"
+        match ← Headers.materialiseIn dir with
+        | .ok _ => return some "a placed file is accepted"
+        | .error e => unless (e.splitOn "'site-length.h'").length > 1 do return some s!"the error does not name the file: {e}"
+        -- The built-in preprocessor never finds it, nor anything else there
+        -- but the bundled headers (`<./stddef.h>` is the bundled one).
+        IO.FS.createDirAll (dir / "host" / "sys")
+        IO.FS.writeFile (dir / "host" / "sys" / "socket.h") "int stale;\n"
+        let env : Env := { searchDirs := #[{ path := dir.toString, sys := true }], frontendIncludeDir := dir.toString }
+        let probe := "#if __has_include(<site-length.h>) || __has_include(<host/sys/socket.h>) || \
+          __has_include(<./site-length.h>) || __has_include(<x/../site-length.h>)\n#error found\n#endif\n\
+          #if !__has_include(<./stddef.h>) || !__has_include(<stddef.h>)\n#error lost\n#endif\nint ok;\n"
+        match (← elaborateIO env probe "t.c").1 with
+        | .error ds => return some s!"the probe fails: {ds.map (·.message)}"
+        | .ok _ => pure ()
+        -- Each source is valid if its header is found: the failure must be
+        -- that it is not.
+        let notFound (env : Env) (src : String) : IO Bool := do
+          match (← elaborateIO env src "t.c").1 with
+          | .ok _ => return false
+          | .error ds => return ds.any (·.id == "cpp.include-not-found")
+        unless ← notFound env "#include <site-length.h>\nint x;\n" do
+          return some "the built-in preprocessor includes the placed file"
+        unless ← notFound env "#include <host/sys/socket.h>\nint y;\n" do
+          return some "the built-in preprocessor includes the stale file"
+        -- Nor through another spelling of the directory, or a symbolic link
+        -- to it, on the search list (the disk fallback checks the resolved
+        -- location).
+        let ln ← IO.Process.output { cmd := "ln", args := #["-s", dir.toString, (base / "alias").toString] }
+        if ln.exitCode != 0 then return some "ln -s failed"
+        for d in [(base / "alias").toString, (base / "." / "include").toString] do
+          let env2 : Env := { env with searchDirs := #[{ path := d, sys := true }] }
+          unless ← notFound env2 "#include <site-length.h>\nint x;\n" do
+            return some s!"the built-in preprocessor includes the placed file through '{d}'"
+          unless ← notFound env2 "#include <stddef.h>\nint x;\n" do
+            return some s!"the built-in preprocessor reads a header from the disk through '{d}'"
+        -- The external preprocessor's check before and after each run.
+        match ← ExternalCpp.frontendHeadersCheck dir.toString with
+        | some d => unless d.id == "cpp.frontend-headers" && (d.message.splitOn "'site-length.h'").length > 1 do
+            return some s!"the run check: {d.message}"
+        | none => return some "the run check accepts a placed file"
+        -- The returned environment records nothing of the directory.
+        let (_, env') ← elaborateIO env "#if __has_include(<site-length.h>)\n#endif\nint z;\n" "t.c"
+        if env'.files.size != 0 then return some s!"files recorded: {env'.files.toList.map (·.1)}"
+        match ← Headers.materialiseIn dir with
+        | .ok _ => return some "a stale directory is accepted"
+        | .error e => unless (e.splitOn "'host'").length > 1 do return some s!"the error does not name 'host': {e}"
+        IO.FS.removeFile (dir / "site-length.h"); IO.FS.removeDirAll (dir / "host")
+        if let some d ← ExternalCpp.frontendHeadersCheck dir.toString then return some s!"the run check refuses: {d.message}"
+        -- A header with other bytes, too.
+        IO.FS.writeFile (dir / "float.h") "#define FLT_ROUNDS 0\n"
+        if (← ExternalCpp.frontendHeadersCheck dir.toString).isNone then return some "the run check accepts a changed header"
+        let .ok _ ← Headers.materialiseIn dir | return some "a changed header is not repaired"
+        -- A directory spelled with a trailing slash: its temporary files'
+        -- directory is still a sibling.
+        let slashed := (base / "slashed").toString ++ "/"
+        let .ok _ ← Headers.materialiseIn slashed | return some "a directory with a trailing slash is refused"
+        let .ok _ ← Headers.materialiseIn slashed | return some "a second materialise with a trailing slash is refused"
+        unless ← (base / "slashed.tmp").isDir do return some "the temporary directory is not a sibling"
+        -- A header that is a symbolic link, even to the right text, is replaced.
+        IO.FS.writeFile (base / "elsewhere.h") (Headers.headers.lookup "stddef.h").get!
+        IO.FS.removeFile (dir / "stddef.h")
+        let ln ← IO.Process.output { cmd := "ln", args := #["-s", (base / "elsewhere.h").toString, (dir / "stddef.h").toString] }
+        if ln.exitCode != 0 then return some "ln -s failed"
+        let .ok _ ← Headers.materialiseIn dir | return some "a symbolic link is not replaced"
+        if (← (dir / "stddef.h").symlinkMetadata).type != .file then return some "the link is still there"
+        return none
+      finally
+        try IO.FS.removeDirAll base catch _ => pure () }
+
+/-- Another name for the directory of the frontend's own headers on the
+search list (#288): a symbolic link to it, before the directory's own entry
+(`C_INCLUDE_PATH`, `CPATH`) or after it (the host's list), a spelling with
+`..` or `.`, its own name again ahead of a directory that must come first,
+and the real path when the directory's own name goes through a symbolic
+link. The search list of the built-in preprocessor (`envOf`) has the
+directory once, under its own name and at its own place, and a run
+(`runEnvIO`) finds the bundled headers there: after the directories before
+it, before the host's headers of the same names, and their `#include_next`
+goes on after it. The probed environment keeps the variables' directories
+as written, and each run filters them against the working directory and
+the links of that moment (`CppEnv.forRun`); a directory spelled with `=`
+is the literal path, as GCC reads the variables. -/
+def headerCacheAliases : TestCase :=
+  { name := "another name for the header cache on the search list (#288)", run := do
+      let base ← IO.FS.createTempDir
+      let cwd ← IO.currentDir
+      try
+        let base := (← IO.FS.realPath base).toString
+        let real := s!"{base}/include"
+        let .ok _ ← Headers.materialiseIn real | return some "cannot write the headers"
+        -- The host's headers of the same names: found first, they fail.
+        IO.FS.createDirAll s!"{base}/host"
+        IO.FS.writeFile s!"{base}/host/tgmath.h" "#error host tgmath.h\n"
+        IO.FS.writeFile s!"{base}/host/float.h" "int host_float;\n"
+        IO.FS.writeFile s!"{base}/host/math.h" "int host_math;\n"
+        IO.FS.writeFile s!"{base}/host/complex.h" "int host_complex;\n"
+        IO.FS.createDirAll s!"{base}/cip"
+        -- A directory searched before the frontend's: its <float.h> comes
+        -- first and goes on to the bundled one.
+        IO.FS.createDirAll s!"{base}/over"
+        IO.FS.writeFile s!"{base}/over/float.h" "int over_float;\n#include_next <float.h>\n"
+        let ln (target name : String) : IO Bool := do
+          return (← IO.Process.output { cmd := "ln", args := #["-sfn", target, s!"{base}/{name}"] }).exitCode == 0
+        unless ← ln real "alias" do return some "ln -s failed"
+        -- A cache directory whose own name has a symbolic link in it.
+        unless ← ln base "up" do return some "ln -s failed"
+        let viaLink := s!"{base}/up/include"
+        let alias := s!"{base}/alias"
+        let host := s!"{base}/host"
+        let cip := s!"{base}/cip"
+        let over := s!"{base}/over"
+        let main := "#include <tgmath.h>\n#include <float.h>\n".toUTF8
+        -- The search list of `cenv`, and the order of the files of a run.
+        let check (label own : String) (cenv : ExternalCpp.CppEnv) (want : Array String)
+            (first : Option String) : IO (Option String) := do
+          let e ← InternalCpp.envOf cenv {}
+          let got := e.searchDirs.map (·.path)
+          if got != want then return some s!"{label}: search list {got}, expected {want}"
+          let r ← InternalCpp.runEnvIO e "t.c" (some main)
+          unless r.ok do return some s!"{label}: {r.diagnostics.map (·.message)}"
+          let at? (needle : String) : Option Nat :=
+            let parts := r.text.splitOn needle
+            if parts.length == 2 then some parts.head!.length else none
+          -- Found under `own`, a bundled header is presumed to be in
+          -- `Headers.presumedDir` (#290); under another spelling it would
+          -- keep that spelling.
+          let shown := Headers.presumedDir
+          for h in ["tgmath.h", "float.h"] do
+            if (at? s!"# 1 \"{shown}/{h}\"").isNone then
+              return some s!"{label}: the bundled {h} is not found once under '{own}'"
+          if (r.text.splitOn s!"\"{own}/").length > 1 then
+            return some s!"{label}: a line marker names the directory '{own}' of the bundled headers"
+          let bundled := (at? s!"# 1 \"{shown}/float.h\"").get!
+          let some hostAt := at? "host_float" | return some s!"{label}: host_float is not found once"
+          unless bundled < hostAt do return some s!"{label}: the host's float.h comes before the bundled one"
+          match first with
+          | some m =>
+            let some a := at? m | return some s!"{label}: {m} is not found once"
+            unless a < bundled do return some s!"{label}: the bundled float.h comes before {m}"
+          | none =>
+            if (r.text.splitOn "over_float").length > 1 then return some s!"{label}: over_float is found"
+          return none
+        let cenvOf (own : String) (cpath cipDirs hostDirs : Array String) : ExternalCpp.CppEnv :=
+          { env with systemIncludeDirs := hostDirs, cpathDirs := cpath, cIncludePathDirs := cipDirs,
+                     frontendIncludeDir := own }
+        -- (label, own name, CPATH, C_INCLUDE_PATH, host list, expected search list, first file)
+        let cases : List (String × String × Array String × Array String × Array String × Array String ×
+            Option String) := [
+          ("a link before", real, #[], #[alias], #[host], #[real, host], none),
+          ("a link and another directory before", real, #[], #[alias, cip], #[host], #[cip, real, host], none),
+          ("the own name, then a link, before", real, #[], #[real, alias], #[host], #[real, host], none),
+          ("the own name before a directory with a float.h", real, #[], #[real, over], #[host],
+            #[over, real, host], some "over_float"),
+          ("own/. before a directory with a float.h", real, #[], #[s!"{real}/.", over], #[host],
+            #[over, real, host], some "over_float"),
+          ("a link before a directory with a float.h", real, #[], #[alias, over], #[host],
+            #[over, real, host], some "over_float"),
+          ("a link after", real, #[], #[], #[alias, host], #[real, host], none),
+          ("a link as CPATH", real, #[alias], #[], #[host], #[real, host], none),
+          ("a spelling with ..", real, #[], #[s!"{alias}/../include"], #[host], #[real, host], none),
+          ("the real path of a linked name", viaLink, #[], #[real], #[host], #[viaLink, host], none),
+          ("a link, for a linked name", viaLink, #[], #[alias, cip], #[host], #[cip, viaLink, host], none)]
+        for (label, own, cpath, cipDirs, hostDirs, want, first) in cases do
+          if let some m ← check label own (cenvOf own cpath cipDirs hostDirs) want first then return some m
+          -- The external command line has the same directories.
+          let fr ← (cenvOf own cpath cipDirs hostDirs).forRun
+          let kept := fr.cpathDirs ++ fr.cIncludePathDirs
+          if kept != (cpath ++ cipDirs).filter (fun d => d == cip || d == over) then
+            return some s!"{label}: forRun kept {kept}"
+        -- A reused environment: a relative directory is resolved in the
+        -- working directory of each run, and a symbolic link where it points
+        -- then; the environment keeps the directory as written.
+        IO.FS.createDirAll s!"{base}/a"
+        IO.FS.createDirAll s!"{base}/b/hdr"
+        IO.FS.writeFile s!"{base}/b/hdr/float.h" "int b_float;\n#include_next <float.h>\n"
+        unless ← ln real "a/hdr" do return some "ln -s failed"
+        let reused := cenvOf real #[] #["hdr"] #[host]
+        IO.Process.setCurrentDir s!"{base}/a"
+        if let some m ← check "hdr, the cache here" real reused #[real, host] none then return some m
+        IO.Process.setCurrentDir s!"{base}/b"
+        if let some m ← check "hdr, a directory here" real reused #["hdr", real, host] (some "b_float") then
+          return some m
+        unless (ExternalCpp.cppArgs (← reused.forRun) {} "f.c").contains "hdr" do
+          return some "the command line in b lacks hdr"
+        IO.Process.setCurrentDir s!"{base}/a"
+        if (ExternalCpp.cppArgs (← reused.forRun) {} "f.c").contains "hdr" then
+          return some "the command line in a has hdr"
+        unless reused.cIncludePathDirs == #["hdr"] do return some "the environment changed"
+        unless ← ln over "moving" do return some "ln -s failed"
+        let moving := cenvOf real #[] #[s!"{base}/moving"] #[host]
+        if let some m ← check "a link to another directory" real moving #[s!"{base}/moving", real, host]
+            (some "over_float") then return some m
+        unless ← ln real "moving" do return some "ln -sfn failed"
+        if let some m ← check "the link retargeted to the cache" real moving #[real, host] none then
+          return some m
+        -- `=` is the literal path, for the filter and on the command line.
+        IO.Process.setCurrentDir base
+        IO.FS.createDirAll s!"{base}/=/plain"
+        unless ← ln real "=/own" do return some "ln -s failed"
+        let eq := cenvOf real #["=/plain"] #["=/own", "=/plain", "$SYSROOT/x"] #[host]
+        let fr ← eq.forRun
+        unless fr.cIncludePathDirs == #["=/plain", "$SYSROOT/x"] && fr.cpathDirs == #["=/plain"] do
+          return some s!"forRun with =: {fr.cIncludePathDirs} {fr.cpathDirs}"
+        let args := ExternalCpp.cppArgs fr {} "f.c"
+        unless args.contains "./=/plain" && args.contains "./$SYSROOT/x" && !args.contains "=/plain" do
+          return some s!"the command line with =: {args}"
+        return none
+      finally
+        IO.Process.setCurrentDir cwd
         try IO.FS.removeDirAll base catch _ => pure () }
 
 /-- The library path checks the ABI: for a host compiler that adds `-mx32`,
@@ -582,7 +933,7 @@ def longDiagnosticLines : TestCase :=
       return if ms < 3000 then none else some s!"took {ms} ms" }
 
 def headerTests : List TestCase :=
-  [concurrentMaterialise, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
+  [concurrentMaterialise, exclusiveHeaderCache, headerCacheAliases, libraryAbiCheck, libraryMismatch, libraryMismatchInternal, limitedStderr,
    longDiagnosticLines,
    { name := "unique suffixes differ", run := do
        let a ← Headers.uniqueSuffix

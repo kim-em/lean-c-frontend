@@ -7,9 +7,13 @@ import LeanCFrontend.Elab.Dump
 import LeanCFrontend.Check.Checker
 import LeanCFrontend.Emit.C
 import LeanCFrontend.Ast.Json
+import LeanCFrontend.Ast.EraseEnums
+import LeanCFrontend.TypedSource.Json
+import LeanCFrontend.TypedSource.Coverage
 import LeanCFrontend.Emit.Normal
 import LeanCFrontend.Link
 import LeanCFrontend.Syntax.RoundTrip
+import LeanCFrontend.Reconstruct
 import LeanCFrontend.Util.Str
 import LeanCFrontend.Interp.ConstFold
 
@@ -30,9 +34,20 @@ inductive Emit where
   | parse
   /-- Check the parser-level round trip (a test aid). -/
   | parseRoundTrip
+  /-- The reconstruction test of PLAN.md, *Source fidelity* (a test aid). -/
+  | reconstruct
   /-- Check that decoding the JSON encoding gives back the program (a test
   aid). -/
   | jsonRoundTrip
+  /-- The typed source tree's JSON encoding (PLAN.md, *Staged
+  elaboration*). -/
+  | typedJson
+  /-- Check that decoding the typed source tree's JSON encoding gives back
+  the tree (a test aid). -/
+  | typedJsonRoundTrip
+  /-- Check that the typed source tree keeps every construct of the syntax
+  tree as written, with its span (`TypedSource.Coverage`, a test aid). -/
+  | typedCoverage
   /-- The composite and enum tables, for the layout cross-checks. -/
   | layout
   /-- The static data of every defined object, for the static-data
@@ -42,6 +57,9 @@ inductive Emit where
   | run
   /-- The constant-folding property test on the program (a test aid). -/
   | constfoldCheck
+  /-- Check that every function's typed body declares the automatic
+  objects typing made (`Options.checkLocals`, a test aid). -/
+  | localsCheck
   /-- The declarations, tables and static data, normalised for comparing a
   program with the elaboration of its `--emit=c` output (a test aid). -/
   | decls
@@ -62,6 +80,12 @@ inductive Action where
   | decodeJson
   | help
   | version
+  /-- Print the frontend's capabilities (`frontendCapabilities`), one per
+  line (`--capabilities`). -/
+  | capabilities
+  /-- Print the supported GCC warning names, each with the diagnostics it
+  controls (`warningNamesText`, `--warning-names`). -/
+  | warningNames
   deriving DecidableEq, Repr, Inhabited
 
 structure Config where
@@ -71,6 +95,10 @@ structure Config where
   diagFormat : DiagFormat := .text
   output : Option String := none
   noCheck : Bool := false
+  /-- `--erase-enums`: replace each complete enumerated type by its
+  compatible integer type (`Ast.Program.eraseEnums`) before writing the
+  program (`--emit=json`) or running it (`--run`, `--emit=data`). -/
+  eraseEnums : Bool := false
   /-- Report the time of each phase on standard error. -/
   timePhases : Bool := false
   /-- Run the calibration workload of this size (a test aid). -/
@@ -105,10 +133,18 @@ options:
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
   --emit=json-roundtrip   check that the JSON encoding decodes to the same program
+  --emit=typed-json       the typed source tree (before lowering), as JSON
+  --emit=typed-json-roundtrip
+                          check that its JSON encoding decodes to the same tree
+  --emit=typed-coverage   check that the typed source tree keeps every construct
+                          as written, with its span (testing aid)
+  --emit=locals-check     check that each typed body declares the automatic objects
+                          typing made (testing aid)
   --decode-json           read FILE as an encoded program (--emit=json output),
                           check its round trip and write it (summary or json)
   --emit=parse            the syntax tree, printed as C (debugging aid)
   --emit=parse-roundtrip  check the parser-level round trip (testing aid)
+  --emit=reconstruct      check the nodes' source text and re-parse it (testing aid)
                           The parse emits check syntax only: rules applied
                           during elaboration, such as the rejection of
                           asm goto, are not checked.
@@ -128,15 +164,44 @@ options:
   -o FILE                 write the output to FILE (- for standard output)
   --diagnostics=text|json diagnostic format (default text)
   -fpermissive            downgrade seven common errors to warnings
+  -fcommon, -fno-common   external tentative definitions are common symbols, as
+                          GCC's -fcommon makes them (default -fno-common;
+                          docs/INTERFACE.md, Tentative definitions)
+  --empty-params-as-void  refuse a call with arguments of a function defined with
+                          an empty identifier list, void f() { ... }, as C23's
+                          (void) would; the definition's type is unchanged
+                          (docs/INTERFACE.md, Empty parameter lists)
   --no-check              do not run the checker on the output
+  --erase-enums           with --emit=json, --emit=data or --run: replace each
+                          complete enumerated type by its compatible integer
+                          type, and check the result (docs/AST.md, Erasing
+                          enumerated types)
   -w                      suppress warnings
+  -Werror=NAME, -Wno-error=NAME, -WNAME, -Wno-NAME
+                          GCC's warning options, in order, for the names
+                          --warning-names lists; GCC's other names are refused
+                          where they could change the result, a name GCC does
+                          not know is an error, and -Werror and -pedantic-errors
+                          are refused (docs/INTERFACE.md, Warning options)
   --reject=CLASS,...      the elaboration profile: reject these feature classes
                           (stmt-expr, switch, vla, atomics, thread-local, complex,
-                          int128, long-double, bitint, memcpy, annex-f, or all)
+                          int128, long-double, bitint, memcpy, annex-f,
+                          nested-tag-body, array-self-init, alloca, alignof-expr,
+                          or all)
                           with profile.CLASS errors, and set their macros
                           (docs/INTERFACE.md, Elaboration profiles)
+  --elementwise-builtins  accept Clang's __builtin_elementwise_{minimum,maximum,
+                          minimumnum,maximumnum} on float and double, and say so
+                          through __has_builtin (docs/AST.md, Builtins)
+  --minimal-math          the minimal <math.h>: isnan and signbit only, on
+                          functions that test the bits, with no pragma and no
+                          builtin; glibc's definitions of the other macros
+                          (docs/PREPROCESSING.md, The frontend's headers)
   --print-cpp-command     print the external preprocessor command and exit
   --print-cpp-env         print the probed preprocessing environment and exit
+  --capabilities          print the frontend's capabilities, one per line, and exit
+  --warning-names         print the supported GCC warning names, one per line, each
+                          followed by the diagnostics it controls, and exit
   --version, --help
 "
 
@@ -165,6 +230,8 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     let value (pre : String) : String := (Str.drop a pre.length)
     if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
     else if a == "--version" then parseArgs rest { cfg with action := .version }
+    else if a == "--capabilities" then parseArgs rest { cfg with action := .capabilities }
+    else if a == "--warning-names" then parseArgs rest { cfg with action := .warningNames }
     else if a == "-E" then parseArgs rest { cfg with action := .preprocess }
     else if a == "--print-cpp-command" then parseArgs rest { cfg with action := .printCppCommand }
     else if a == "--print-cpp-env" then parseArgs rest { cfg with action := .printCppEnv }
@@ -201,15 +268,20 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
     else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
     else if a == "--emit=json-roundtrip" then parseArgs rest { cfg with emit := .jsonRoundTrip }
+    else if a == "--emit=typed-json" then parseArgs rest { cfg with emit := .typedJson }
+    else if a == "--emit=typed-json-roundtrip" then parseArgs rest { cfg with emit := .typedJsonRoundTrip }
+    else if a == "--emit=typed-coverage" then parseArgs rest { cfg with emit := .typedCoverage }
     else if a == "--decode-json" then parseArgs rest { cfg with action := .decodeJson }
     else if a == "--emit=c" then parseArgs rest { cfg with emit := .c }
     else if a == "--emit=summary" then parseArgs rest { cfg with emit := .summary }
     else if a == "--emit=parse" then parseArgs rest { cfg with emit := .parse }
     else if a == "--emit=parse-roundtrip" then parseArgs rest { cfg with emit := .parseRoundTrip }
+    else if a == "--emit=reconstruct" then parseArgs rest { cfg with emit := .reconstruct }
     else if a == "--emit=layout" then parseArgs rest { cfg with emit := .layout }
     else if a == "--emit=data" then parseArgs rest { cfg with emit := .data }
     else if a == "--emit=run" || a == "--run" then parseArgs rest { cfg with emit := .run }
     else if a == "--emit=constfold-check" then parseArgs rest { cfg with emit := .constfoldCheck }
+    else if a == "--emit=locals-check" then parseArgs rest { cfg with emit := .localsCheck }
     else if a == "--fuel" || a == "--seed" || a == "--max-runs" || a == "--max-depth" then
       needArg fun v => match v.toNat? with
         | none => .error s!"option '{a}' needs a number"
@@ -224,13 +296,25 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--diagnostics=text" then parseArgs rest { cfg with diagFormat := .text }
     else if a == "--diagnostics=json" then parseArgs rest { cfg with diagFormat := .json }
     else if a == "-fpermissive" then parseArgs rest (withOpts fun o => { o with permissive := true })
+    else if a == "-fcommon" then parseArgs rest (withOpts fun o => { o with fcommon := true })
+    else if a == "-fno-common" then parseArgs rest (withOpts fun o => { o with fcommon := false })
+    else if a == "--empty-params-as-void" then
+      parseArgs rest (withOpts fun o => { o with emptyParamsAsVoid := true })
     else if a == "--no-check" then parseArgs rest { cfg with noCheck := true }
+    else if a == "--erase-enums" then parseArgs rest { cfg with eraseEnums := true }
     else if a == "--time-phases" then parseArgs rest { cfg with timePhases := true }
     else if a.startsWith "--calibrate=" then
       match (value "--calibrate=").toNat? with
       | some n => parseArgs rest { cfg with calibrate := some n }
       | none => .error s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
+    -- Checked before any input is read (`main`, `WarningOption.refusal`).
+    else if let some w := WarningOption.parse? a then
+      parseArgs rest (withOpts fun o => { o with warnings := o.warnings.push w })
+    else if a == "--elementwise-builtins" then
+      parseArgs rest (withOpts fun o => { o with elementwiseBuiltins := true })
+    else if a == "--minimal-math" then
+      parseArgs rest (withOpts fun o => { o with minimalMath := true })
     else if a.startsWith "--reject=" then
       match Profile.parseNames (value "--reject=") with
       | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })
@@ -381,8 +465,10 @@ def decodeJsonMain (cfg : Config) : IO UInt32 := do
       acc := acc ++ chunk
     return acc
   let bytes ← try readAll catch e => return ← err "json.read" s!"{file}: {e}"
-  let p ← match Ast.JsonCodec.decodeBytes bytes with
-    | .ok p => pure p
+  -- With the capabilities the document declares (`declaredCapabilities`),
+  -- which its encoding keeps: no more than the document had.
+  let (p, caps) ← match Ast.JsonCodec.decodeBytesWithCapabilities bytes with
+    | .ok r => pure r
     | .error e => return ← err e.id s!"{file}: {e}"
   let some target := Target.byName? p.target
     | err "json.target" s!"{file}: unknown target '{p.target}'"
@@ -397,6 +483,8 @@ def decodeJsonMain (cfg : Config) : IO UInt32 := do
   let text ← match Ast.JsonCodec.roundTrip p with
     | .ok t => pure t
     | .error e => return ← err "internal.json-roundtrip" s!"{file}: {e}"
+  let text := if caps == Ast.JsonCodec.capabilities then text
+    else (Ast.JsonCodec.encodeStringAux p caps).1
   let opts := { cfg.opts with target }
   match cfg.emit with
   | .json => writeOutput cfg text
@@ -439,6 +527,22 @@ def writeRun (cfg : Config) (r : Interp.Result) : IO UInt32 := do
     out.flush
   return r.exitCode
 
+/-- `--erase-enums`: the program with its enumerated types erased
+(`Ast.Program.eraseEnums`), checked again unless `--no-check`
+(`Check.WellTyped.eraseEnums` says it is well typed when the program is);
+the program itself without `--erase-enums`. `none`, with the error
+reported, when the erased program fails the checker. -/
+def eraseEnumsChecked (cfg : Config) (p : Ast.Program) : IO (Option Ast.Program) := do
+  if !cfg.eraseEnums then return some p
+  let p ← timedPure cfg "erase-enums" fun _ => p.eraseEnums
+  if !cfg.noCheck then
+    if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
+      printDiagnostics cfg #[Diagnostic.error "internal.check"
+        s!"internal error: the program with its enumerated types erased is not well typed ({e.msg}); this is a bug in lean-cfront"
+        (e.loc.map fun l => ⟨l, l⟩)]
+      return none
+  return some p
+
 /-- `--run` with several files: each is elaborated (and checked) as its own
 translation unit, and the units are linked (`Link.link`) and run. -/
 def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
@@ -463,7 +567,9 @@ def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
     units := units.push p
   match ← timedPure cfg "link" fun _ => Link.link units with
   | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
-  | .ok p => writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
+  | .ok p =>
+    let some p ← eraseEnumsChecked cfg p | return 1
+    writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
 
 def main (args : List String) : IO UInt32 := do
   let stderr ← IO.getStderr
@@ -477,9 +583,17 @@ def main (args : List String) : IO UInt32 := do
     let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
     IO.println s!"calibration {n}: {r}"
     return 0
+  if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version || cfg.action == .capabilities ||
+      cfg.action == .warningNames) &&
+      !(cfg.action == .run && (cfg.emit == .json || cfg.emit == .data || cfg.emit == .run)) then
+    stderr.putStrLn "lean-cfront: error: --erase-enums applies to --emit=json, --emit=data and --run only"
+    return 1
   match cfg.action with
   | .help => IO.print usage; return 0
   | .version => IO.println s!"lean-cfront {versionString}"; return 0
+  | .capabilities => for c in frontendCapabilities do IO.println c
+                     return 0
+  | .warningNames => IO.print warningNamesText; return 0
   | .decodeJson =>
     -- As for C input, the output may not overwrite the input.
     if let (#[file], some out) := (cfg.files, cfg.output) then
@@ -488,6 +602,14 @@ def main (args : List String) : IO UInt32 := do
         return 1
     return ← decodeJsonMain cfg
   | _ => pure ()
+  -- The warning options the frontend refuses (`WarningOption.refusal`), in
+  -- every mode that reads C, preprocessing only included, before anything
+  -- is read, as GCC checks its options first. (Elaboration through the
+  -- API checks them too.)
+  let refused := warningRefusals cfg.opts.warnings
+  if !refused.isEmpty then
+    printDiagnostics cfg (refused.map fun (id, msg) => Diagnostic.error id msg)
+    return 1
   -- Probe failures are diagnostics like any other, in the selected format.
   let probeEnv : IO (Option ExternalCpp.CheckedEnv) := do
     match ← ExternalCpp.probeChecked cfg.opts with
@@ -498,7 +620,10 @@ def main (args : List String) : IO UInt32 := do
   | .printCppEnv => IO.print env.env.describe; return 0
   | .printCppCommand =>
     let file := cfg.files[0]?.getD "file.c"
-    IO.println (ExternalCpp.cppCommandLine env.env cfg.opts file); return 0
+    match ← env.env.forRunWith cfg.opts.minimalMath (write := true) with
+    | .ok e => IO.println (ExternalCpp.cppCommandLine e cfg.opts file); return 0
+    | .error e =>
+      printDiagnostics cfg #[Diagnostic.error "cpp.frontend-headers" e]; return 1
   | _ => pure ()
   if cfg.emit == .run && cfg.files.size > 1 && cfg.action != .preprocess then
     return ← runLinked env cfg
@@ -516,6 +641,28 @@ def main (args : List String) : IO UInt32 := do
       if diags.any (·.severity == .error) then return 1
       writeOutput cfg t; return 0
     | none => return 1
+  if cfg.emit == .reconstruct then
+    -- With `--time-phases`: preprocess, lex, parse and reconstruct.
+    let (diags, r?) ← timed cfg "preprocess" (preprocessFull env cfg.opts file (history := true))
+    let some (text, prov?) := r? | printDiagnostics cfg diags; return 1
+    let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
+      lexPreprocessed cfg.opts.dialect (displayName file) text prov?
+    let (tu, pds, toks, plog) ← timedPure cfg "parse" fun _ => Syntax.parseLogged cfg.opts.dialect toks (cfg.opts.target.arch == "x86_64")
+    let ds := diags ++ TokenOrigins.annotate origins (lexDiags.map (lexDiagnostic cfg.opts) ++ pds)
+    printDiagnostics cfg ds
+    if ds.any (·.severity == .error) then return 1
+    let r ← timedPure cfg "reconstruct" fun _ =>
+      Reconstruct.check cfg.opts.dialect (cfg.opts.cpp == .internal) tu toks plog origins text
+    let s := r.stats
+    if r.failures == 0 then
+      writeOutput cfg (s!"reconstruction ok: {s.nodes} nodes ({s.multiPiece} of several pieces, " ++
+        s!"{s.withInvocation} with a macro invocation, {s.multiFile} from several files), " ++
+        s!"{s.exact} exact, {s.reparsed} re-parsed\n")
+      return 0
+    printDiagnostics cfg r.diagnostics
+    if r.failures > r.errors.size then
+      (← IO.getStderr).putStrLn s!"lean-cfront: {r.failures} reconstruction failures in all"
+    return 1
   if cfg.emit == .parse || cfg.emit == .parseRoundTrip then
     let r ← parseFile env cfg.opts file
     printDiagnostics cfg r.diagnostics
@@ -537,13 +684,52 @@ def main (args : List String) : IO UInt32 := do
   let (toks, lexDiags, origins) ← timedPure cfg "lex" fun _ =>
     lexPreprocessed cfg.opts.dialect (displayName file) text prov?
   let sys := Syntax.systemFiles toks
-  let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks
+  let (tu, parseDiags) ← timedPure cfg "parse" fun _ => Syntax.parse cfg.opts.dialect toks (cfg.opts.target.arch == "x86_64")
   let frontDiags := cppDiags ++ TokenOrigins.annotate origins
     (lexDiags.map (lexDiagnostic cfg.opts) ++ parseDiags)
   if frontDiags.any (·.severity == .error) then
     printDiagnostics cfg frontDiags; return 1
-  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true } else cfg.opts
-  let (p, ds, folds) ← timedPure cfg "elaborate" fun _ => Elab.elaborateFull elabOpts sys tu
+  let elabOpts := if cfg.emit == .constfoldCheck then { cfg.opts with recordFolds := true }
+    else if cfg.emit == .localsCheck then { cfg.opts with checkLocals := true } else cfg.opts
+  -- Only the JSON outputs show the declarations' provenance, so only they
+  -- pay for hashing the files (`declSource`), and the run, whose link
+  -- check takes the declarations in system-header context to be the C
+  -- library's (`Link.checkUses`).
+  let withProvenance := cfg.emit == .json || cfg.emit == .jsonRoundTrip || cfg.emit == .run
+  -- The typed source tree is written after typing: lowering and the
+  -- checker do not run.
+  if cfg.emit == .typedJson || cfg.emit == .typedJsonRoundTrip || cfg.emit == .typedCoverage then
+    let (t, ds) ← timedPure cfg "elaborate" fun _ =>
+      let (t, ds, _) := Elab.typeFull elabOpts sys tu (declSource toks origins)
+      (t, ds)
+    let diags := frontDiags ++ TokenOrigins.annotate origins ds
+    printDiagnostics cfg diags
+    if diags.any (·.severity == .error) then return 1
+    if cfg.emit == .typedCoverage then
+      let r := TypedSource.Coverage.check toks tu t
+      writeOutput cfg (r.render toks)
+      return if r.gaps.isEmpty then 0 else 1
+    if cfg.emit == .typedJsonRoundTrip then
+      match TypedSource.JsonCodec.roundTrip t with
+      | .ok text => writeOutput cfg s!"typed json round trip ok: {text.utf8ByteSize} bytes\n"; return 0
+      | .error e => printDiagnostics cfg #[Diagnostic.error "internal.typed-json-roundtrip" e]; return 1
+    match ← timedPure cfg "serialise" fun _ => TypedSource.JsonCodec.encodeChecked t with
+    | .ok out =>
+      writeOutput cfg out
+      return ← exitKeeping (text, toks, tu, t, out, origins, diags)
+    | .error e =>
+      let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+        else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
+        else "unsupported.json-depth"
+      printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
+      return 1
+  -- Typing, then lowering (PLAN.md, *Staged elaboration*), one phase.
+  -- (The typed tree is kept, as the other phases' results are, so that it
+  -- is not freed inside the measured phase: `exitKeeping`.)
+  let (t, p, ds, folds) ← timedPure cfg "elaborate" fun _ =>
+    let (t, ds, folds) := Elab.typeFull elabOpts sys tu (declSource toks origins (provenance := withProvenance))
+    let (p, ds) := Elab.lowerOrReport t ds
+    (t, p, ds, folds)
   let diags := frontDiags ++ TokenOrigins.annotate origins ds
   printDiagnostics cfg diags
   if diags.any (·.severity == .error) then return 1
@@ -557,12 +743,19 @@ def main (args : List String) : IO UInt32 := do
         s!"internal error: the elaborated program is not well typed ({e.msg}); this is a bug in lean-cfront"
         (e.loc.map fun l => ⟨l, l⟩)]
       return 1
+  let some p ← eraseEnumsChecked cfg p | return 1
   let empty := p.globals.isEmpty && p.functions.isEmpty && p.composites.size ≤ 1 && p.enums.isEmpty
   let out? ← match cfg.emit with
     | .summary => some <$> timedPure cfg "serialise" fun _ =>
         Elab.summary cfg.opts (displayName file) tu.decls.size p
     | .layout => some <$> timedPure cfg "serialise" fun _ => Elab.layout cfg.opts p
-    | .data => some <$> timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p
+    | .data =>
+      match ← timedPure cfg "serialise" fun _ => Elab.staticData cfg.opts p with
+      | .ok text => pure (some text)
+      | .error (e, loc) =>
+        printDiagnostics cfg (TokenOrigins.annotate origins
+          #[Diagnostic.error "unsupported.data-size" e (some ⟨loc, loc⟩)])
+        return 1
     | .json =>
       match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
       | .ok text => pure (some text)
@@ -570,6 +763,7 @@ def main (args : List String) : IO UInt32 := do
         -- A floating constant whose format is not its type's comes only
         -- from an elaborator bug (the checker rejects it).
         let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+          else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
           else "unsupported.json-depth"
         printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
         return 1
@@ -589,11 +783,17 @@ def main (args : List String) : IO UInt32 := do
         s!"{p.functions.size} functions")
     -- This holds what every phase built, so none of it is freed inside a
     -- measured phase, nor at all.
-    return ← exitKeeping (text, toks, tu, p, out, origins, diags)
+    return ← exitKeeping (text, toks, tu, t, p, out, origins, diags)
   match cfg.emit with
   | .summary => writeOutput cfg (Elab.summary cfg.opts (displayName file) tu.decls.size p); return 0
   | .layout => writeOutput cfg (Elab.layout cfg.opts p); return 0
-  | .run => writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
+  | .run =>
+    -- The program is the whole program: its uses are checked as a link's
+    -- (`Link.checkUses`).
+    if let .error e := Link.checkUses #[p] then
+      printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
+    writeRun cfg (Interp.run p cfg.opts.target cfg.interp)
+  | .localsCheck => writeOutput cfg s!"locals check ok: {p.functions.size} functions\n"; return 0
   | .constfoldCheck =>
     let r := Interp.checkConstFold cfg.opts p folds
     for m in r.mismatches do
@@ -606,6 +806,6 @@ def main (args : List String) : IO UInt32 := do
       if empty then s!"/* elaborated by lean-cfront {versionString}: empty translation unit */\n"
       else Emit.emitC cfg.opts.target cfg.opts.dialect p
     writeOutput cfg out
-    exitKeeping (text, toks, tu, p, out, origins, diags)
+    exitKeeping (text, toks, tu, t, p, out, origins, diags)
 
 end LeanCFrontend.Cli

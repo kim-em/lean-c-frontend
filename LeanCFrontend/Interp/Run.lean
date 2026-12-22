@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Interp.Eval
 import LeanCFrontend.Interp.FlatInit
+import LeanCFrontend.Interp.PtrTypes
 
 /-!
 # Running a program
@@ -19,26 +20,17 @@ namespace LeanCFrontend.Interp
 
 open Ast
 
+/-- The number of pointer types with their own tags (from `Tag.firstPtr`). -/
+def ptrTagCount : Nat := 256 - Tag.firstPtr.toNat
+
 /-- The pointer types within `ty` (its own, and those of its pointees,
-elements and members), by `typeKey`, appended to `acc`. -/
-partial def ptrTypesIn (p : Program) (ty : CType) (seen : Std.HashSet Nat) (acc : Array (String × CType)) :
-    Std.HashSet Nat × Array (String × CType) :=
-  match ty with
-  | .pointer q =>
-    let k := typeKey p ty
-    let acc := if acc.any (·.1 == k) then acc else acc.push (k, ty)
-    if acc.size > 512 then (seen, acc) else ptrTypesIn p q.ty seen acc
-  | .array e _ => ptrTypesIn p e.ty seen acc
-  | .atomic b _ _ => ptrTypesIn p b seen acc
-  | .composite id =>
-    if seen.contains id then (seen, acc)
-    else
-      let seen := seen.insert id
-      ((p.composites[id]?.map (·.members)).getD #[]).foldl
-        (fun (sn, a) m => ptrTypesIn p m.type.ty sn a) (seen, acc)
-  | .function f =>
-    (f.ret :: f.params).foldl (fun (sn, a) q => ptrTypesIn p q.ty sn a) (seen, acc)
-  | _ => (seen, acc)
+elements, members, and return and parameter types), in the order a walk
+down it meets them, after those of the state, up to `ptrTagCount`; each
+node once (`PtrTypes.walk`): a walk down its tree would take time
+exponential in its depth on a type whose components are shared (issue
+#298). -/
+def addPtrType (p : Program) (ty : CType) (st : PtrTypes.State) : PtrTypes.State :=
+  PtrTypes.add p ptrTagCount ty st
 
 /-- An effective-type tag for each object pointer type of the program (the
 types of its objects, members and expressions), so that an object of one
@@ -46,20 +38,20 @@ pointer type read through an lvalue of an incompatible one is detected
 (C11 6.5p7). Past the tags available, the rest share `Tag.ptr`, which
 agrees with every pointer tag. -/
 def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
-  let mut st : Std.HashSet Nat × Array (String × CType) := ({}, #[])
-  for g in p.globals do st := ptrTypesIn p g.type.ty st.1 st.2
+  let mut st : PtrTypes.State := {}
+  for g in p.globals do st := addPtrType p g.type.ty st
   for c in p.composites do
-    for m in c.members do st := ptrTypesIn p m.type.ty st.1 st.2
+    for m in c.members do st := addPtrType p m.type.ty st
   for fd in p.functions do
-    st := ptrTypesIn p (.function fd.type) st.1 st.2
+    st := addPtrType p (.function fd.type) st
     if let some b := fd.body then
-      for prm in b.params do st := ptrTypesIn p prm.var.type.ty st.1 st.2
-      for l in b.locals do st := ptrTypesIn p l.type.ty st.1 st.2
-      for e in exprsOfStmt b.body #[] do st := ptrTypesIn p e.ty.ty st.1 st.2
+      for prm in b.params do st := addPtrType p prm.var.type.ty st
+      for l in b.locals do st := addPtrType p l.type.ty st
+      for e in exprsOfStmt b.body #[] do st := addPtrType p e.ty.ty st
   let mut tags : PtrTags := {}
   let mut names : Std.HashMap UInt8 String := {}
   let mut next := Tag.firstPtr.toNat
-  for (k, _) in st.2 do
+  for k in st.keys do
     if next > 255 then break
     tags := tags.insert k (UInt8.ofNat next)
     names := names.insert (UInt8.ofNat next) s!"'{k}'"
@@ -100,12 +92,31 @@ with each address item the eight fragments of a pointer to its symbol's
 allocation. -/
 def flatBytes (items : Array DataItem) (loc : SrcPos) : M (Array MByte) := do
   let syms := (← get).symbols
+  let mut labels : Std.HashMap (String × String) AllocId := {}
   for it in items do
     if let .addr sym _ := it then
       if !syms.contains sym then internal loc s!"unknown symbol '{sym}' in an initialiser"
+    -- A label address: the label's allocation (`labelAlloc`).
+    if let .labelAddr f l := it then
+      let some fn := (← get).ctx.funBySymbol[f]?
+        | internal loc s!"the label '{l}' of an unknown function '{f}' in an initialiser"
+      labels := labels.insert (f, l) (← labelAlloc fn l)
   let addr (sym : String) (off : Int) : List MByte :=
     (List.range 8).map (MByte.frag (.addr (syms.getD sym 0) off))
-  return (denote addr items.toList).toArray
+  let label (f l : String) : List MByte :=
+    (List.range 8).map (MByte.frag (.addr (labels.getD (f, l) 0) 0))
+  return (denote addr label items.toList).toArray
+
+/-- The labels on the statement that the label `first` labels, after it
+(through `case` and `default` labels too), each mapped to `first` onto
+`m`, unless `first` is itself mapped (to the first of an outer chain). -/
+def stackedLabels (first : String) (s : Stmt) (m : Std.HashMap String String) : Std.HashMap String String :=
+  if m.contains first then m else go s m
+where
+  go : Stmt → Std.HashMap String String → Std.HashMap String String
+    | .label n s, m => go s (m.insert n first)
+    | .case _ _ s, m | .default s, m => go s m
+    | _, m => m
 
 /-- Lay out every function, string literal and object with static storage
 duration. -/
@@ -119,6 +130,19 @@ def setup : M Unit := do
     let s ← get
     if (s.ctx.funBySymbol[fd.symbol]? == some i) then
       modify fun s => { s with symbols := s.symbols.insert fd.symbol id }
+  -- The addresses of the labels the bodies take (`&&L`), made here, so
+  -- that evaluating `&&L` allocates nothing: labels on one statement first
+  -- share the first's (`IState.labelCanon`).
+  for h : i in [0:p.functions.size] do
+    if let some b := p.functions[i].body then
+      let canon := foldS (fun m _ => m) (fun m st => match st with
+          | .label n s => stackedLabels n s m
+          | _ => m) ({} : Std.HashMap String String) b.body
+      modify fun s => { s with labelCanon := canon.fold (fun m l c => m.insert (i, l) c) s.labelCanon }
+      let taken := foldS (fun acc e => match e.node with
+          | .labelAddr _ l => if acc.contains l then acc else acc.push l
+          | _ => acc) (fun acc _ => acc) (#[] : Array String) b.body
+      for l in taken do let _ ← labelAlloc i l
   -- glibc's ctype tables, when the program calls for them: created here,
   -- so that the functions returning them allocate nothing.
   for (fn, which) in [("__ctype_b_loc", "b"), ("__ctype_toupper_loc", "toupper"),
@@ -133,7 +157,11 @@ def setup : M Unit := do
     let id ← newAlloc "a string literal" .string bs.size es bs (some ty) (readOnly := true)
     modify fun s => { s with symbols := s.symbols.insert sd.symbol id }
   for g in p.globals do
-    let size := sizeOf p t g.type.ty
+    -- An object whose flexible array member is initialised (#214) extends
+    -- past its type's size, as its flattened initialiser does.
+    let size := match g.init with
+      | some gi => if gi.flexCount == 0 then sizeOf p t g.type.ty else flatSize gi.flat.toList
+      | none => sizeOf p t g.type.ty
     -- glibc's `stdin`, `stdout` and `stderr` are modelled: pointers to
     -- opaque `FILE` objects.
     let stream := g.status == .declaration && (g.type.ty matches .pointer _) &&
@@ -144,8 +172,22 @@ def setup : M Unit := do
         pure ((List.range 8).toArray.map (MByte.frag fp))
       else pure (Array.replicate size (.lit 0))
     let id ← newAlloc g.name kind size g.align bytes (some g.type.ty) (readOnly := g.readOnly)
+    -- Its initialised flexible array elements have their declared type,
+    -- as the elements of a fixed array would (`declTags` of the structure
+    -- stops at the member).
+    if let some gi := g.init then
+      if gi.flexCount != 0 then
+        if let .composite c := g.type.ty then
+          if let some m := (p.composites[c]?.bind (·.members.back?)) then
+            if let .array e .incomplete := m.type.ty then
+              let pt := (← get).ctx.ptrTags
+              modify fun s => { s with mem := s.mem.modify id fun a =>
+                { a with tags := declTags p t pt (.array e (.fixed gi.flexCount)) m.offset a.tags } }
     if g.status != .declaration || !(← get).symbols.contains g.symbol then
       modify fun s => { s with symbols := s.symbols.insert g.symbol id }
+      -- The object `curStdout` reads.
+      if stream then
+        modify fun s => { s with libcObjs := s.libcObjs.insert s!"var:{g.symbol}" id }
   -- Aliases.
   for g in p.globals do
     if let some target := g.attrs.aliasOf then
@@ -156,13 +198,16 @@ def setup : M Unit := do
       if let some id := (← get).symbols[target]? then
         modify fun s => { s with symbols := s.symbols.insert fd.symbol id }
   -- Initialisers. Their folding is part of the run: a free floating
-  -- result there (`GlobalInit.freeFloat`) is recorded first.
+  -- result there (`GlobalInit.freeFloat`) is recorded first. Its bytes do
+  -- not record a NaN's free sign, which is so lost (`IState.signLost`).
   for g in p.globals do
     if let some gi := g.init then
-      if let some loc := gi.freeFloat then noteFree loc
+      if let some loc := gi.freeFloat then
+        noteFree loc
+        loseSign
       let some (.addr id ..) := ((← get).symbols[g.symbol]?).map (Ptr.addr · 0) | pure ()
       let bs ← flatBytes gi.flat g.loc
-      writeBytes id 0 (bs.extract 0 (sizeOf p t g.type.ty))
+      writeBytes id 0 (bs.extract 0 (if gi.flexCount == 0 then sizeOf p t g.type.ty else bs.size))
 
 /-- Call `main`; its status. -/
 def runMain : M Nat := do
@@ -235,8 +280,8 @@ structure Result where
   complete : Bool
   seed : Option Nat := none
   /-- Where a run first executed a floating operation with a free result
-  (`FloatBits.isFree`: an operand that is a signalling NaN, or a NaN result
-  of an operation that is not exact), in the first of the runs made that
+  (`FloatBits.isFree`: an operation that is not exact with an operand that
+  is a signalling NaN or a NaN result), in the first of the runs made that
   executed one; `none` when no run did, so that in every run every
   floating result was forced (`docs/INTERP.md`, *Free floating
   results*). -/

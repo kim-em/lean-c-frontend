@@ -66,6 +66,21 @@ def namedConstant (s : State) (x : Expr) : Option StaticInit :=
 termination_by x
 decreasing_by all_goals (have := Ast.Expr.sizeOf_node_lt x; rw [_h] at this; simp at this; omega)
 
+/-- `namedConstant` of the lowering of a typed expression
+(`TypedSource.Expr.toAst`), read from the typed expression itself: the
+same designators, through its parentheses (`TypedSource.Expr.node`). -/
+partial def namedConstantT (s : State) (x : AExpr) : Option StaticInit :=
+  match x.node with
+  | .var (.global sym _) => s.constants[sym]?
+  | .var (.local n) => s.fn.bind (·.constants[n]?)
+  | .member y c i | .bitField y c i =>
+    match namedConstantT s y with
+    | some (.struct ms) => ms[i]?
+    | some (.union j v) => if i == j then some v else none
+    | some .zero => if zeroInitialised s c i then some .zero else none
+    | _ => none
+  | _ => none
+
 /-- Normalise `v` to the arithmetic `k`; record overflow for signed. -/
 def normArith (k : ArithKind) (v : Int) : CEval Int := do
   match k with
@@ -135,8 +150,8 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
   let notC {α} (why : String) : CEval α := throw (.notConstant e.loc why)
   match _h : e.node with
   | .intConst v => return v
-  | .sizeofType _ v | .alignofType _ v => return v
-  | .conv .lvalue x _ _ =>
+  | .sizeofType _ v _ | .alignofType _ v _ => return v
+  | .conv .lvalue x _ _ _ =>
     match namedConstant s x with
     | some (.scalar v) =>
       match fuel with
@@ -144,7 +159,7 @@ def evalIntConstN (fuel : Nat) (s : State) (e : Expr) : CEval Int := do
       | fuel + 1 => evalIntConstN fuel s v
     | some .zero => if e.ty.ty.isInteger then return 0 else notC "a value of non-integer type"
     | _ => notC "an object's value"
-  | .conv kind x fc _ =>
+  | .conv kind x fc _ _ =>
     match intKindOf? s e.ty.ty with
     | some k =>
       match kind with
@@ -271,10 +286,10 @@ def checkIntConstForm (s : State) (e : Expr) : Except ConstError Unit := do
   | .intConst _ | .sizeofType .. | .alignofType .. => pure ()
   -- A named constant (C23 6.6p7): the value of a `constexpr` object, or
   -- of a member of one, is an operand like an integer constant.
-  | .conv .lvalue x _ _ =>
+  | .conv .lvalue x _ _ _ =>
     if (namedConstant s x).isSome then pure ()
     else notC "an object's value"
-  | .conv kind x fc _ =>
+  | .conv kind x fc _ _ =>
     match kind, x.node, x.ty.ty with
     | .cast, .floatConst _, .float _ | .toBool, .floatConst _, .float _ =>
       if !fc then notC "a floating constant that is not the operand of a cast"
@@ -324,5 +339,30 @@ def evalIntConstExpr (s : State) (e : Expr) : CEval Int := do
   match checkIntConstForm s e with
   | .ok () => evalIntConst s e
   | .error err => throw err
+
+/-- Refuse, at `pos`, an operand `x` of `sizeof` or `typeof` (`what`)
+whose type has a hidden bound (one that `reads`: for `sizeof`, one its
+size reads, not the bound of an array a pointer in it points to) that a size expression sets in an arm of a
+conditional that its constant condition does not select: `sizeof *(0 ?
+(int (*)[++n])0 : 0)`, `typeof (*(1 ? 0 : (int (*)[++n])0))`. Nothing sets
+the bound, which GCC computes there (14, as a black box: the size is `4 *
+(n + 1)`, and `n` is incremented; #400). -/
+def refuseUnsetBound (x : TypedSource.Expr) (pos : SrcPos) (what : String)
+    (reads : String → Bool := fun _ => true) : ElabM Unit := do
+  let bs := (TypedSource.typeBounds x.ty.ty).filter reads
+  if bs.isEmpty then return
+  let s ← get
+  -- The declarations in the arms that constant conditions do not select.
+  let dead := TypedSource.foldSrcE (fun acc e =>
+      match e.rawNode with
+      | .cond c a b =>
+        match (evalIntConst s c.toAstConst).run false with
+        | .ok (v, _) => acc ++ (if v == 0 then a else b).decls
+        | .error _ => acc
+      | _ => acc)
+    (fun acc _ => acc) #[] x (kept := false)
+  if dead.any (fun d => bs.contains d.var.name) then
+    fail pos "unsupported.vla-dead-arm"
+      s!"{what} of a variable length array type whose size expression is in the arm of a conditional that its constant condition does not select is not supported"
 
 end LeanCFrontend.Elab

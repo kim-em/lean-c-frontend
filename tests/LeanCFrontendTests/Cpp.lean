@@ -38,7 +38,9 @@ def run (src : String) (s : Setup := {}) : IO Result := do
     let write (name text : String) : IO Unit := do
       let p := dir / name
       if let some parent := p.parent then IO.FS.createDirAll parent
-      IO.FS.writeFile p text
+      -- U+10FF80 to U+10FFFF stand for the bytes 0x80 to 0xFF, so that a
+      -- test can write bytes that are not UTF-8 (`Str.decodeNonUtf8`).
+      IO.FS.writeBinFile p (Str.decodeNonUtf8 text)
     write "main.c" src
     for (n, t) in s.files do write n t
     for (d, _) in s.dirs do IO.FS.createDirAll (dir / d)
@@ -281,6 +283,39 @@ def builtins : List TestCase := [
   -- is written as a number (and, as in GCC, in a line marker too).
   pp "#line with a macro file name" "#define F \"mapped.c\"\n#define N 30\n#line 20 F\n__FILE__ __LINE__\n#line N\n__LINE__\n# 40 F\n__LINE__"
     "\"mapped.c\" 20 30 40",
+  -- The escapes of a #line file name are interpreted as GCC 14 does
+  -- (lean-c-frontend#345): hexadecimal with any number of digits, octal,
+  -- the simple escapes, GNU \e and universal character names.
+  pp "#line with a hexadecimal escape" "#line 1 \"a\\x41.c\"\n__FILE__" "\"aA.c\"",
+  pp "#line with leading zeros in a hexadecimal escape" "#line 1 \"a\\x0041\\x00b.c\"\n__FILE__"
+    "\"aA\u000b.c\"",
+  pp "#line with octal and simple escapes"
+    "#line 1 \"\\101\\\\\\\"\\'\\?\\n\\t\\e.c\"\n__FILE__" "\"A\\\\\\\"'?\\n\t\u001b.c\"",
+  pp "#line with universal character names" "#line 1 \"\\u00e9\\U0001F600$.c\"\n__FILE__"
+    "\"é😀$.c\"",
+  pp "#line: the name ends at a NUL byte" "#line 1 \"a\\0b.c\"\n__FILE__" "\"a\"",
+  custom "#line: escapes above 0xFF keep their low bits, with a warning"
+    "#line 1 \"a\\x141\\x00000000000000000042\\503.c\"\n__FILE__" fun r =>
+      if r.ok && texts r == ["\"aABC.c\""] && ids r == ["cpp.line", "cpp.line"] then none
+      else some s!"{texts r} {ids r}",
+  custom "#line: an unknown escape is its character, with a warning"
+    "#line 1 \"a\\qb.c\"\n__FILE__" fun r =>
+      if r.ok && texts r == ["\"aqb.c\""] && ids r == ["cpp.line"] then none
+      else some s!"{texts r} {ids r}",
+  fails "#line: \\x without hexadecimal digits" "#line 1 \"a\\xg.c\"\n__FILE__" ["cpp.line"],
+  fails "#line: an incomplete universal character name" "#line 1 \"a\\u12.c\"" ["cpp.line"],
+  fails "#line: a universal character name that is not valid" "#line 1 \"a\\u0041.c\""
+    ["cpp.line"],
+  -- A name made not UTF-8 by an escape is refused, at the marker's line,
+  -- and so is `__FILE__` there, as with the external preprocessor.
+  fails "#line: an escape that is not UTF-8" "#line 1 \"a\\xE9.c\"\nint x;"
+    ["unsupported.non-utf8"],
+  fails "#line: __FILE__ that is not UTF-8" "#line 1 \"a\\351.c\"\n__FILE__\n__FILE_NAME__"
+    ["unsupported.non-utf8", "unsupported.non-utf8", "unsupported.non-utf8"],
+  custom "#line: the name is in the diagnostics" "#line 7 \"a\\x41.c\"\n#warning w" fun r =>
+    match r.diagnostics.toList.map (·.range.map (·.start)) with
+    | [some p] => if p.file == "aA.c" && p.line == 7 then none else some s!"{p.file}:{p.line}"
+    | ds => some s!"{ds.length} diagnostics",
   -- Every #line gives a line marker, as with GCC, even one that names the
   -- line the text is already on: the next token starts a line of its own.
   custom "#line to the same line" "a b;\n#line 1\nc;\n#line 1\n" fun r =>
@@ -606,7 +641,21 @@ def differences : List TestCase := [
   -- `__has_feature` and `__has_extension`. `__has_feature` is 0, and
   -- `__has_extension` is 1 for `c_atomic` only (milestone 9).
   pp "__has_builtin operand is not replaced" "#define B __builtin_expect\n#if !__has_builtin(B) && __has_builtin(__builtin_expect)\nyes\n#endif" "yes",
+  -- Clang's `__building_module`, which Clang's own headers test in `#if`
+  -- (#213), is the function-like macro `__building_module(X) 0`, as the
+  -- external preprocessor's features header defines it: 0 (also as Clang's
+  -- headers use it), not expanded without arguments, and an error with two.
+  pp "__building_module is 0" "#define _Builtin_stddef 1\n#if __building_module(_Builtin_stddef) == 0 && defined __building_module\nyes\n#endif\n#if !defined(NULL) || !__building_module(_Builtin_stddef)\nyes\n#endif\n__building_module(m)" "yes yes 0",
+  pp "__building_module is a function-like macro" "#define S(x) #x\n#define T(x) S(x)\nT(__building_module) T(__building_module(m))" "\"__building_module\" \"0\"",
+  diags "__building_module takes one argument" "__building_module(a, b)" ["cpp.macro-arguments"],
+  pp "-U and -D do not change __building_module" "__building_module(x)" "0"
+    { userMacros := #[.undef "__building_module", .define "__building_module=1"] },
   pp "__has_feature is 0, __has_extension is 1 for c_atomic only" "#if defined(__has_feature) && defined(__has_extension) && !__has_feature(c_alignas) && !__has_feature(c_atomic) && __has_extension(c_atomic) && !__has_extension(c_alignas)\nyes\n#endif" "yes",
+  -- Under `--reject=atomics` (`Config.noAtomics`), 0 for `c_atomic` too (#330).
+  { name := "__has_extension(c_atomic) is 0 when atomics are rejected", run := pure <|
+      if hasExtension "c_atomic" (noAtomics := true) == 0 && hasExtension "c_atomic" == 1 &&
+         hasExtension "c_alignas" (noAtomics := true) == 0 then none
+      else some "wrong answers" },
   custom "__TIMESTAMP__" "__TIMESTAMP__" fun r =>
     match texts r with
     | [t] => if t.length == 26 && !(t.startsWith "\"???") then none else some t
@@ -616,10 +665,115 @@ def differences : List TestCase := [
     "yes" { predefined := true }
 ]
 
+/-- The byte 0xE9 and 0xFF, as `run` writes the files (`Str.decodeNonUtf8`). -/
+def e9 : String := (Char.ofNat 0x10FFE9).toString
+def ff : String := (Char.ofNat 0x10FFFF).toString
+
+/-- Bytes that are not UTF-8 (lean-c-frontend#264; `e9` is the
+byte 0xE9, as `run` writes the files): an error where a token with them
+reaches the output or is evaluated, and nowhere else. -/
+def nonUtf8 : List TestCase := [
+  fails "a token that is not UTF-8 in the output" s!"char *s = \"{e9}\";"
+    ["unsupported.non-utf8"],
+  pp "a discarded macro argument" s!"#define KEEP(x) 42\nKEEP(\"{e9}\")" "42",
+  pp "an unused macro" s!"#define S \"{e9}\"\nx" "x",
+  pp "an #elif after a taken group is not evaluated"
+    s!"#define PICK(x) 1\n#if 1\na\n#elif PICK(\"{e9}\")\n#endif" "a",
+  fails "an evaluated #elif after a group that is not taken"
+    s!"#define PICK(x) x\n#if 0\n#elif PICK(1) || '{e9}'\na\n#endif" ["unsupported.non-utf8"],
+  fails "an evaluated #if" s!"#if '{e9}' == 0xE9\na\n#endif" ["unsupported.non-utf8"],
+  pp "macro names keep their bytes" s!"#define A{e9} 1\nA{e9}" "1",
+  fails "macro names that differ in bytes that are not UTF-8 are different"
+    s!"#define A{e9} 1\nA{ff}" ["unsupported.non-utf8"],
+  fails "a header name that is not UTF-8" s!"#if __has_include(\"{e9}.h\")\n#endif"
+    ["unsupported.non-utf8"],
+  fails "stringised" s!"#define S(x) #x\nS({e9})" ["unsupported.non-utf8"],
+  fails "pasted" s!"#define P(a, b) a ## b\nP(x, y{e9})" ["unsupported.non-utf8"],
+  fails "a pragma" s!"#pragma foo {e9}" ["unsupported.non-utf8"],
+  fails "a #line file name" s!"#line 3 \"{e9}.c\"\nx" ["unsupported.non-utf8"],
+  fails "once per output line" s!"\"{e9}\" \"{ff}\"\n\"{e9}\" /*\n*/ \"{e9}\""
+    ["unsupported.non-utf8", "unsupported.non-utf8", "unsupported.non-utf8"],
+  custom "at most nonUtf8Limit errors"
+    (String.join (List.replicate 150 s!"\"{e9}\"\n")) fun r =>
+      let es := r.diagnostics.filter (·.id == "unsupported.non-utf8")
+      if es.size != Str.nonUtf8Limit then some s!"{es.size} errors"
+      else if !(es.back?.any (·.notes.any (·.message == Str.nonUtf8LimitNote))) then some "no note"
+      else none
+]
+
+/-- The first diagnostic's start, as `file:line:col`. -/
+def firstAt (r : Result) : String :=
+  match r.diagnostics[0]?.bind (·.range) with
+  | some rg => s!"{rg.start.file}:{rg.start.line}:{rg.start.col}"
+  | none => "none"
+
+/-- The messages of the diagnostics. -/
+def messages (r : Result) : List String := r.diagnostics.toList.map (·.message)
+
+/-- The escapes of `#line` file names, as GCC 14 reads them
+(lean-c-frontend#345, and its review). -/
+def lineEscapes : List TestCase := [
+  pp "delimited escapes" "#line 1 \"a\\x{41}\\o{102}\\u{e9}\\x{0043}.c\"\n__FILE__" "\"aABéC.c\"",
+  pp "\\(, \\{, \\[ and \\% are their characters, silently"
+    "#line 1 \"a\\(\\{\\[\\%.c\"\n__FILE__" "\"a({[%.c\"",
+  custom "an unknown escape of a byte that is not printable is spelled in octal"
+    "#line 1 \"a\\é\\ b.c\"" fun r =>
+      if messages r == ["unknown escape sequence: '\\303'", "unknown escape sequence: '\\040'"]
+      then none else some s!"{messages r}",
+  custom "an empty or unterminated delimited escape is an error"
+    "#line 1 \"a\\x{}\\o{9}\\x{41.c\"" fun r =>
+      if !r.ok && ids r == ["cpp.line", "cpp.line", "cpp.line"] then none else some s!"{messages r}",
+  custom "\\o without { is an error, and a NUL" "#line 1 \"a\\ob.c\"\n#warning w" fun r =>
+    if !r.ok && ids r == ["cpp.line", "cpp.warning"] &&
+        (r.diagnostics[1]?.bind (·.range)).map (·.start.file) == some "a" then none
+    else some s!"{messages r}",
+  -- GCC rejects a bad universal character name but gives the byte 0x01, so
+  -- later diagnostics are in that file.
+  custom "a universal character name that is not valid gives the byte 0x01"
+    "#line 1 \"a\\u0041\\u12.c\"\n#warning w" fun r =>
+      if !r.ok && ids r == ["cpp.line", "cpp.line", "cpp.warning"] &&
+          (r.diagnostics[2]?.bind (·.range)).map (·.start.file) == some "a\x01\x01.c" then none
+      else some s!"{ids r} {messages r}",
+  -- Above U+10FFFF, a warning (GCC's extended UTF-8, which is not UTF-8,
+  -- so here dropped at the NUL).
+  custom "a universal character name above U+10FFFF is a warning"
+    "#line 1 \"f\\0\\U00110000.c\"\n__FILE__" fun r =>
+      if r.ok && ids r == ["cpp.line"] && texts r == ["\"f\""] then none
+      else some s!"{ids r} {messages r} {texts r}",
+  diags "above U+10FFFF, the name is not UTF-8" "#line 1 \"f\\U00110000.c\""
+    ["cpp.line", "unsupported.non-utf8"],
+  fails "a named universal character is not supported" "#line 1 \"a\\N{DIGIT ONE}.c\""
+    ["unsupported.named-escape"],
+  -- At the macro's use, in the directive's file (GCC's location), so that a
+  -- warning about a macro of a system header used in the program is given.
+  custom "at the use of a macro" "#define F \"a\\x.c\"\n#line 5 F" fun r =>
+    if firstAt r == "main.c:2:9" && (r.diagnostics[0]?.map (·.notes.isEmpty)) == some true
+    then none else some s!"{firstAt r}",
+  custom "a macro of a system header" "#include \"s.h\"\n#line 5 G" (fun r =>
+    if ids r == ["cpp.line"] && firstAt r == "main.c:2:9" then none else some s!"{ids r} {firstAt r}")
+    { files := [("s.h", "#pragma GCC system_header\n#define G \"a\\qb.c\"\n")] },
+  -- The decoded name's first byte that is not UTF-8, which is the one in the
+  -- output (the raw 0xFF is after the NUL).
+  custom "the first such byte of the decoded name" s!"#line 1 \"a\\xE9\\0{ff}.c\"" fun r =>
+    if messages r == [Str.nonUtf8Message 0xE9] then none else some s!"{messages r}",
+  -- Names that are not UTF-8 are known by their bytes: the second file is a
+  -- different one, whose `__FILE__` is UTF-8.
+  custom "names are known by their bytes"
+    "#line 1 \"a\\xE9.c\"\n#line 2 \"a\\uFFFD.c\"\n__FILE__ __FILE_NAME__" fun r =>
+      if ids r == ["unsupported.non-utf8"] && texts r == ["\"a\uFFFD.c\"", "\"a\uFFFD.c\""]
+      then none else some s!"{ids r} {texts r}",
+  custom "the base name's own bytes" "#line 1 \"\\xE9/\\u00E9.c\"\n__FILE_NAME__" fun r =>
+    if ids r == ["unsupported.non-utf8"] && texts r == ["\"é.c\""] then none
+    else some s!"{ids r} {texts r}",
+  custom "a name that ends at once is empty" "#line 5 \"\\0.c\"\n#warning w" fun r =>
+    if firstAt r == ":5:2" then none else some (firstAt r)
+]
+
 def suites : List (String × List TestCase) :=
   [("cpp: standard examples", standardExamples), ("cpp: replacement", replacement),
    ("cpp: built-in macros", builtins), ("cpp: conditionals", conditionals),
    ("cpp: phases 1-3", phases), ("cpp: inclusion", inclusion), ("cpp: limits", limits),
-   ("cpp: locations", locations), ("cpp: differences", differences)]
+   ("cpp: locations", locations), ("cpp: differences", differences),
+   ("cpp: bytes that are not UTF-8", nonUtf8), ("cpp: #line escapes", lineEscapes)]
 
 end LeanCFrontendTests.CppTests

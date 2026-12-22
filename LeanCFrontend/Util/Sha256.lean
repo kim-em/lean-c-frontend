@@ -9,6 +9,9 @@ Released under the Apache License 2.0, see the file LICENSE.
 SHA-256 (FIPS 180-4) of a byte array, in pure Lean, so that the pure entry
 points and the IO ones (`LeanCFrontend.Pinned`) compute the same digests with
 no dependency. Used for the file hashes of a pinned environment's record.
+It has no `while` loop and no well-founded recursion, so the kernel
+computes it too: a consumer decides by kernel reduction that the manifest
+an `include_c` value freezes has the digest its record names (#463).
 -/
 
 namespace LeanCFrontend.Sha256
@@ -24,55 +27,86 @@ private def k : Array UInt32 := #[
   0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2]
 
+/-- The eight words of a hash value, or of the working variables. -/
+private structure State where
+  a : UInt32
+  b : UInt32
+  c : UInt32
+  d : UInt32
+  e : UInt32
+  f : UInt32
+  g : UInt32
+  h : UInt32
+
 /-- The initial hash value (FIPS 180-4, 5.3.3). -/
-private def h0 : Array UInt32 := #[
-  0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+private def h0 : State :=
+  ⟨0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19⟩
 
 @[inline] private def rotr (x : UInt32) (n : UInt32) : UInt32 := (x >>> n) ||| (x <<< (32 - n))
 
-/-- The padded message: the bytes, `0x80`, zeros, and the length in bits as
-a 64-bit big-endian number, to a multiple of 64 bytes. -/
-private def pad (msg : ByteArray) : ByteArray := Id.run do
-  let len := msg.size
-  let mut out := msg.push 0x80
-  while out.size % 64 != 56 do out := out.push 0
-  let bits := len * 8
-  for i in [0:8] do
-    out := out.push ((bits >>> (8 * (7 - i))) % 256).toUInt8
-  return out
+@[inline] private def σ0 (x : UInt32) : UInt32 := rotr x 7 ^^^ rotr x 18 ^^^ (x >>> 3)
+@[inline] private def σ1 (x : UInt32) : UInt32 := rotr x 17 ^^^ rotr x 19 ^^^ (x >>> 10)
 
-/-- Process the 64-byte block of `m` at `off`. -/
-private def block (m : ByteArray) (off : Nat) (h : Array UInt32) : Array UInt32 := Id.run do
-  let mut w : Array UInt32 := Array.mkEmpty 64
-  for i in [0:16] do
-    let b (j : Nat) : UInt32 := (m.get! (off + 4 * i + j)).toUInt32
-    w := w.push ((b 0 <<< 24) ||| (b 1 <<< 16) ||| (b 2 <<< 8) ||| b 3)
-  for i in [16:64] do
-    let x := w[i - 15]!
-    let y := w[i - 2]!
-    let s0 := rotr x 7 ^^^ rotr x 18 ^^^ (x >>> 3)
-    let s1 := rotr y 17 ^^^ rotr y 19 ^^^ (y >>> 10)
-    w := w.push (w[i - 16]! + s0 + w[i - 7]! + s1)
-  let mut a := h[0]!; let mut b := h[1]!; let mut c := h[2]!; let mut d := h[3]!
-  let mut e := h[4]!; let mut f := h[5]!; let mut g := h[6]!; let mut hh := h[7]!
-  for i in [0:64] do
+/-- The big-endian word at byte `off` of `m` (a byte past its end is 0). -/
+@[inline] private def word (m : ByteArray) (off : Nat) : UInt32 :=
+  (m.get! off).toUInt32 <<< 24 ||| (m.get! (off + 1)).toUInt32 <<< 16 |||
+    (m.get! (off + 2)).toUInt32 <<< 8 ||| (m.get! (off + 3)).toUInt32
+
+/-- The rounds from `i` on (FIPS 180-4, 6.2.2, steps 1 to 3), with the
+working variables `a` to `h` and the 16 words of the message schedule from
+word `i` on, `w0` to `w15`; each round also computes the word 16 after its
+own (6.2.2, step 1). The words are arguments, not an array, so that the
+compiled code keeps them unboxed and allocates nothing. -/
+private def rounds (i : Nat) (a b c d e f g h : UInt32)
+    (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 : UInt32) : State :=
+  -- Structural recursion on the rounds left (`64 - i`), not well-founded
+  -- recursion, so that the kernel unfolds it directly (#463).
+  go (64 - i) i a b c d e f g h w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15
+where
+  go : (n i : Nat) → (a b c d e f g h : UInt32) →
+      (w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 : UInt32) → State
+  | 0, _, a, b, c, d, e, f, g, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ => ⟨a, b, c, d, e, f, g, h⟩
+  | n + 1, i, a, b, c, d, e, f, g, h, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15 =>
     let S1 := rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25
     let ch := (e &&& f) ^^^ (~~~e &&& g)
-    let t1 := hh + S1 + ch + k[i]! + w[i]!
+    let t1 := h + S1 + ch + k[i]! + w0
     let S0 := rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22
     let maj := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
-    let t2 := S0 + maj
-    hh := g; g := f; f := e; e := d + t1; d := c; c := b; b := a; a := t1 + t2
-  return #[h[0]! + a, h[1]! + b, h[2]! + c, h[3]! + d, h[4]! + e, h[5]! + f, h[6]! + g, h[7]! + hh]
+    let w16 := σ1 w14 + w9 + σ0 w1 + w0
+    go n (i + 1) (t1 + S0 + maj) a b c (d + t1) e f g
+      w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16
 
-/-- The SHA-256 digest of `msg`, 32 bytes. -/
+/-- Process the 64-byte block of `m` at `off` (FIPS 180-4, 6.2.2). -/
+private def block (m : ByteArray) (off : Nat) (s : State) : State :=
+  let r := rounds 0 s.a s.b s.c s.d s.e s.f s.g s.h
+    (word m off) (word m (off + 4)) (word m (off + 8)) (word m (off + 12))
+    (word m (off + 16)) (word m (off + 20)) (word m (off + 24)) (word m (off + 28))
+    (word m (off + 32)) (word m (off + 36)) (word m (off + 40)) (word m (off + 44))
+    (word m (off + 48)) (word m (off + 52)) (word m (off + 56)) (word m (off + 60))
+  ⟨s.a + r.a, s.b + r.b, s.c + r.c, s.d + r.d, s.e + r.e, s.f + r.f, s.g + r.g, s.h + r.h⟩
+
+/-- The SHA-256 digest of `msg`, 32 bytes. The whole blocks are read from
+`msg` itself; only the last, padded ones are copied: the rest of the bytes,
+`0x80`, zeros, and the length in bits as a 64-bit big-endian number, to a
+multiple of 64 bytes (FIPS 180-4, 5.1.1). -/
 def digest (msg : ByteArray) : ByteArray := Id.run do
-  let m := pad msg
-  let mut h := h0
-  for i in [0:m.size / 64] do
-    h := block m (64 * i) h
+  let n := msg.size
+  let full := n / 64
+  let mut s := h0
+  for i in [0:full] do
+    s := block msg (64 * i) s
+  let mut t := (msg.extract (64 * full) n).push 0x80
+  -- The zeros that bring `t`, of `n % 64 + 1` bytes, to 56 modulo 64: a
+  -- bounded loop rather than a `while`, which the kernel cannot unfold
+  -- (#463).
+  for _ in [0:(119 - n % 64) % 64] do t := t.push 0
+  let bits := n * 8
+  for i in [0:8] do
+    t := t.push ((bits >>> (8 * (7 - i))) % 256).toUInt8
+  for i in [0:t.size / 64] do
+    s := block t (64 * i) s
   let mut out := ByteArray.empty
-  for x in h do
+  for x in [s.a, s.b, s.c, s.d, s.e, s.f, s.g, s.h] do
     for j in [0:4] do
       out := out.push ((x >>> (8 * (3 - j)).toUInt32) &&& 0xff).toUInt8
   return out

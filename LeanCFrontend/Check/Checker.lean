@@ -3,11 +3,12 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Check.KernelRec
 import LeanCFrontend.Ast.TypeIntern
 import LeanCFrontend.Ast.TypeMemo
 import Std.Data.HashMap
 import Std.Data.HashSet
-import Std.Data.TreeSet
+import LeanCFrontend.Util.KMap
 
 /-!
 # The checker
@@ -19,7 +20,9 @@ rules in the specification.
 
 Symbols, the local objects of a function, the names in scope and the
 visible labels live in hash maps and sets, so each reference is checked in
-constant time; `switch` labels are checked for overlap by sorting. Local
+constant time (`KMap` and `KSet`, which the kernel reduces too, as it
+does the whole checker: `decide +kernel` decides `checkWellTyped` on a
+frozen program, issue #253); `switch` labels are checked for overlap by sorting. Local
 conditions of nodes are decided by the `Decidable` instances of their
 specification predicates.
 
@@ -30,6 +33,12 @@ names the enclosing function and the nearest expression's position.
 namespace LeanCFrontend.Check
 
 open LeanCFrontend.Ast
+
+/-- String equality in this file is `strEqK` (`decEqK`), which the kernel
+decides by comparing one number per string (issue #269), where
+`String.decEq` walks lists of `UInt8`; the compiled code compares natively
+(`strEqK_eq_fast`). -/
+local instance (priority := high) instDecidableEqStringK : DecidableEq String := decEqK
 
 /-! ## Integer bounds from tables
 
@@ -64,10 +73,41 @@ theorem getD_table (f : Nat → Int) (n : Nat) (d : Int) (hd : d = f n) :
   simp only [maxVal, maxValC, pow2m1Table]
   rw [getD_table (fun i => (2 : Int) ^ i - 1) _ _ rfl, getD_table (fun i => (2 : Int) ^ i - 1) _ _ rfl]
 
+/-! The kernel cannot use the tables: it builds `Array.range 130` by
+pushes, each of which copies the list so far, and maps over it, so the first
+`Representable` it decides in a declaration costs it most of a second
+(issue #410). `minValK` and `maxValK` compute the bounds as `Nat` powers of
+two, which the kernel computes natively (GMP), and the compiled code reads
+them from the tables (`@[csimp]`). -/
+
+/-- `minVal`, the power a `Nat` one (`minValK_eq`). -/
+def minValK (t : Target) (k : IntKind) : Int :=
+  if k = .bool then 0 else if t.isSigned k then -(((2 ^ (t.intWidth k - 1) : Nat) : Int)) else 0
+
+/-- `maxVal`, the powers `Nat` ones (`maxValK_eq`). -/
+def maxValK (t : Target) (k : IntKind) : Int :=
+  if k = .bool then 1
+  else if t.isSigned k then (((2 ^ (t.intWidth k - 1) - 1 : Nat)) : Int)
+  else (((2 ^ t.intWidth k - 1 : Nat)) : Int)
+
+theorem minValK_eq (t : Target) (k : IntKind) : minValK t k = minVal t k := by
+  simp only [minValK, minVal, Int.natCast_pow, Int.cast_ofNat_Int]
+
+theorem maxValK_eq (t : Target) (k : IntKind) : maxValK t k = maxVal t k := by
+  have h : ∀ n : Nat, (((2 ^ n - 1 : Nat)) : Int) = (2 : Int) ^ n - 1 := fun n => by
+    rw [Int.ofNat_sub (Nat.one_le_two_pow), Int.natCast_pow]; rfl
+  simp only [maxValK, maxVal, h]
+
+@[csimp] theorem minValK_eq_minValC : @minValK = @minValC := by
+  funext t k; rw [minValK_eq, minVal_eq_minValC]
+
+@[csimp] theorem maxValK_eq_maxValC : @maxValK = @maxValC := by
+  funext t k; rw [maxValK_eq, maxVal_eq_maxValC]
+
 instance (priority := high) instDecidableRepresentableC {t : Target} {k : IntKind} {v : Int} :
     Decidable (Representable t k v) :=
-  decidable_of_iff (minValC t k ≤ v ∧ v ≤ maxValC t k) (by
-    rw [Representable, minVal_eq_minValC, maxVal_eq_maxValC])
+  decidable_of_iff (minValK t k ≤ v ∧ v ≤ maxValK t k) (by
+    rw [Representable, minValK_eq, maxValK_eq])
 
 def fitsAllC (t : Target) (a b : IntKind) : Bool :=
   decide (minValC t b ≤ minValC t a ∧ maxValC t a ≤ maxValC t b)
@@ -80,6 +120,25 @@ def promoteKindC (t : Target) (k : IntKind) : IntKind :=
 
 @[csimp] theorem promoteKind_eq_promoteKindC : @promoteKind = @promoteKindC := by
   funext t k; simp only [promoteKind, promoteKindC, fitsAll_eq_fitsAllC]
+
+/-- `fitsAll` for the kernel: the bounds as `Nat` powers (`minValK`,
+`maxValK`) rather than `Int` ones, which the kernel computes by repeated
+multiplication (issue #410). -/
+def fitsAllK (t : Target) (a b : IntKind) : Bool :=
+  decide (minValK t b ≤ minValK t a ∧ maxValK t a ≤ maxValK t b)
+
+theorem fitsAllK_eq (t : Target) (a b : IntKind) : fitsAllK t a b = fitsAll t a b :=
+  Bool.eq_iff_iff.2 (by simp [fitsAllK, fitsAll, minValK_eq, maxValK_eq])
+
+/-- `promoteKind` for the kernel, through `fitsAllK` (`promoteKindK_eq`). -/
+def promoteKindK (t : Target) (k : IntKind) : IntKind :=
+  if k.rank < IntKind.int.rank then (if fitsAllK t k .int then .int else .uint) else k
+
+theorem promoteKindK_eq (t : Target) (k : IntKind) : promoteKindK t k = promoteKind t k := by
+  simp only [promoteKindK, promoteKind, fitsAllK_eq]
+
+@[csimp] theorem promoteKindK_eq_C : @promoteKindK = @promoteKindC := by
+  funext t k; rw [promoteKindK_eq, promoteKind_eq_promoteKindC]
 
 /-! ## Type identity without building erased types
 
@@ -131,71 +190,133 @@ theorem eqEraseL_iff : (a b : List QualType) →
 end
 
 /-! The elaborator shares the components of types, so a type can be
-exponentially larger as a tree than in memory (issue #19). The compiled
-checker compares types with `eqEraseCP` and `eqEraseQP` (`@[csimp]`), which
-take a pointer-equality shortcut at every level (`Ast.ptrEqOr`): sound
-because `eqEraseC` and `eqEraseQ` are reflexive, and each returns the proof
-that it computes them. -/
+exponentially larger as a tree than in memory (issue #19), and two types
+built separately share nothing (issue #329). `eqEraseC` is `CType.same`
+(`eqEraseC_eq_same`), which the compiled code computes with a
+pointer-equality shortcut at every level and through a memo of the pairs
+of nodes it has compared (`Ast.CType.sameM`), so the compiled checker
+compares types with it (`@[csimp]`). -/
 
 theorem eqEraseC_refl (a : CType) : eqEraseC a a = true := (eqEraseC_iff a a).2 rfl
 theorem eqEraseQ_refl (a : QualType) : eqEraseQ a a = true := (eqEraseQ_iff a a).2 rfl
 
+deriving instance LawfulBEq for Quals, ArrayLen, IntKind, FloatKind
+
+theorem beq_eq_decide' {α : Type} [BEq α] [LawfulBEq α] [DecidableEq α] (a b : α) :
+    (a == b) = decide (a = b) := Bool.eq_iff_iff.2 (by simp)
+
 mutual
-def eqEraseCP (a b : CType) : { r : Bool // r = eqEraseC a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) eqEraseC_refl a b fun _ =>
-    match a, b with
-    | .pointer x, .pointer y => ⟨(eqEraseQP x y).1, by simp [eqEraseC, (eqEraseQP x y).2]⟩
-    | .array x n, .array y m =>
-      ⟨(eqEraseQP x y).1 && decide (n = m), by simp [eqEraseC, (eqEraseQP x y).2]⟩
-    | .function f, .function g => ⟨(eqEraseFP f g).1, by simp [eqEraseC, (eqEraseFP f g).2]⟩
-    | .atomic x s1 a1, .atomic y s2 a2 =>
-      ⟨(eqEraseCP x y).1 && decide (s1 = s2) && decide (a1 = a2), by
-        simp [eqEraseC, (eqEraseCP x y).2]⟩
-    | a, b => ⟨eqEraseC a b, rfl⟩
-termination_by structural a
-def eqEraseQP (a b : QualType) : { r : Bool // r = eqEraseQ a b } :=
-  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) eqEraseQ_refl a b fun _ =>
-    match a, b with
-    | .mk t q _, .mk t' q' _ =>
-      ⟨(eqEraseCP t t').1 && decide (q = q'), by simp [eqEraseQ, (eqEraseCP t t').2]⟩
-termination_by structural a
-def eqEraseFP : (f g : FunType) → { r : Bool // r = eqEraseF f g }
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    ⟨(eqEraseQP r r').1 && (eqEraseLP ps ps').1 && decide (v = v') && decide (p = p'), by
-      simp [eqEraseF, (eqEraseQP r r').2, (eqEraseLP ps ps').2]⟩
-termination_by structural f => f
-def eqEraseLP : (l l' : List QualType) → { r : Bool // r = eqEraseL l l' }
-  | [], [] => ⟨true, by simp [eqEraseL]⟩
-  | a :: as, b :: bs => ⟨(eqEraseQP a b).1 && (eqEraseLP as bs).1, by
-      simp [eqEraseL, (eqEraseQP a b).2, (eqEraseLP as bs).2]⟩
-  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [eqEraseL]⟩
-termination_by structural l => l
+theorem eqEraseC_eq_same : ∀ a b : CType, eqEraseC a b = CType.same a b
+  | .pointer x, b => by cases b <;> simp [eqEraseC, CType.same, CType.beqS, eqEraseQ_eq_same x]
+  | .array x n, b => by
+    cases b <;> simp [beq_eq_decide', eqEraseC, CType.same, CType.beqS, eqEraseQ_eq_same x]
+  | .function f, b => by cases b <;> simp [eqEraseC, CType.same, CType.beqS, eqEraseF_eq_same f]
+  | .atomic x s a, b => by
+    cases b <;> simp [beq_eq_decide', eqEraseC, CType.same, CType.beqS, eqEraseC_eq_same x]
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by
+    cases b <;> simp [beq_eq_decide', eqEraseC, CType.same, CType.beqS]
+theorem eqEraseQ_eq_same : ∀ a b : QualType, eqEraseQ a b = QualType.same a b
+  | .mk t q w, .mk t' q' w' => by
+    simp [beq_eq_decide', eqEraseQ, QualType.same, eqEraseC_eq_same t t']
+theorem eqEraseF_eq_same : ∀ a b : FunType, eqEraseF a b = FunType.same a b
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp [beq_eq_decide', eqEraseF, FunType.same, eqEraseQ_eq_same r r', eqEraseL_eq_same ps ps']
+theorem eqEraseL_eq_same : ∀ a b : List QualType, eqEraseL a b = QualType.sameList a b
+  | [], b => by cases b <;> simp [eqEraseL, QualType.sameList]
+  | x :: xs, b => by
+    cases b <;> simp [eqEraseL, QualType.sameList, eqEraseQ_eq_same x, eqEraseL_eq_same xs]
 end
 
-def eqEraseCFast (a b : CType) : Bool := (eqEraseCP a b).1
-def eqEraseQFast (a b : QualType) : Bool := (eqEraseQP a b).1
+def eqEraseCFast (a b : CType) : Bool := CType.same a b
+def eqEraseQFast (a b : QualType) : Bool := QualType.same a b
 
 @[csimp] theorem eqEraseC_eq_fast : @eqEraseC = @eqEraseCFast := by
-  funext a b; exact (eqEraseCP a b).2.symm
+  funext a b; exact eqEraseC_eq_same a b
 @[csimp] theorem eqEraseQ_eq_fast : @eqEraseQ = @eqEraseQFast := by
-  funext a b; exact (eqEraseQP a b).2.symm
+  funext a b; exact eqEraseQ_eq_same a b
+
+/-! The kernel decides `a.erase = b.erase` through `eqEraseK`, `eqEraseC`
+written with the recursors (the cost of structural recursion to the kernel:
+`CType.beqK`, issue #410). It is `CType.beqK` but for the typedef names,
+which it ignores. -/
+
+/-- The `QualType.mk` case of `eqEraseK`: the typedef names are ignored. -/
+def eqEraseKQmk (_ : CType) (q : Quals) (_ : Option String) (ih : CType → Bool) :
+    QualType → Bool
+  | .mk t' q' _ => ih t' && Quals.beqK q q'
+
+/-- `eqEraseC` with the recursors (`eqEraseK_eq`). -/
+noncomputable def eqEraseK : CType → CType → Bool :=
+  @CType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `eqEraseQ` with the recursors (`eqEraseKQ_eq`). -/
+noncomputable def eqEraseKQ : QualType → QualType → Bool :=
+  @QualType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `eqEraseF` with the recursors (`eqEraseKF_eq`). -/
+noncomputable def eqEraseKF : FunType → FunType → Bool :=
+  @FunType.rec (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+/-- `eqEraseL` with the recursors (`eqEraseKL_eq`). -/
+noncomputable def eqEraseKL : List QualType → List QualType → Bool :=
+  @CType.rec_1 (fun _ => CType → Bool) (fun _ => QualType → Bool) (fun _ => FunType → Bool)
+    (fun _ => List QualType → Bool) BeqK.void BeqK.int BeqK.enum BeqK.float BeqK.complex
+    BeqK.pointer BeqK.array BeqK.function BeqK.composite BeqK.nullptr BeqK.atomic eqEraseKQmk
+    BeqK.fmk BeqK.nil BeqK.cons
+
+mutual
+theorem eqEraseK_eq : (a b : CType) → eqEraseK a b = eqEraseC a b
+  | .pointer x, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | exact eqEraseKQ_eq x _
+  | .array x n, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | (rw [← eqEraseKQ_eq x]; rfl)
+  | .function f, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | exact eqEraseKF_eq f _
+  | .atomic x s a, b => by
+    cases b <;> simp only [eqEraseC, CType.beqS] <;> first | rfl | (rw [← eqEraseK_eq x]; rfl)
+  | .void, b | .int _, b | .enum _, b | .float _, b | .complex _, b | .composite _, b
+  | .nullptr, b => by cases b <;> simp only [eqEraseC, CType.beqS] <;> rfl
+theorem eqEraseKQ_eq : (a b : QualType) → eqEraseKQ a b = eqEraseQ a b
+  | .mk t q w, .mk t' q' w' => by
+    simp only [eqEraseQ, ← eqEraseK_eq t t', ← Quals.beqK_eq]; rfl
+theorem eqEraseKF_eq : (a b : FunType) → eqEraseKF a b = eqEraseF a b
+  | .mk r ps v p, .mk r' ps' v' p' => by
+    simp only [eqEraseF, ← eqEraseKQ_eq r r', ← eqEraseKL_eq ps ps']; rfl
+theorem eqEraseKL_eq : (a b : List QualType) → eqEraseKL a b = eqEraseL a b
+  | [], b => by cases b <;> simp only [eqEraseL] <;> rfl
+  | x :: xs, b => by
+    cases b <;> simp only [eqEraseL] <;> first | rfl |
+      (rw [← eqEraseKQ_eq x, ← eqEraseKL_eq xs]; rfl)
+end
+
+@[csimp] theorem eqEraseK_eq_fast : @eqEraseK = @eqEraseCFast := by
+  funext a b; rw [eqEraseK_eq, eqEraseC_eq_fast]
+@[csimp] theorem eqEraseKQ_eq_fast : @eqEraseKQ = @eqEraseQFast := by
+  funext a b; rw [eqEraseKQ_eq, eqEraseQ_eq_fast]
 
 /-- `isDefaultPromoted`, comparing in place: the promoted type of a type
 the promotions leave unchanged is the type itself, so the shortcut finds
 it at once. -/
 def isDefaultPromotedC (t : Target) (p : Program) (ty : CType) : Bool :=
-  eqEraseC (defaultPromote t p ty) ty
+  eqEraseK (defaultPromote t p ty) ty
 
 @[csimp] theorem isDefaultPromoted_eq_C : @isDefaultPromoted = @isDefaultPromotedC := by
   funext t p ty
-  simp only [isDefaultPromoted, isDefaultPromotedC]
+  simp only [isDefaultPromoted, isDefaultPromotedC, eqEraseK_eq]
   exact Bool.eq_iff_iff.2 (by simp [eqEraseC_iff])
 
 instance (priority := high) instDecidableEqEraseC (a b : CType) : Decidable (a.erase = b.erase) :=
-  decidable_of_iff _ (eqEraseC_iff a b)
+  decidable_of_iff (eqEraseK a b) (by rw [eqEraseK_eq]; exact eqEraseC_iff a b)
 instance (priority := high) instDecidableEqEraseQ (a b : QualType) :
     Decidable (a.erase = b.erase) :=
-  decidable_of_iff _ (eqEraseQ_iff a b)
+  decidable_of_iff (eqEraseKQ a b) (by rw [eqEraseKQ_eq]; exact eqEraseQ_iff a b)
 
 /-! ## Allocation-free forms of type queries
 
@@ -240,6 +361,37 @@ theorem isCompleteObj_eq_C (t : Target) (p : Program) :
 
 @[csimp] theorem isCompleteObj_eq_isCompleteObjC : @isCompleteObj = @isCompleteObjC := by
   funext t p ty; exact isCompleteObj_eq_C t p ty
+
+/-- `isCompleteObjC` with the recursor, for the kernel (`isCompleteObjK_eq`). -/
+noncomputable def isCompleteObjK (t : Target) (p : Program) : CType → Bool :=
+  @CType.rec (fun _ => Bool) (fun _ => Bool) (fun _ => Unit) (fun _ => Unit)
+    false (fun _ => true)
+    (fun id => match p.enums[id]? with
+      | some e => e.complete
+      | none => false)
+    (fun _ => true) (fun _ => true) (fun _ _ => true)
+    (fun _ n ih => match n with
+      | .fixed _ => ih
+      | _ => false)
+    (fun _ _ => false)
+    (fun id => match p.composites[id]? with
+      | some c => c.complete
+      | none => false)
+    true (fun b sz al _ => (sizeOfTy t p (.atomic b sz al)).isSome) (fun _ _ _ ih => ih)
+    (fun _ _ _ _ _ _ => ()) () (fun _ _ _ _ => ())
+
+theorem isCompleteObjK_eq (t : Target) (p : Program) :
+    ∀ ty, isCompleteObjK t p ty = isCompleteObj t p ty
+  | .array (.mk e q w) n => by
+    rw [isCompleteObj_eq_C]
+    cases n <;> unfold isCompleteObjC <;>
+      (try rw [← isCompleteObj_eq_C, ← isCompleteObjK_eq t p e]) <;> rfl
+  | .void | .function _ | .int _ | .float _ | .complex _ | .pointer _ | .nullptr | .enum _
+  | .composite _ | .atomic .. => by
+    rw [isCompleteObj_eq_C]; unfold isCompleteObjC; rfl
+
+@[csimp] theorem isCompleteObjK_eq_C : @isCompleteObjK = @isCompleteObjC := by
+  funext t p ty; rw [isCompleteObjK_eq, isCompleteObj_eq_isCompleteObjC]
 
 /-- `IntConstOK`'s condition on the type, without `intKindOf`. -/
 def intConstB (t : Target) (p : Program) (v : Int) : CType → Bool
@@ -511,7 +663,41 @@ instance (priority := high) instDecidableMemberWFC {t : Target} {p : Program} {C
 section
 variable {Γ : Env}
 
-instance : Decidable (Common Γ T cat) := by unfold Common; infer_instance
+/-! `NoPendingPromotion` and `IntPromotionOK` through `bitFieldReadK`,
+`bitFieldRead?` with the recursors rather than well-founded recursion,
+which the kernel reduces many times more slowly (issue #410). -/
+
+/-- Decide `NoPendingPromotion` (`noPendingK_iff`). -/
+def noPendingK (Γ : Env) (x : Expr) : Bool :=
+  match bitFieldReadK Γ x with
+  | some bf =>
+    match bitFieldPromotion? Γ bf with
+    | some k => decide (x.ty.ty = .int k)
+    | none => true
+  | none => true
+
+theorem noPendingK_iff : noPendingK Γ x = true ↔ NoPendingPromotion Γ x := by
+  simp only [noPendingK, NoPendingPromotion, bitFieldReadK_eq]
+  split <;> (try split) <;> simp_all
+
+instance (priority := high) instDecidableNoPendingPromotionK :
+    Decidable (NoPendingPromotion Γ x) :=
+  decidable_of_iff _ noPendingK_iff
+
+/-- Decide `Common` (`commonK_iff`): `tyOK` and `typeBounds` with the
+recursors, and the bounds looked up by `strEqK`. -/
+def commonK (Γ : Env) (T : QualType) (cat : ValueCat) : Bool :=
+  tyOKK Γ.target Γ.prog T.ty &&
+    decide (cat = .rvalue → (T.ty = .float .longDouble → Γ.target.longDoubleValues = true) ∧
+      T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false) &&
+    (typeBoundsK T.ty).all fun b => Γ.scope.any (strEqK b)
+
+theorem commonK_iff : commonK Γ T cat = true ↔ Common Γ T cat := by
+  simp only [commonK, Common, tyOKK_eq, typeBoundsK_eq, Bool.and_eq_true, decide_eq_true_eq,
+    List.all_eq_true, List.any_eq_true, strEqK_iff, exists_eq_right', and_assoc]
+
+instance (priority := high) instDecidableCommonK : Decidable (Common Γ T cat) :=
+  decidable_of_iff _ commonK_iff
 instance : Decidable (IntConstOK Γ v T cat) := decidable_of_iff _ intConstOK_iff.symm
 instance : Decidable (SizeofOK Γ A v T cat) := by unfold SizeofOK; infer_instance
 instance : Decidable (AlignofOK Γ A v T cat) := by unfold AlignofOK; infer_instance
@@ -522,12 +708,74 @@ instance : Decidable (ComplexConstOK re im T cat) := by
   unfold ComplexConstOK; repeat' (first | infer_instance | split)
 instance : Decidable (ComplexPartOK x T cat) := by
   unfold ComplexPartOK; repeat' (first | infer_instance | split)
-instance : Decidable (ConvPairOK Γ k s d) := by
-  unfold ConvPairOK; repeat' (first | infer_instance | split)
-instance : Decidable (IntPromotionOK Γ x T) := by
-  unfold IntPromotionOK; repeat' (first | infer_instance | split)
-instance : Decidable (ConvOK Γ k x T) := by
+/-- Decide `ConvPairOK` (`convPairK_iff`), the integer promotions through
+`promoteKindK` and type identity through `eqEraseK`. -/
+def convPairK (Γ : Env) (k : ConvKind) (src dst : CType) : Bool :=
+  match k with
+  | .intPromotion =>
+    match intKindOf Γ.prog src with
+    | some s => decide (dst = .int (promoteKindK Γ.target s))
+    | none => false
+  | .usualArith =>
+    isArithTy Γ.target Γ.prog src && isArithTy Γ.target Γ.prog dst &&
+      (!isComplexTy src || isComplexTy dst) &&
+      decide (commonReal Γ.target Γ.prog (corrReal src) (corrReal dst) = some (corrReal dst))
+  | .assign => isArithTy Γ.target Γ.prog src && isArithTy Γ.target Γ.prog dst
+  | .cast =>
+    (isArithTy Γ.target Γ.prog src && isArithTy Γ.target Γ.prog dst) ||
+      (eqEraseK src dst && (isPointerTy src || isCompositeTy src))
+  | .toBool => isScalarTy Γ.target Γ.prog src && decide (dst = .int .bool)
+  | _ => false
+
+theorem convPairK_iff : convPairK Γ k s d = true ↔ ConvPairOK Γ k s d := by
+  cases k <;> simp only [convPairK, ConvPairOK] <;> try split
+  all_goals simp_all [promoteKindK_eq, eqEraseK_eq, eqEraseC_iff, Decidable.imp_iff_not_or,
+    Bool.or_eq_true, Bool.and_eq_true, and_assoc]
+
+instance (priority := high) instDecidableConvPairOKK : Decidable (ConvPairOK Γ k s d) :=
+  decidable_of_iff _ convPairK_iff
+instance : Decidable (IntPromotionOK Γ x T) :=
+  match h : (bitFieldReadK Γ x).bind (bitFieldPromotion? Γ) with
+  | some k => decidable_of_iff (T = .int k) (by
+      rw [IntPromotionOK, ← bitFieldReadK_eq, h])
+  | none => decidable_of_iff (ConvPairOK Γ .intPromotion x.ty.ty T) (by
+      rw [IntPromotionOK, ← bitFieldReadK_eq, h])
+/-- `ConvOK` decided by cases, for the kinds `convOKK` does not decide
+itself. -/
+instance instDecidableConvOKSpec : Decidable (ConvOK Γ k x T) := by
   unfold ConvOK; repeat' (first | infer_instance | split)
+
+/-- Decide `ConvOK` (`convOKK_iff`): `ConvPairOK` and `IntPromotionOK`
+through their deciders, completeness through `isCompleteObjK`, type
+identity through `eqEraseK`; the other kinds (array and function decay,
+null pointer constants, default argument promotions, `void`) through
+`instDecidableConvOKSpec`. -/
+def convOKK (Γ : Env) (k : ConvKind) (x : Expr) (T : QualType) : Bool :=
+  match k with
+  | .lvalue =>
+    decide (T.quals = {}) && decide (x.cat = .lvalue) && !isArrayTy x.ty.ty &&
+      eqEraseK T.ty x.ty.ty && (decide (x.ty.ty = .void) || isCompleteObjK Γ.target Γ.prog x.ty.ty)
+  | .intPromotion =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && decide (IntPromotionOK Γ x T.ty)
+  | .usualArith | .assign | .cast | .toBool =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && convPairK Γ k x.ty.ty T.ty
+  | .pointerToInt =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && isPointerTy x.ty.ty &&
+      isIntegerTy Γ.prog T.ty
+  | .intToPointer =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && isIntegerTy Γ.prog x.ty.ty &&
+      isPointerTy T.ty
+  | .pointerToPointer =>
+    decide (T.quals = {}) && decide (x.cat = .rvalue) && isPointerTy x.ty.ty && isPointerTy T.ty
+  -- (The other kinds by `ConvOK`'s own decider, qualifiers included.)
+  | k => decide (ConvOK Γ k x T)
+
+theorem convOKK_iff : convOKK Γ k x T = true ↔ ConvOK Γ k x T := by
+  cases k <;> simp only [convOKK, Bool.and_eq_true, decide_eq_true_eq] <;>
+    simp_all [ConvOK, isCompleteObjK_eq, eqEraseK_eq, eqEraseC_iff, convPairK_iff, and_assoc]
+
+instance (priority := high) instDecidableConvOKK : Decidable (ConvOK Γ k x T) :=
+  decidable_of_iff _ convOKK_iff
 
 instance : Decidable (CastFlagOK Γ k fc x T) := by
   unfold CastFlagOK; repeat' (first | infer_instance | split)
@@ -545,6 +793,8 @@ instance : Decidable (CommaOK l r T cat) := by unfold CommaOK; infer_instance
 instance : Decidable (DerefOK x sub T cat) := by
   unfold DerefOK; repeat' (first | infer_instance | split)
 instance : Decidable (AddrOfOK x T cat) := by unfold AddrOfOK; infer_instance
+instance : Decidable (LabelAddrOK Γ f l T cat) := by unfold LabelAddrOK; split <;> infer_instance
+instance : Decidable (ComputedGotoOK Γ e) := by unfold ComputedGotoOK; infer_instance
 instance : Decidable (MemberOK Γ bit x c i T cat) := by
   unfold MemberOK; repeat' (first | infer_instance | split)
 instance : Decidable (LvalueShapeOK Γ l) := by unfold LvalueShapeOK; infer_instance
@@ -564,7 +814,48 @@ instance : Decidable (TransparentArgOK Γ a P) := by
   unfold TransparentArgOK; repeat' (first | infer_instance | split)
 instance : Decidable (VaArgPackOK Γ ft n pack) := by
   unfold VaArgPackOK; repeat' (first | infer_instance | split)
+/-- `isDefaultPromoted` decided by comparing in place (`isDefaultPromotedC`),
+rather than by building both erased types (issue #424). -/
+instance (priority := high) instDecidableIsDefaultPromotedC {t : Target} {p : Program}
+    {ty : CType} : Decidable (isDefaultPromoted t p ty = true) :=
+  decidable_of_iff (isDefaultPromotedC t p ty = true) (by rw [isDefaultPromoted_eq_C])
+
+/-- `embedderOK`, with the arguments' promotions decided by `isDefaultPromotedC`
+and `noPendingK`, and type identity through `eqEraseK` (`embedderOKK_eq`). -/
+def embedderOKK (Γ : Env) (d : BuiltinDecl) (args : Array Expr) (T : QualType) : Bool :=
+  let common := builtinCommonArgs d args
+  (if d.variadic then args.size ≥ d.params.size else args.size == d.params.size) && T.quals == {} &&
+  args.all (fun a => isCompleteObj Γ.target Γ.prog a.ty.ty && !isArrayTy a.ty.ty) &&
+  (args.toList.drop d.params.size).all (fun a =>
+    isDefaultPromotedC Γ.target Γ.prog a.ty.ty && noPendingK Γ a) &&
+  (d.params.toList.zip args.toList).all (fun pa =>
+    match pa.1 with
+    | .typed t => eqEraseK pa.2.ty.ty t.toQualType.ty
+    | .scalar => isScalarTy Γ.target Γ.prog pa.2.ty.ty
+    | .common => true) &&
+  (match common with
+   | [] => true
+   | c :: cs => isCommonTy Γ c.ty.ty && cs.all fun a => eqEraseK a.ty.ty c.ty.ty) &&
+  match d.result, common with
+  | .typed t, _ => eqEraseK T.ty t.toQualType.ty
+  | .common, c :: _ => eqEraseK T.ty c.ty.ty
+  | .common, [] => false
+
+theorem embedderOKK_eq : embedderOKK Γ d args T = embedderOK Γ d args T := by
+  have hp : ∀ (a : Expr) (i : Decidable (NoPendingPromotion Γ a)), @decide _ i = noPendingK Γ a :=
+    fun a _ => Bool.eq_iff_iff.2 (by rw [noPendingK_iff]; simp)
+  have he : ∀ (a b : CType) (i : Decidable (a.erase = b.erase)), @decide _ i = eqEraseK a b :=
+    fun a b _ => Bool.eq_iff_iff.2 (by rw [eqEraseK_eq, eqEraseC_iff]; simp)
+  simp only [embedderOKK, embedderOK, hp, he, isDefaultPromoted_eq_C]
+  rfl
+
+/-- `embedderOK` decided through `embedderOKK`. -/
+instance (priority := high) instDecidableEmbedderOKK {d : BuiltinDecl} {args : Array Expr}
+    {T : QualType} : Decidable (embedderOK Γ d args T = true) :=
+  decidable_of_iff (embedderOKK Γ d args T = true) (by rw [embedderOKK_eq])
+
 instance : Decidable (CallOK Γ fn args ft T cat) := by unfold CallOK; infer_instance
+instance : Decidable (GeneratedCallOK Γ fn ft g) := by unfold GeneratedCallOK; infer_instance
 instance : Decidable (MemcpyConstSizeOK Γ n) := by
   unfold MemcpyConstSizeOK; repeat' (first | infer_instance | split)
 instance : Decidable (BuiltinOK Γ b args name T cat) := by
@@ -624,19 +915,14 @@ def reqL (b : Bool) (loc : Option SrcPos) (msg : Unit → String) : Check :=
 
 /-- Insert names into a set, failing on a name already present (or
 repeated). -/
-def insertFresh (s : Std.HashSet String) : List String → Option (Std.HashSet String)
+def insertFresh (s : KSet) : List String → Option KSet
   | [] => some s
   | x :: xs => if s.contains x then none else insertFresh (s.insert x) xs
 
 /-- The first element of a list that occurs earlier in it (or in `s`). -/
-def firstDup (s : Std.HashSet String) : List String → Option String
+def firstDup (s : KSet) : List String → Option String
   | [] => none
   | x :: xs => if s.contains x then some x else firstDup (s.insert x) xs
-
-/-- `insertFresh` for the persistent sets of names in scope. -/
-def insertFreshT (s : Std.TreeSet String compare) : List String → Option (Std.TreeSet String compare)
-  | [] => some s
-  | x :: xs => if s.contains x then none else insertFreshT (s.insert x) xs
 
 /-- Check every element of a list. -/
 def forAllL (f : α → Check) : List α → Check
@@ -722,26 +1008,28 @@ def constTable (p : Program) : Array Bool :=
   if constStep p T == T then T else Array.replicate p.composites.size true
 
 mutual
-/-- Decide `Compatible` (sound: `compatB_sound`). -/
+/-- Decide `Compatible` (sound: `compatB_sound`): two types with
+components are compatible when their components are (which two types of
+the same erasure are, `Compatible.same`), and two without when they have
+the same erasure, are an enumerated type and its compatible integer
+type, or are the entries of a linked program's structure or union that
+separate units declare (`Compatible.linkedTag`). -/
 def compatB (t : Target) (p : Program) : CType → CType → Bool
-  | a, b =>
-    decide (a.erase = b.erase) ||
-    match a, b with
-    | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
-    | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
-    | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq.cvr = yq.cvr) && compatB t p x y
-    | .array (.mk x xq _) n, .array (.mk y yq _) m =>
-      decide (xq.cvr = yq.cvr) && compatB t p x y &&
-        decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
-    | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y
-    | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
-      decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
-      match pr, pr' with
-      | true, true => decide (v = v') && compatParamsB t p ps qs
-      | false, false => true
-      | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
-      | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
-    | _, _ => false
+  | .enum e, .int k => decide (intKindOf p (.enum e) = some k)
+  | .int k, .enum e => decide (intKindOf p (.enum e) = some k)
+  | .pointer (.mk x xq _), .pointer (.mk y yq _) => decide (xq.cvr = yq.cvr) && compatB t p x y
+  | .array (.mk x xq _) n, .array (.mk y yq _) m =>
+    decide (xq.cvr = yq.cvr) && compatB t p x y &&
+      decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst)
+  | .atomic x xs _, .atomic y ys _ => decide (xs = ys) && compatB t p x y || p.linkedTagCompatTy x y
+  | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
+    decide (rq.cvr = rq'.cvr) && compatB t p r r' &&
+    match pr, pr' with
+    | true, true => decide (v = v') && compatParamsB t p ps qs
+    | false, false => true
+    | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
+    | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)
+  | a, b => eqEraseK a b || p.linkedTagCompatTy a b
 
 /-- Decide `ParamsCompatible`. -/
 def compatParamsB (t : Target) (p : Program) : List QualType → List QualType → Bool
@@ -749,6 +1037,148 @@ def compatParamsB (t : Target) (p : Program) : List QualType → List QualType �
   | .mk a _ _ :: as, .mk b _ _ :: bs => compatB t p a b && compatParamsB t p as bs
   | _, _ => false
 end
+
+mutual
+theorem compatB_refl (t : Target) (p : Program) : ∀ a : CType, compatB t p a a = true
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
+    simp [compatB, eqEraseK_eq, eqEraseC_refl]
+  | .pointer (.mk x _ _) => by simp [compatB, compatB_refl t p x]
+  | .array (.mk x _ _) _ => by simp [compatB, compatB_refl t p x]
+  | .atomic x _ _ => by simp [compatB, compatB_refl t p x]
+  | .function (.mk (.mk r _ _) ps _ pr) => by
+    cases pr <;> simp [compatB, compatB_refl t p r, compatParamsB_refl t p ps]
+theorem compatParamsB_refl (t : Target) (p : Program) :
+    ∀ l : List QualType, compatParamsB t p l l = true
+  | [] => by simp [compatParamsB]
+  | .mk a _ _ :: as => by simp [compatParamsB, compatB_refl t p a, compatParamsB_refl t p as]
+end
+
+/-- What the walks of `compatBM` return: the memo, and the result. -/
+abbrev CompatBRes (t : Target) (p : Program) (x : Bool) := PairRes (compatB t p) x
+
+mutual
+/-- `compatB`, with the pointer-equality shortcut at every type
+(`PairMemo.sameOr`), and each pair of the components of function types
+through the memo (`PairMemo.part`): on two chains of typedefs built
+separately, the return type and the parameters of one level are the same
+pair of nodes (issue #329). (Each a `partial def` whose result carries its
+proof.) -/
+partial def compatBM (t : Target) (p : Program) (S : Squash (PairMemo (compatB t p)))
+    (a b : CType) : CompatBRes t p (compatB t p a b) :=
+  PairMemo.sameOr (fun _ => true) (compatB_refl t p) S a b fun _ =>
+    match a, b with
+    | .pointer (.mk x xq xw), .pointer (.mk y yq yw) =>
+      if h : xq.cvr = yq.cvr then
+        let r := compatBM t p S x y
+        ⟨r.1, by simp [compatB, r.2, h]⟩
+      else ⟨(S, false), by simp [compatB, h]⟩
+    | .array (.mk x xq xw) n, .array (.mk y yq yw) m =>
+      if h : xq.cvr = yq.cvr ∧ (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst) then
+        let r := compatBM t p S x y
+        ⟨r.1, by simp only [compatB, r.2, h, decide_true, Bool.true_and, Bool.and_true]⟩
+      else ⟨(S, false), by
+        simp only [compatB]
+        by_cases h1 : xq.cvr = yq.cvr <;> simp_all⟩
+    | .atomic x xs xa, .atomic y ys ya =>
+      if h : xs = ys then
+        let r := compatBM t p S x y
+        ⟨(r.1.1, r.1.2 || p.linkedTagCompatTy x y), by simp [compatB, r.2, h]⟩
+      else ⟨(S, p.linkedTagCompatTy x y), by simp [compatB, h]⟩
+    | .function (.mk (.mk r rq rw) ps v pr), .function (.mk (.mk r' rq' rw') qs v' pr') =>
+      if h : rq.cvr = rq'.cvr then
+        let rr := compatBPart t p S r r'
+        if hr : rr.1.2 = true then
+          match pr, pr' with
+          | true, true =>
+            if hv : v = v' then
+              let rl := compatParamsBM t p rr.1.1 ps qs
+              ⟨rl.1, by simp [compatB, ← rr.2, hr, h, hv, rl.2]⟩
+            else ⟨(rr.1.1, false), by simp [compatB, hv]⟩
+          | false, false => ⟨(rr.1.1, true), by simp [compatB, ← rr.2, hr, h]⟩
+          | true, false =>
+            ⟨(rr.1.1, !v && ps.all fun q => decide (SelfPromoting t p q.ty)), by
+              simp [compatB, ← rr.2, hr, h]⟩
+          | false, true =>
+            ⟨(rr.1.1, !v' && qs.all fun q => decide (SelfPromoting t p q.ty)), by
+              simp [compatB, ← rr.2, hr, h]⟩
+        else ⟨(rr.1.1, false), by simp [compatB, ← rr.2, hr]⟩
+      else ⟨(S, false), by simp [compatB, h]⟩
+    | a, b => ⟨(S, compatB t p a b), rfl⟩
+
+/-- A component of a function type: types without components directly,
+others through the memo. -/
+partial def compatBPart (t : Target) (p : Program) (S : Squash (PairMemo (compatB t p)))
+    (a b : CType) : CompatBRes t p (compatB t p a b) :=
+  PairMemo.part (fun _ => true) (compatB_refl t p) S a b (fun _ => ⟨compatB t p a b, rfl⟩)
+    fun S => compatBM t p S a b
+
+partial def compatParamsBM (t : Target) (p : Program) (S : Squash (PairMemo (compatB t p)))
+    (l l' : List QualType) : CompatBRes t p (compatParamsB t p l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [compatParamsB]⟩
+  | .mk a _ _ :: as, .mk b _ _ :: bs =>
+    let r := compatBPart t p S a b
+    if hr : r.1.2 = true then
+      let rs := compatParamsBM t p r.1.1 as bs
+      ⟨rs.1, by simp [compatParamsB, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [compatParamsB, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [compatParamsB]⟩
+end
+
+/-- `compatB`, through a memo of its own (`compatBM`). -/
+def compatBF (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
+  ⟨(compatBM t p default a b).1.2, (compatBM t p default a b).2⟩
+
+/-- Whether a type is a function type whose components are not all flat
+(`FunType.isFlatParts`). -/
+@[inline] def isDeepFun : CType → Bool
+  | .function f => !f.isFlatParts
+  | _ => false
+
+mutual
+/-- `compatB`, with the pointer-equality shortcut at every type, and the
+function types whose components are not all flat through the memo, one
+for each (`compatBF`), from there on: most types are small, and compared
+directly. -/
+def compatBP (t : Target) (p : Program) (a b : CType) : { r : Bool // r = compatB t p a b } :=
+  ptrEqOr withPtrEq (fun _ _ _ _ => rfl) (compatB_refl t p) a b fun _ =>
+    if isDeepFun a then compatBF t p a b else
+    match a, b with
+    | .pointer (.mk x xq _), .pointer (.mk y yq _) =>
+      ⟨decide (xq.cvr = yq.cvr) && (compatBP t p x y).1, by simp [compatB, (compatBP t p x y).2]⟩
+    | .array (.mk x xq _) n, .array (.mk y yq _) m =>
+      ⟨decide (xq.cvr = yq.cvr) && (compatBP t p x y).1 &&
+        decide (n = m ∨ n = .incomplete ∨ m = .incomplete ∨ n.nonConst ∨ m.nonConst), by
+        simp [compatB, (compatBP t p x y).2]⟩
+    | .atomic x xs _, .atomic y ys _ =>
+      ⟨decide (xs = ys) && (compatBP t p x y).1 || p.linkedTagCompatTy x y, by
+        simp [compatB, (compatBP t p x y).2]⟩
+    | .function (.mk (.mk r rq _) ps v pr), .function (.mk (.mk r' rq' _) qs v' pr') =>
+      ⟨decide (rq.cvr = rq'.cvr) && (compatBP t p r r').1 &&
+        (match pr, pr' with
+         | true, true => decide (v = v') && (compatParamsBP t p ps qs).1
+         | false, false => true
+         | true, false => !v && ps.all fun q => decide (SelfPromoting t p q.ty)
+         | false, true => !v' && qs.all fun q => decide (SelfPromoting t p q.ty)), by
+        cases pr <;> cases pr' <;> simp [compatB, (compatBP t p r r').2, (compatParamsBP t p ps qs).2]⟩
+    | a, b => ⟨compatB t p a b, rfl⟩
+termination_by structural a
+def compatParamsBP (t : Target) (p : Program) :
+    (l l' : List QualType) → { r : Bool // r = compatParamsB t p l l' }
+  | [], [] => ⟨true, by simp [compatParamsB]⟩
+  | .mk a _ _ :: as, .mk b _ _ :: bs =>
+    ⟨(compatBP t p a b).1 && (compatParamsBP t p as bs).1, by
+      simp [compatParamsB, (compatBP t p a b).2, (compatParamsBP t p as bs).2]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨false, by simp [compatParamsB]⟩
+termination_by structural l => l
+end
+
+/-- `compatB` by `compatBP`: what the compiled checker computes
+(`@[csimp]`). -/
+def compatBFast (t : Target) (p : Program) (a b : CType) : Bool := (compatBP t p a b).1
+
+@[csimp] theorem compatB_eq_fast : @compatB = @compatBFast := by
+  funext t p a b; exact (compatBP t p a b).2.symm
 
 /-- Decide `PointeesCompatible`. -/
 def ptrPairCompat (t : Target) (p : Program) : CType → CType → Bool
@@ -761,8 +1191,69 @@ def chainB : List (Int × Int) → Bool
   | a :: b :: rest => decide (a.2 < b.1) && chainB (b :: rest)
   | _ => true
 
+/-- No two of the ranges overlap, and each has `lo ≤ hi`: as the kernel
+decides it, pair by pair (it does not reduce `List.mergeSort`, which is
+defined by well-founded recursion; issue #253). The compiled code sorts
+(`rangesDisjointBFast`). -/
 def rangesDisjointB (rs : List (Int × Int)) : Bool :=
+  rs.all (fun r => decide (r.1 ≤ r.2)) && decide (rs.Pairwise fun a b => a.2 < b.1 ∨ b.2 < a.1)
+
+/-- `rangesDisjointB` in `O(n log n)`: sorted by `lo`, each range ends
+before the next begins. -/
+def rangesDisjointBFast (rs : List (Int × Int)) : Bool :=
   rs.all (fun r => decide (r.1 ≤ r.2)) && chainB (rs.mergeSort fun a b => decide (a.1 ≤ b.1))
+
+theorem chainB_pairwise : ∀ (l : List (Int × Int)), (∀ r ∈ l, r.1 ≤ r.2) → chainB l = true →
+    l.Pairwise (fun a b => a.2 < b.1)
+  | [], _, _ => .nil
+  | [_], _, _ => List.pairwise_singleton _ _
+  | a :: b :: rest, hl, h => by
+    simp only [chainB, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨hab, hrest⟩ := h
+    have ih := chainB_pairwise (b :: rest) (fun r hr => hl r (List.mem_cons_of_mem _ hr)) hrest
+    refine List.Pairwise.cons ?_ ih
+    intro c hc
+    rcases List.mem_cons.1 hc with rfl | hc
+    · exact hab
+    · have hbc := (List.pairwise_cons.1 ih).1 c hc
+      have := hl b (by simp)
+      omega
+
+theorem chainB_of_pairwise : ∀ (l : List (Int × Int)), (∀ r ∈ l, r.1 ≤ r.2) →
+    l.Pairwise (fun a b => decide (a.1 ≤ b.1) = true) →
+    l.Pairwise (fun a b => a.2 < b.1 ∨ b.2 < a.1) → chainB l = true
+  | [], _, _, _ | [_], _, _, _ => rfl
+  | a :: b :: rest, hl, hs, hd => by
+    simp only [chainB, Bool.and_eq_true, decide_eq_true_eq]
+    have hab := (List.pairwise_cons.1 hs).1 b (by simp)
+    have dab := (List.pairwise_cons.1 hd).1 b (by simp)
+    have hb := hl b (by simp)
+    simp only [decide_eq_true_eq] at hab
+    refine ⟨by omega, chainB_of_pairwise (b :: rest) (fun r hr => hl r (List.mem_cons_of_mem _ hr))
+      (List.pairwise_cons.1 hs).2 (List.pairwise_cons.1 hd).2⟩
+
+@[csimp] theorem rangesDisjointB_eq_rangesDisjointBFast : @rangesDisjointB = @rangesDisjointBFast := by
+  funext rs
+  simp only [rangesDisjointB, rangesDisjointBFast]
+  cases hle : rs.all (fun r => decide (r.1 ≤ r.2))
+  · rfl
+  simp only [Bool.true_and]
+  simp only [List.all_eq_true, decide_eq_true_eq] at hle
+  have hp := List.mergeSort_perm rs (fun a b => decide (a.1 ≤ b.1))
+  have hle' : ∀ r ∈ rs.mergeSort (fun a b => decide (a.1 ≤ b.1)), r.1 ≤ r.2 :=
+    fun r hr => hle r (hp.mem_iff.1 hr)
+  have symm : ∀ {x y : Int × Int}, (x.2 < y.1 ∨ y.2 < x.1) → (y.2 < x.1 ∨ x.2 < y.1) :=
+    fun h => h.symm
+  apply Bool.eq_iff_iff.2
+  simp only [decide_eq_true_eq]
+  constructor
+  · intro hd
+    exact chainB_of_pairwise _ hle'
+      (List.pairwise_mergeSort (fun a b c h1 h2 => by simp only [decide_eq_true_eq] at *; omega)
+        (fun a b => by simp only [Bool.or_eq_true, decide_eq_true_eq]; omega) rs)
+      ((hp.pairwise_iff symm).2 hd)
+  · intro hc
+    exact (hp.pairwise_iff symm).1 ((chainB_pairwise _ hle' hc).imp Or.inl)
 
 /-! ## Contents of static initialisers without sorting
 
@@ -821,6 +1312,7 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     match ptrVal t p true addrFuel a with
     | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
     | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
+    | some (.label f l) => if t.pointer.size = 8 then some (labelAt pos f l) else none
     | none => none
   match T.nonAtomic with
   | .float .float =>
@@ -858,15 +1350,47 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
     | some k, .intConst v =>
       let n := (t.intLayout k).size
       some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
-    | some k, .conv .pointerToInt a _ _ =>
+    | some k, .conv .pointerToInt a _ _ _ =>
       if (t.intLayout k).size = t.pointer.size then ptr a else none
-    | some .bool, .conv .toBool a _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
+    | some .bool, .conv .toBool a _ _ _ => (ptrTruth t p a).map fun v => bytesAt pos [v] []
     | _, _ => none
 
 @[csimp] theorem scalarWrites_eq_scalarWritesC : @scalarWrites = @scalarWritesC := by
   funext t p T pos e
   simp only [scalarWrites, scalarWritesC]
   congr 1
+
+/-! The walks over static initialisers below recurse on an element of an
+array, and along the array; their measure is a size (`sizeOf` of the
+initialiser, or of the elements from `i` on), a single `Nat`, so that they
+are defined by `WellFounded.Nat.fix`, which the kernel reduces (issue
+#253), and not by a lexicographic order, which it does not. -/
+
+theorem sizeOf_getElem_lt_drop {α : Type} [SizeOf α] (xs : Array α) (i : Nat) (h : i < xs.size) :
+    sizeOf xs[i] < sizeOf (xs.toList.drop i) := by
+  rw [List.drop_eq_getElem_cons (l := xs.toList) (by simpa using h)]
+  simp only [List.cons.sizeOf_spec, Array.getElem_toList]
+  omega
+
+theorem sizeOf_drop_succ_lt {α : Type} [SizeOf α] (xs : Array α) (i : Nat) (h : i < xs.size) :
+    sizeOf (xs.toList.drop (i + 1)) < sizeOf (xs.toList.drop i) := by
+  have e : xs.toList.drop i = xs.toList[i]'(by simpa using h) :: xs.toList.drop (i + 1) :=
+    List.drop_eq_getElem_cons _
+  rw [e]
+  simp only [List.cons.sizeOf_spec]
+  omega
+
+theorem sizeOf_toList_lt {α : Type} [SizeOf α] (xs : Array α) : sizeOf xs.toList < sizeOf xs := by
+  cases xs; simp
+
+/-- The decrease of the measures of the walks over static initialisers. -/
+macro "init_decreasing" : tactic => `(tactic| (
+  all_goals first
+    | exact sizeOf_getElem_lt_drop _ _ ‹_›
+    | exact sizeOf_drop_succ_lt _ _ ‹_›
+    | (simp only [List.drop_zero, StaticInit.array.sizeOf_spec, StaticInit.struct.sizeOf_spec,
+        StaticInit.union.sizeOf_spec]
+       first | (have := sizeOf_toList_lt (α := StaticInit) ‹_›; omega) | omega)))
 
 mutual
 /-- `typedWrites`, iterating over the arrays of the initialiser in place
@@ -918,7 +1442,8 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
         else none
       | none => none
     | _ => none
-termination_by _ _ x => (sizeOf x, 0)
+termination_by _ _ x => sizeOf x
+decreasing_by init_decreasing
 /-- `arrayWrites` over the elements of `xs` from `i` on. -/
 def arrayWritesA (el : CType) (sz : Nat) (xs : Array StaticInit) (i pos : Nat) (acc : List Write) :
     Option (List Write) :=
@@ -927,7 +1452,8 @@ def arrayWritesA (el : CType) (sz : Nat) (xs : Array StaticInit) (i pos : Nat) (
     | some ws => arrayWritesA el sz xs (i + 1) (pos + sz) (ws ++ acc)
     | none => none
   else some acc
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 /-- `structWrites` over the members `ms` and initialisers `xs` from `i` on. -/
 def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : Nat)
     (acc : List Write) : Option (List Write) :=
@@ -942,7 +1468,8 @@ def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : 
       | none => none
     | none => none
   else if i < ms.size then none else some acc
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 end
@@ -1043,6 +1570,49 @@ def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bo
   flat.all (itemWF t) && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
   (chunkedOK t p T gi || wholeOK t p T gi)
 
+/-- `contents W = flatContents F`, with `contents W` defined: when the
+writes of both, after `runsAsc`, are in order, compared without sorting or
+building them, as `wholeOK` does; otherwise as stated
+(`contentsEqB_sound`). -/
+def contentsEqB (W : List Write) (F : List DataItem) : Bool :=
+  let A := runsAsc [] [] W
+  let B := runsAsc [] [] (flatWrites 0 [] F)
+  if strictAsc A && strictAsc B then eqNZ A B
+  else match contents W with
+    | some c => decide (some c = flatContents F)
+    | none => false
+
+/-- Decide `FlexInitAgrees` (sound: `flexInitAgreesB_sound`): as it states
+it, with the typed writes built by `typedWritesA` and the contents compared
+by `contentsEqB`. -/
+def flexInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  match flexMember? p T.ty, gi.typed with
+  | some (off, e), .struct ⟨inits⟩ =>
+    match inits.reverse with
+    | last :: rest =>
+      (match last with
+       | .array xs => decide (xs.size = gi.flexCount)
+       | .string us => decide (us.size = gi.flexCount)
+       | _ => false) &&
+      match sizeOfTy t p T.ty, sizeOfTy t p e.ty,
+          typedWritesA t p T.ty 0 (.struct ⟨rest.reverse ++ [.zero]⟩),
+          typedWritesA t p (.array e (.fixed gi.flexCount)) off last with
+      | some n, some es, some ws, some fs =>
+        gi.flat.toList.all (itemWF t) && zerosMerged gi.flat.toList &&
+          decide (flatSize gi.flat.toList = n + gi.flexCount * es) &&
+          decide (n + gi.flexCount * es ≤ t.intMax t.ptrdiffT) &&
+          (fs ++ ws).all (·.pos < n + gi.flexCount * es) &&
+          contentsEqB (fs ++ ws) gi.flat.toList
+      | _, _, _, _ => false
+    | [] => false
+  | _, _ => false
+
+/-- Decide `GlobalInitAgrees` (sound: `globalInitAgreesB_sound`): as
+`initAgreesB`, or for an initialised flexible array member as
+`flexInitAgreesB`. -/
+def globalInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+  if gi.flexCount = 0 then initAgreesB t p T gi else flexInitAgreesB t p T gi
+
 /-! ## Variably modified types -/
 
 /-- Decide `LeavesOK`: `target` is a suffix of what is in scope, and `fs`
@@ -1108,11 +1678,35 @@ def tyChildren : CType → List CType
   | .atomic b _ _ => [b]
   | _ => []
 
+/-- Whether a list has at most `n` elements, looking at no more than `n + 1`. -/
+def atMost {α : Type} : Nat → List α → Bool
+  | _, [] => true
+  | 0, _ :: _ => false
+  | n + 1, _ :: l => atMost n l
+
+/-- Whether `tyChildren` is cheap at a node: not a function type with
+more than 16 parameters. -/
+def tyCheap : CType → Bool
+  | .function (.mk _ ps _ _) => atMost 16 ps
+  | _ => true
+
 open TypeMemo in
-/-- `tyOK`, node by node. -/
-def tyDag (t : Target) (p : Program) : DagProp where
+/-- `tyOK`, node by node. (Inlined, so that the functions of `TypeMemo`
+specialised for it call these directly.) -/
+@[inline] def tyDag (t : Target) (p : Program) : DagProp where
   here := tyHere t p
   children := tyChildren
+  cheap := tyCheap
+  leaf := TypeMemo.isLeaf
+  leaf_children c h := by cases c <;> simp_all [TypeMemo.isLeaf, tyChildren]
+  chain
+    | .pointer _ | .array .. => true
+    | _ => false
+  chainChild
+    | .pointer q | .array q _ => q.ty
+    | c => c
+  chain_spec c h := by
+    cases c <;> simp_all [tyHere, tyChildren]
   children_lt c := by
     have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
       intro ps
@@ -1171,50 +1765,100 @@ theorem vmDag_holds : ∀ c, TypeMemo.vmDag.holds c = !isVMTy c
   | .void | .int _ | .enum _ | .float _ | .complex _ | .composite _ | .nullptr => by
     rw [TypeMemo.DagProp.holds_eq]; simp [TypeMemo.vmDag_here, TypeMemo.vmDag_children, TypeMemo.vmHere, TypeMemo.vmChildren, isVMTy]
 
+/-- `tyDag t p`, built by a call the compiler does not inline: the fallback
+of the memo's walk (`TypeMemo.askWith`), so that this `DagProp` (a closure
+for `tyHere t p` and the structure) is built only where a type is walked.
+Built from `tyDag t p` at the lookup, it would be shared with the fields the
+shallow walk is specialised for, and built before it at every lookup, most
+of which (`int`) that walk decides. -/
+@[noinline] def tyDagSlow (t : Target) (p : Program) : TypeMemo.DagProp := tyDag t p
+
+theorem tyDagSlow_eq (t : Target) (p : Program) : tyDagSlow t p = tyDag t p := rfl
+
+/-- `TypeMemo.vmDag`, for the fallback of the memo's walk, as `tyDagSlow`. -/
+@[noinline] def vmDagSlow : TypeMemo.DagProp := TypeMemo.vmDag
+
+theorem vmDagSlow_eq : vmDagSlow = TypeMemo.vmDag := rfl
+
 /-- The nodes of the types of the typedefs and objects, decided well formed
 or not. -/
 def globalTypes (t : Target) (p : Program) : TypeMemo.Cache (tyDag t p) :=
-  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2)
-    (p.typedefs.foldl (fun S td => (TypeMemo.ask _ S td.2.ty).1.2) (TypeMemo.Cache.empty _))
+  p.globals.foldl (fun S g => (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S g.type.ty).1.2)
+    (p.typedefs.foldl (fun S td => (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S td.2.ty).1.2)
+      (TypeMemo.Cache.empty _))
 
 /-- The nodes of the types of the objects, decided variably modified or
 not. -/
 def nonVMTypes (p : Program) : TypeMemo.Cache TypeMemo.vmDag :=
-  p.globals.foldl (fun S g => (TypeMemo.ask _ S g.type.ty).1.2) (TypeMemo.Cache.empty _)
+  p.globals.foldl (fun S g => (TypeMemo.askWith TypeMemo.vmDag vmDagSlow vmDagSlow_eq S g.type.ty).1.2) (TypeMemo.Cache.empty _)
 
-/-- `tyOK t p q.ty`, through the memo. -/
-def tyOKQ {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
-  (TypeMemo.ask _ S q.ty).1.1
+/-! The lookups in the memos below are defined as what they decide
+(`tyOK`, `isVMTy`), which the kernel reduces (issue #253; it cannot reduce
+the memos, which are keyed by addresses in memory and kept in hash maps);
+the compiled code goes through the memos (`@[csimp]`). -/
+
+/-- `tyOK t p q.ty`, through the memo `S` in the compiled code. -/
+def tyOKQ {t : Target} {p : Program} (_S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  tyOK t p q.ty
+
+/-- `tyOKQ`, through the memo. -/
+def tyOKQFast {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S q.ty).1.1
 
 theorem tyOKQ_eq {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (q : QualType) :
-    tyOKQ S q = tyOK t p q.ty := by
-  rw [tyOKQ, TypeMemo.ask_eq, tyDag_holds]
+    tyOKQ S q = tyOK t p q.ty := rfl
 
-/-- `isVMTy q.ty`, through the memo. -/
-def isVMTyQ (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
-  !(TypeMemo.ask _ S q.ty).1.1
+@[csimp] theorem tyOKQ_eq_tyOKQFast : @tyOKQ = @tyOKQFast := by
+  funext t p S q
+  rw [tyOKQ, tyOKQFast, TypeMemo.askWith_eq, tyDag_holds]
+
+/-- `isVMTy q.ty`, through the memo `S` in the compiled code. -/
+def isVMTyQ (_S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  isVMTy q.ty
+
+/-- `isVMTyQ`, through the memo. -/
+def isVMTyQFast (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  !(TypeMemo.askWith TypeMemo.vmDag vmDagSlow vmDagSlow_eq S q.ty).1.1
 
 theorem isVMTyQ_eq (S : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
-    isVMTyQ S q = isVMTy q.ty := by
-  rw [isVMTyQ, TypeMemo.ask_eq, vmDag_holds, Bool.not_not]
+    isVMTyQ S q = isVMTy q.ty := rfl
+
+@[csimp] theorem isVMTyQ_eq_isVMTyQFast : @isVMTyQ = @isVMTyQFast := by
+  funext S q
+  rw [isVMTyQ, isVMTyQFast, TypeMemo.askWith_eq, vmDag_holds, Bool.not_not]
 
 /-- `tyOK t p q.ty`, through the memos `S` and `G` without adding to them
 (`TypeMemo.peek`): for a lookup in memos kept for many lookups, which
 `tyOKQ` would copy (the review of the fix for issue #151). -/
-def tyOKP {t : Target} {p : Program} (S G : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+def tyOKP {t : Target} {p : Program} (_S _G : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
+  tyOK t p q.ty
+
+/-- `tyOKP`, through the memos. -/
+def tyOKPFast {t : Target} {p : Program} (S G : TypeMemo.Cache (tyDag t p)) (q : QualType) : Bool :=
   (TypeMemo.peek _ S G q.ty).1
 
 theorem tyOKP_eq {t : Target} {p : Program} (S G : TypeMemo.Cache (tyDag t p)) (q : QualType) :
-    tyOKP S G q = tyOK t p q.ty := by
-  rw [tyOKP, TypeMemo.peek_eq, tyDag_holds]
+    tyOKP S G q = tyOK t p q.ty := rfl
 
-/-- `isVMTy q.ty`, through the memos `S` and `G` without adding to them. -/
-def isVMTyP (S G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+@[csimp] theorem tyOKP_eq_tyOKPFast : @tyOKP = @tyOKPFast := by
+  funext t p S G q
+  rw [tyOKP, tyOKPFast, TypeMemo.peek_eq, tyDag_holds]
+
+/-- `isVMTy q.ty`, through the memos `S` and `G` without adding to them, in
+the compiled code. -/
+def isVMTyP (_S _G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
+  isVMTy q.ty
+
+/-- `isVMTyP`, through the memos. -/
+def isVMTyPFast (S G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) : Bool :=
   !(TypeMemo.peek _ S G q.ty).1
 
 theorem isVMTyP_eq (S G : TypeMemo.Cache TypeMemo.vmDag) (q : QualType) :
-    isVMTyP S G q = isVMTy q.ty := by
-  rw [isVMTyP, TypeMemo.peek_eq, vmDag_holds, Bool.not_not]
+    isVMTyP S G q = isVMTy q.ty := rfl
+
+@[csimp] theorem isVMTyP_eq_isVMTyPFast : @isVMTyP = @isVMTyPFast := by
+  funext S G q
+  rw [isVMTyP, isVMTyPFast, TypeMemo.peek_eq, vmDag_holds, Bool.not_not]
 
 /-- The result of deciding a property within a budget: true, false, or
 out of budget. (An enumeration, which the compiled code does not
@@ -1337,28 +1981,80 @@ theorem lastFree?_eq {s : Stmt} {ss : List Stmt} {fs : Array String} (h : lastFr
   split at h <;> simp_all
 
 
-/-- What a symbol names. -/
+/-- What the checker reads of an object that a symbol or another name
+names: the fields of its `GlobalVar` that the judgements of references
+compare (`GlobalVar.toSym`). A summary, not the object itself, so that a
+header program's symbol table can be frozen with it without copying its
+objects (`HeaderSummary.syms`, issue #421). -/
+structure GlobalSym where
+  name : String
+  symbol : String
+  type : QualType
+  linkage : Linkage
+  deriving DecidableEq
+
+/-- What the checker reads of a function (`FunctionDecl.toSym`): not its
+body. -/
+structure FunctionSym where
+  name : String
+  symbol : String
+  type : FunType
+  deriving DecidableEq
+
+def _root_.LeanCFrontend.Ast.GlobalVar.toSym (g : GlobalVar) : GlobalSym :=
+  ⟨g.name, g.symbol, g.type, g.linkage⟩
+
+def _root_.LeanCFrontend.Ast.FunctionDecl.toSym (f : FunctionDecl) : FunctionSym :=
+  ⟨f.name, f.symbol, f.type⟩
+
+/-- What the checker reads of a string literal (`StringData.toSym`): its
+element type and the number of its code units, not the units. -/
+structure StringSym where
+  symbol : String
+  elem : IntKind
+  size : Nat
+  deriving DecidableEq
+
+def _root_.LeanCFrontend.Ast.StringData.toSym (s : StringData) : StringSym :=
+  ⟨s.symbol, s.elem, s.units.size⟩
+
+/-- `StringTypeOK` of a string literal's summary (`StringSym.typeOK_toSym`). -/
+def StringSym.TypeOK (sd : StringSym) (T : QualType) : Prop :=
+  T.erase = (QualType.mk (.array (.mk (.int sd.elem) {} none) (.fixed sd.size)) {} none).erase ∨
+  T.erase = (QualType.mk (.array (.mk (.int sd.elem) { const := true } none) (.fixed sd.size)) {} none).erase
+
+theorem StringSym.typeOK_toSym {sd : StringData} {T : QualType} :
+    StringSym.TypeOK sd.toSym T ↔ StringTypeOK sd T := Iff.rfl
+
+instance {sd : StringSym} {T : QualType} : Decidable (StringSym.TypeOK sd T) := by
+  unfold StringSym.TypeOK; infer_instance
+
+/-- What a symbol names: a summary of its declaration (`GlobalSym`,
+`FunctionSym`, `StringSym`), so that a header program's symbol table can
+be frozen with it without copying function bodies or string contents
+(`HeaderSummary.syms`, issue #421). -/
 inductive Sym where
-  | global (g : GlobalVar)
-  | function (f : FunctionDecl)
-  | string (s : StringData)
+  | global (g : GlobalSym)
+  | function (f : FunctionSym)
+  | string (s : StringSym)
+  deriving DecidableEq
 
 /-- The checker's environment: the specification's `Env`, plus indexes. -/
 structure Ctx where
   env : Env
-  syms : Std.HashMap String Sym
+  syms : KMap Sym
   /-- The other C names of the symbols (`Program.sharedGlobals`,
   `Program.sharedFunctions`), by name. -/
-  shared : Std.HashMap String Sym := {}
-  vars : Std.HashMap String LocalVar := {}
-  /-- A persistent set: blocks extend it without copying the enclosing
-  block's. -/
-  scope : Std.TreeSet String compare := ∅
+  shared : KMap Sym := {}
+  vars : KMap LocalVar := {}
+  /-- A persistent set (a tree in the compiled code, `KSet.emptyTree`):
+  blocks extend it without copying the enclosing block's. -/
+  scope : KSet := KSet.emptyTree
   /-- `Env.blockLocals`, as a set. -/
-  blockSet : Std.HashSet String := {}
-  labels : Std.HashSet String := {}
+  blockSet : KSet := {}
+  labels : KSet := {}
   /-- The variably modified declarations in scope at each label. -/
-  labelLive : Std.HashMap String Live := {}
+  labelLive : KMap Live := {}
   /-- The enclosing function, for messages. -/
   fnName : String := ""
   /-- `constTable` of the program. -/
@@ -1395,24 +2091,33 @@ def vlaJumpMsg : String :=
 def vlaEndMsg : String :=
   "the end of a body does not free exactly the variable length arrays it allocated (6.2.4p7)"
 
-def buildSyms (p : Program) : Std.HashMap String Sym :=
-  let m := p.globals.toList.foldl (fun m g => m.insert g.symbol (.global g)) {}
-  let m := p.functions.toList.foldl (fun m f => m.insert f.symbol (.function f)) m
-  p.strings.toList.foldl (fun m s => m.insert s.symbol (.string s)) m
+/-- The symbols of `globals`, `functions` and `strings`, inserted into `m`. -/
+def insertSyms (m : KMap Sym) (globals : List GlobalVar) (functions : List FunctionDecl)
+    (strings : List StringData) : KMap Sym :=
+  let m := globals.foldl (fun m g => m.insert g.symbol (.global g.toSym)) m
+  let m := functions.foldl (fun m f => m.insert f.symbol (.function f.toSym)) m
+  strings.foldl (fun m s => m.insert s.symbol (.string s.toSym)) m
 
-def buildShared (p : Program) : Std.HashMap String Sym :=
-  let m := p.sharedGlobals.toList.foldl (fun m g => m.insert g.name (.global g)) {}
-  p.sharedFunctions.toList.foldl (fun m f => m.insert f.name (.function f)) m
+/-- The other names of `globals` and `functions`, inserted into `m`. -/
+def insertShared (m : KMap Sym) (globals : List GlobalVar) (functions : List FunctionDecl) : KMap Sym :=
+  let m := globals.foldl (fun m g => m.insert g.name (.global g.toSym)) m
+  functions.foldl (fun m f => m.insert f.name (.function f.toSym)) m
 
-def buildVars (vs : List LocalVar) : Std.HashMap String LocalVar :=
+def buildSyms (p : Program) : KMap Sym :=
+  insertSyms {} p.globals.toList p.functions.toList p.strings.toList
+
+def buildShared (p : Program) : KMap Sym :=
+  insertShared {} p.sharedGlobals.toList p.sharedFunctions.toList
+
+def buildVars (vs : List LocalVar) : KMap LocalVar :=
   vs.foldl (fun m v => m.insert v.name v) {}
 
 /-- The locals of a block or statement expression: fresh in scope, distinct,
 and objects of the function. Returns the new scope set. -/
-def localsFresh (C : Ctx) (locals : Array String) : Option (Std.TreeSet String compare) :=
+def localsFresh (C : Ctx) (locals : Array String) : Option KSet :=
   if locals.toList.all (fun x => match C.vars[x]? with
       | some v => isCompleteObj C.env.target C.env.prog v.type.ty
-      | none => false) then insertFreshT C.scope locals.toList
+      | none => false) then insertFresh C.scope locals.toList
   else none
 
 /-! ## Expressions and statements -/
@@ -1448,9 +2153,11 @@ theorem common_eq_commonFast_apply (C : Ctx) (T : QualType) (cat : ValueCat) (lo
         T.ty ≠ .complex .longDouble ∧ T.ty.isAtomic = false)) &&
       (!isVMTyE C.vms C.gvms T || decide (∀ b ∈ typeBounds T.ty, b ∈ C.env.scope))) := by
     rw [tyOKE_eq, isVMTyE_eq]
+    apply Bool.eq_iff_iff.2
+    rw [decide_eq_true_iff]
     cases hv : isVMTy T.ty
-    · simp [Common, typeBounds_of_not_vm _ hv]
-    · simp [Common, Bool.and_assoc]
+    · simp [Common, typeBounds_of_not_vm _ hv, Decidable.imp_iff_not_or]
+    · simp [Common, Decidable.imp_iff_not_or, and_assoc]
   simp only [common, commonFast, hb]
 
 @[csimp] theorem common_eq_commonFast : @common = @commonFast := by
@@ -1481,7 +2188,8 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     match C.vars[n]? with
     | some v =>
-      req (decide (cat = .lvalue ∧ v.name = n ∧ T.erase = v.type.erase) &&
+      req (decide (cat = .lvalue ∧ v.name = n ∧
+            (T.erase = v.type.erase ∨ v.type.incompleteView.map QualType.erase = some T.erase)) &&
           (C.scope.contains n || decide ((n, true) ∈ C.env.vmLive))) loc
         (C.fnMsg s!"local '{n}': not in scope, not an lvalue, or wrong type (6.5.1)")
     | none => failAt loc (C.fnMsg s!"reference to an unknown local '{n}'")
@@ -1513,11 +2221,11 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     req (decide (IntConstOK C.env v T cat)) loc
       (C.fnMsg s!"integer constant {v} is not a representable rvalue of its type (6.4.4.1)")
-  | .mk (.sizeofType A v) T cat loc => do
+  | .mk (.sizeofType A v _) T cat loc => do
     common C T cat loc
     req (decide (SizeofOK C.env A v T cat)) loc
       (C.fnMsg s!"sizeof: {v} is not the size of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
-  | .mk (.alignofType A v) T cat loc => do
+  | .mk (.alignofType A v _) T cat loc => do
     common C T cat loc
     req (decide (AlignofOK C.env A v T cat)) loc
       (C.fnMsg s!"_Alignof: {v} is not the alignment of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
@@ -1541,16 +2249,18 @@ def checkExpr (C : Ctx) : Expr → Check
     common C T cat loc
     match C.syms[s]? with
     | some (.string sd) =>
-      req (decide (cat = .lvalue ∧ sd.symbol = s ∧ StringTypeOK sd T)) loc
+      req (decide (cat = .lvalue ∧ sd.symbol = s ∧ sd.TypeOK T)) loc
         (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
     | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
-  | .mk (.conv k x fc _) T cat loc => do
+  | .mk (.conv k x fc _ rp) T cat loc => do
     common C T cat loc
     req (decide (cat = .rvalue ∧ ConvOK C.env k x T)) loc
       (C.fnMsg s!"conversion {repr k}: the source and target types are not an allowed pair (6.3)")
     req (decide (CastFlagOK C.env k fc x T)) loc
       (C.fnMsg (if fc then s!"conversion {repr k}: not one a cast performs (6.5.4)"
         else "an identity conversion that is not a cast expression (6.5.4)"))
+    req (decide (ReplacedOK C.env k rp)) loc
+      (C.fnMsg s!"conversion {repr k}: replaces the source conversions {repr rp}, which only a pointer conversion folded in a static initialiser may (docs/AST.md)")
     checkExpr C x
   | .mk (.unary op k x) T cat loc => do
     common C T cat loc
@@ -1621,6 +2331,10 @@ def checkExpr (C : Ctx) : Expr → Check
     req (decide (AddrOfOK x T cat) && !isRegVarExpr C.env x) loc
       (C.fnMsg "'&' needs a non-bit-field lvalue that is not a register variable, gives a pointer to its type (6.5.3.2)")
     checkExpr C x
+  | .mk (.labelAddr f l) T cat loc => do
+    common C T cat loc
+    req (decide (LabelAddrOK C.env f l T cat)) loc
+      (C.fnMsg s!"'&&{l}': not a label of the function '{f}' outside its statement expressions, or not of type void * (GCC manual, Labels as Values)")
   | .mk (.member x c i) T cat loc => do
     common C T cat loc
     req (decide (MemberOK C.env false x c i T cat)) loc
@@ -1696,10 +2410,12 @@ def checkExpr (C : Ctx) : Expr → Check
       checkExpr C e
       checkExpr C rest
     | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
-  | .mk (.call fn ⟨args⟩ ft) T cat loc => do
+  | .mk (.call fn ⟨args⟩ ft g) T cat loc => do
     common C T cat loc
     req (decide (CallOK C.env fn ⟨args⟩ ft T cat)) loc
       (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
+    req (decide (GeneratedCallOK C.env fn ft g)) loc
+      (C.fnMsg "generated call: not a direct call of a generic libatomic helper of its type")
     checkExpr C fn
     checkArgs C args
   | .mk (.builtin b ⟨args⟩ name _) T cat loc => do
@@ -1781,8 +2497,8 @@ conversion `CallOK` checks, its operand (`Expr.argOperand`); none for a
 `__builtin_va_arg_pack()`, which `CallOK` checks. -/
 def checkArgs (C : Ctx) : List Expr → Check
   | [] => .ok ()
-  | .mk (.conv k x fc fa) T cat loc :: es => do
-    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa) T cat loc)
+  | .mk (.conv k x fc fa rp) T cat loc :: es => do
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa rp) T cat loc)
     checkArgs C es
   | e :: es => do
     if e.isVaArgPack then pure () else checkExpr C e
@@ -1878,6 +2594,10 @@ def checkStmt (C : Ctx) (loc : SrcPos) : Stmt → Check
     | some T => req (leavesB C.env.vmLive T C.env.frees) loc
         (C.fnMsg s!"goto '{n}' enters the scope of a variably modified declaration, or frees the wrong arrays (6.8.6.1)")
     | none => failAt loc (C.fnMsg s!"goto to an undefined label '{n}' (6.8.6.1)")
+  | .computedGoto e => do
+    req (decide (ComputedGotoOK C.env e)) e.loc
+      (C.fnMsg "goto *: the target is not a void * rvalue, or a variably modified declaration is in scope at it or at a label (GCC manual, Labels as Values)")
+    checkExpr C e
   | .break => do
     req C.env.canBreak loc (C.fnMsg "break outside a loop or switch (6.8.6.3)")
     req (leavesB C.env.vmLive C.env.breakLive C.env.frees) loc (C.fnMsg vlaJumpMsg)
@@ -1957,6 +2677,1060 @@ def checkStmts (C : Ctx) (loc : SrcPos) : List Stmt → Check
 
 end
 
+/-! ## The expression and statement checkers on the recursors
+
+`decide +kernel` unfolds `checkStmt` and `checkExpr`, defined by structural
+recursion over the mutual block, through their `brecOn` table and the
+`casesOn` of the block at every node (issue #424). `checkStmtK` is
+`checkStmt` with the block's recursors, as the passes of `KernelRec` are:
+the function on each type of the block (`checkKE`, `checkKN`, `checkKS`,
+...) is that type's recursor with the same motives and minor premises
+(`checkKRec%`), each premise the case of `checkExpr`, `checkStep` or
+`checkStmt` for its constructor. A flag in the motives of expressions and
+statements tells apart the two ways the lists check them: `checkArgs`
+checks the operand of a conversion into a transparent union and skips a
+`__builtin_va_arg_pack()` (`argCheck`), and `checkStmts` checks the
+variably modified declarations that `checkStmt` rejects (`itemCheck`); in
+the motive of an optional expression it marks a `for` condition
+(`checkOptCond`). `checkStmtK_eq` proves it equal to `checkStmt`;
+`checkFunction` decides through it, and the compiled code uses `checkStmt`
+(`@[csimp]`).
+-/
+
+/-- A conversion into a transparent union (`checkArgs` checks its operand). -/
+def isTUnion : ConvKind → Bool
+  | .toTransparentUnion => true
+  | _ => false
+
+/-- `__builtin_va_arg_pack` (`Expr.isVaArgPack`). -/
+def isVaArgPackB : Builtin → Bool
+  | .vaArgPack => true
+  | _ => false
+
+/-- What `checkArgs` checks of one argument. -/
+def argCheck (C : Ctx) (e : Expr) : Check :=
+  match e with
+  | .mk (.conv k x fc fa rp) T cat loc =>
+    if k = .toTransparentUnion then checkExpr C x else checkExpr C (.mk (.conv k x fc fa rp) T cat loc)
+  | e => if e.isVaArgPack then pure () else checkExpr C e
+
+/-- What `checkStmts` checks of a statement of a body that does not end it. -/
+def itemCheck (C : Ctx) (loc : SrcPos) (s : Stmt) : Check :=
+  match s with
+  | .vlaBound b e =>
+    match C.vars[b]? with
+    | some v => do
+      req (C.scope.contains b && decide (v.name = b ∧ v.type.ty = .int C.env.target.sizeT ∧
+          v.type.quals = {} ∧ BoundSizeOK C.env e)) loc
+        (C.fnMsg s!"bound '{b}': not a size_t object in scope, or the size is not a promoted integer (6.7.6.2)")
+      checkExpr C e
+    | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
+  | .vlaAlloc x size align =>
+    match C.vars[x]? with
+    | some v => do
+      req (!C.scope.contains x && isVLATy v.type.ty &&
+          vlaSizeB C.env.target C.env.prog v.type.ty size && decide (v.name = x ∧ v.align = align) &&
+          decide (∀ b ∈ typeBounds v.type.ty, (b, false) ∈ C.env.vmLive) &&
+          (match alignOfTy C.env.target C.env.prog v.type.ty with
+           | some a => align % a == 0
+           | none => false)) loc
+        (C.fnMsg s!"variable length array '{x}': bound by a block, not of a variable length array type, with bounds not set, or the wrong size or alignment (6.7.6.2)")
+      checkExpr C size
+    | none => failAt loc (C.fnMsg s!"allocation of an unknown object '{x}'")
+  | .vmDecl x =>
+    match C.vars[x]? with
+    | some v =>
+      req (C.scope.contains x && isVMTy v.type.ty && !isVLATy v.type.ty && decide (v.name = x)) loc
+        (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
+    | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'")
+  | .vmStatic x T =>
+    match C.syms[x]? with
+    | some (.global g) =>
+      req (decide (g.symbol = x ∧ g.linkage = .none) && isVMTy T.ty && !isVLATy T.ty &&
+          decide (∀ b ∈ typeBounds T.ty, (b, false) ∈ C.env.vmLive) &&
+          compatB C.env.target C.env.prog T.ty g.type.ty) loc
+        (C.fnMsg s!"static variably modified declaration of '{x}': not a lifted object, not of such a type, with bounds not set, or of a type incompatible with the object's (6.7.6.2)")
+    | _ => failAt loc (C.fnMsg s!"declaration of an unknown static object '{x}'")
+  | s => checkStmt C loc s
+
+
+/-- The recursor application of `checkK`: the motives and minor premises. -/
+local macro "checkKRec%" r:ident : term => `(@$r
+    (fun _ => Ctx → Bool → Check) (fun _ => Ctx → Bool → QualType → ValueCat → SrcPos → Check) (fun _ => Ctx → CType → SrcPos → Check) (fun _ => Ctx → Bool → SrcPos → Check) (fun _ => Ctx → Bool → Check) (fun _ => Ctx → CType → SrcPos → Check) (fun _ => Ctx → SrcPos → Check) (fun _ => Ctx → Bool → Check) (fun _ => Ctx → Bool → Check) (fun _ => Ctx → CType → SrcPos → Check) (fun _ => Ctx → SrcPos → Check)
+    (fun node ty cat loc node_ih => fun C asArg => node_ih C asArg ty cat loc)
+    (fun v => fun C asArg T cat loc =>
+      match v with
+        | .local n => do
+          common C T cat loc
+          match C.vars[n]? with
+          | some v =>
+            req (decide (cat = .lvalue ∧ v.name = n ∧
+                  (T.erase = v.type.erase ∨ v.type.incompleteView.map QualType.erase = some T.erase)) &&
+                (C.scope.contains n || decide ((n, true) ∈ C.env.vmLive))) loc
+              (C.fnMsg s!"local '{n}': not in scope, not an lvalue, or wrong type (6.5.1)")
+          | none => failAt loc (C.fnMsg s!"reference to an unknown local '{n}'")
+        | .global s none => do
+          common C T cat loc
+          match C.syms[s]? with
+          | some (.global g) =>
+            req (decide (cat = .lvalue ∧ g.symbol = s ∧ T.quals = g.type.quals) &&
+                compatB C.env.target C.env.prog T.ty g.type.ty) loc
+              (C.fnMsg s!"object '{s}': not an lvalue of a type compatible with its declared type (6.5.1, 6.2.7)")
+          | some (.function f) =>
+            req (decide (cat = .lvalue ∧ f.symbol = s ∧ T.quals = {}) &&
+                compatB C.env.target C.env.prog T.ty (.function f.type)) loc
+              (C.fnMsg s!"function designator '{s}' does not have a type compatible with the function's (6.5.1, 6.2.7)")
+          | _ => failAt loc (C.fnMsg s!"reference to an unknown symbol '{s}'")
+        | .global s (some n) => do
+          common C T cat loc
+          match C.shared[n]?, C.syms[s]? with
+          | some (.global g), some (.global _) =>
+            req (decide (cat = .lvalue ∧ g.name = n ∧ g.symbol = s ∧ T.quals = g.type.quals) &&
+                compatB C.env.target C.env.prog T.ty g.type.ty) loc
+              (C.fnMsg s!"object '{n}' (symbol '{s}'): not an lvalue of a type compatible with that name's (6.5.1, 6.2.7)")
+          | some (.function f), some (.function _) =>
+            req (decide (cat = .lvalue ∧ f.name = n ∧ f.symbol = s ∧ T.quals = {}) &&
+                compatB C.env.target C.env.prog T.ty (.function f.type)) loc
+              (C.fnMsg s!"function designator '{n}' (symbol '{s}') does not have a type compatible with that name's (6.5.1, 6.2.7)")
+          | _, _ => failAt loc (C.fnMsg s!"reference to '{n}', not another name of an entity of symbol '{s}'")
+      )
+    (fun v => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (IntConstOK C.env v T cat)) loc
+          (C.fnMsg s!"integer constant {v} is not a representable rvalue of its type (6.4.4.1)")
+      )
+    (fun bits => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (FloatConstOK C.env bits T cat)) loc (C.fnMsg "malformed floating constant (6.4.4.2)")
+      )
+    (fun re im => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (ComplexConstOK re im T cat)) loc (C.fnMsg "malformed complex constant")
+      )
+    (fun s => fun C asArg T cat loc => do
+        common C T cat loc
+        match C.syms[s]? with
+        | some (.string sd) =>
+          req (decide (cat = .lvalue ∧ sd.symbol = s ∧ sd.TypeOK T)) loc
+            (C.fnMsg s!"string literal '{s}' does not have its array type (6.4.5)")
+        | _ => failAt loc (C.fnMsg s!"unknown string literal '{s}'")
+      )
+    (fun A v _erasedVM => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (SizeofOK C.env A v T cat)) loc
+          (C.fnMsg s!"sizeof: {v} is not the size of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
+      )
+    (fun A v _erasedVM => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AlignofOK C.env A v T cat)) loc
+          (C.fnMsg s!"_Alignof: {v} is not the alignment of its operand type, or the result is not a size_t rvalue (6.5.3.4)")
+      )
+    (fun A sz sz_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (VlaSizeofOK C.env A sz T cat)) loc
+          (C.fnMsg "sizeof of a variable length array type: not its canonical size expression (6.5.3.4)")
+        sz_ih C false
+      )
+    (fun b e rest e_ih rest_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        match C.vars[b]? with
+        | some v => do
+          req (C.scope.contains b && decide (VlaBoundExprOK C.env v b e rest T cat)) loc
+            (C.fnMsg s!"bound '{b}' of a type name: not a size_t object in scope, the size is not a promoted integer, or the operand is not an rvalue of the type (6.7.6.2)")
+          e_ih C false
+          rest_ih C false
+        | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'")
+      )
+    (fun k x fc _fenvAccess rp x_ih => fun C asArg T cat loc => cond (asArg && isTUnion k) (x_ih C false) <| do
+        common C T cat loc
+        req (decide (cat = .rvalue ∧ ConvOK C.env k x T)) loc
+          (C.fnMsg s!"conversion {repr k}: the source and target types are not an allowed pair (6.3)")
+        req (decide (CastFlagOK C.env k fc x T)) loc
+          (C.fnMsg (if fc then s!"conversion {repr k}: not one a cast performs (6.5.4)"
+            else "an identity conversion that is not a cast expression (6.5.4)"))
+        req (decide (ReplacedOK C.env k rp)) loc
+          (C.fnMsg s!"conversion {repr k}: replaces the source conversions {repr rp}, which only a pointer conversion folded in a static initialiser may (docs/AST.md)")
+        x_ih C false
+      )
+    (fun op k x x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (UnaryOK C.env op k x T cat)) loc
+          (C.fnMsg "unary operator: operand, result type and arithmetic disagree (6.5.3.3)")
+        x_ih C false
+      )
+    (fun x x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (LogNotOK C.env x T cat)) loc (C.fnMsg "'!' needs a scalar rvalue (6.5.3.3)")
+        x_ih C false
+      )
+    (fun op k l r _fenvAccess l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (ArithOK C.env op k l r T cat)) loc
+          (C.fnMsg s!"arithmetic {repr op} at {repr k}: operand types do not match (6.5.5-6.5.12)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun op k l r _fenvAccess l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (CmpOK C.env op k l r T cat)) loc
+          (C.fnMsg s!"comparison at {repr k}: operand types do not match (6.5.8, 6.5.9)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun ptr idx sz _subtract ptr_ih idx_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (PtrAddOK C.env ptr idx sz T cat)) loc
+          (C.fnMsg "pointer arithmetic: operand types or element size wrong (6.5.6)")
+        ptr_ih C false
+        idx_ih C false
+      )
+    (fun l r sz l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧
+            T.ty = .int C.env.target.ptrdiffT ∧ ptrElemSize C.env.target C.env.prog l.ty.ty = some sz ∧
+            ptrElemSize C.env.target C.env.prog r.ty.ty = some sz ∧ sz > 0) &&
+          ptrPairCompat C.env.target C.env.prog l.ty.ty r.ty.ty) loc
+          (C.fnMsg "pointer subtraction: incompatible pointers or wrong element size (6.5.6)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun ptr idx sz _subtract ptr_ih idx_ih sz_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (vmPtrAddB C.env ptr idx sz T cat) loc
+          (C.fnMsg "pointer arithmetic on a variable length array pointee: operand types or size expression wrong (6.5.6)")
+        ptr_ih C false
+        idx_ih C false
+        sz_ih C false
+      )
+    (fun l r sz l_ih r_ih sz_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (cat = .rvalue ∧ l.cat = .rvalue ∧ r.cat = .rvalue ∧ T.ty = .int C.env.target.ptrdiffT) &&
+            sizedPointeeB C.env l.ty.ty && sizedPointeeB C.env r.ty.ty &&
+            ptrPairCompat C.env.target C.env.prog l.ty.ty r.ty.ty &&
+            (pointeeSizeB C.env sz l.ty.ty || pointeeSizeB C.env sz r.ty.ty)) loc
+          (C.fnMsg "pointer subtraction on a variable length array pointee: incompatible pointers or wrong size expression (6.5.6)")
+        l_ih C false
+        r_ih C false
+        sz_ih C false
+      )
+    (fun l r l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (LogicOK C.env l r T cat)) loc (C.fnMsg "'&&' needs scalar rvalues (6.5.13)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun l r l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (LogicOK C.env l r T cat)) loc (C.fnMsg "'||' needs scalar rvalues (6.5.14)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun c a b c_ih a_ih b_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (CondOK C.env c a b T cat)) loc
+          (C.fnMsg "conditional: arms do not have the result type (6.5.15)")
+        c_ih C false
+        a_ih C false
+        b_ih C false
+      )
+    (fun l r l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (CommaOK l r T cat)) loc
+          (C.fnMsg "comma: an operand is not an rvalue, or the result type is not the right operand's (6.5.17)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun x sub x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (DerefOK x sub T cat)) loc
+          (C.fnMsg "'*' needs a pointer rvalue, gives its pointee lvalue (6.5.3.2); a subscript, of a pointer plus an index (6.5.2.1)")
+        x_ih C false
+      )
+    (fun x x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AddrOfOK x T cat) && !isRegVarExpr C.env x) loc
+          (C.fnMsg "'&' needs a non-bit-field lvalue that is not a register variable, gives a pointer to its type (6.5.3.2)")
+        x_ih C false
+      )
+    (fun f l => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (LabelAddrOK C.env f l T cat)) loc
+          (C.fnMsg s!"'&&{l}': not a label of the function '{f}' outside its statement expressions, or not of type void * (GCC manual, Labels as Values)")
+      )
+    (fun x c i x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (MemberOK C.env false x c i T cat)) loc
+          (C.fnMsg s!"member {i} of composite {c}: out of range, a bit-field, or wrong type (6.5.2.3)")
+        x_ih C false
+      )
+    (fun x c i x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (MemberOK C.env true x c i T cat)) loc
+          (C.fnMsg s!"bit-field {i} of composite {c}: out of range, not a bit-field, or wrong type (6.5.2.3)")
+        x_ih C false
+      )
+    (fun _imag x x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (ComplexPartOK x T cat)) loc
+          (C.fnMsg "__real__/__imag__: the operand is not complex, or the result is not its part")
+        x_ih C false
+      )
+    (fun l r l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AssignOK C.env l r T cat) && !constTyB C.consts l.ty)
+          loc (C.fnMsg "assignment: not a modifiable lvalue, or operand types differ (6.5.16.1)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun op k l r ct toC fromC _fenvAccess l_ih r_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (CompoundAssignOK C.env op k l r ct toC fromC T cat) &&
+            !constTyB C.consts l.ty)
+          loc (C.fnMsg "compound assignment: operands, computation type or conversions wrong (6.5.16.2)")
+        l_ih C false
+        r_ih C false
+      )
+    (fun l idx sz _subtract l_ih idx_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (PtrCompoundAssignOK C.env l idx sz T cat) &&
+            !constTyB C.consts l.ty)
+          loc (C.fnMsg "pointer compound assignment: operands or element size wrong (6.5.16.2)")
+        l_ih C false
+        idx_ih C false
+      )
+    (fun l q sz fromC l_ih q_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (IntPtrAddAssignOK C.env l q sz fromC T cat) &&
+            !constTyB C.consts l.ty)
+          loc (C.fnMsg "integer += pointer: operands, element size or conversion wrong")
+        l_ih C false
+        q_ih C false
+      )
+    (fun _pre _inc l k ct _fenvAccess l_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (IncDecOK C.env l k ct T cat) &&
+            !constTyB C.consts l.ty)
+          loc (C.fnMsg "increment/decrement: not a modifiable arithmetic lvalue, or wrong arithmetic (6.5.2.4)")
+        l_ih C false
+      )
+    (fun _pre _inc l sz l_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (PtrIncDecOK C.env l sz T cat) &&
+            !constTyB C.consts l.ty)
+          loc (C.fnMsg "pointer increment/decrement: not a modifiable lvalue or wrong element size (6.5.2.4)")
+        l_ih C false
+      )
+    (fun l idx sz _subtract l_ih idx_ih sz_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (cat = .rvalue ∧ LvalueShapeOK C.env l ∧ idx.cat = .rvalue ∧
+              NoPendingPromotion C.env idx ∧ isIntegerTy C.env.prog idx.ty.ty ∧
+              isPromotedArith C.env.target idx.ty.ty ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase) &&
+            vmPointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
+          loc (C.fnMsg "pointer compound assignment on a variable length array pointee: operands or size expression wrong (6.5.16.2)")
+        l_ih C false
+        idx_ih C false
+        sz_ih C false
+      )
+    (fun _pre _inc l sz l_ih sz_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (cat = .rvalue ∧ LvalueShapeOK C.env l ∧ T.quals = {} ∧ T.ty.erase = l.ty.ty.erase) &&
+            vmPointeeSizeB C.env sz l.ty.ty && !constTyB C.consts l.ty)
+          loc (C.fnMsg "pointer increment/decrement on a variable length array pointee: not a modifiable lvalue or wrong size expression (6.5.2.4)")
+        l_ih C false
+        sz_ih C false
+      )
+    (fun fn args ft g fn_ih args_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (CallOK C.env fn args ft T cat)) loc
+          (C.fnMsg "call: callee type, argument count or argument types wrong (6.5.2.2)")
+        req (decide (GeneratedCallOK C.env fn ft g)) loc
+          (C.fnMsg "generated call: not a direct call of a generic libatomic helper of its type")
+        fn_ih C false
+        args_ih C true
+      )
+    (fun b args name _fenvAccess args_ih => fun C asArg T cat loc => cond (asArg && isVaArgPackB b) (pure ()) <| do
+        common C T cat loc
+        req (decide (BuiltinOK C.env b args name T cat)) loc
+          (C.fnMsg s!"builtin {name}: wrong operands or result type")
+        args_ih C false
+      )
+    (fun ap ap_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (VaArgOK C.env ap T cat)) loc (C.fnMsg "va_arg: wrong operand or type (7.16.1.1)")
+        ap_ih C false
+      )
+    (fun n init init_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        match C.vars[n]? with
+        | some v => do
+          req (decide (cat = .lvalue ∧ v.name = n ∧ T.erase = v.type.erase) && C.scope.contains n) loc
+            (C.fnMsg s!"compound literal '{n}': not in scope or wrong type (6.5.2.5)")
+          init_ih C v.type.ty loc
+        | none => failAt loc (C.fnMsg s!"compound literal '{n}' is not an object of the function")
+      )
+    (fun locals body value body_ih value_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (StmtExprValueOK value T cat)) loc
+          (C.fnMsg "statement expression: result type is not the value's")
+        match localsFresh C locals with
+        | some sc =>
+          let newLabels := labelsOf C.env.vmLive body.toList
+          match insertFresh C.labels (newLabels.map Prod.fst) with
+          | some ls =>
+            let ll := newLabels.foldl (fun m x => m.insert x.1 x.2) C.labelLive
+            let C' : Ctx := { C with env := C.env.enterStmtExpr locals body, scope := sc, blockSet := .ofList locals.toList, labels := ls, labelLive := ll }
+            body_ih C' loc
+            value_ih C' false
+          | none => failAt loc (C.fnMsg "statement expression: duplicate label (6.8.1)")
+        | none => failAt loc (C.fnMsg "statement expression: its locals are unknown, repeated or already in scope")
+      )
+    (fun x o _buffer x_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AtomicLoadOK C.env x o T cat)) loc
+          (C.fnMsg s!"atomic load ({o.name}): not a lock-free object, a load order, or its value type (7.17.7.2)")
+        x_ih C false
+      )
+    (fun x v o b x_ih v_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AtomicStoreOK C.env x v o b T cat) && !constTyB C.consts x.ty) loc
+          (C.fnMsg s!"atomic store ({o.name}): not a modifiable lock-free object, a store order, or the value type (7.17.7.1)")
+        x_ih C false
+        v_ih C false
+      )
+    (fun x v _order b x_ih v_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AtomicExchangeOK C.env x v b T cat) && !constTyB C.consts x.ty) loc
+          (C.fnMsg "atomic exchange: not a modifiable lock-free object, or the value type (7.17.7.3)")
+        x_ih C false
+        v_ih C false
+      )
+    (fun op x v _fetchOld _order x_ih v_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AtomicRMWOK C.env op x v T cat) && !constTyB C.consts x.ty) loc
+          (C.fnMsg "atomic read-modify-write: not a modifiable lock-free object, or the operation, operand or computation type is wrong (7.17.7.5)")
+        x_ih C false
+        v_ih C false
+      )
+    (fun x e d _weak s f b wb x_ih e_ih d_ih => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (AtomicCmpxchgOK C.env x e d s f b wb T cat) && !constTyB C.consts x.ty &&
+            !constTyB C.consts e.ty) loc
+          (C.fnMsg s!"atomic compare-exchange ({s.name}, {f.name}): the objects, value types or orders are wrong (7.17.7.4)")
+        x_ih C false
+        e_ih C false
+        d_ih C false
+      )
+    (fun _order => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (FenceOK T cat)) loc (C.fnMsg "atomic_thread_fence is a void rvalue (7.17.4)")
+      )
+    (fun _order => fun C asArg T cat loc => do
+        common C T cat loc
+        req (decide (FenceOK T cat)) loc (C.fnMsg "atomic_signal_fence is a void rvalue (7.17.4)")
+      )
+    (fun path v v_ih => fun C O loc => do
+        req (decide (StoreOK C.env O path v)) v.loc
+          (C.fnMsg "initialisation: the path does not resolve, or the value has the wrong type (6.7.9)")
+        v_ih C false
+      )
+    (fun path => fun C O loc =>
+        req (pathType C.env.prog O path.toList).isSome loc
+          (C.fnMsg "zero initialisation: the path does not resolve (6.7.9)")
+      )
+    (fun path units count => fun C O loc =>
+        req (decide (StringStepOK C.env O path units count)) loc
+          (C.fnMsg "string initialisation: not a character array, or too many units (6.7.9p14)")
+      )
+    (fun e e_ih => fun C _asItem loc => do
+        req (decide (e.cat = .rvalue)) e.loc
+          (C.fnMsg "expression statement: the expression is not an rvalue (6.8.3, 6.3.2.1p2)")
+        e_ih C false
+      )
+    (fun n steps steps_ih => fun C _asItem loc =>
+        match C.vars[n]? with
+        | some v => do
+          req (decide (v.name = n) && C.scope.contains n && C.blockSet.contains n) loc
+            (C.fnMsg s!"initialisation of '{n}', which is not in scope or not a local of its block")
+          steps_ih C v.type.ty loc
+        | none => failAt loc (C.fnMsg s!"initialisation of an unknown object '{n}'")
+      )
+    (fun locals body body_ih => fun C _asItem loc =>
+        match localsFresh C locals with
+        | some sc => body_ih { C with env := C.env.enterBlock locals, scope := sc, blockSet := .ofList locals.toList } loc
+        | none => failAt loc (C.fnMsg "block: its locals are unknown, repeated or already in scope")
+      )
+    (fun c a b c_ih a_ih b_ih => fun C _asItem _loc => do
+        req (decide (CondExprOK C.env c)) c.loc (C.fnMsg "if: the condition is not a scalar rvalue (6.8.4.1)")
+        c_ih C false
+        a_ih C false c.loc
+        b_ih C false c.loc
+      )
+    (fun c s c_ih s_ih => fun C _asItem _loc => do
+        req (decide (CondExprOK C.env c)) c.loc (C.fnMsg "while: the condition is not a scalar rvalue (6.8.5)")
+        c_ih C false
+        s_ih { C with env := C.env.enterLoop } false c.loc
+      )
+    (fun s c s_ih c_ih => fun C _asItem _loc => do
+        req (decide (CondExprOK C.env c)) c.loc (C.fnMsg "do: the condition is not a scalar rvalue (6.8.5)")
+        c_ih C false
+        s_ih { C with env := C.env.enterLoop } false c.loc
+      )
+    (fun cnd step s _init cnd_ih step_ih s_ih => fun C _asItem loc => do
+        cnd_ih C true
+        step_ih C false
+        s_ih { C with env := C.env.enterLoop } false loc
+      )
+    (fun e s e_ih s_ih => fun C _asItem _loc =>
+        match switchKindOf C.env.target e.ty.ty with
+        | some k => do
+          req (decide (e.cat = .rvalue)) e.loc (C.fnMsg "switch: the controlling expression is not an rvalue")
+          e_ih C false
+          let cs := casesAcc C.env.vmLive [] s
+          req (rangesDisjointB (cs.filterMap (·.1.range?)) &&
+              decide ((cs.filter (·.1 = .dflt)).length ≤ 1)) e.loc
+            (C.fnMsg "switch: duplicate case value or default label (6.8.4.2p3)")
+          req (cs.all fun c => decide (c.2 = C.env.vmLive)) e.loc
+            (C.fnMsg "switch: a case label in the scope of a variably modified declaration (6.8.4.2p2)")
+          s_ih { C with env := C.env.enterSwitch k } false e.loc
+        | none => failAt e.loc (C.fnMsg "switch: the controlling expression is not of a promoted integer type (6.8.4.2)")
+      )
+    (fun lo hi s s_ih => fun C _asItem loc =>
+        match C.env.switchKind with
+        | some k => do
+          req (decide (Representable C.env.target k lo ∧ Representable C.env.target k hi ∧ lo ≤ hi)) loc
+            (C.fnMsg s!"case {lo}: not a value of the controlling type (6.8.4.2p5)")
+          s_ih C false loc
+        | none => failAt loc (C.fnMsg "case label outside a switch (6.8.1p2)")
+      )
+    (fun s s_ih => fun C _asItem loc => do
+        req C.env.switchKind.isSome loc (C.fnMsg "default label outside a switch (6.8.1p2)")
+        s_ih C false loc
+      )
+    (fun _name s s_ih => fun C _asItem loc => s_ih C false loc)
+    (fun n => fun C _asItem loc =>
+        match C.labelLive[n]? with
+        | some T => req (leavesB C.env.vmLive T C.env.frees) loc
+            (C.fnMsg s!"goto '{n}' enters the scope of a variably modified declaration, or frees the wrong arrays (6.8.6.1)")
+        | none => failAt loc (C.fnMsg s!"goto to an undefined label '{n}' (6.8.6.1)")
+      )
+    (fun e e_ih => fun C _asItem _loc => do
+        req (decide (ComputedGotoOK C.env e)) e.loc
+          (C.fnMsg "goto *: the target is not a void * rvalue, or a variably modified declaration is in scope at it or at a label (GCC manual, Labels as Values)")
+        e_ih C false
+      )
+    (fun C _asItem loc => do
+        req C.env.canBreak loc (C.fnMsg "break outside a loop or switch (6.8.6.3)")
+        req (leavesB C.env.vmLive C.env.breakLive C.env.frees) loc (C.fnMsg vlaJumpMsg)
+      )
+    (fun C _asItem loc => do
+        req C.env.canContinue loc (C.fnMsg "continue outside a loop (6.8.6.2)")
+        req (leavesB C.env.vmLive C.env.continueLive C.env.frees) loc (C.fnMsg vlaJumpMsg)
+      )
+    (fun e e_ih => fun C _asItem loc =>
+        match e with
+        | none => do
+          req (decide (C.env.ret.ty = .void)) loc
+            (C.fnMsg "return without a value in a function not returning void (6.8.6.4)")
+          req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
+        | some e => do
+          req (decide (e.cat = .rvalue ∧ e.ty.ty.erase = C.env.ret.ty.nonAtomic.erase ∧ C.env.ret.ty ≠ .void)) e.loc
+            (C.fnMsg "return: the value does not have the return type, or the function returns void (6.8.6.4)")
+          req (leavesB C.env.vmLive [] C.env.frees) loc (C.fnMsg vlaJumpMsg)
+          e_ih C false
+      )
+    (fun _C _asItem _loc => .ok ())
+    (fun b e e_ih => fun C asItem loc => cond asItem
+        (match C.vars[b]? with
+          | some v => do
+            req (C.scope.contains b && decide (v.name = b ∧ v.type.ty = .int C.env.target.sizeT ∧
+                v.type.quals = {} ∧ BoundSizeOK C.env e)) loc
+              (C.fnMsg s!"bound '{b}': not a size_t object in scope, or the size is not a promoted integer (6.7.6.2)")
+            e_ih C false
+          | none => failAt loc (C.fnMsg s!"bound of an unknown object '{b}'"))
+        (failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body"))
+      )
+    (fun x size align size_ih => fun C asItem loc => cond asItem
+        (match C.vars[x]? with
+          | some v => do
+            req (!C.scope.contains x && isVLATy v.type.ty &&
+                vlaSizeB C.env.target C.env.prog v.type.ty size && decide (v.name = x ∧ v.align = align) &&
+                decide (∀ b ∈ typeBounds v.type.ty, (b, false) ∈ C.env.vmLive) &&
+                (match alignOfTy C.env.target C.env.prog v.type.ty with
+                 | some a => align % a == 0
+                 | none => false)) loc
+              (C.fnMsg s!"variable length array '{x}': bound by a block, not of a variable length array type, with bounds not set, or the wrong size or alignment (6.7.6.2)")
+            size_ih C false
+          | none => failAt loc (C.fnMsg s!"allocation of an unknown object '{x}'"))
+        (failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body"))
+      )
+    (fun _names => fun C _asItem loc => failAt loc (C.fnMsg "vlaFree that does not end a block"))
+    (fun fs j j_ih => fun C _asItem loc => do
+        req (!fs.toList.isEmpty && C.env.frees.isEmpty && j.isJump) loc
+          (C.fnMsg "vlaExit: no arrays, nested, or not around a jump")
+        j_ih { C with env := { C.env with frees := fs.toList } } false loc
+      )
+    (fun x => fun C asItem loc => cond asItem
+        (match C.vars[x]? with
+          | some v =>
+            req (C.scope.contains x && isVMTy v.type.ty && !isVLATy v.type.ty && decide (v.name = x)) loc
+              (C.fnMsg s!"variably modified declaration of '{x}': not an object in scope of such a type (6.7.6)")
+          | none => failAt loc (C.fnMsg s!"declaration of an unknown object '{x}'"))
+        (failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body"))
+      )
+    (fun x T => fun C asItem loc => cond asItem
+        (match C.syms[x]? with
+          | some (.global g) =>
+            req (decide (g.symbol = x ∧ g.linkage = .none) && isVMTy T.ty && !isVLATy T.ty &&
+                decide (∀ b ∈ typeBounds T.ty, (b, false) ∈ C.env.vmLive) &&
+                compatB C.env.target C.env.prog T.ty g.type.ty) loc
+              (C.fnMsg s!"static variably modified declaration of '{x}': not a lifted object, not of such a type, with bounds not set, or of a type incompatible with the object's (6.7.6.2)")
+          | _ => failAt loc (C.fnMsg s!"declaration of an unknown static object '{x}'"))
+        (failAt loc (C.fnMsg "a variably modified declaration that is not a statement of a body"))
+      )
+    (fun a outs ins outs_ih ins_ih => fun C _asItem _loc => do
+        req (decide (AsmOK C.env a outs ins) && outs.toList.all (fun x => !constTyB C.consts x.ty)) a.loc
+          (C.fnMsg "asm: an operand or clobber does not fit its constraint, or an output is not modifiable (GCC manual, Extended Asm)")
+        outs_ih C false
+        ins_ih C false
+      )
+    (fun _d => fun _C _asItem _loc => .ok ())
+    (fun _l l_ih => l_ih)
+    (fun _l l_ih => l_ih)
+    (fun _l l_ih => l_ih)
+    (fun _C _asCond => .ok ())
+    (fun c c_ih => fun C asCond => cond asCond
+        (do
+          req (decide (CondExprOK C.env c)) c.loc (C.fnMsg "for: the condition is not a scalar rvalue (6.8.5)")
+          c_ih C false)
+        (c_ih C false)
+      )
+    (fun _C _asArg => .ok ())
+    (fun _h _t h_ih t_ih => fun C asArg => do
+        h_ih C asArg
+        t_ih C asArg
+      )
+    (fun _C _O _loc => .ok ())
+    (fun _h _t h_ih t_ih => fun C O loc => do
+        h_ih C O loc
+        t_ih C O loc
+      )
+    (fun C loc => req (leavesB C.env.vmLive C.env.blockLive []) loc (C.fnMsg vlaEndMsg))
+    (fun s ss s_ih ss_ih => fun C loc =>
+        match lastFree? s ss with
+        | some fs => req (!fs.toList.isEmpty && leavesB C.env.vmLive C.env.blockLive fs.toList) loc
+            (C.fnMsg vlaEndMsg)
+        | none => bind (s_ih C true loc) fun _ => ss_ih (C.after s) loc
+      ))
+
+noncomputable def checkKE : Expr → Ctx → Bool → Check := checkKRec% Expr.rec
+noncomputable def checkKN : ExprNode → Ctx → Bool → QualType → ValueCat → SrcPos → Check := checkKRec% ExprNode.rec
+noncomputable def checkKI : InitStep → Ctx → CType → SrcPos → Check := checkKRec% InitStep.rec
+noncomputable def checkKS : Stmt → Ctx → Bool → SrcPos → Check := checkKRec% Stmt.rec
+noncomputable def checkKEa : Array Expr → Ctx → Bool → Check := checkKRec% Expr.rec_1
+noncomputable def checkKIa : Array InitStep → Ctx → CType → SrcPos → Check := checkKRec% Expr.rec_2
+noncomputable def checkKSa : Array Stmt → Ctx → SrcPos → Check := checkKRec% Expr.rec_3
+noncomputable def checkKO : Option Expr → Ctx → Bool → Check := checkKRec% Expr.rec_4
+noncomputable def checkKEs : List Expr → Ctx → Bool → Check := checkKRec% Expr.rec_5
+noncomputable def checkKIs : List InitStep → Ctx → CType → SrcPos → Check := checkKRec% Expr.rec_6
+noncomputable def checkKSs : List Stmt → Ctx → SrcPos → Check := checkKRec% Expr.rec_7
+
+theorem checkArgs_cons (C : Ctx) (e : Expr) (es : List Expr) :
+    checkArgs C (e :: es) = (do argCheck C e; checkArgs C es) := by
+  rcases e with ⟨n, T, cat, loc⟩
+  cases n <;> first | rfl | (simp only [checkArgs, argCheck]; split <;> rfl)
+
+theorem checkStmts_cons (C : Ctx) (loc : SrcPos) (s : Stmt) (ss : List Stmt) :
+    checkStmts C loc (s :: ss) =
+      match lastFree? s ss with
+      | some fs => req (!fs.toList.isEmpty && leavesB C.env.vmLive C.env.blockLive fs.toList) loc
+          (C.fnMsg vlaEndMsg)
+      | none => bind (itemCheck C loc s) fun _ => checkStmts (C.after s) loc ss := by
+  cases s <;> first | rfl | (cases ss <;> rfl) | (simp only [checkStmts, itemCheck]; split <;> rfl)
+
+set_option linter.unusedSimpArgs false in
+set_option linter.unusedVariables false in
+set_option maxHeartbeats 1000000 in
+theorem checkStmtK_spec : ∀ s : Stmt,
+    (∀ C loc, checkStmt C loc s = checkKS s C false loc) ∧ (∀ C loc, itemCheck C loc s = checkKS s C true loc) :=
+  @Stmt.rec
+    (fun x => (∀ C, checkExpr C x = checkKE x C false) ∧ (∀ C, argCheck C x = checkKE x C true))
+    (fun x => ∀ T cat loc, (∀ C, checkExpr C (.mk x T cat loc) = checkKN x C false T cat loc) ∧
+      (∀ C, argCheck C (.mk x T cat loc) = checkKN x C true T cat loc))
+    (fun x => ∀ C O loc, checkStep C O loc x = checkKI x C O loc)
+    (fun x => (∀ C loc, checkStmt C loc x = checkKS x C false loc) ∧ (∀ C loc, itemCheck C loc x = checkKS x C true loc))
+    (fun x => (∀ C, checkExprs C x.toList = checkKEa x C false) ∧ (∀ C, checkArgs C x.toList = checkKEa x C true))
+    (fun x => ∀ C O loc, checkSteps C O loc x.toList = checkKIa x C O loc)
+    (fun x => ∀ C loc, checkStmts C loc x.toList = checkKSa x C loc)
+    (fun x => (∀ C, checkOptExpr C x = checkKO x C false) ∧ (∀ C, checkOptCond C x = checkKO x C true))
+    (fun x => (∀ C, checkExprs C x = checkKEs x C false) ∧ (∀ C, checkArgs C x = checkKEs x C true))
+    (fun x => ∀ C O loc, checkSteps C O loc x = checkKIs x C O loc)
+    (fun x => ∀ C loc, checkStmts C loc x = checkKSs x C loc)
+    (fun a_node a_ty a_cat a_loc a_node_ih => a_node_ih a_ty a_cat a_loc)
+    (fun a_v => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.var a_v) T cat loc) = checkKN (.var a_v) C false T cat loc := by
+        intro C; rcases a_v with n | ⟨s, _ | n⟩ <;> (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_value => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.intConst a_value) T cat loc) = checkKN (.intConst a_value) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_v => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.floatConst a_v) T cat loc) = checkKN (.floatConst a_v) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_re a_im => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.complexConst a_re a_im) T cat loc) = checkKN (.complexConst a_re a_im) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_symbol => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.stringLit a_symbol) T cat loc) = checkKN (.stringLit a_symbol) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_operand a_value a_erasedVM => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.sizeofType a_operand a_value a_erasedVM) T cat loc) = checkKN (.sizeofType a_operand a_value a_erasedVM) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_operand a_value a_erasedVM => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.alignofType a_operand a_value a_erasedVM) T cat loc) = checkKN (.alignofType a_operand a_value a_erasedVM) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_operand a_size a_size_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vlaSizeof a_operand a_size) T cat loc) = checkKN (.vlaSizeof a_operand a_size) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_bound a_size a_rest a_size_ih a_rest_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vlaBoundExpr a_bound a_size a_rest) T cat loc) = checkKN (.vlaBoundExpr a_bound a_size a_rest) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_kind a_e a_fromCast a_fenvAccess a_replaced a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.conv a_kind a_e a_fromCast a_fenvAccess a_replaced) T cat loc) = checkKN (.conv a_kind a_e a_fromCast a_fenvAccess a_replaced) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, fun C => by cases a_kind <;> first | exact h1 C | exact a_e_ih.1 C⟩)
+    (fun a_op a_kind a_e a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.unary a_op a_kind a_e) T cat loc) = checkKN (.unary a_op a_kind a_e) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.logNot a_e) T cat loc) = checkKN (.logNot a_e) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.arith a_op a_kind a_lhs a_rhs a_fenvAccess) T cat loc) = checkKN (.arith a_op a_kind a_lhs a_rhs a_fenvAccess) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_op a_kind a_lhs a_rhs a_fenvAccess a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.cmp a_op a_kind a_lhs a_rhs a_fenvAccess) T cat loc) = checkKN (.cmp a_op a_kind a_lhs a_rhs a_fenvAccess) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_ptr a_idx a_elemSize a_subtract a_ptr_ih a_idx_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.ptrAdd a_ptr a_idx a_elemSize a_subtract) T cat loc) = checkKN (.ptrAdd a_ptr a_idx a_elemSize a_subtract) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_rhs a_elemSize a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.ptrDiff a_lhs a_rhs a_elemSize) T cat loc) = checkKN (.ptrDiff a_lhs a_rhs a_elemSize) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_ptr a_idx a_elemSize a_subtract a_ptr_ih a_idx_ih a_elemSize_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vmPtrAdd a_ptr a_idx a_elemSize a_subtract) T cat loc) = checkKN (.vmPtrAdd a_ptr a_idx a_elemSize a_subtract) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_rhs a_elemSize a_lhs_ih a_rhs_ih a_elemSize_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vmPtrDiff a_lhs a_rhs a_elemSize) T cat loc) = checkKN (.vmPtrDiff a_lhs a_rhs a_elemSize) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_rhs a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.logAnd a_lhs a_rhs) T cat loc) = checkKN (.logAnd a_lhs a_rhs) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_rhs a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.logOr a_lhs a_rhs) T cat loc) = checkKN (.logOr a_lhs a_rhs) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_c a_t a_e a_c_ih a_t_ih a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.cond a_c a_t a_e) T cat loc) = checkKN (.cond a_c a_t a_e) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_rhs a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.comma a_lhs a_rhs) T cat loc) = checkKN (.comma a_lhs a_rhs) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_subscript a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.deref a_e a_subscript) T cat loc) = checkKN (.deref a_e a_subscript) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.addrOf a_e) T cat loc) = checkKN (.addrOf a_e) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_function a_label => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.labelAddr a_function a_label) T cat loc) = checkKN (.labelAddr a_function a_label) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_composite a_index a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.member a_e a_composite a_index) T cat loc) = checkKN (.member a_e a_composite a_index) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_composite a_index a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.bitField a_e a_composite a_index) T cat loc) = checkKN (.bitField a_e a_composite a_index) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_imag a_e a_e_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.complexPart a_imag a_e) T cat loc) = checkKN (.complexPart a_imag a_e) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_rhs a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.assign a_lhs a_rhs) T cat loc) = checkKN (.assign a_lhs a_rhs) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_op a_kind a_lhs a_rhs a_computeType a_toCompute a_fromCompute a_fenvAccess a_lhs_ih a_rhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.compoundAssign a_op a_kind a_lhs a_rhs a_computeType a_toCompute a_fromCompute a_fenvAccess) T cat loc) = checkKN (.compoundAssign a_op a_kind a_lhs a_rhs a_computeType a_toCompute a_fromCompute a_fenvAccess) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_idx a_elemSize a_subtract a_lhs_ih a_idx_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.ptrCompoundAssign a_lhs a_idx a_elemSize a_subtract) T cat loc) = checkKN (.ptrCompoundAssign a_lhs a_idx a_elemSize a_subtract) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_ptr a_elemSize a_fromCompute a_lhs_ih a_ptr_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.intPtrAddAssign a_lhs a_ptr a_elemSize a_fromCompute) T cat loc) = checkKN (.intPtrAddAssign a_lhs a_ptr a_elemSize a_fromCompute) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_pre a_inc a_lhs a_kind a_computeType a_fenvAccess a_lhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.incDec a_pre a_inc a_lhs a_kind a_computeType a_fenvAccess) T cat loc) = checkKN (.incDec a_pre a_inc a_lhs a_kind a_computeType a_fenvAccess) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_pre a_inc a_lhs a_elemSize a_lhs_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.ptrIncDec a_pre a_inc a_lhs a_elemSize) T cat loc) = checkKN (.ptrIncDec a_pre a_inc a_lhs a_elemSize) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lhs a_idx a_elemSize a_subtract a_lhs_ih a_idx_ih a_elemSize_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vmPtrCompoundAssign a_lhs a_idx a_elemSize a_subtract) T cat loc) = checkKN (.vmPtrCompoundAssign a_lhs a_idx a_elemSize a_subtract) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_pre a_inc a_lhs a_elemSize a_lhs_ih a_elemSize_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vmPtrIncDec a_pre a_inc a_lhs a_elemSize) T cat loc) = checkKN (.vmPtrIncDec a_pre a_inc a_lhs a_elemSize) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_fn a_args a_fnType a_generated a_fn_ih a_args_ih => by
+      obtain ⟨a_args⟩ := a_args; intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.call a_fn ⟨a_args⟩ a_fnType a_generated) T cat loc) = checkKN (.call a_fn ⟨a_args⟩ a_fnType a_generated) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_b a_args a_name a_fenvAccess a_args_ih => by
+      obtain ⟨a_args⟩ := a_args; intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.builtin a_b ⟨a_args⟩ a_name a_fenvAccess) T cat loc) = checkKN (.builtin a_b ⟨a_args⟩ a_name a_fenvAccess) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, fun C => by cases a_b <;> first | exact h1 C | rfl⟩)
+    (fun a_ap a_ap_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.vaArg a_ap) T cat loc) = checkKN (.vaArg a_ap) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_name a_init a_init_ih => by
+      obtain ⟨a_init⟩ := a_init; intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.compoundLit a_name ⟨a_init⟩) T cat loc) = checkKN (.compoundLit a_name ⟨a_init⟩) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_locals a_body a_value a_body_ih a_value_ih => by
+      obtain ⟨a_body⟩ := a_body; intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.stmtExpr a_locals ⟨a_body⟩ a_value) T cat loc) = checkKN (.stmtExpr a_locals ⟨a_body⟩ a_value) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_obj a_order a_buffer a_obj_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicLoad a_obj a_order a_buffer) T cat loc) = checkKN (.atomicLoad a_obj a_order a_buffer) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_obj a_val a_order a_buffer a_obj_ih a_val_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicStore a_obj a_val a_order a_buffer) T cat loc) = checkKN (.atomicStore a_obj a_val a_order a_buffer) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_obj a_val a_order a_buffer a_obj_ih a_val_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicExchange a_obj a_val a_order a_buffer) T cat loc) = checkKN (.atomicExchange a_obj a_val a_order a_buffer) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_op a_obj a_val a_fetchOld a_order a_obj_ih a_val_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicRMW a_op a_obj a_val a_fetchOld a_order) T cat loc) = checkKN (.atomicRMW a_op a_obj a_val a_fetchOld a_order) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_obj a_expected a_desired a_weak a_success a_failure a_buffer a_writeBack a_obj_ih a_expected_ih a_desired_ih => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicCompareExchange a_obj a_expected a_desired a_weak a_success a_failure a_buffer a_writeBack) T cat loc) = checkKN (.atomicCompareExchange a_obj a_expected a_desired a_weak a_success a_failure a_buffer a_writeBack) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_order => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicFence a_order) T cat loc) = checkKN (.atomicFence a_order) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_order => by
+      intro T cat loc
+      have h1 : ∀ C, checkExpr C (.mk (.atomicSignalFence a_order) T cat loc) = checkKN (.atomicSignalFence a_order) C false T cat loc := by
+        intro C; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_path a_value a_value_ih => by intro C O loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl)
+    (fun a_path => by intro C O loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl)
+    (fun a_path a_units a_count => by intro C O loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl)
+    (fun a_e a_e_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.expr a_e) = checkKS (.expr a_e) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_name a_steps a_steps_ih => by
+      obtain ⟨a_steps⟩ := a_steps; have h1 : ∀ C loc, checkStmt C loc (.init a_name ⟨a_steps⟩) = checkKS (.init a_name ⟨a_steps⟩) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_locals a_body a_body_ih => by
+      obtain ⟨a_body⟩ := a_body; have h1 : ∀ C loc, checkStmt C loc (.block a_locals ⟨a_body⟩) = checkKS (.block a_locals ⟨a_body⟩) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_c a_t a_e a_c_ih a_t_ih a_e_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.ite a_c a_t a_e) = checkKS (.ite a_c a_t a_e) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_c a_body a_c_ih a_body_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.while a_c a_body) = checkKS (.while a_c a_body) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_body a_c a_body_ih a_c_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.doWhile a_body a_c) = checkKS (.doWhile a_body a_c) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_cond a_step a_body a_init a_cond_ih a_step_ih a_body_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.for a_cond a_step a_body a_init) = checkKS (.for a_cond a_step a_body a_init) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_body a_e_ih a_body_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.switch a_e a_body) = checkKS (.switch a_e a_body) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_lo a_hi a_s a_s_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.case a_lo a_hi a_s) = checkKS (.case a_lo a_hi a_s) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_s a_s_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.default a_s) = checkKS (.default a_s) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_name a_s a_s_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.label a_name a_s) = checkKS (.label a_name a_s) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_name => by
+      have h1 : ∀ C loc, checkStmt C loc (.goto a_name) = checkKS (.goto a_name) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_target a_target_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.computedGoto a_target) = checkKS (.computedGoto a_target) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (by
+      have h1 : ∀ C loc, checkStmt C loc .break = checkKS .break C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (by
+      have h1 : ∀ C loc, checkStmt C loc .continue = checkKS .continue C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_e a_e_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.ret a_e) = checkKS (.ret a_e) C false loc := by
+        intro C loc; cases a_e <;> (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (by
+      have h1 : ∀ C loc, checkStmt C loc .null = checkKS .null C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_bound a_size a_size_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.vlaBound a_bound a_size) = checkKS (.vlaBound a_bound a_size) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, fun C loc => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl⟩)
+    (fun a_name a_size a_align a_size_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.vlaAlloc a_name a_size a_align) = checkKS (.vlaAlloc a_name a_size a_align) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, fun C loc => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl⟩)
+    (fun a_names => by
+      have h1 : ∀ C loc, checkStmt C loc (.vlaFree a_names) = checkKS (.vlaFree a_names) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_names a_jump a_jump_ih => by
+      have h1 : ∀ C loc, checkStmt C loc (.vlaExit a_names a_jump) = checkKS (.vlaExit a_names a_jump) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_name => by
+      have h1 : ∀ C loc, checkStmt C loc (.vmDecl a_name) = checkKS (.vmDecl a_name) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, fun C loc => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl⟩)
+    (fun a_symbol a_type => by
+      have h1 : ∀ C loc, checkStmt C loc (.vmStatic a_symbol a_type) = checkKS (.vmStatic a_symbol a_type) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, fun C loc => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl⟩)
+    (fun a_info a_outputs a_inputs a_outputs_ih a_inputs_ih => by
+      obtain ⟨a_outputs⟩ := a_outputs; obtain ⟨a_inputs⟩ := a_inputs; have h1 : ∀ C loc, checkStmt C loc (.asm a_info ⟨a_outputs⟩ ⟨a_inputs⟩) = checkKS (.asm a_info ⟨a_outputs⟩ ⟨a_inputs⟩) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun a_directive => by
+      have h1 : ∀ C loc, checkStmt C loc (.pragma a_directive) = checkKS (.pragma a_directive) C false loc := by
+        intro C loc; (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl
+      exact ⟨h1, h1⟩)
+    (fun _ ih => ih)
+    (fun _ ih => ih)
+    (fun _ ih => ih)
+    ⟨fun _ => rfl, fun _ => rfl⟩
+    (fun a_val a_val_ih => ⟨fun C => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl, fun C => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl⟩)
+    ⟨fun _ => rfl, fun _ => rfl⟩
+    (fun a_head a_tail a_head_ih a_tail_ih => ⟨fun C => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl, fun C => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl⟩)
+    (fun _ _ _ => rfl)
+    (fun a_head a_tail a_head_ih a_tail_ih => fun C O loc => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl)
+    (fun _ _ => rfl)
+    (fun a_head a_tail a_head_ih a_tail_ih => fun C loc => by (try simp only [checkExpr, checkExprs, checkOptExpr, checkOptCond, checkStep, checkSteps, checkStmt, checkArgs_cons, checkStmts_cons, itemCheck] at *) <;> (try simp only [*]) <;> rfl)
+
+
+/-- `checkStmt`, with the recursors (`checkStmtK_eq`). -/
+noncomputable def checkStmtK (C : Ctx) (loc : SrcPos) (s : Stmt) : Check := checkKS s C false loc
+
+theorem checkStmtK_eq (C : Ctx) (loc : SrcPos) (s : Stmt) : checkStmtK C loc s = checkStmt C loc s :=
+  ((checkStmtK_spec s).1 C loc).symm
+
+@[csimp] theorem checkStmtK_eq_spec : @checkStmtK = @checkStmt := by
+  funext C loc s; exact checkStmtK_eq C loc s
+
 /-! ## Declarations and programs -/
 
 mutual
@@ -1968,10 +3742,12 @@ def checkInit (C : Ctx) : StaticInit → Check
   | .struct xs => checkInits C xs 0
   | .union _ x => checkInit C x
   | _ => .ok ()
-termination_by x => (sizeOf x, 0)
+termination_by x => sizeOf x
+decreasing_by init_decreasing
 def checkInits (C : Ctx) (xs : Array StaticInit) (i : Nat) : Check :=
   if h : i < xs.size then do checkInit C xs[i]; checkInits C xs (i + 1) else .ok ()
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 mutual
@@ -1986,10 +3762,12 @@ def allScalars (f : Expr → Bool) : StaticInit → Bool
   | .struct xs => allScalarsA f xs 0
   | .union _ x => allScalars f x
   | _ => true
-termination_by x => (sizeOf x, 0)
+termination_by x => sizeOf x
+decreasing_by init_decreasing
 def allScalarsA (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) : Bool :=
   if h : i < xs.size then allScalars f xs[i] && allScalarsA f xs (i + 1) else true
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 mutual
@@ -2003,7 +3781,8 @@ def checkInitW (C : Ctx) (f : Expr → Bool) : StaticInit → Except CheckError 
   | .struct xs => checkInitsW C f xs 0 true
   | .union _ x => checkInitW C f x
   | _ => pure true
-termination_by x => (sizeOf x, 0)
+termination_by x => sizeOf x
+decreasing_by init_decreasing
 /-- `checkInitW` of the elements of `xs` from `i`, `acc` and'ed with
 whether `f` holds of their scalars (a loop). -/
 def checkInitsW (C : Ctx) (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) (acc : Bool) :
@@ -2012,7 +3791,8 @@ def checkInitsW (C : Ctx) (f : Expr → Bool) (xs : Array StaticInit) (i : Nat) 
     let a ← checkInitW C f xs[i]
     checkInitsW C f xs (i + 1) (acc && a)
   else pure acc
-termination_by (sizeOf xs, xs.size - i)
+termination_by sizeOf (xs.toList.drop i)
+decreasing_by init_decreasing
 end
 
 theorem checkInitW_eq (C : Ctx) (f : Expr → Bool) :
@@ -2056,7 +3836,7 @@ def addrOK (tls : List String) : DataItem → Bool
   | .addr s _ => !(tls.contains s)
   | _ => true
 
-def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
+def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : KSet) (tys : TypeMemo.Cache (tyDag C.env.target C.env.prog))
     (vms : TypeMemo.Cache TypeMemo.vmDag) (g : GlobalVar) : Check := do
   let t := C.env.target
   let p := C.env.prog
@@ -2070,18 +3850,22 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : Std.HashSet String)
   req (!g.common || (decide (g.status = .tentative) && decide (g.linkage = .external) &&
       !g.threadLocal && !g.attrs.weak && g.attrs.sectionName.isNone)) g.loc
     s!"object '{g.name}': a common symbol that is not an external tentative definition, or is thread-local, weak or in a named section"
+  req (!g.nocommon || (!g.common && decide (g.status = .tentative) && decide (g.linkage = .external) &&
+      !g.threadLocal && !g.attrs.weak && g.attrs.sectionName.isNone)) g.loc
+    s!"object '{g.name}': nocommon on a common symbol, or on an object that is not an external tentative definition, or is thread-local, weak or in a named section"
   req (!isVMTyQ vms g.type || (decide (g.linkage = .none) && !isVLATy g.type.ty &&
       (typeBounds g.type.ty).isEmpty)) g.loc
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
   | some gi => do
-    req (initAgreesB t p g.type gi) g.loc
+    req (globalInitAgreesB t p g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
-    let addrsOK ← checkInitW C (scalarAddrsOK t p tlsSet.contains weak.contains) gi.typed
+    let addrsOK ← checkInitW C (fun e => scalarAddrsOK t p tlsSet.contains weak.contains e && staticLabelsOK p g e)
+      gi.typed
     req (gi.flat.toList.all (addrOK tls)) g.loc
       s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"
     req addrsOK g.loc
-      s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), or converts the address of an undefined weak symbol to _Bool"
+      s!"object '{g.name}': the initialiser names a thread-local object (6.6p9), converts the address of an undefined weak symbol to _Bool, or takes the address of a label other than one of the function definition that declares it"
   | none => .ok ()
 
 /-- Whether a parameter has a variable outermost bound, which
@@ -2138,20 +3922,69 @@ def localTypes {t : Target} {p : Program} (S : TypeMemo.Cache (tyDag t p)) (vars
     TypeMemo.Cache (tyDag t p) :=
   vars.foldl (fun S v =>
     -- (A short chain is decided directly, `tyOKE`: not added.)
-    if tyOKChain t p 16 v.type.ty != .out then S else (TypeMemo.ask _ S v.type.ty).1.2) S
+    if tyOKChain t p 16 v.type.ty != .out then S
+    else (TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S v.type.ty).1.2) S
 
 /-- The memo of `isVMTy` (`Ctx.vms`) of a function: the nodes of its
 objects' types. -/
 def localVMTypes (vars : List LocalVar) : TypeMemo.Cache TypeMemo.vmDag :=
   vars.foldl (fun S v =>
-    if isVMChain 16 v.type.ty != .out then S else (TypeMemo.ask _ S v.type.ty).1.2) (TypeMemo.Cache.empty _)
+    if isVMChain 16 v.type.ty != .out then S
+    else (TypeMemo.askWith TypeMemo.vmDag vmDagSlow vmDagSlow_eq S v.type.ty).1.2) (TypeMemo.Cache.empty _)
+
+/-- `tyOK t p c`, and the memo `S` with the nodes of `c` added in the
+compiled code (`TypeMemo.ask`, through `@[csimp]`); the kernel, which
+cannot reduce the memo, decides `tyOK` (issue #253). Any two results are
+equal, the memo being a `Squash`. -/
+def askTy (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  ⟨(tyOK t p c, S), (tyDag_holds t p c).symm⟩
+
+/-- `askTy`, through the memo. -/
+def askTyFast (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  TypeMemo.askWith (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S c
+
+instance (D : TypeMemo.DagProp) (c : CType) : Subsingleton (TypeMemo.Res D c) :=
+  ⟨fun ⟨⟨_, S⟩, h⟩ ⟨⟨_, S'⟩, h'⟩ => by
+    simp only at h h'
+    subst h; subst h'
+    rw [Subsingleton.elim S S']⟩
+
+@[simp] theorem askTy_eq (t : Target) (p : Program) (S : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    (askTy t p S c).1.1 = tyOK t p c := rfl
+
+@[csimp] theorem askTy_eq_askTyFast : @askTy = @askTyFast := by
+  funext t p S c
+  exact Subsingleton.elim _ _
+
+/-- `askTy`, with the nodes the memo `G` has (the program's, `Ctx.gtys`)
+not walked and not added to `S` in the compiled code (`TypeMemo.ask2`): a
+typedef of a type with many components, used by many functions' types, is
+decided once, not once per function (issue #245). -/
+def askTy2 (t : Target) (p : Program) (S _G : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  ⟨(tyOK t p c, S), (tyDag_holds t p c).symm⟩
+
+/-- `askTy2`, through the memos. -/
+def askTy2Fast (t : Target) (p : Program) (S G : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    TypeMemo.Res (tyDag t p) c :=
+  TypeMemo.ask2With (tyDag t p) (tyDagSlow t p) (tyDagSlow_eq t p) S G c
+
+@[simp] theorem askTy2_eq (t : Target) (p : Program) (S G : TypeMemo.Cache (tyDag t p)) (c : CType) :
+    (askTy2 t p S G c).1.1 = tyOK t p c := rfl
+
+@[csimp] theorem askTy2_eq_askTy2Fast : @askTy2 = @askTy2Fast := by
+  funext t p S G c
+  exact Subsingleton.elim _ _
 
 def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
   let t := C0.env.target
   let p := C0.env.prog
   -- (Through a memo, `Ctx.tys`: a type shared by many parameters is
-  -- decided once.)
-  let fty := TypeMemo.ask (tyDag t p) (TypeMemo.Cache.empty _) (.function f.type)
+  -- decided once; and over the program's, `Ctx.gtys`: a typedef shared by
+  -- many functions' types is decided once, issue #245.)
+  let fty := askTy2 t p (TypeMemo.Cache.empty _) C0.gtys (.function f.type)
   req fty.1.1 f.loc
     s!"function '{f.name}': its type refers to a missing composite or enum, or has a malformed atomic type"
   req (!f.body.isSome || decide (f.definition ≠ .none)) f.loc
@@ -2170,28 +4003,23 @@ def checkFunction (C0 : Ctx) (f : FunctionDecl) : Check := do
     req (paramsOKB t p tys f b) f.loc
       s!"function '{f.name}': the parameters do not agree with the function type (6.9.1)"
     req (isBlockStmt b.body) f.loc s!"function '{f.name}': the body is not a block"
-    req (forInitsS b.body) f.loc
+    req (forInitsK b.body) f.loc
       s!"function '{f.name}': a for statement with a first clause that does not end its block, or a malformed first clause"
-    req (bufferFormsS b.body) f.loc
+    req (bufferFormsK b.body) f.loc
       s!"function '{f.name}': a buffer form of an atomic operation whose result is used other than as a copy to its buffer"
-    let bb := bodyBinders b.body
+    let bb := bodyBindersK b.body
     req (insertFresh {} bb.1).isSome f.loc
       s!"function '{f.name}': a local bound by two blocks or statement expressions"
     req (insertFresh {} bb.2).isSome f.loc
       s!"function '{f.name}': duplicate label (6.8.1p3)"
-    match insertFreshT ∅ Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
+    match insertFresh KSet.emptyTree Γ.scope, insertFresh {} (Γ.labels.map Prod.fst) with
     | some sc, some ls =>
-      checkStmt { env := Γ, syms := C0.syms, shared := C0.shared, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
-                  labelLive := Γ.labels.foldl (fun m x => m.insert x.1 x.2) {},
-                  fnName := f.name, tys, vms := localVMTypes Γ.vars, gtys := C0.gtys, gvms := C0.gvms }
+      checkStmtK { env := Γ, syms := C0.syms, shared := C0.shared, consts := C0.consts, vars := buildVars Γ.vars, scope := sc, labels := ls,
+                   labelLive := Γ.labels.foldl (fun m x => m.insert x.1 x.2) {},
+                   fnName := f.name, tys, vms := localVMTypes Γ.vars, gtys := C0.gtys, gvms := C0.gvms }
         f.loc b.body
     | some _, none => failAt f.loc s!"function '{f.name}': duplicate label (6.8.1p3)"
     | none, _ => failAt f.loc s!"function '{f.name}': duplicate parameter name"
-
-/-- Check every element of an array, from `i` on. -/
-def forAllA (f : α → Check) (xs : Array α) (i : Nat) : Check :=
-  if h : i < xs.size then do f xs[i]; forAllA f xs (i + 1) else .ok ()
-termination_by xs.size - i
 
 /-- Decide `CompositeWF` over the members in place (`compositeWFB_sound`). -/
 def compositeWFB (t : Target) (p : Program) (C : Composite) : Bool :=
@@ -2206,7 +4034,18 @@ def enumWFB (t : Target) (e : EnumInfo) : Bool :=
 once. -/
 def stringWFB (t : Target) (s : StringData) : Bool :=
   let b := 2 ^ t.intWidth s.elem
+  -- (Over the list: the kernel reduces `Array.all` by indexing, in time
+  -- quadratic in the length. The compiled code walks the array, without
+  -- copying it: `stringWFBFast`.)
+  s.units.toList.all fun u => decide (u < b)
+
+/-- `stringWFB`, for the compiled code: over the array itself. -/
+def stringWFBFast (t : Target) (s : StringData) : Bool :=
+  let b := 2 ^ t.intWidth s.elem
   s.units.all fun u => decide (u < b)
+
+@[csimp] theorem stringWFB_eq_fast : @stringWFB = @stringWFBFast := by
+  funext t s; simp only [stringWFB, stringWFBFast, Array.all_toList]
 
 /-- Decide `WellTyped.vmStatics`, collecting the `vmStatic` statements only
 when there is an object of variably modified type. -/
@@ -2215,47 +4054,76 @@ def vmStaticsOK (p : Program) (vms : TypeMemo.Cache TypeMemo.vmDag) : Bool :=
   let vs := programVMStatics p
   p.globals.all fun g => !isVMTyQ vms g.type || vs.count g.symbol == 1
 
-/-- Decide `WellTyped t p`. -/
-def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
+/-! ## Programs
+
+`checkWellTyped` is the facts about the program as a whole
+(`checkProgramPre`, `checkSharedNames`, `checkProgramPost`) and the check
+of each object and function, in `programCtx`; `LeanCFrontend.Check.Parts`
+decides each part on its own, for proofs by reduction in many small steps
+(issue #269). -/
+
+/-- The facts checked before the objects and functions: the target, the
+symbols, the composites, enums and strings. -/
+def checkProgramPre (t : Target) (p : Program) : Check := do
   req (decide (p.target = t.name)) none s!"the program is for target '{p.target}', not '{t.name}'"
   reqL (insertFresh {} (allSymbols p)).isSome none fun _ =>
     s!"two entities with the same symbol '{(firstDup {} (allSymbols p)).getD ""}'"
-  forAllA (fun c => req (compositeWFB t p c) none
-    s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites 0
+  forAllL (fun c => req (compositeWFB t p c) none
+    s!"composite '{c.tag.getD "<anonymous>"}': a member does not agree with the layout table") p.composites.toList
   req (acyclicB p (compositeRanks p).rank) none
     "a composite contains itself by value (6.7.2.1p3)"
-  forAllA (fun e => req (enumWFB t e) none
-    s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums 0
-  forAllA (fun s => req (stringWFB t s) none
-    s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings 0
-  let tys := globalTypes t p
-  let vms := nonVMTypes p
-  let C0 : Ctx := { env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p,
-                    gtys := tys, gvms := vms }
-  let tls := threadLocalSymbols p
-  -- (Sets, so that each initialiser's check takes constant time per
-  -- symbol, whatever the number of thread-local and weak symbols.)
-  let tlsSet := Std.HashSet.ofList tls
-  let weak := Std.HashSet.ofList (weakUndefinedSymbols p)
-  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.globals 0
-  forAllA (checkFunction C0) p.functions 0
-  -- The other names of the symbols (`Program.sharedGlobals`,
-  -- `Program.sharedFunctions`): distinct, and their types, and the bodies
-  -- of inline definitions, are checked as the entries' are.
+  forAllL (fun e => req (enumWFB t e) none
+    s!"enum '{e.tag.getD "<anonymous>"}': an enumerator is not representable in the compatible type") p.enums.toList
+  forAllL (fun s => req (stringWFB t s) none
+    s!"string literal '{s.symbol}': a code unit does not fit the element type") p.strings.toList
+
+/-- The other names of the symbols (`Program.sharedGlobals`,
+`Program.sharedFunctions`) are distinct. -/
+def checkSharedNames (p : Program) : Check :=
   let names := p.sharedGlobals.toList.map (·.name) ++ p.sharedFunctions.toList.map (·.name)
   reqL (insertFresh {} names).isSome none fun _ =>
     s!"two other names of symbols are both '{(firstDup {} names).getD ""}'"
-  forAllA (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals 0
-  forAllA (checkFunction C0) p.sharedFunctions 0
-  forAllA (fun g => req (sharedGlobalOK p g) g.loc
-    s!"'{g.name}' (another name of the symbol '{g.symbol}'): no object has the symbol, it is not a declaration only, or its name is an entry's") p.sharedGlobals 0
-  forAllA (fun f => req (sharedFunctionOK p f) f.loc
-    s!"'{f.name}' (another name of the symbol '{f.symbol}'): no function has the symbol, it defines the symbol, or its name is an entry's") p.sharedFunctions 0
-  forAllA (fun td => req (tyOKQ tys td.2) none
-    s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs 0
+
+/-- The facts checked after the objects and functions, given the memos of
+the program's types (`globalTypes`, `nonVMTypes`, which any memo may
+stand for). -/
+def checkProgramPost (t : Target) (p : Program) (tys : TypeMemo.Cache (tyDag t p))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) : Check := do
+  forAllL (fun g => req (sharedGlobalOK p g) g.loc
+    s!"'{g.name}' (another name of the symbol '{g.symbol}'): no object has the symbol, it is not a declaration only, or its name is an entry's") p.sharedGlobals.toList
+  forAllL (fun f => req (sharedFunctionOK p f) f.loc
+    s!"'{f.name}' (another name of the symbol '{f.symbol}'): no function has the symbol, it defines the symbol, or its name is an entry's") p.sharedFunctions.toList
+  forAllL (fun td => req (tyOKQ tys td.2) none
+    s!"typedef '{td.1}': its type refers to a missing composite or enum") p.typedefs.toList
   req (vmStaticsOK p vms) none
     "an object of variably modified type is not declared by exactly one vmStatic statement"
-  forAllA (fun a => req (asmBytesOK a.template a.bytes) a.loc
-    "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms 0
+  forAllL (fun a => req (asmBytesOK a.template a.bytes) a.loc
+    "file-scope asm: templateHex is UTF-8 or does not decode to the template") p.fileAsms.toList
+
+/-- The context the program's objects and functions are checked in. -/
+def programCtx (t : Target) (p : Program) (tys : TypeMemo.Cache (tyDag t p))
+    (vms : TypeMemo.Cache TypeMemo.vmDag) : Ctx :=
+  { env := Env.global t p, syms := buildSyms p, shared := buildShared p, consts := constTable p,
+    gtys := tys, gvms := vms }
+
+/-- Decide `WellTyped t p`. -/
+def checkWellTyped (t : Target) (p : Program) : Except CheckError Unit := do
+  checkProgramPre t p
+  let tys := globalTypes t p
+  let vms := nonVMTypes p
+  let C0 := programCtx t p tys vms
+  let tls := threadLocalSymbols p
+  -- (Sets, so that each initialiser's check takes constant time per
+  -- symbol, whatever the number of thread-local and weak symbols.)
+  let tlsSet := KSet.ofList tls
+  let weak := KSet.ofList (weakUndefinedSymbols p)
+  forAllL (checkGlobal C0 tls tlsSet weak tys vms) p.globals.toList
+  forAllL (checkFunction C0) p.functions.toList
+  -- The other names of the symbols: distinct, and their types, and the
+  -- bodies of inline definitions, are checked as the entries' are.
+  checkSharedNames p
+  forAllL (checkGlobal C0 tls tlsSet weak tys vms) p.sharedGlobals.toList
+  forAllL (checkFunction C0) p.sharedFunctions.toList
+  checkProgramPost t p tys vms
 
 end LeanCFrontend.Check

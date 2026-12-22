@@ -24,12 +24,6 @@ namespace LeanCFrontend.Elab
 
 open Ast
 
-/-- The key by which references name global `idx` (or function `idx`)
-until the end of the translation unit. It starts with a NUL character,
-which no symbol contains. -/
-def linkKey (isFunction : Bool) (idx : Nat) : String :=
-  s!"\x00{if isFunction then "f" else "g"}{idx}"
-
 namespace Symbols
 
 /-- How references are renamed: `sym` gives the final symbol of a symbol or
@@ -38,22 +32,25 @@ key whose entity is not the symbol's owner: one that names the owner's
 symbol and the entity's name. -/
 structure Renaming where
   sym : String → String
-  retarget : String → QualType → SrcPos → Option Expr := fun _ _ _ => none
+  retarget : String → Option VarRef := fun _ => none
 
 mutual
 partial def expr (f : Renaming) : Expr → Expr
+  -- (A constant is kept as it is, not rebuilt.)
+  | e@(.mk (.intConst _) ..) | e@(.mk (.floatConst _) ..) => e
   | .mk n@(.var (.global s none)) ty cat loc =>
-    match f.retarget s ty loc with
-    | some e => e
+    match f.retarget s with
+    | some v => .mk (.var v) ty .lvalue loc
     | none => .mk (node f n) ty cat loc
   | .mk n ty cat loc => .mk (node f n) ty cat loc
 
 partial def node (f : Renaming) : ExprNode → ExprNode
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
+  | .labelAddr fn l => .labelAddr (f.sym fn) l
   | n@(.var (.local _)) | n@(.intConst _) | n@(.floatConst _) | n@(.complexConst ..)
   | n@(.sizeofType ..) | n@(.alignofType ..) => n
-  | .conv k e c fa => .conv k (expr f e) c fa
+  | .conv k e c fa rp => .conv k (expr f e) c fa rp
   | .vlaSizeof t e => .vlaSizeof t (expr f e)
   | .unary op k e => .unary op k (expr f e)
   | .logNot e => .logNot (expr f e)
@@ -81,7 +78,7 @@ partial def node (f : Renaming) : ExprNode → ExprNode
   | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (expr f a) (expr f i) (expr f sz) sub
   | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (expr f e) (expr f sz)
   | .vlaBoundExpr b x r => .vlaBoundExpr b (expr f x) (expr f r)
-  | .call fn args ft => .call (expr f fn) (args.map (expr f)) ft
+  | .call fn args ft g => .call (expr f fn) (args.map (expr f)) ft g
   | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
   | .vaArg e => .vaArg (expr f e)
   | .compoundLit n steps => .compoundLit n (steps.map (step f))
@@ -111,6 +108,7 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .default s => .default (stmt f s)
   | .label n s => .label n (stmt f s)
   | .ret e => .ret (e.map (expr f))
+  | .computedGoto e => .computedGoto (expr f e)
   | .vlaBound b e => .vlaBound b (expr f e)
   | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
   | .vlaExit ns j => .vlaExit ns (stmt f j)
@@ -118,6 +116,145 @@ partial def stmt (f : Renaming) : Stmt → Stmt
   | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
   | s => s
 end
+
+/-! The renaming of typed function bodies (`TypedSource`). -/
+namespace Typed
+
+/-- A function an atomic operation calls, renamed as a reference to it
+(`expr`) is. -/
+def libFn (f : Renaming) (l : TypedSource.LibFn) : TypedSource.LibFn :=
+  match l.fn with
+  | .global s none => { l with fn := (f.retarget s).getD (.global (f.sym s) none) }
+  | .global s n => { l with fn := .global (f.sym s) n }
+  | _ => l
+
+/-- The symbol of a pointer constant renamed (`Symbols.dataItem`). -/
+def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
+  | .addr s o => .addr (f.sym s) o
+  | .label fn l => .label (f.sym fn) l
+  | x => x
+
+mutual
+partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
+  -- (A constant is kept as it is, not rebuilt.)
+  | e@(.mk (.intConst _) ..) | e@(.mk (.floatConst _) ..) => e
+  | .mk n@(.var (.global s none)) ty cat loc sp =>
+    match f.retarget s with
+    | some v => .mk (.var v) ty .lvalue loc sp
+    | none => .mk (node f n) ty cat loc sp
+  | .mk n ty cat loc sp => .mk (node f n) ty cat loc sp
+
+partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
+  | .paren e ls => .paren (expr f e) ls
+  | .sizeofExpr o v => .sizeofExpr (expr f o) (expr f v)
+  | .offsetof t ds xs v => .offsetof t ds (xs.map (expr f)) (expr f v)
+  | .typesCompatible a b ab bb v =>
+    .typesCompatible a b (ab.map fun (n, x) => (n, expr f x)) (bb.map fun (n, x) => (n, expr f x)) (expr f v)
+  | .alignofExpr o v => .alignofExpr (expr f o) (expr f v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, expr f y)) (expr f x)
+  | .folded w v => .folded (expr f w) (expr f v)
+  | .foldedArgs as x => .foldedArgs (as.map (expr f)) (expr f x)
+  | .extension x => .extension (expr f x)
+  | .plus x => .plus (expr f x)
+  | .calleeWrappers ws x => .calleeWrappers ws (expr f x)
+  | .staticCompoundLit x => .staticCompoundLit (expr f x)
+  | .realImag i x => .realImag i (expr f x)
+  | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
+  | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
+    (match l with
+      -- The function called, as a reference to it (`expr`) is renamed.
+      | .libCall (.global s none) d c => .libCall ((f.retarget s).getD (.global (f.sym s) none)) d c
+      | .libCall (.global s n) d c => .libCall (.global (f.sym s) n) d c
+      | .atomic a => .atomic (atomic f a)
+      | l => l)
+  | .atomicCompound o l r a => .atomicCompound o (expr f l) (r.map (expr f)) (atomic f a)
+  | .atomicOp a => .atomicOp (atomic f a)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
+  | .var (.global s n) => .var (.global (f.sym s) n)
+  | .stringLit s => .stringLit (f.sym s)
+  | .labelAddr fn l => .labelAddr (f.sym fn) l
+  | n@(.var (.local _)) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst ..)
+  | n@(.sizeofType ..) | n@(.alignofType ..) => n
+  | .conv k e c fa rp => .conv k (expr f e) c fa rp
+  | .vlaSizeof t e => .vlaSizeof t (expr f e)
+  | .unary op k e => .unary op k (expr f e)
+  | .logNot e => .logNot (expr f e)
+  | .arith op k a b fa => .arith op k (expr f a) (expr f b) fa
+  | .cmp op k a b fa => .cmp op k (expr f a) (expr f b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (expr f p) (expr f i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (expr f a) (expr f b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (expr f p) (expr f i) (expr f sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (expr f a) (expr f b) (expr f sz)
+  | .logAnd a b => .logAnd (expr f a) (expr f b)
+  | .logOr a b => .logOr (expr f a) (expr f b)
+  | .cond c a b => .cond (expr f c) (expr f a) (expr f b)
+  | .comma a b => .comma (expr f a) (expr f b)
+  | .deref e sb => .deref (expr f e) sb
+  | .addrOf e => .addrOf (expr f e)
+  | .member e c i => .member (expr f e) c i
+  | .bitField e c i => .bitField (expr f e) c i
+  | .complexPart im e => .complexPart im (expr f e)
+  | .assign a b => .assign (expr f a) (expr f b)
+  | .compoundAssign op k a b ct ck bk fa => .compoundAssign op k (expr f a) (expr f b) ct ck bk fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (expr f a) (expr f i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (expr f a) (expr f p) sz fc
+  | .incDec pre inc e k ct fa => .incDec pre inc (expr f e) k ct fa
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (expr f e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (expr f a) (expr f i) (expr f sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (expr f e) (expr f sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (expr f x) (expr f r)
+  | .call fn args ft g => .call (expr f fn) (args.map (expr f)) ft g
+  | .builtin b args n fa => .builtin b (args.map (expr f)) n fa
+  | .vaArg e => .vaArg (expr f e)
+  | .compoundLit n init d => .compoundLit n (initT f init) d
+  | .stmtExpr sc body v => .stmtExpr sc (body.map (stmt f)) (v.map (expr f))
+  | .stmtExprValue e d after => .stmtExprValue (expr f e) d (after.map (stmt f))
+  | .vaListCopy e d => .vaListCopy (expr f e) d
+  | .vmTypeName pre x => .vmTypeName (pre.map (stmt f)) (expr f x)
+  | .atomicLoad o m bf => .atomicLoad (expr f o) m bf
+  | .atomicStore o v m bf => .atomicStore (expr f o) (expr f v) m bf
+  | .atomicExchange o v m bf => .atomicExchange (expr f o) (expr f v) m bf
+  | .atomicRMW op o v old m => .atomicRMW op (expr f o) (expr f v) old m
+  | .atomicCompareExchange o e d w s fl bf wb =>
+    .atomicCompareExchange (expr f o) (expr f e) (expr f d) w s fl bf wb
+  | n@(.atomicFence _) | n@(.atomicSignalFence _) => n
+
+partial def atomic (f : Renaming) (a : TypedSource.AtomicLowering) : TypedSource.AtomicLowering :=
+  a.map (expr f) (libFn f)
+
+partial def step (f : Renaming) : TypedSource.InitStep → TypedSource.InitStep
+  | .store p v => .store p (expr f v)
+  | s => s
+
+partial def initT (f : Renaming) (i : TypedSource.Init) : TypedSource.Init :=
+  i.map (expr f) (step f) (v := fun x p => (Symbols.expr f x, p.map (ptrConst f)))
+
+partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
+  | .expr e => .expr (expr f e)
+  | .init n steps => .init n (steps.map (step f))
+  | .initObject n t i => .initObject n t (initT f i)
+  | .block sc body => .block sc (body.map (stmt f))
+  | .seq body => .seq (body.map (stmt f))
+  | .ite c t e => .ite (expr f c) (stmt f t) (e.map (stmt f))
+  | .while c b => .while (expr f c) (stmt f b)
+  | .doWhile b c => .doWhile (stmt f b) (expr f c)
+  | .for c s b i => .for (c.map (expr f)) (s.map (expr f)) (stmt f b) i
+  | .switch e b => .switch (expr f e) (stmt f b)
+  | .case lo hi s => .case lo hi (stmt f s)
+  | .default s => .default (stmt f s)
+  | .label n s => .label n (stmt f s)
+  | .ret e => .ret (e.map (expr f))
+  | .computedGoto e => .computedGoto (expr f e)
+  | .vlaBound b e d => .vlaBound b (expr f e) d
+  | .typeofOperand o v => .typeofOperand (expr f o) (expr f v)
+  | .vlaAlloc n e al => .vlaAlloc n (expr f e) al
+  | .vmStatic x t => .vmStatic (f.sym x) t
+  | .asm a outs ins => .asm a (outs.map (expr f)) (ins.map (expr f))
+  | s => s
+end
+
+end Typed
+
 
 partial def staticInit (f : Renaming) : StaticInit → StaticInit
   | .scalar e => .scalar (expr f e)
@@ -128,6 +265,7 @@ partial def staticInit (f : Renaming) : StaticInit → StaticInit
 
 def dataItem (f : String → String) : DataItem → DataItem
   | .addr s o => .addr (f s) o
+  | .labelAddr fn l => .labelAddr (f fn) l
   | x => x
 
 end Symbols
@@ -144,21 +282,25 @@ C names that are referenced, for the symbol attributes (`symbolAttrsOf`).
 The body of an inline definition (`inlineOnly`) does not count, as GCC (at
 `-O0`) does not output it, unless it is `always_inline` and referenced from
 code that counts: GCC inlines a call of it even at `-O0`. -/
-def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) : Std.HashSet String := Id.run do
+def referencedKeys (inits : Std.HashMap Nat TypedSource.StaticObjInit)
+    (functions : Array TypedSource.FunctionDecl) (free : Std.HashSet Nat := {}) : Std.HashSet String := Id.run do
   let onExpr (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
     match e.node with
     | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
     | _ => acc
-  let rec si (acc : Std.HashSet String) : StaticInit → Std.HashSet String
-    | .scalar e => foldE onExpr (fun a _ => a) acc e
-    | .array es | .struct es => es.attach.foldl (fun a ⟨x, _⟩ => si a x) acc
-    | .union _ v => si acc v
+  let onTExpr (acc : Std.HashSet String) (e : TypedSource.Expr) : Std.HashSet String :=
+    match e.node with
+    | .var (.global s _) => if s.startsWith "\x00" then acc.insert s else acc
     | _ => acc
-  let mut acc := globals.foldl (fun acc g => match g.init with
-    | some gi => gi.flat.foldl (fun a it => match it with
-        | .addr s _ => if s.startsWith "\x00" then a.insert s else a
-        | _ => a) (si acc gi.typed)
-    | none => acc) {}
+  -- An initialiser's values, and the addresses its bytes hold.
+  let si (acc : Std.HashSet String) (v : Expr) (p : Option TypedSource.PtrConst) : Std.HashSet String :=
+    let acc := foldE onExpr (fun a _ => a) acc v
+    -- (A pointer converted to `_Bool` stores its truth, not the address.)
+    match v.node, p with
+    | .conv .toBool .., _ => acc
+    | _, some (.addr s _) => if s.startsWith "\x00" then acc.insert s else acc
+    | _, _ => acc
+  let mut acc := inits.fold (fun acc i oi => if free.contains i then acc else oi.init.foldScalars si acc) {}
   -- The inline definitions not counted (yet), by index.
   let mut pending : Array Nat := #[]
   for h : i in [0:functions.size] do
@@ -166,7 +308,7 @@ def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) 
     if let some b := fd.body then
       if fd.definition == .inlineOnly then
         if fd.alwaysInline then pending := pending.push i
-      else acc := foldS onExpr (fun a _ => a) acc b.body
+      else acc := TypedSource.foldS onTExpr (fun a _ => a) acc b.body
   -- The referenced `always_inline` ones, until none is left to add.
   let mut changed := true
   while changed do
@@ -175,7 +317,7 @@ def referencedKeys (globals : Array GlobalVar) (functions : Array FunctionDecl) 
     pending := later
     for i in now do
       if let some b := functions[i]!.body then
-        acc := foldS onExpr (fun a _ => a) acc b.body
+        acc := TypedSource.foldS onTExpr (fun a _ => a) acc b.body
         changed := true
   return acc
 
@@ -189,13 +331,19 @@ weak once `wx` is referenced (`sizeof wx` is not a reference); a
 `section`, visibility or `used` of the other names has no effect. When
 none defines it, they are those of the names that are referenced,
 combined (`weak` and `used` when one has it, the first visibility and
-section), or the owner's when none is. -/
+section); when none is, those of the names that are used in the sense of
+C11 6.9p5 (`usedName`: GCC outputs no reference then, but the link check
+of the uses reads whether the symbol is weak, `Link.undefinedUses`), so
+that a weak name nothing uses does not make the symbol weak; or the
+owner's when none is used either. -/
 def symbolAttrsOf (owner : Nat) (defined : Bool) (own : Nat → SymbolAttrs) (members : Array Nat)
-    (referenced : Nat → Bool) : SymbolAttrs :=
+    (referenced : Nat → Bool) (usedName : Nat → Bool := fun _ => false) : SymbolAttrs :=
   let used := members.filter referenced
   if defined then
     { own owner with weak := (own owner).weak || used.any (own · |>.weak) }
-  else if used.isEmpty then own owner
+  else
+  let used := if used.isEmpty then members.filter usedName else used
+  if used.isEmpty then own owner
   else
     let as := used.map own
     { sectionName := as.findSome? (·.sectionName), aliasOf := (own owner).aliasOf,
@@ -249,11 +397,23 @@ def resolveSymbols : ElabM Unit := do
       groups := groups.insert fd.symbol { isFunction := true, members := #[i] }
       order := order.push fd.symbol
   -- The owner of each symbol shared by several entities, and the others.
-  let emits (fd : FunctionDecl) : Bool := fd.definition == .external || fd.definition == .internal
+  let emits (fd : TypedSource.FunctionDecl) : Bool := fd.definition == .external || fd.definition == .internal
   let mut globals := globals
   let mut functions := functions
   -- The C names the program refers to, by key.
-  let refs := referencedKeys globals functions
+  -- The objects whose initialisers name no symbol (`symbolFreeInits`),
+  -- which renaming leaves as they are.
+  let freeKeys := (← get).symbolFreeInits
+  let inits0 := (← get).typedInits
+  let free := if freeKeys.isEmpty then {} else
+    inits0.fold (init := ({} : Std.HashSet Nat)) fun acc i oi =>
+      match oi.init.firstKey? with
+      | some k => if freeKeys.contains k then acc.insert i else acc
+      | Option.none => acc
+  let refs := referencedKeys (← get).typedInits functions free
+  -- The C names used in the sense of C11 6.9p5 (`State.extUses`), for the
+  -- attributes of a symbol that none of its names refers to.
+  let uses := (← get).extUses
   -- Non-owner entity (by key) ↦ its owner's index and type.
   let mut ownerOf : Std.HashMap String (Nat × String) := {}
   let mut dropG : Std.HashSet Nat := {}
@@ -304,11 +464,23 @@ def resolveSymbols : ElabM Unit := do
     let ownA (i : Nat) : SymbolAttrs :=
       if isF then (functions[i]?.map (·.attrs)).getD {} else (globals[i]?.map (·.attrs)).getD {}
     let attrs := symbolAttrsOf owner (!emitting.isEmpty || (!isF && !defs.isEmpty)) ownA grp.members
-      (fun i => refs.contains (linkKey isF i))
+      (fun i => refs.contains (linkKey isF i)) (fun i => uses.contains (linkKey isF i))
     let mine := ownA owner
     let ownAttrs := if attrs == mine then none else some mine
     if isF then functions := functions.modify owner fun o => { o with attrs, ownAttrs }
-    else globals := globals.modify owner fun o => { o with attrs, ownAttrs }
+    else
+      -- A weak or sectioned symbol is not a common one (`GlobalVar.common`,
+      -- `GlobalVar.nocommon`), whichever of its names made it so: a common
+      -- symbol made weak by another name is rejected (GCC's assembler
+      -- rejects it), and `nocommon` is dropped (the symbol is weak, or in
+      -- its section, with or without `-fcommon`).
+      let some o := globals[owner]? | continue
+      if (attrs.weak || attrs.sectionName.isSome) && o.common then
+        error o.loc "unsupported.common-symbol"
+          s!"the common symbol '{o.name}' is made weak or given a section by another declaration of its symbol '{sym}' (assembler names make them one symbol); not supported"
+        continue
+      let nocommon := o.nocommon && !attrs.weak && attrs.sectionName.isNone
+      globals := globals.set! owner { o with attrs, ownAttrs, nocommon }
   -- The symbols the program's own declarations define or refer to.
   let mut user : Std.HashSet String := {}
   for g in globals do
@@ -317,27 +489,26 @@ def resolveSymbols : ElabM Unit := do
   let mut taken := user
   for g in globals do taken := taken.insert g.symbol
   for s in strings do taken := taken.insert s.symbol
-  -- Generated symbols that collide get a fresh suffix.
-  let mut fresh := st.fresh
+  -- Generated symbols that collide get a suffix of their own, the first
+  -- `.K` that no symbol has (numbered for the symbol, not the unit, so
+  -- that it depends on no other generated name; issue #405).
   let mut renamed : Std.HashMap String String := {}
-  let rename (sym : String) (fresh : Nat) (taken : Std.HashSet String) : String × Nat := Id.run do
-    let mut k := fresh
+  let rename (sym : String) (taken : Std.HashSet String) : String := Id.run do
+    let mut k := 0
     while taken.contains s!"{sym}.{k}" do k := k + 1
-    return (s!"{sym}.{k}", k + 1)
+    return s!"{sym}.{k}"
   let mut strings := strings
   for i in [0:strings.size] do
     let s := strings[i]!
     if user.contains s.symbol then
-      let (n, k) := rename s.symbol fresh taken
-      fresh := k
+      let n := rename s.symbol taken
       taken := taken.insert n
       renamed := renamed.insert s.symbol n
       strings := strings.set! i { s with symbol := n }
   for i in [0:globals.size] do
     let g := globals[i]!
     if g.linkage == .none && user.contains g.symbol then
-      let (n, k) := rename g.symbol fresh taken
-      fresh := k
+      let n := rename g.symbol taken
       taken := taken.insert n
       renamed := renamed.insert g.symbol n
       globals := globals.set! i { g with symbol := n }
@@ -348,18 +519,54 @@ def resolveSymbols : ElabM Unit := do
     if s.startsWith "\x00" then keys.getD s s else renamed.getD s s
   -- A reference through a non-owner names the owner's symbol and its own
   -- name, with the type it was made with (compatible with that name's).
-  let retarget (s : String) (T : QualType) (loc : SrcPos) : Option Expr := do
+  let retarget (s : String) : Option VarRef := do
     let (o, name) ← ownerOf[s]?
     let isF := s.startsWith "\x00f"
-    some (.mk (.var (.global (sym (linkKey isF o)) (some name))) T .lvalue loc)
+    some (.global (sym (linkKey isF o)) (some name))
   let f : Symbols.Renaming := { sym, retarget }
-  let fixInit (gi : GlobalInit) : GlobalInit :=
-    { gi with typed := Symbols.staticInit f gi.typed, flat := gi.flat.map (Symbols.dataItem sym) }
+  -- The external symbols the identifiers used denote (`State.extUses`;
+  -- `Ast.Program.usedExternals`), each once, sorted.
+  let linked := (← get).linked
+  let usedExternals : Array String :=
+    let ofKey (k : String) : Option String :=
+      let ext : Bool := match (k.drop 2).toNat? with
+        | some i => if k.startsWith "\x00f" then (functions[i]?.map (·.linkage == .external)).getD false
+                    else (globals[i]?.map (·.linkage == .external)).getD false
+        | none => false
+      if ext then some (sym k) else none
+    let syms := (← get).extUses.fold (init := ({} : Std.HashSet String)) fun acc k =>
+      if k.startsWith "\x00" then (ofKey k).elim acc acc.insert else
+      -- A discarded entity's (`discardedUse`): the entity its name has
+      -- linkage to at the end, if one does (C11 6.2.2p4); else its symbol.
+      match (k.drop 1).toString.splitOn "\x00" with
+      | [name, s] => match linked[name]? with
+        | some (.global i) => if i < globals.size then (ofKey (linkKey false i)).elim acc acc.insert else acc.insert s
+        | some (.function i) => if i < functions.size then (ofKey (linkKey true i)).elim acc acc.insert else acc.insert s
+        | _ => acc.insert s
+      | _ => acc.insert k
+    syms.toArray.qsort (· < ·)
   -- Generated block-scope objects keep a `.var (.global symbol)` reference
   -- only through their key, so renaming the object is enough for them.
-  globals := globals.map fun g => { g with init := g.init.map fixInit }
-  functions := functions.map fun fd =>
-    { fd with body := fd.body.map fun b => { b with body := Symbols.stmt f b.body } }
+  -- An object whose initialiser takes the address of a label (a
+  -- block-scope static of the function, `&&L` naming it by its key)
+  -- records the C name of that definition (`GlobalVar.labelOwner`).
+  let labelOwnerOf (i : Nat) (oi : TypedSource.StaticObjInit) : Option String := do
+    guard (!free.contains i)
+    let k ← (oi.init.labelFunctions #[])[0]?
+    let i ← (k.drop 2).toNat?
+    if k.startsWith "\x00f" then (functions[i]?.map (·.name)) else none
+  let inits0 := (← get).typedInits
+  globals := globals.mapIdx fun i g =>
+    { g with labelOwner := ((inits0[i]?).bind (labelOwnerOf i)).orElse fun _ => g.labelOwner }
+  let resolveBody (fd : TypedSource.FunctionDecl) : TypedSource.FunctionDecl :=
+    { fd with body := fd.body.map fun b =>
+        { b with body := Symbols.Typed.stmt f b.body,
+                 typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f),
+                 constExprs := b.constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr },
+                 writtenParts := b.writtenParts.map (·.mapExpr (Symbols.Typed.expr f)) } }
+  functions := functions.map resolveBody
+  -- So do the `gnu_inline` definitions replaced (#514).
+  modify fun st => { st with replacedFunctions := st.replacedFunctions.map fun (k, fd) => (k, resolveBody fd) }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)
@@ -368,12 +575,32 @@ def resolveSymbols : ElabM Unit := do
   -- names that share it are kept apart.
   let mut sharedGlobals := #[]
   let mut sharedFunctions := #[]
+  -- The typed initialisers follow their objects.
+  let typedInits := inits0.fold (init := ({} : Std.HashMap Nat TypedSource.StaticObjInit))
+    fun m i oi => m.insert i (if free.contains i then oi else { oi with init := Symbols.Typed.initT f oi.init })
+  let mut sharedTypedInits : Std.HashMap Nat TypedSource.StaticObjInit := {}
+  let mut keptTypedInits := typedInits
   if !dropG.isEmpty then
+    keptTypedInits := {}
+    let mut kept := 0
+    let mut shared := 0
+    for i in [0:globals.size] do
+      if dropG.contains i then
+        if let some ti := typedInits[i]? then sharedTypedInits := sharedTypedInits.insert shared ti
+        shared := shared + 1
+      else
+        if let some ti := typedInits[i]? then keptTypedInits := keptTypedInits.insert kept ti
+        kept := kept + 1
     sharedGlobals := (globals.zipIdx.filter fun (_, i) => dropG.contains i).map (·.1)
     globals := (globals.zipIdx.filter fun (_, i) => !dropG.contains i).map (·.1)
   if !dropF.isEmpty then
     sharedFunctions := (functions.zipIdx.filter fun (_, i) => dropF.contains i).map (·.1)
     functions := (functions.zipIdx.filter fun (_, i) => !dropF.contains i).map (·.1)
-  set { (← get) with globals, functions, strings, fresh, folds, constants, sharedGlobals, sharedFunctions }
+  let typeofOperands := (← get).typeofOperands.map (·.map (Symbols.Typed.expr f))
+  let constExprs := (← get).constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr }
+  let writtenParts := (← get).writtenParts.map (·.mapExpr (Symbols.Typed.expr f))
+  set { (← get) with globals, functions, strings, folds, constants, sharedGlobals, sharedFunctions,
+                     typedInits := keptTypedInits, sharedTypedInits, typeofOperands, constExprs, writtenParts,
+                     usedExternals }
 
 end LeanCFrontend.Elab

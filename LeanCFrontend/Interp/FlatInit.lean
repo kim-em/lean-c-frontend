@@ -13,7 +13,8 @@ of `DataItem`s. `denote` gives the bytes it stands for: the interpreter
 lays out every object with static storage duration from exactly these bytes
 (`Interp.setup`). An address item stands for the eight fragments of a
 pointer, given by `addr` (the interpreter resolves each symbol to its
-allocation).
+allocation), and a label address item for those of the label's, given by
+`label`.
 
 PLAN.md, *Proofs: Initialiser coverage*: merging zero runs preserves the
 bytes that the flattened initialiser denotes and its total size. The
@@ -30,7 +31,8 @@ open Ast
 open Elab (pushZeros)
 
 /-- The bytes of one item. -/
-def itemBytes (addr : String → Int → List MByte) : DataItem → List MByte
+def itemBytes (addr : String → Int → List MByte) (label : String → String → List MByte) :
+    DataItem → List MByte
   | .zeros n => List.replicate n (.lit 0)
   | .int w v => leBytesL v w
   | .float32 b => leBytesL b.toNat 4
@@ -38,10 +40,12 @@ def itemBytes (addr : String → Int → List MByte) : DataItem → List MByte
   | .float80 b => leBytesL b.toNat 16
   | .float128 b => leBytesL b.toNat 16
   | .addr sym off => addr sym off
+  | .labelAddr f l => label f l
 
 /-- The bytes a flattened initialiser denotes. -/
-def denote (addr : String → Int → List MByte) (items : List DataItem) : List MByte :=
-  items.flatMap (itemBytes addr)
+def denote (addr : String → Int → List MByte) (label : String → String → List MByte)
+    (items : List DataItem) : List MByte :=
+  items.flatMap (itemBytes addr label)
 
 /-- The size of one item, in bytes (an address is a pointer of 8 bytes). -/
 def itemSize : DataItem → Nat
@@ -51,13 +55,13 @@ def itemSize : DataItem → Nat
   | .float64 _ => 8
   | .float80 _ => 16
   | .float128 _ => 16
-  | .addr .. => 8
+  | .addr .. | .labelAddr .. => 8
 
 /-- The total size of a flattened initialiser. -/
 def flatSize (items : List DataItem) : Nat := (items.map itemSize).sum
 
-theorem denote_append (addr : String → Int → List MByte) (a b : List DataItem) :
-    denote addr (a ++ b) = denote addr a ++ denote addr b := by
+theorem denote_append (addr : String → Int → List MByte) (label : String → String → List MByte)
+    (a b : List DataItem) : denote addr label (a ++ b) = denote addr label a ++ denote addr label b := by
   simp [denote, List.flatMap_append]
 
 theorem flatSize_append (a b : List DataItem) : flatSize (a ++ b) = flatSize a + flatSize b := by
@@ -86,8 +90,9 @@ theorem pushZeros_cases (out : Array DataItem) (n : Nat) :
 /-- Merging a zero run preserves the bytes denoted: the result denotes the
 bytes before followed by `n` zero bytes, as appending the run unmerged
 does. -/
-theorem denote_pushZeros (addr : String → Int → List MByte) (out : Array DataItem) (n : Nat) :
-    denote addr (pushZeros out n).toList = denote addr out.toList ++ List.replicate n (.lit 0) := by
+theorem denote_pushZeros (addr : String → Int → List MByte) (label : String → String → List MByte)
+    (out : Array DataItem) (n : Nat) :
+    denote addr label (pushZeros out n).toList = denote addr label out.toList ++ List.replicate n (.lit 0) := by
   rcases pushZeros_cases out n with h | ⟨h0, h⟩ | ⟨m, hout, h⟩
   · rw [h, denote_append]; simp [denote, itemBytes]
   · rw [h, h0]; simp
@@ -104,8 +109,9 @@ theorem flatSize_pushZeros (out : Array DataItem) (n : Nat) :
     simp [flatSize, itemSize]; omega
 
 /-- The same, stated against appending the run unmerged. -/
-theorem pushZeros_preserves (addr : String → Int → List MByte) (out : Array DataItem) (n : Nat) :
-    denote addr (pushZeros out n).toList = denote addr (out.push (.zeros n)).toList ∧
+theorem pushZeros_preserves (addr : String → Int → List MByte) (label : String → String → List MByte)
+    (out : Array DataItem) (n : Nat) :
+    denote addr label (pushZeros out n).toList = denote addr label (out.push (.zeros n)).toList ∧
     flatSize (pushZeros out n).toList = flatSize (out.push (.zeros n)).toList := by
   refine ⟨?_, ?_⟩
   · rw [denote_pushZeros, Array.toList_push, denote_append]; simp [denote, itemBytes]
@@ -118,13 +124,14 @@ theorem length_leBytesL (v n : Nat) : (leBytesL v n).length = n := by
 
 /-- The size counts the bytes denoted, when each address stands for eight
 bytes. -/
-theorem length_denote (addr : String → Int → List MByte) (h : ∀ s o, (addr s o).length = 8)
-    (items : List DataItem) : (denote addr items).length = flatSize items := by
+theorem length_denote (addr : String → Int → List MByte) (label : String → String → List MByte)
+    (h : ∀ s o, (addr s o).length = 8) (hl : ∀ f l, (label f l).length = 8)
+    (items : List DataItem) : (denote addr label items).length = flatSize items := by
   induction items with
   | nil => rfl
   | cons it rest ih =>
-    have : (itemBytes addr it).length = itemSize it := by
-      cases it <;> simp [itemBytes, itemSize, length_leBytesL, h]
+    have : (itemBytes addr label it).length = itemSize it := by
+      cases it <;> simp [itemBytes, itemSize, length_leBytesL, h, hl]
     simp only [denote, List.flatMap_cons, List.length_append] at ih ⊢
     rw [this, ih]; simp [flatSize, itemSize]
 

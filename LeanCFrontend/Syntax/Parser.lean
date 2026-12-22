@@ -4,8 +4,10 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import Std.Data.HashSet
 import LeanCFrontend.Syntax.Cst
+import LeanCFrontend.Syntax.Attr
 import LeanCFrontend.Syntax.Lexer
 import LeanCFrontend.Dialect
+import LeanCFrontend.Util.Sort
 
 /-!
 # The parser
@@ -74,48 +76,103 @@ structure Names where
   /-- For each name bound in more than one open scope, its other bindings,
   innermost first. -/
   outer : HashMap String (List Nat) := {}
+  /-- Bindings under `top`, read only: a name not in `top` has its binding
+  here (the reconstruction test's context, `reparse`, shared and not
+  copied). -/
+  base : HashMap String Nat := {}
   deriving Inhabited
 
 namespace Names
 
 def pack (scope : Nat) (isTypedef : Bool) : Nat := 2 * scope + (if isTypedef then 1 else 0)
 
+/-- The innermost binding of `n`, packed (`pack`). -/
+@[inline] def current (ns : Names) (n : String) : Option Nat :=
+  match ns.top.get? n with
+  | some v => some v
+  | none => if ns.base.isEmpty then none else ns.base.get? n
+
+/-- Whether the innermost binding of `n` is a typedef name (`lookup`),
+without building the binding. -/
+@[inline] def isTypedef (ns : Names) (n : String) : Bool :=
+  let v := ns.top.getD n 0
+  if v % 2 == 1 then true
+  -- 0: unbound in `top`, or bound in scope 0 as an ordinary identifier.
+  else v == 0 && !ns.base.isEmpty && !ns.top.contains n && ns.base.getD n 0 % 2 == 1
+
 /-- The innermost binding of `n`: its scope and whether it is a typedef
 name. -/
 def lookup (ns : Names) (n : String) : Option (Nat × Bool) :=
-  ns.top.get? n |>.map fun v => (v / 2, v % 2 == 1)
+  ns.current n |>.map fun v => (v / 2, v % 2 == 1)
 
 /-- Remove the innermost binding of `n`, uncovering the next one. -/
 def unbind (ns : Names) (n : String) : Names :=
-  let ⟨top, outer⟩ := ns
+  let ⟨top, outer, base⟩ := ns
   match outer.get? n with
   | some (v :: rest) =>
-    ⟨top.insert n v, if rest.isEmpty then outer.erase n else outer.insert n rest⟩
-  | _ => ⟨top.erase n, outer⟩
+    ⟨top.insert n v, if rest.isEmpty then outer.erase n else outer.insert n rest, base⟩
+  | _ => ⟨top.erase n, outer, base⟩
 
 /-- Bind `n` in scope `i`, the innermost; returns the binding it replaces
 in that scope, if any. -/
 def bind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names × Option Bool :=
-  let ⟨top, outer⟩ := ns
-  match top.get? n with
+  let cur := ns.current n
+  let ⟨top, outer, base⟩ := ns
+  match cur with
   | some v =>
-    if v / 2 == i then (⟨top.insert n (pack i isTypedef), outer⟩, some (v % 2 == 1))
+    if v / 2 == i then (⟨top.insert n (pack i isTypedef), outer, base⟩, some (v % 2 == 1))
     else
       let outer := outer.insert n (v :: (outer.getD n []))
-      (⟨top.insert n (pack i isTypedef), outer⟩, none)
-  | none => (⟨top.insert n (pack i isTypedef), outer⟩, none)
+      (⟨top.insert n (pack i isTypedef), outer, base⟩, none)
+  | none => (⟨top.insert n (pack i isTypedef), outer, base⟩, none)
 
 /-- Set the innermost binding of `n`, which is in scope `i`. -/
 def rebind (ns : Names) (i : Nat) (n : String) (isTypedef : Bool) : Names :=
-  let ⟨top, outer⟩ := ns
-  ⟨top.insert n (pack i isTypedef), outer⟩
+  let ⟨top, outer, base⟩ := ns
+  ⟨top.insert n (pack i isTypedef), outer, base⟩
 
 end Names
 
+/-- The parts of the parser's state (`PState.cold`) that do not change
+while parsing, or change only with `log`. They are kept apart from the rest
+so that rebuilding the state, which happens for every token, rebuilds fewer
+fields (the compiled code touches every field of a structure it rebuilds).
+`PState` reads them through functions of the same names. -/
+structure PCold where
+  dialect : Dialect
+  /-- The target is x86-64, for the C23 syntax checks of the attributes
+  GCC 14 knows there only (`x86AttrArities`) on statements, whose
+  attributes the parser drops (#389). -/
+  x86 : Bool := false
+  /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
+  the index of the token that followed it, in order. -/
+  lifted : Array (Nat × SrcPos × String) := #[]
+  /-- When pragmas were lifted out of the stream, the index of each token of
+  `toks` in the stream as given (the one that `Loc.first` and `Loc.last`
+  index); otherwise empty, and the indices are the same. -/
+  orig : Array Nat := #[]
+  /-- The index of each lifted pragma in the stream as given. -/
+  liftedAt : Array Nat := #[]
+  /-- Record the context of every token (`nameLog`, `ctxAt`), for the
+  reconstruction test (`parseLogged`). -/
+  log : Bool := false
+  /-- With `log`: every change of the innermost binding of a name, in
+  order: the name and its binding after the change (1 + the packed
+  binding, `Names.pack`, or 0 for none). -/
+  nameLog : Array (String × Nat) := #[]
+  /-- With `log`: for each token of the stream as given, the context in
+  which it was last consumed (`Context.pack`). -/
+  ctxAt : Array Nat := #[]
+  /-- With `log`: each attribute specifier read, `__attribute__((...))`
+  or `[[...]]`, from its first token to its last (in the order read; a
+  specifier read again after a rollback is there again). -/
+  specifiers : Array Loc := #[]
+  deriving Inhabited
+
 structure PState where
+  cold : PCold
   toks : Array Token
   pos : Nat := 0
-  dialect : Dialect
   /-- The bindings of ordinary identifiers in the open scopes. -/
   names : Names := {}
   /-- For each open scope, innermost last, the names bound in it, so that
@@ -136,17 +193,52 @@ structure PState where
   /-- The source regions parsed under `__extension__`, first and last
   token, for the elaborator's GNU checks (`TranslationUnit.extRegions`). -/
   extRegions : Array (SrcPos × SrcPos) := #[]
-  /-- Pragmas lifted out of the token stream (see `liftPragmas`), each with
-  the index of the token that followed it, in order. -/
-  lifted : Array (Nat × SrcPos × String) := #[]
   /-- The first lifted pragma not yet placed in the tree. -/
   liftedNext : Nat := 0
-  /-- When pragmas were lifted out of the stream, the index of each token of
-  `toks` in the stream as given (the one that `Loc.first` and `Loc.last`
-  index); otherwise empty, and the indices are the same. -/
-  orig : Array Nat := #[]
-  /-- The index of each lifted pragma in the stream as given. -/
-  liftedAt : Array Nat := #[]
+
+-- The fields of `PState.cold`, read as fields of `PState`.
+@[inline] def PState.dialect (s : PState) : Dialect := s.cold.dialect
+@[inline] def PState.x86 (s : PState) : Bool := s.cold.x86
+@[inline] def PState.lifted (s : PState) : Array (Nat × SrcPos × String) := s.cold.lifted
+@[inline] def PState.orig (s : PState) : Array Nat := s.cold.orig
+@[inline] def PState.liftedAt (s : PState) : Array Nat := s.cold.liftedAt
+@[inline] def PState.log (s : PState) : Bool := s.cold.log
+@[inline] def PState.nameLog (s : PState) : Array (String × Nat) := s.cold.nameLog
+@[inline] def PState.ctxAt (s : PState) : Array Nat := s.cold.ctxAt
+@[inline] def PState.specifiers (s : PState) : Array Loc := s.cold.specifiers
+
+/-- The binding of `n` in `names` as `PState.nameLog` records it. -/
+@[inline] def Names.logValue (names : Names) (n : String) : Nat :=
+  match names.current n with
+  | some v => v + 1
+  | none => 0
+
+/-- `PState.logName` with `PState.log`. -/
+@[noinline] def PState.logNameCore (s : PState) (n : String) : PState :=
+  let nl := s.nameLog
+  let s := { s with cold.nameLog := #[] }
+  { s with cold.nameLog := nl.push (n, s.names.logValue n) }
+
+/-- Record the binding of `n` in `nameLog` (with `PState.log`). The flag
+is tested apart from the update (`logNameCore`), which the compiler would
+otherwise begin before the test. -/
+@[inline] def PState.logName (s : PState) (n : String) : PState :=
+  if s.log then s.logNameCore n else s
+
+/-- The context of a token for the reconstruction test: the length of the
+name log (`PState.nameLog`) when it was consumed, the number of open
+scopes, and whether it was under `__extension__`, packed as one number. -/
+structure Context where
+  names : Nat
+  scopes : Nat
+  ext : Bool
+  deriving Inhabited, Repr
+
+@[inline] def Context.pack (c : Context) : Nat :=
+  4194304 * c.names + 2 * c.scopes + (if c.ext then 1 else 0)
+
+@[inline] def Context.unpack (n : Nat) : Context :=
+  { names := n / 4194304, scopes := n % 4194304 / 2, ext := n % 2 == 1 }
 
 /-- A syntax error that abandons the current declaration or statement. -/
 structure PError where
@@ -184,6 +276,14 @@ def fin (l : Loc) : P Loc := do
   let s ← get
   return { l with last := origIdx s (s.pos - 1) }
 
+/-- Record an attribute specifier (with `PState.log`). -/
+def logSpecifier (l : Loc) : P Unit := do
+  if (← get).log then
+    modify fun s =>
+      let sp := s.specifiers
+      let s := { s with cold.specifiers := #[] }
+      { s with cold.specifiers := sp.push l }
+
 /-- `l`, for a node that starts at the first token of `start` and ends at
 the last token consumed (an operator node, at the operator, whose left
 operand is `start`). -/
@@ -191,19 +291,38 @@ def span (start l : Loc) : P Loc := do
   let s ← get
   return { l with first := start.first, last := origIdx s (s.pos - 1) }
 
+/-- The diagnostic of a GNU spelling (`Token.gnuOnly`) consumed outside
+`__extension__` (`ext`) and system headers. Not inlined, as the helpers
+below: a branch between reading the state and rebuilding it would keep the
+compiler from rebuilding it in place. -/
+@[noinline] def gnuDiag (ext : Bool) (t : Token) (diags : Array Diagnostic) : Array Diagnostic :=
+  match t.gnuOnly with
+  | some (id, msg) =>
+    if ext || t.sysHeader then diags else diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩))
+  | none => diags
+
+/-- The position after `pos` in a stream of `size` tokens: the end-of-file
+token is never passed. -/
+@[noinline] def nextPos (pos size : Nat) : Nat := if pos + 1 < size then pos + 1 else pos
+
+/-- Record the context of the token at `pos` (`PState.ctxAt`, with `log`). -/
+@[noinline] def logCtx (pos : Nat) (s : PState) : PState :=
+  let ctx := Context.pack { names := s.nameLog.size, scopes := s.scopeNames.size, ext := s.ext }
+  let i := origIdx s pos
+  let ca := s.ctxAt
+  let s := { s with cold.ctxAt := #[] }
+  { s with cold.ctxAt := if i < ca.size then ca.set! i ctx else ca }
+
 /-- Consume the current token. A GNU spelling that the lexer let through
 (see `Token.gnuOnly`) is reported here, unless GNU syntax is allowed at it:
 in a GNU dialect (the lexer tags nothing there), under `__extension__`, or
 in a system header. -/
 def advance : P Unit := modify fun s =>
   if h : s.pos < s.toks.size then
-    let t := s.toks[s.pos]
-    let s := match t.gnuOnly with
-      | some (id, msg) =>
-        if s.ext || t.sysHeader then s
-        else { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩)) }
-      | none => s
-    if s.pos + 1 < s.toks.size then { s with pos := s.pos + 1 } else s
+    let pos := s.pos
+    let log := s.log
+    let s := { s with pos := nextPos pos s.toks.size, diags := gnuDiag s.ext s.toks[pos] s.diags }
+    if log then logCtx pos s else s
   else s
 
 def next : P Token := do
@@ -288,15 +407,20 @@ def expectIdent (ctx : String) : P (Loc × String) := do
   | .ident n => advance; return (l, n)
   | t => fail "parse.expected" s!"expected identifier {ctx}, found {describe t}"
 
+/-- `max`, not inlined (see `gnuDiag`). -/
+@[noinline] def maxN (a b : Nat) : Nat := max a b
+
 /-- Enter a nested construct; fails cleanly beyond `maxNesting`. -/
 def nest (x : P α) : P α := do
   let d := (← get).depth
+  -- The state is rebuilt in a branch of its own (see `gnuDiag`).
   if d ≥ maxNesting then
     fail "parse.too-deeply-nested" s!"too deeply nested (the limit is {maxNesting} levels)"
-  modify fun s => { s with depth := d + 1, peak := max s.peak (d + 1) }
-  let r ← x
-  modify fun s => { s with depth := s.depth - 1 }
-  return r
+  else
+    modify fun s => { s with depth := d + 1, peak := maxN s.peak (d + 1) }
+    let r ← x
+    modify fun s => { s with depth := s.depth - 1 }
+    return r
 
 /-- Run `x` and also return a bound on the height of what it built,
 relative to the current depth: the greatest effective depth it reached,
@@ -306,7 +430,7 @@ no deeper than `maxNesting` either. -/
 def measured (x : P α) : P (α × Nat) := do
   let (p0, d) ← modifyGet fun s => ((s.peak, s.depth), { s with peak := s.depth })
   let r ← x
-  let h ← modifyGet fun s => (s.peak - d, { s with peak := max p0 s.peak })
+  let h ← modifyGet fun s => (s.peak - d, { s with peak := maxN p0 s.peak })
   return (r, h)
 
 /-- Record that a chain at the current depth built a tree of relative
@@ -315,7 +439,7 @@ def chainHeight (h : Nat) (what : String) : P Unit := do
   let d := (← get).depth
   if d + h ≥ maxNesting then
     fail "parse.too-deeply-nested" s!"{what} too deeply nested (the limit is {maxNesting} levels)"
-  modify fun s => { s with peak := max s.peak (d + h) }
+  else modify fun s => { s with peak := maxN s.peak (d + h) }
 
 -- Scopes.
 
@@ -346,7 +470,8 @@ def popScopeGet : P (Array (String × Bool)) := modifyGet fun s =>
   let s := { s with names := {}, scopeNames := #[] }
   let i := scopeNames.size - 1
   let (names, out) := unbindScope names i scopeNames[i]!
-  (out, { s with names, scopeNames := scopeNames.pop })
+  let s := { s with names, scopeNames := scopeNames.pop }
+  (out, if s.log then out.foldl (fun s (n, _) => s.logName n) s else s)
 
 def popScope : P Unit := do let _ ← popScopeGet
 
@@ -366,7 +491,7 @@ def declareName (name : String) (isTypedef : Bool) : P Unit := modify fun s =>
   -- A new binding is listed with its scope, to be removed when the scope
   -- closes; file scope (0) is never closed.
   let scopeNames := if old.isNone && i != 0 then scopeNames.modify i (·.push name) else scopeNames
-  { s with names, scopeNames, undo := undo.push (i, name, old) }
+  { s with names, scopeNames, undo := undo.push (i, name, old) }.logName name
 
 /-- What recovery restores: the position to resume from and the sizes of the
 scope stack and the undo log. (Only these are kept, not the whole state:
@@ -394,17 +519,24 @@ where
   undoTo (m : Mark) (s : PState) : PState := Id.run do
     let mut names := s.names
     let mut undo := s.undo
-    let s := { s with names := {}, undo := #[] }
+    let mut nameLog := s.nameLog
+    let s := { s with names := {}, undo := #[], cold.nameLog := #[] }
     while undo.size > m.undo do
       let (k, n, old) := undo.back!
       undo := undo.pop
       if k < m.scopes then
         -- Every scope above `k` is closed, so the binding is the innermost.
         match names.lookup n, old with
-        | some (j, _), some b => if j == k then names := names.rebind k n b
-        | some (j, _), none => if j == k then names := names.unbind n
+        | some (j, _), some b =>
+          if j == k then
+            names := names.rebind k n b
+            if s.log then nameLog := nameLog.push (n, names.logValue n)
+        | some (j, _), none =>
+          if j == k then
+            names := names.unbind n
+            if s.log then nameLog := nameLog.push (n, names.logValue n)
         | _, _ => pure ()
-    return { s with names, undo, depth := m.depth, peak := m.depth, ext := m.ext }
+    return { s with names, undo, cold.nameLog := nameLog, depth := m.depth, peak := m.depth, ext := m.ext }
 
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
@@ -417,10 +549,7 @@ def withExt (x : P α) : P α := do
     { s with ext := old, extRegions := s.extRegions.push (first, last) }
   return r
 
-def isTypedefName (name : String) : P Bool := do
-  match (← get).names.lookup name with
-  | some (_, b) => return b
-  | none => return false
+def isTypedefName (name : String) : P Bool := return (← get).names.isTypedef name
 
 /-- Whether a pragma is `STDC FENV_ACCESS`, whose position C restricts
 (C11 7.6.1p2). -/
@@ -428,14 +557,8 @@ def fenvAccessPragma (text : String) : Bool :=
   let words := (text.map fun c => if c.isWhitespace then ' ' else c).splitOn " " |>.filter (!·.isEmpty)
   words.take 2 == ["STDC", "FENV_ACCESS"]
 
-/-- The pragmas lifted out of the token stream before the current token,
-not yet placed in the tree. Item lists (the translation unit, blocks and
-member lists) place them before their next item. One that came before a
-token of the previous item, inside it, is placed after it; but `STDC
-FENV_ACCESS` may appear only between external declarations and at the
-start of a compound statement, so that one is an error, and dropped (one
-placed elsewhere in an item list the elaborator reports). -/
-def takeLifted : P (Array (Loc × String)) := do
+/-- `takeLifted`, when a lifted pragma is due. -/
+def takeLiftedCore : P (Array (Loc × String)) := do
   let s ← get
   let mut i := s.liftedNext
   let mut out := #[]
@@ -454,6 +577,20 @@ def takeLifted : P (Array (Loc × String)) := do
       declarations or at the start of a compound statement, before its declarations and statements \
       (C11 7.6.1p2)"
   return out
+
+/-- The pragmas lifted out of the token stream before the current token,
+not yet placed in the tree. Item lists (the translation unit, blocks and
+member lists) place them before their next item. One that came before a
+token of the previous item, inside it, is placed after it; but `STDC
+FENV_ACCESS` may appear only between external declarations and at the
+start of a compound statement, so that one is an error, and dropped (one
+placed elsewhere in an item list the elaborator reports). -/
+def takeLifted : P (Array (Loc × String)) := do
+  let s ← get
+  -- Most calls have no pragma due, and leave the state as it is.
+  if h : s.liftedNext < s.lifted.size then
+    if s.lifted[s.liftedNext].1 ≤ s.pos then return ← takeLiftedCore
+  return #[]
 
 def dialect : P Dialect := return (← get).dialect
 
@@ -484,7 +621,7 @@ def startsDeclSpec (t : TokKind) : P Bool := do
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
     | .restrict | .atomic | .inline | .noreturn | .alignas | .attribute | .typeof
-    | .typeofUnqual | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat
+    | .typeofStd | .typeofUnqual | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat
     | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
@@ -497,7 +634,7 @@ def startsTypeName (t : TokKind) : P Bool := do
     return match k with
     | .void | .char | .short | .int | .long | .float | .double | .signed | .unsigned
     | .bool | .complex | .imaginary | .struct | .union | .enum | .const | .volatile
-    | .restrict | .atomic | .alignas | .attribute | .typeof | .typeofUnqual
+    | .restrict | .atomic | .alignas | .attribute | .typeof | .typeofStd | .typeofUnqual
     | .builtinVaList | .int128 | .int128T | .uint128T | .bitInt | .decimalFloat | .autoType => true
     | _ => false
   | .ident n => isTypedefName n
@@ -506,8 +643,10 @@ def startsTypeName (t : TokKind) : P Bool := do
 /-- Whether the next tokens are `[[`, which starts a C23 attribute
 specifier. -/
 def atStdAttr : P Bool := do
-  return (← dialect).std == .c23 && (← peek) == .punct .lbracket &&
-    (← peekAt 1) == .punct .lbracket
+  -- The current token first: it is almost never `[`.
+  match (← peek) with
+  | .punct .lbracket => return (← dialect).std == .c23 && (← peekAt 1) == .punct .lbracket
+  | _ => return false
 
 def binaryPrec : TokKind → Option (Nat × BinaryOp)
   | .punct p =>
@@ -591,6 +730,20 @@ abbrev ParamScope := Array (String × Bool)
 
 mutual
 
+/-- The arguments of an attribute `name` (in the namespace `ns`, if any),
+inside its parentheses: assignment expressions, but for GNU `assume`
+(`__attribute__((assume (e)))`, `[[gnu::assume (e)]]`), whose arguments
+GCC 14 parses as conditional expressions (`assume (x = 1)` is a syntax
+error, "expected ')' before '=' token"; `assume ((x = 1))` is accepted;
+#520). -/
+partial def attrExprList (ns : Option String) (name : String) : P (Array Expr) := do
+  if normAttrName name == "assume" && (ns.isNone || ns == some "gnu" || ns == some "__gnu__") then
+    let mut es := #[← condExpr]
+    while (← tryPunct .comma) do
+      es := es.push (← condExpr)
+    return es
+  exprList
+
 /-- Balanced tokens up to (not including) the closing `)` of a C23
 attribute argument clause. -/
 partial def balancedTokens : P (Array TokKind) := do
@@ -619,6 +772,7 @@ partial def balancedTokens : P (Array TokKind) := do
 
 /-- `[[ attribute-list ]]` (C23 6.7.12.1). -/
 partial def stdAttrSpec : P (Array Attribute) := do
+  let spec ← loc
   expectPunct .lbracket; expectPunct .lbracket
   let mut attrs := #[]
   -- Entries are separated by commas; empty entries are allowed.
@@ -642,9 +796,9 @@ partial def stdAttrSpec : P (Array Attribute) := do
         -- Standard attributes with string arguments, and `gnu::` attributes,
         -- take expressions; anything else is kept as tokens.
         let known := ns == some "gnu" || ns == some "__gnu__" ||
-          (ns.isNone && (name == "deprecated" || name == "nodiscard"))
+          (ns.isNone && (normAttrName name == "deprecated" || normAttrName name == "nodiscard"))
         let a ← if known then do
-            let es ← if (← isPunct .rparen) then pure #[] else nest exprList
+            let es ← if (← isPunct .rparen) then pure #[] else nest (attrExprList ns name)
             pure (AttrArgs.exprs es)
           else pure (AttrArgs.tokens (← balancedTokens))
         expectPunct .rparen
@@ -653,6 +807,7 @@ partial def stdAttrSpec : P (Array Attribute) := do
     attrs := attrs.push (.mk (← fin l) ns name args true)
     needSep := true
   expectPunct .rbracket; expectPunct .rbracket
+  logSpecifier (← fin spec)
   return attrs
 
 /-- A sequence of C23 attribute specifiers `[[...]] [[...]]...`, possibly
@@ -680,6 +835,7 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
   let mut out := #[]
   repeat
     if (← isKw .attribute) then
+      let spec ← loc
       advance
       expectPunct .lparen "after '__attribute__'"
       expectPunct .lparen "after '__attribute__('"
@@ -695,13 +851,14 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
         let name ← attrName
         let args ← do
           if (← tryPunct .lparen) then
-            let es ← if (← isPunct .rparen) then pure #[] else nest exprList
+            let es ← if (← isPunct .rparen) then pure #[] else nest (attrExprList none name)
             expectPunct .rparen
             pure (AttrArgs.exprs es)
           else pure .none
         out := out.push (.mk (← fin l) none name args false)
         needSep := true
       expectPunct .rparen; expectPunct .rparen
+      logSpecifier (← fin spec)
     else if !gnuOnly && (← atStdAttr) then
       out := out ++ (← stdAttrSpec)
     else break
@@ -804,6 +961,39 @@ partial def primary : P Expr := do
     return .typesCompatible (← fin l) t1 t2
   | k => fail "parse.expected-expression" s!"expected an expression, found {describe k}"
 
+/-- The postfix operator applied to `e` at the current token, if there is
+one: the expression it makes and the relative height of its operand
+(`postfixOps`). -/
+partial def postfixOp (e : Expr) : P (Option (Expr × Nat)) := do
+  -- The location only at a postfix operator (`loc` in each arm): it is a
+  -- new object.
+  match (← peek) with
+  | .punct .lbracket =>
+    let l ← loc
+    advance
+    let (i, hi) ← measured (nest expr)
+    expectPunct .rbracket
+    return some (Expr.index (← span e.loc l) e i, hi)
+  | .punct .lparen =>
+    let l ← loc
+    advance
+    let (args, ha) ← if (← isPunct .rparen) then pure (#[], 0) else measured (nest exprList)
+    expectPunct .rparen "to close the argument list"
+    return some (.call (← span e.loc l) e args, ha)
+  | .punct .dot =>
+    let l ← loc
+    advance
+    let (_, n) ← expectIdent "after '.'"
+    return some (.member (← span e.loc l) e n, 0)
+  | .punct .arrow =>
+    let l ← loc
+    advance
+    let (_, n) ← expectIdent "after '->'"
+    return some (.arrow (← span e.loc l) e n, 0)
+  | .punct .inc => let l ← loc; advance; return some (.postInc (← span e.loc l) e, 0)
+  | .punct .dec => let l ← loc; advance; return some (.postDec (← span e.loc l) e, 0)
+  | _ => return none
+
 /-- Postfix operators applied to `e0`, whose relative height is `h0` (see
 `measured`). The chain is built iteratively; its height counts towards the
 nesting bound. -/
@@ -811,31 +1001,7 @@ partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
   let mut e := e0
   let mut h := h0
   repeat
-    let l ← loc
-    let t ← peek
-    let e' ← match t with
-      | .punct .lbracket =>
-        advance
-        let (i, hi) ← measured (nest expr)
-        expectPunct .rbracket
-        pure (some (Expr.index (← span e.loc l) e i, hi))
-      | .punct .lparen =>
-        advance
-        let (args, ha) ← if (← isPunct .rparen) then pure (#[], 0) else measured (nest exprList)
-        expectPunct .rparen "to close the argument list"
-        pure (some (.call (← span e.loc l) e args, ha))
-      | .punct .dot =>
-        advance
-        let (_, n) ← expectIdent "after '.'"
-        pure (some (.member (← span e.loc l) e n, 0))
-      | .punct .arrow =>
-        advance
-        let (_, n) ← expectIdent "after '->'"
-        pure (some (.arrow (← span e.loc l) e n, 0))
-      | .punct .inc => advance; pure (some (.postInc (← span e.loc l) e, 0))
-      | .punct .dec => advance; pure (some (.postDec (← span e.loc l) e, 0))
-      | _ => pure none
-    match e' with
+    match ← postfixOp e with
     | some (x, hx) =>
       h := max h hx + 1
       chainHeight h "expression"
@@ -847,8 +1013,10 @@ partial def postfixOps (e0 : Expr) (h0 : Nat) : P Expr := do
 postfix operators applied to it. `h` is the relative height of the type
 name. -/
 partial def compoundLitOps (l : Loc) (ty : TypeName) (h : Nat) : P Expr := do
+  let b ← loc
   let (init, hi) ← measured initList
-  postfixOps (.compoundLit (← fin l) ty init) (max h hi + 1)
+  let b ← fin b
+  postfixOps (.compoundLit (← fin l) ty init b) (max h hi + 1)
 
 /-- A postfix expression. A parenthesised type name here starts a compound
 literal (for example the operand of prefix `++`); a cast is not a postfix
@@ -881,37 +1049,45 @@ partial def typeOrUnary : P (Sum TypeName Expr) := do
   return .inr (← nest unary)
 
 partial def unary : P Expr := do
-  let l ← loc
-  match ← peek with
-  | .punct .inc => advance; let x ← nest unary; return .unary (← fin l) .preInc x
-  | .punct .dec => advance; let x ← nest unary; return .unary (← fin l) .preDec x
-  | .punct .amp => advance; let x ← nest castExpr; return .unary (← fin l) .addrOf x
-  | .punct .star => advance; let x ← nest castExpr; return .unary (← fin l) .deref x
-  | .punct .plus => advance; let x ← nest castExpr; return .unary (← fin l) .plus x
-  | .punct .minus => advance; let x ← nest castExpr; return .unary (← fin l) .neg x
-  | .punct .tilde => advance; let x ← nest castExpr; return .unary (← fin l) .bitNot x
-  | .punct .bang => advance; let x ← nest castExpr; return .unary (← fin l) .lognot x
+  -- The location only at a unary operator (`loc` in each arm): it is a
+  -- new object.
+  match (← peek) with
+  | .punct .inc => let l ← loc; advance; let x ← nest unary; return .unary (← fin l) .preInc x
+  | .punct .dec => let l ← loc; advance; let x ← nest unary; return .unary (← fin l) .preDec x
+  | .punct .amp => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .addrOf x
+  | .punct .star => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .deref x
+  | .punct .plus => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .plus x
+  | .punct .minus => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .neg x
+  | .punct .tilde => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .bitNot x
+  | .punct .bang => let l ← loc; advance; let x ← nest castExpr; return .unary (← fin l) .lognot x
   | .punct .ampamp =>
-    fail "unsupported.label-address" "the address of a label ('&&label') is not supported"
+    let l ← loc
+    gnuOnly "taking the address of a label ('&&label')"
+    advance
+    let (_, n) ← expectIdent "after '&&'"
+    return .labelAddr (← fin l) n
   | .kw .sizeof =>
+    let l ← loc
     advance
     match ← typeOrUnary with
     | .inl ty => return .sizeofType (← fin l) ty
     | .inr e => return .sizeofExpr (← fin l) e
   | .kw .alignof =>
+    let l ← loc
     advance
     expectPunct .lparen "after '_Alignof'"
     let ty ← typeName
     expectPunct .rparen
     return .alignofType (← fin l) false ty
   | .kw .gnuAlignof =>
+    let l ← loc
     advance
     match ← typeOrUnary with
     | .inl ty => return .alignofType (← fin l) true ty
     | .inr e => return .alignofExpr (← fin l) e
-  | .kw .extension => advance; let x ← withExt (nest castExpr); return .extension (← fin l) x
-  | .kw .real => advance; let x ← nest castExpr; return .realImag (← fin l) false x
-  | .kw .imag => advance; let x ← nest castExpr; return .realImag (← fin l) true x
+  | .kw .extension => let l ← loc; advance; let x ← withExt (nest castExpr); return .extension (← fin l) x
+  | .kw .real => let l ← loc; advance; let x ← nest castExpr; return .realImag (← fin l) false x
+  | .kw .imag => let l ← loc; advance; let x ← nest castExpr; return .realImag (← fin l) true x
   | _ => postfixExpr
 
 partial def castExpr : P Expr := do
@@ -1130,7 +1306,8 @@ partial def structMember : P StructMember := do
       let dl ← loc
       let d ← if (← isPunct .colon) then pure none else some <$> declarator false
       let w ← if (← tryPunct .colon) then some <$> constExpr else pure none
-      let a ← attributes
+      -- GNU attributes only, as after an init-declarator (#389).
+      let a ← attributes (gnuOnly := true)
       decls := decls.push (.mk (← fin dl) d w a)
       if !(← tryPunct .comma) then break
   expectPunct .semi "after member declaration"
@@ -1157,6 +1334,8 @@ partial def enumSpec (kw : Loc) : P EnumSpec := nest do
       let mut es := #[]
       repeat
         let (l, n) ← expectIdent "in enumerator list"
+        if gccBuiltinKeywords.contains n then
+          fail "parse.expected" s!"expected an enumerator, found '{n}', a keyword in GCC"
         let a ← attributes
         let v ← if (← tryPunct .assign) then some <$> constExpr else pure none
         declareName n false
@@ -1172,13 +1351,15 @@ partial def enumSpec (kw : Loc) : P EnumSpec := nest do
   let trailing ← if enumerators.isSome then attributes else pure #[]
   return .mk attrs tag underlying enumerators trailing close
 
-partial def staticAssertBody : P (Expr × Option StrLit) := do
+partial def staticAssertBody : P (Expr × Option (Loc × StrLit)) := do
   advance  -- `_Static_assert`
   expectPunct .lparen "after '_Static_assert'"
   let c ← constExpr
   let msg ← do
     if (← tryPunct .comma) then
-      some <$> stringLiteral "as the static assertion message"
+      let ml ← loc
+      let m ← stringLiteral "as the static assertion message"
+      pure (some (← fin ml, m))
     else
       if (← dialect).std != .c23 then
         report (← loc) "parse.static-assert-message"
@@ -1195,13 +1376,16 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
   let mut sawType := false
   repeat
     let t ← peekTok
-    let l ← loc
+    -- The location only at a specifier (`loc` in each arm): it is a new
+    -- object, and the token that ends the specifiers is not one.
     let storage (s : StorageClass) : P (Array DeclSpec) := do
+      let l ← loc
       if !allowStorage then
         fail "parse.storage-class" "storage-class specifier not allowed here"
       advance
       return specs.push (.storage l s)
     let base (b : BaseTypeSpec) : P (Array DeclSpec) := do
+      let l ← loc
       advance
       return specs.push (.type (.base l b))
     match t.kind with
@@ -1240,31 +1424,37 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | .decimalFloat => specs ← base .decimalFloat; sawType := true
       | .autoType => specs ← base .autoType; sawType := true
       | .struct =>
+        let l ← loc
         advance
         let ss ← structSpec false l
         specs := specs.push (.type (.struct (← fin l) ss)); sawType := true
       | .union =>
+        let l ← loc
         advance
         let ss ← structSpec true l
         specs := specs.push (.type (.struct (← fin l) ss)); sawType := true
       | .enum =>
+        let l ← loc
         advance
         let es ← enumSpec l
         specs := specs.push (.type (.enum (← fin l) es)); sawType := true
-      | .typeof | .typeofUnqual =>
+      | .typeof | .typeofStd | .typeofUnqual =>
+        let l ← loc
         advance
         let unqual := k == .typeofUnqual
+        let std := k != .typeof
         expectPunct .lparen "after 'typeof'"
         if (← startsTypeName (← peek)) then
           let ty ← typeName
           expectPunct .rparen
-          specs := specs.push (.type (.typeofType (← fin l) unqual ty))
+          specs := specs.push (.type (.typeofType (← fin l) unqual std ty))
         else
           let e ← nest expr
           expectPunct .rparen
-          specs := specs.push (.type (.typeofExpr (← fin l) unqual e))
+          specs := specs.push (.type (.typeofExpr (← fin l) unqual std e))
         sawType := true
       | .atomic =>
+        let l ← loc
         advance
         if (← isPunct .lparen) then
           advance
@@ -1272,12 +1462,13 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
           expectPunct .rparen
           specs := specs.push (.type (.atomic (← fin l) ty)); sawType := true
         else specs := specs.push (.qual l .atomic)
-      | .const => advance; specs := specs.push (.qual l .const)
-      | .volatile => advance; specs := specs.push (.qual l .volatile)
-      | .restrict => advance; specs := specs.push (.qual l .restrict)
-      | .inline => advance; specs := specs.push (.func l .inline)
-      | .noreturn => advance; specs := specs.push (.func l .noreturn)
+      | .const => let l ← loc; advance; specs := specs.push (.qual l .const)
+      | .volatile => let l ← loc; advance; specs := specs.push (.qual l .volatile)
+      | .restrict => let l ← loc; advance; specs := specs.push (.qual l .restrict)
+      | .inline => let l ← loc; advance; specs := specs.push (.func l .inline)
+      | .noreturn => let l ← loc; advance; specs := specs.push (.func l .noreturn)
       | .alignas =>
+        let l ← loc
         advance
         expectPunct .lparen "after '_Alignas'"
         if (← startsTypeName (← peek)) then
@@ -1294,6 +1485,7 @@ partial def declSpecs (allowStorage : Bool) : P (Array DeclSpec) := do
       | _ => break
     | .ident n =>
       if !sawType && (← isTypedefName n) then
+        let l ← loc
         advance
         specs := specs.push (.type (.typedefName l n))
         sawType := true
@@ -1368,13 +1560,14 @@ the scope a function definition's body sees. -/
 partial def declaratorScope (abstractOk : Bool) : P (Declarator × Option ParamScope) := nest do
   let mut ptrs := #[]
   repeat
+    -- The location only at a `*`: it is a new object.
+    if !(← isPunct .star) then break
     let l ← loc
-    if (← tryPunct .star) then
-      -- C23 attributes directly after the `*` (C23 6.7.6.1).
-      let std ← stdAttrSeq
-      let (qs, as) ← qualifiers
-      ptrs := ptrs.push (.mk (← fin l) qs (std ++ as))
-    else break
+    advance
+    -- C23 attributes directly after the `*` (C23 6.7.6.1).
+    let std ← stdAttrSeq
+    let (qs, as) ← qualifiers
+    ptrs := ptrs.push (.mk (← fin l) qs (std ++ as))
   let (direct, scope) ← directDeclarator abstractOk
   return (.mk ptrs direct, scope)
 
@@ -1383,6 +1576,9 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
   let ((d0, scope0), h0) ← measured do
     match ← peek with
     | .ident n =>
+      -- (A builtin that GCC parses as a keyword, #477.)
+      if gccBuiltinKeywords.contains n then
+        fail "parse.expected" s!"expected a declarator, found '{n}', a keyword in GCC"
       advance
       let as ← stdAttrSeq
       pure (DirectDecl.name (← fin l) n as, none)
@@ -1390,7 +1586,9 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
       if abstractOk && (← parenStartsParams) then pure (.abstract, none)
       else
         advance
-        let as ← attributes
+        -- GNU attributes only: C23 ones cannot follow the `(` (GCC 14
+        -- rejects `int ([[gnu::unused]] g);`, #389).
+        let as ← attributes (gnuOnly := true)
         let (inner, scope) ← declaratorScope abstractOk
         expectPunct .rparen "to close the declarator"
         pure (.paren (← fin l) as inner, scope)
@@ -1409,7 +1607,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
       let isStatic ← if isStatic1 then pure true else tryKw .static
       let (size, hs) ← measured do
         if (← isPunct .star) && (← peekAt 1) == .punct .rbracket then
-          advance; pure ArraySize.star
+          let l ← loc; advance; pure (ArraySize.star l)
         else if (← isPunct .rbracket) then pure .none
         else pure (.expr (← assignExpr))
       -- Both productions with `static` require a size (C11 6.7.6.2p1).
@@ -1441,10 +1639,13 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
 partial def params : P Params := do
   if (← isPunct .rparen) then return .empty
   if (← isPunct .ellipsis) then
-    advance
-    if (← dialect).std != .c23 then
+    -- Before C23 a GNU extension, which GCC 14 accepts in every dialect
+    -- (`-pedantic` warns): an error in the ISO dialects, as
+    -- `-pedantic-errors` makes it (#389).
+    if (← dialect).std != .c23 && !(← gnuAllowed) then
       report (← loc) "parse.variadic-without-named"
-        "a variadic function needs a named parameter before '...' (before C23)"
+        "a variadic function needs a named parameter before '...' (before C23; a GNU extension)"
+    advance
     return .prototype #[] true
   -- A K&R identifier list.
   if let .ident n := ← peek then
@@ -1454,6 +1655,8 @@ partial def params : P Params := do
         let mut names := #[]
         repeat
           let (l, n) ← expectIdent "in identifier list"
+          if gccBuiltinKeywords.contains n then
+            fail "parse.expected" s!"expected a parameter name, found '{n}', a keyword in GCC"
           names := names.push (l, n)
           if !(← tryPunct .comma) then break
         return .identList names
@@ -1518,14 +1721,17 @@ partial def stripParens : DirectDecl → DirectDecl
   | .paren _ _ (.mk #[] d) => stripParens d
   | d => d
 
-/-- An optional `asm("name")` label after a declarator. -/
-partial def asmLabel : P (Option StrLit) := do
+/-- An optional `asm("name")` label after a declarator, with the place of
+its string literal. -/
+partial def asmLabel : P (Option (Loc × StrLit)) := do
   if (← isKw .asm) then
     advance
     expectPunct .lparen "after 'asm'"
+    let ml ← loc
     let s ← stringLiteral "in an asm label"
+    let ml ← fin ml
     expectPunct .rparen
-    return some s
+    return some (ml, s)
   return none
 
 /-- Declare the names of a declaration in the current scope. -/
@@ -1543,7 +1749,11 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
   let mut lead : Array Attribute := #[]
   repeat
     let lbl ← asmLabel
-    let as ← attributes
+    -- GNU attributes only: C23 ones appertain to a declarator's name or
+    -- suffix (`directDeclarator`) and cannot follow the whole declarator,
+    -- as after a parenthesised one (GCC 14 rejects `int (g) [[gnu::unused]];`,
+    -- #389).
+    let as ← attributes (gnuOnly := true)
     declareDeclarator specs d
     let init ← if (← tryPunct .assign) then some <$> initializer else pure none
     out := out.push (.mk (← fin l) lead d lbl as init)
@@ -1552,7 +1762,8 @@ partial def initDeclarators (specs : Array DeclSpec) (first : Declarator) (first
     -- Attributes before a later declarator apply to it (GCC); they are kept
     -- where they were written, as their arguments can declare names that
     -- the declarator sees.
-    lead ← attributes
+    -- (GNU ones only, as after it: GCC 14 rejects `int a, [[gnu::unused]] b;`.)
+    lead ← attributes (gnuOnly := true)
     d ← declarator false
   expectPunct .semi "after declaration"
   return out
@@ -1701,7 +1912,23 @@ partial def blockItem : P BlockItem := do
     -- They are read once and handed to the declaration: re-reading them
     -- could see bindings that their own arguments introduced.
     let start ← loc
-    let as ← attributes
+    -- (As `attributes`, noting whether there is a GNU specifier, even an
+    -- empty one, `__attribute__(())`.)
+    let mut as := #[]
+    let mut gnu := false
+    repeat
+      if (← isKw .attribute) then
+        gnu := true
+        as := as ++ (← attributes (gnuOnly := true))
+      else if (← atStdAttr) then as := as ++ (← stdAttrSpec)
+      else break
+    -- A GNU attribute specifier makes the block item a declaration, as in
+    -- GCC 14, whatever follows but a `;` (an attribute statement): its
+    -- attributes are declaration specifiers, and without a type specifier
+    -- the declaration has implicit `int` (`__attribute__((unused)) f();`,
+    -- #389).
+    if gnu && !(← isPunct .semi) then
+      return .decl (← declaration as start)
     let isLabel ← do
       if let .ident _ := ← peek then pure ((← peekAt 1) == .punct .colon) else pure false
     if !isLabel && (← startsDeclSpec (← peek)) then
@@ -1722,7 +1949,8 @@ partial def extensionStartsDecl : P Bool := do
 /-- The statement after attributes `as`, which start at `start`: a null
 statement, an expression statement or a labeled statement keeps them (and
 starts at `start`); on other statements they are ignored with a warning, as
-GCC does. -/
+GCC does. (In a block, GNU attributes not followed by `;` begin a
+declaration instead, `blockItem`; #389.) -/
 partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt := do
   let l ← loc
   if (← tryPunct .semi) then return .expr { (← fin l) with first := start.first } as none
@@ -1738,7 +1966,16 @@ partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt :=
   | st =>
     if !as.isEmpty then
       warn l "parse.ignored-attribute" "attributes at the beginning of this statement are ignored"
-    return st
+    -- GCC 14 checks their C23 syntax all the same (`[[gnu::noreturn(1)]]
+    -- return;` is an error; #376 review), those GCC knows on x86-64 only
+    -- (`x86AttrArities`) on that target (#389).
+    for .mk al ns name args std in as do
+      if std then
+        if let some m := c23AttrSyntaxError? ns name args (← get).x86 then
+          report al "attr.bad-argument" m
+    -- (Kept, for their arguments: GCC types `assume`'s, #520.)
+    if as.isEmpty then return st
+    return .attributed { st.loc with first := start.first } as st
 
 /-- Skip to the end of the current statement after an error: past the next
 `;` at the same brace level, or to (not past) a `}` that closes the
@@ -1774,7 +2011,7 @@ partial def statement : P Stmt := nest do
       let as ← attributes (gnuOnly := true)
       let body ← labeledBody
       return .labeled (← fin l) n as body
-    exprStatement
+    exprStatementAt l
   | .kw .case =>
     advance
     let lo ← constExpr
@@ -1860,7 +2097,11 @@ partial def statement : P Stmt := nest do
   | .kw .goto =>
     advance
     if (← isPunct .star) then
-      fail "unsupported.computed-goto" "computed 'goto *' is not supported"
+      gnuOnly "a computed goto ('goto *expr;')"
+      advance
+      let e ← expr
+      expectPunct .semi "after 'goto *'"
+      return .computedGoto (← fin l) e
     let (_, n) ← expectIdent "after 'goto'"
     expectPunct .semi "after 'goto'"
     return .goto (← fin l) n
@@ -1892,7 +2133,7 @@ partial def statement : P Stmt := nest do
     if (← atStdAttr) then
       let as ← stdAttrSpec
       return ← attributedStatement as l
-    exprStatement
+    exprStatementAt l
 
 /-- The statement after a label. C17 requires a statement; a declaration
 directly after a label is an error before C23. -/
@@ -1901,8 +2142,8 @@ partial def labeledBody : P Stmt := do
     fail "parse.label-at-end" "a label must be followed by a statement"
   statement
 
-partial def exprStatement : P Stmt := do
-  let l ← loc
+/-- An expression statement that starts at `l`, the current token. -/
+partial def exprStatementAt (l : Loc) : P Stmt := do
   let e ← expr
   expectPunct .semi "after expression"
   return .expr (← fin l) #[] (some e)
@@ -2112,8 +2353,9 @@ def liftPragmas (toks : Array Token) :
 /-- Parse a token stream. A stream that does not end in `.eof` (only the
 lexer guarantees one) gets an end-of-file token after its last token. Also
 returns the tokens that the tree's locations index (`Loc.first`,
-`Loc.last`): the stream, with that end-of-file token. -/
-def parseFull (d : Dialect) (toks : Array Token) :
+`Loc.last`): the stream, with that end-of-file token. `x86`: the target is
+x86-64 (`PCold.x86`). -/
+def parseFull (d : Dialect) (toks : Array Token) (x86 : Bool := false) :
     TranslationUnit × Array Diagnostic × Array Token :=
   let toks := match toks.back? with
     | some t =>
@@ -2121,30 +2363,124 @@ def parseFull (d : Dialect) (toks : Array Token) :
       else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
     | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
   let (out, lifted, orig, liftedAt) := liftPragmas toks
-  let s0 : PState := { toks := out, dialect := d, lifted, orig, liftedAt }
+  let s0 : PState := { toks := out, cold := { dialect := d, x86, lifted, orig, liftedAt } }
   match translationUnit.run s0 with
-  | .ok tu s => ({ tu with extRegions := s.extRegions }, s.diags, toks)
-  | .error e s => ({ decls := #[] }, s.diags.push e.diag, toks)
+  | .ok tu s => ({ tu with extRegions := s.extRegions, sections := sectionsOf toks }, s.diags, toks)
+  | .error e s => ({ decls := #[], sections := sectionsOf toks }, s.diags.push e.diag, toks)
+
+/-- The contexts that `parseLogged` records: the name log, and each
+token's context (`Context.pack`; 0 for a token never consumed). -/
+structure ParseLog where
+  nameLog : Array (String × Nat) := #[]
+  ctxAt : Array Nat := #[]
+  /-- Every attribute specifier, once, in order of its first token
+  (`PState.specifiers`). -/
+  specifiers : Array Loc := #[]
+  deriving Inhabited
+
+/-- The specifiers of `PState.specifiers`, sorted, each once. (By merge
+sort, `ArraySort.mergeSortBy`: they are recorded in order, with those
+parsed again after backtracking repeated, and `Array.qsort` is quadratic
+on sorted runs and on runs of equal elements. Specifiers with the same
+first and last tokens are equal.) -/
+def sortSpecifiers (ls : Array Loc) : Array Loc :=
+  let ls := ArraySort.mergeSortBy
+    (fun a b => a.first < b.first || (a.first == b.first && a.last < b.last)) ls
+  ls.foldl (init := #[]) fun acc l =>
+    match acc.back? with
+    | some p => if p.first == l.first && p.last == l.last then acc else acc.push l
+    | none => acc.push l
+
+/-- `parseFull`, also recording the context of every token (`ParseLog`),
+for the reconstruction test: the bindings of names when it was consumed,
+replayed from the name log, the open scopes and `__extension__`. -/
+def parseLogged (d : Dialect) (toks : Array Token) (x86 : Bool := false) :
+    TranslationUnit × Array Diagnostic × Array Token × ParseLog :=
+  let toks := match toks.back? with
+    | some t =>
+      if t.kind == .eof then toks
+      else toks.push { t with kind := .eof, gnuOnly := none, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  let (out, lifted, orig, liftedAt) := liftPragmas toks
+  let s0 : PState := { toks := out, cold := { dialect := d, x86, lifted, orig, liftedAt, log := true,
+                                                ctxAt := Array.replicate toks.size 0 } }
+  match translationUnit.run s0 with
+  | .ok tu s => ({ tu with extRegions := s.extRegions, sections := sectionsOf toks }, s.diags, toks,
+                 { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
+  | .error e s => ({ decls := #[], sections := sectionsOf toks }, s.diags.push e.diag, toks,
+                    { nameLog := s.nameLog, ctxAt := s.ctxAt, specifiers := sortSpecifiers s.specifiers })
+
+/-- The grammar entry points that the reconstruction test re-parses a
+node's text with. -/
+inductive Entry where
+  | expr
+  | stmt
+  /-- A statement that is a block item (`blockItem`: after attributes,
+  say). -/
+  | blockItem
+  | externalDecl
+  deriving DecidableEq, Repr, Inhabited
+
+/-- What `reparse` gives. -/
+inductive Reparsed where
+  | expr (e : Expr)
+  | stmt (s : Stmt)
+  | externalDecl (d : ExternalDecl)
+
+/-- Parse `toks` (the lexed text of a node) with the grammar entry point
+`entry`, in a context: the innermost bindings of names `top` (as
+`Names.top`), `scopes` open scopes, and GNU syntax allowed or not (`ext`,
+as under `__extension__`). The tokens must all be consumed, without an
+error: otherwise the first error (`parse.reparse` when the text continues
+after the node). -/
+def reparse (d : Dialect) (toks : Array Token) (entry : Entry) (top : HashMap String Nat)
+    (scopes : Nat) (ext : Bool) : Except Diagnostic Reparsed :=
+  let toks := match toks.back? with
+    | some t => if t.kind == .eof then toks else toks.push { t with kind := .eof, stop := 0, pp := 0 }
+    | none => #[{ kind := .eof, pos := { file := "<empty>", line := 1, col := 1 } }]
+  -- The context's bindings are read, not written (`Names.base`): the
+  -- caller keeps them for the next node. (Without the target, the
+  -- x86-64-only attribute checks, `PCold.x86`, are not made: they can only
+  -- reject.)
+  let s0 : PState := { toks, cold := { dialect := d }, names := { base := top }, scopeNames := Array.replicate (max scopes 1) #[],
+                       ext }
+  let go : P Reparsed := do
+    let r ← match entry with
+      | .expr => Reparsed.expr <$> expr
+      | .stmt => Reparsed.stmt <$> statement
+      | .blockItem => do
+        match ← blockItem with
+        | .stmt s => pure (Reparsed.stmt s)
+        | .decl _ => fail "parse.reparse" "the text is a declaration, not a statement"
+      | .externalDecl => Reparsed.externalDecl <$> externalDecl
+    if (← peek) != .eof then fail "parse.reparse" s!"the text continues after it, at {describe (← peek)}"
+    return r
+  match go.run s0 with
+  | .ok r s =>
+    match s.diags.find? (·.severity == .error) with
+    | some dg => .error dg
+    | none => .ok r
+  | .error e _ => .error e.diag
 
 /-- Parse a token stream (`parseFull` without the tokens). -/
-def parse (d : Dialect) (toks : Array Token) : TranslationUnit × Array Diagnostic :=
-  let (tu, ds, _) := parseFull d toks
+def parse (d : Dialect) (toks : Array Token) (x86 : Bool := false) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseFull d toks x86
   (tu, ds)
 
 /-- Lex and parse preprocessed text. Also returns the files that line
 markers flagged as system headers. -/
-def parseTextFull (d : Dialect) (file text : String) :
+def parseTextFull (d : Dialect) (file text : String) (x86 : Bool := false) :
     TranslationUnit × Array Diagnostic × Std.HashSet String :=
   let (toks, lexDiags) := lex d file text
   let ds := lexDiags.map fun ld =>
     Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
   let sys := systemFiles toks
-  let (tu, pds) := parse d toks
+  let (tu, pds) := parse d toks x86
   (tu, ds ++ pds, sys)
 
 /-- Lex and parse preprocessed text. -/
-def parseText (d : Dialect) (file text : String) : TranslationUnit × Array Diagnostic :=
-  let (tu, ds, _) := parseTextFull d file text
+def parseText (d : Dialect) (file text : String) (x86 : Bool := false) : TranslationUnit × Array Diagnostic :=
+  let (tu, ds, _) := parseTextFull d file text x86
   (tu, ds)
 
 end LeanCFrontend.Syntax

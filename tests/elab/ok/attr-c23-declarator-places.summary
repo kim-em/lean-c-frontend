@@ -1,0 +1,9 @@
+composite #1 struct s: size 4, align 4
+  m: int : 3 at byte 0 (unit 0+4, bit 0)
+object a: int, external linkage, tentative definition, align 4
+object b: int, external linkage, tentative definition, align 4
+object c: int [2], external linkage, tentative definition, align 4
+object d: int (*)[3], external linkage, tentative definition, align 8
+object f: int *, external linkage, tentative definition, align 8
+object g: int, external linkage, tentative definition, align 4
+function e: void (void), external linkage, no definition

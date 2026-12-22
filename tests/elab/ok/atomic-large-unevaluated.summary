@@ -1,0 +1,45 @@
+composite #1 struct big: size 32, align 1
+  c: char [32] at byte 0
+composite #2 struct pk: size 9, align 1, packed
+  c: char at byte 0
+  p: int * at byte 1
+object a: _Atomic(struct big), external linkage, tentative definition, align 1
+object b: struct big, external linkage, tentative definition, align 1
+object ld: _Atomic(long double), external linkage, tentative definition, align 16
+object i: _Atomic(__int128), external linkage, tentative definition, align 16
+object pk: struct pk, external linkage, tentative definition, align 1
+object t1: struct big, external linkage, tentative definition, align 1
+object t2: long double, external linkage, tentative definition, align 16
+object t3: __int128, external linkage, tentative definition, align 16
+object s1: unsigned long, external linkage, definition, align 8
+  data: int8 32
+object s2: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object s3: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object s4: unsigned long, external linkage, definition, align 8
+  data: int8 1
+object s5: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object s6: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object s7: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object s8: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object s9: unsigned long, external linkage, definition, align 8
+  data: int8 1
+object s10: unsigned long, external linkage, definition, align 8
+  data: int8 8
+object s11: unsigned long, external linkage, definition, align 8
+  data: int8 1
+object s12: unsigned long, external linkage, definition, align 8
+  data: int8 4
+object s13: unsigned long, external linkage, definition, align 8
+  data: int8 16
+object g1: int, external linkage, definition, align 4
+  data: int4 1
+object g2: int, external linkage, definition, align 4
+  data: int4 1
+object g3: int, external linkage, definition, align 4
+  data: int4 1

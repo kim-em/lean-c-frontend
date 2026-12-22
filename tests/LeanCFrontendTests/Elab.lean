@@ -236,6 +236,30 @@ def review2 : List TestCase :=
    checkEq "a conflicting section is ignored with a warning"
      (warningIds gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
      ["attr.section-conflict"],
+   -- GCC ignores these attributes on a parameter with a warning (#140),
+   -- in a prototype and on a K&R parameter; `noreturn` not on a function
+   -- pointer, which it may describe, and `unused` and `mode` are honoured.
+   checkEq "attributes ignored on parameters are warned about"
+     (warningIds gnu17 ("void g(void) {}\n" ++
+       "void h(int a __attribute__((weak)), int b __attribute__((alias(\"g\"))), " ++
+       "int c __attribute__((visibility(\"hidden\"))), __attribute__((used)) int d, " ++
+       "int e __attribute__((tls_model(\"initial-exec\"))), int f __attribute__((noreturn)), " ++
+       "int __attribute__((always_inline)), int h __attribute__((noinline, gnu_inline)), " ++
+       "void (*cb)(void) __attribute__((noreturn)), int u __attribute__((unused, mode(DI))));\n" ++
+       "void k(x) int x __attribute__((used)); { (void)x; }"))
+     ["attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored",
+      "attr.ignored", "attr.ignored", "attr.ignored", "attr.ignored"],
+   -- A C23 section attribute after the type specifiers appertains to the
+   -- type: ignored with a warning, as GCC does (#140 review).
+   checkEq "a C23 section on the type is ignored, on a typedef and on an object"
+     (warningIds { std := .c23, gnu := true } "typedef int [[gnu::section(\".x\")]] T;\nint [[gnu::section(\".y\")]] v;\nT t;")
+     ["attr.ignored", "attr.ignored"],
+   checkEq "a C23 section on the type gives the object none"
+     (objectSymbols { std := .c23, gnu := true } "int [[gnu::section(\".y\")]] v; int [[gnu::section(\".z\")]] w [[gnu::section(\".w\")]];")
+     [("v", "v", none), ("w", "w", some ".w")],
+   checkEq "a section on a typedef is an error"
+     (errorIds gnu17 "typedef int T __attribute__((section(\".x\")));\n__attribute__((section(\".y\"))) typedef void F(void);\nT t;")
+     ["attr.section-not-allowed", "attr.section-not-allowed"],
    checkEq "the first section is kept"
      (objectSymbols gnu17 "int x __attribute__((section(\".a\"))); extern int x __attribute__((section(\".b\")));")
      [("x", "x", some ".a")],
@@ -323,8 +347,8 @@ def asmNames : List TestCase :=
         | .mk (.var (.global s (some _))) t c l => .mk (.var (.global s (some "zz"))) t c l
         | e => e
       let rec rw : Ast.Expr → Ast.Expr
-        | .mk (.conv k x a b) t c l => .mk (.conv k (rw x) a b) t c l
-        | .mk (.call fn args ft) t c l => .mk (.call (rw fn) args ft) t c l
+        | .mk (.conv k x a b _) t c l => .mk (.conv k (rw x) a b []) t c l
+        | .mk (.call fn args ft g) t c l => .mk (.call (rw fn) args ft g) t c l
         | e => ren e
       let fixS : Ast.Stmt → Ast.Stmt
         | .block ls ss => .block ls (ss.map fun | .ret (some e) => .ret (some (rw e)) | s => s)
@@ -353,11 +377,213 @@ def asmNames : List TestCase :=
    check "the other names survive the JSON round trip"
      ((JsonCodec.roundTrip (progOf "int g(void) __asm__(\"f\") __attribute__((weak)); inline int f(void) { return 1; } int h(void) { return g(); }")).toOption.isSome)]
 
+/-! ## Kept conditions (#367) -/
+
+/-- The typed scalar of the object `n` of `text`. -/
+def typedScalar (text n : String) : Option Ast.Expr :=
+  match ((progOf text).globals.find? (·.name == n)).bind (·.init) with
+  | some { typed := .scalar e, .. } => some e
+  | _ => none
+
+/-- The global symbols an expression names, in order. -/
+def namedSyms (e : Ast.Expr) : Array String :=
+  Ast.foldE (fun a x => match x.node with
+    | .var (.global s _) => a.push s
+    | _ => a) (fun a _ => a) #[] e
+
+/-- A conditional with a constant condition in a static initialiser keeps
+its condition: a pointer one as the pointer constant (`&f`, `(F)1`), at
+file and block scope; an arithmetic one as 1 or 0. One whose address only
+a later declaration makes an undefined weak one is kept as 1, the truth
+it had where the initialiser was, so that the checker accepts the program
+(`Elab.foldWeakInit`). -/
+def keptConditions : List TestCase :=
+  let fp := "typedef void (*F)(void); void f(void) {} int obj; "
+  let condOf (e : Option Ast.Expr) : Option Ast.Expr := e.bind fun e => match e.node with
+    | .cond c _ _ => some c
+    | _ => none
+  [checkEq "&f ? f : 0 keeps &f"
+     ((condOf (typedScalar (fp ++ "F p = &f ? f : 0;") "p")).map fun c => (c.node matches .addrOf .., namedSyms c))
+     (some (true, #["f"])),
+   checkEq "(F)&obj ? 0 : f keeps (F)&obj"
+     ((condOf (typedScalar (fp ++ "F p = (F)&obj ? 0 : f;") "p")).map namedSyms) (some #["obj"]),
+   checkEq "(F)1 ? f : 0 keeps (F)1"
+     ((condOf (typedScalar (fp ++ "F p = (F)1 ? f : 0;") "p")).map fun c => match c.node with
+       | .conv .intToPointer (.mk (.intConst 1) ..) .. => true
+       | _ => false) (some true),
+   checkEq "a block-scope static keeps its condition"
+     ((condOf (typedScalar (fp ++ "F g(void) { static F b = (void *)f ? f : 0; return b; }") "b")).map namedSyms)
+     (some #["f"]),
+   -- (Its truth is computed from its operands' evaluations, which the
+   -- fold shares, #396.)
+   checkEq "a condition under a conversion and arithmetic keeps its own condition"
+     ((condOf (typedScalar (fp ++ "int *p = (char *)(&obj ? &obj : 0) + 1 ? &obj : 0;") "p")).map fun c =>
+       match c.node with
+       | .ptrAdd (.mk (.conv .pointerToPointer (.mk (.cond (.mk (.addrOf _) ..) _ _) ..) ..) ..) .. => true
+       | _ => false) (some true),
+   checkEq "a condition that leaves its object through a char * conversion is not constant"
+     (errorIds c17 "int a[2], obj; int *p = ((char *)(a + 2) + 1 ? &obj : 0) ? &obj : 0;")
+     ["init.not-constant"],
+   checkEq "an arithmetic condition is its value"
+     ((condOf (typedScalar (fp ++ "int *p = !f ? 0 : &obj;") "p")).map (·.node matches .intConst 0))
+     (some true),
+   check "a condition only a later declaration makes weak is kept as 1, and checks"
+     (let p := progOf "int x; extern int g; int *p = &g ? &x : 0; extern int g __attribute__((weak));"
+      let c := match (p.globals.find? (·.name == "p")).bind (·.init) with
+        | some { typed := .scalar (.mk (.cond c _ _) ..), flat, .. } => some (c.node, flat)
+        | _ => none
+      (match c with
+       | some (.intConst 1, #[.addr "x" 0]) => true
+       | _ => false) && (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome)]
+
+/-! ## Folded round trips record the source's conversions (#451) -/
+
+/-- The `replaced` record of every conversion of an expression that has
+one, outermost first. -/
+def replacedOf (e : Ast.Expr) : Array (ConvKind × List ConvKind) :=
+  Ast.foldE (fun a x => match x.node with
+    | .conv k _ _ _ rp => if rp.isEmpty then a else a.push (k, rp)
+    | _ => a) (fun a _ => a) #[] e
+
+/-- The flattened initialiser of the object `n` of `p`. -/
+def flatOf (p : Program) (n : String) : Option (Array DataItem) :=
+  ((p.globals.find? (·.name == n)).bind (·.init)).map (·.flat)
+
+/-- `p` with the outermost conversion of the scalar initialiser of `n`
+recording `rp` (and, with `k`, of that kind). -/
+def withReplaced (p : Program) (n : String) (rp : List ConvKind) : Program :=
+  let mark : Ast.Expr → Ast.Expr
+    | .mk (.conv k x c f _) T cat loc => .mk (.conv k x c f rp) T cat loc
+    | e => e
+  { p with globals := p.globals.map fun g =>
+      if g.name != n then g else
+      { g with init := g.init.map fun gi => match gi.typed with
+          | .scalar e => { gi with typed := .scalar (mark e) }
+          | _ => gi } }
+
+/-- Whether the checker accepts `p` (on x86-64). -/
+def checks (p : Program) : Bool := (Check.checkWellTyped Target.x86_64_linux p).toOption.isSome
+
+/-- An address converted to an integer and back in a static initialiser
+is folded to a pointer constant, a `pointerToPointer` conversion that
+records the source's conversions it replaces (`replaced`), in source
+order; the flattened value is that of the address. The checker accepts
+the record only on a `pointerToPointer` conversion in a static
+initialiser, and only of the form `pointerToInt`, integer conversions,
+`intToPointer`. -/
+def replacedConversions : List TestCase :=
+  let pre := "typedef int (*F)(int); static int impl(int x) { return x + 1; } int obj; int g; int a[4]; "
+  let pi : List ConvKind := [.pointerToInt, .intToPointer]
+  let rec1 (src n : String) := (typedScalar (pre ++ src) n).map replacedOf
+  let top (src n : String) : Option (ConvKind × List ConvKind) := (typedScalar (pre ++ src) n).bind fun e =>
+    match e.node with
+    | .conv k _ _ _ rp => some (k, rp)
+    | _ => none
+  [checkEq "(F)(unsigned long)impl records pointerToInt, intToPointer"
+     (top "static F p = (F)(unsigned long)impl;" "p") (some (.pointerToPointer, pi)),
+   checkEq "(void *)(unsigned long)impl records pointerToInt, intToPointer"
+     (top "static void *q = (void *)(unsigned long)impl;" "q") (some (.pointerToPointer, pi)),
+   checkEq "(F)(unsigned long)&obj records pointerToInt, intToPointer"
+     (top "static F r = (F)(unsigned long)&obj;" "r") (some (.pointerToPointer, pi)),
+   checkEq "the operand is the address, as written"
+     ((typedScalar (pre ++ "static F p = (F)(unsigned long)impl;") "p").map fun e => match e.node with
+       | .conv .pointerToPointer (.mk (.conv .functionDecay (.mk (.var (.global "impl" _)) ..) _ _ []) ..) true false _ => true
+       | _ => false) (some true),
+   checkEq "the flattened values are unchanged"
+     (let p := progOf (pre ++ "static F p = (F)(unsigned long)impl; static void *q = (void *)(unsigned long)impl; static F r = (F)(unsigned long)&obj;")
+      (flatOf p "p", flatOf p "q", flatOf p "r"))
+     (some #[.addr "impl" 0], some #[.addr "impl" 0], some #[.addr "obj" 0]),
+   check "the checker accepts the reproducers"
+     (checks (progOf (pre ++ "static F p = (F)(unsigned long)impl; static void *q = (void *)(unsigned long)impl; static F r = (F)(unsigned long)&obj;"))),
+   checkEq "conversions between integers on the way are listed"
+     (top "static int *t = (int *)(long)(unsigned long)&obj;" "t") (some (.pointerToPointer, [.pointerToInt, .cast, .intToPointer])),
+   checkEq "an operand of arithmetic converted on the way"
+     (top "static int *x = (int *)((long)&g + 1UL - 1);" "x") (some (.pointerToPointer, [.pointerToInt, .usualArith, .intToPointer])),
+   -- (The folded address at an offset: `(char *)a + 4`, the conversion to
+   -- `char *` and the addition synthesised, without a record.)
+   -- (The trail is that of the address whose term survives, not of one
+   -- multiplied by 0 or cancelled out, Codex review of #451.)
+   checkEq "a term multiplied by 0 gives no conversions to the record"
+     (top "static int *z = (int *)(0UL * (unsigned long)(long)&g + (unsigned long)&g);" "z")
+     (some (.pointerToPointer, pi)),
+   checkEq "a cancelled term gives no conversions to the record"
+     (top "static int *z = (int *)((long)(unsigned long)&g - (long)&g + (unsigned long)(long)&obj);" "z")
+     (some (.pointerToPointer, [.pointerToInt, .cast, .intToPointer])),
+   checkEq "(int *)((long)a + 4): the outer conversion records the round trip"
+     (rec1 "static int *s = (int *)((long)a + 4);" "s") (some #[(.pointerToPointer, pi)]),
+   checkEq "(int *)((long)a + 4) is a + 4 bytes"
+     (flatOf (progOf (pre ++ "static int *s = (int *)((long)a + 4);")) "s") (some #[.addr "a" 4]),
+   checkEq "a kept condition inside the round trip"
+     ((typedScalar (pre ++ "static int *u = (int *)(long)(&g ? &g : 0);") "u").map fun e => match e.node with
+       | .conv .pointerToPointer (.mk (.cond (.mk (.addrOf _) ..) _ _) ..) _ _ rp => rp == pi
+       | _ => false) (some true),
+   checkEq "a round trip in the condition of a round trip's condition: one record each"
+     (rec1 "static int *v = ((int *)(long)((int *)(long)&g ? &g : 0) ? &g : 0);" "v")
+     (some #[(.pointerToPointer, pi), (.pointerToPointer, pi)]),
+   checkEq "a round trip in a conditional's selected arm and condition"
+     (rec1 "static int *w = (int *)(long)&g ? (int *)(long)&g : 0;" "w")
+     (some #[(.pointerToPointer, pi), (.pointerToPointer, pi)]),
+   check "the nested forms check"
+     (checks (progOf (pre ++ "static int *u = (int *)(long)(&g ? &g : 0); static int *v = ((int *)(long)((int *)(long)&g ? &g : 0) ? &g : 0); static int *w = (int *)(long)&g ? (int *)(long)&g : 0; static int *s = (int *)((long)a + 4);"))),
+   checkEq "an integer object holding a round trip"
+     (rec1 "static long n = (long)(int *)(long)&g;" "n") (some #[(.pointerToPointer, pi)]),
+   checkEq "a conversion the source wrote records nothing"
+     (rec1 "static F p = (F)impl; static int *s = (int *)&obj;" "s") (some #[]),
+   check "the record survives the JSON round trip"
+     (let p := progOf (pre ++ "static F p = (F)(unsigned long)impl;")
+      (JsonCodec.encodeString p).contains "\"replaced\"" && (JsonCodec.roundTrip p).toOption.isSome &&
+      match JsonCodec.decodeString (JsonCodec.encodeString p) with
+      | .ok p' => (p'.globals.find? (·.name == "p")).bind (·.init) |>.any fun gi => match gi.typed with
+        | .scalar e => replacedOf e == #[(.pointerToPointer, pi)]
+        | _ => false
+      | .error _ => false),
+   check "the checker refuses a record of another form"
+     (let p := progOf (pre ++ "static F p = (F)(unsigned long)impl;")
+      checks p && !checks (withReplaced p "p" [.intToPointer]) && !checks (withReplaced p "p" [.pointerToInt]) &&
+        !checks (withReplaced p "p" [.pointerToInt, .toBool, .intToPointer]) &&
+        checks (withReplaced p "p" [.pointerToInt, .assign, .intToPointer])),
+   check "the checker refuses a record on a conversion of another kind"
+     (let p := progOf (pre ++ "static long n = (long)&g;")
+      checks p && !checks (withReplaced p "n" pi)),
+   check "the decoder refuses an empty record"
+     (let j := JsonCodec.encodeString (progOf (pre ++ "static void *s = (void *)&obj;"))
+      let bad := j.replace "\"convKind\":\"pointerToPointer\"" "\"convKind\":\"pointerToPointer\",\"replaced\":[]"
+      bad != j && (JsonCodec.decodeString j).toOption.isSome && (JsonCodec.decodeString bad).toOption.isNone),
+   check "the checker refuses a record on a transparent union argument"
+     (let p := progOf "typedef union { int *ip; long *lp; } U __attribute__((transparent_union)); void take(U u); int g; void f(void) { take(&g); }"
+      let j := JsonCodec.encodeString p
+      let bad := j.replace "\"convKind\":\"toTransparentUnion\"" "\"convKind\":\"toTransparentUnion\",\"replaced\":[\"pointerToInt\",\"intToPointer\"]"
+      checks p && bad != j && match JsonCodec.decodeString bad with
+        | .ok p' => !checks p'
+        | .error _ => false),
+   check "the checker refuses a record outside a static initialiser"
+     (let p := progOf (pre ++ "int *f(void) { return (int *)&obj; }")
+      let mark (fb : FunctionBody) : FunctionBody := match fb.body with
+        | .block ls #[.ret (some (.mk (.conv k x c f _) T cat loc))] =>
+          { fb with body := .block ls #[.ret (some (.mk (.conv k x c f pi) T cat loc))] }
+        | _ => fb
+      let p' := { p with functions := p.functions.map fun fn =>
+        if fn.name == "f" then { fn with body := fn.body.map mark } else fn }
+      checks p && p' != p && !checks p')]
+
+/-- A libc builtin whose C name a local object hides calls the C
+library's function by its symbol, not the hidden function of that name
+(#363 review: GCC 14 calls `strlen`, not `mystrlen`). -/
+def hiddenBuiltinName : List TestCase :=
+  [checkEq "a builtin call whose name a local hides is to the C library's function"
+     (functionSymbols gnu17 ("typedef __SIZE_TYPE__ size_t;\n" ++
+       "static size_t strlen(const char *s) __asm__(\"mystrlen\");\n" ++
+       "static size_t strlen(const char *s) { (void)s; return 97; }\n" ++
+       "int f(const char *p) { int strlen = 0; return (int)__builtin_strlen(p) + strlen; }\n"))
+     [("f", "f", false), ("strlen", "strlen", false)]]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
    ("integer conversions", wrapping),
    ("nullptr comparisons", nullptrs), ("__int128", int128), ("__int128 on aarch64", int128Aarch64),
    ("second review of milestone 3", review2), ("type identity", sameCases),
-   ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames)]
+   ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames),
+   ("kept conditions", keptConditions), ("folded round trips record the source's conversions", replacedConversions),
+   ("a libc builtin whose name a local hides", hiddenBuiltinName)]
 
 end LeanCFrontendTests.ElabTests

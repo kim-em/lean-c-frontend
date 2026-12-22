@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Program
 import LeanCFrontend.Check.WellTyped
+import LeanCFrontend.Link.LibraryNames
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -35,6 +36,16 @@ compiler core links objects itself.
   `SYMBOL@N`, when an alias of its unit targets it. An inline definition
   (`inlineOnly`) is dropped when another unit has an external definition,
   so a call uses the external one (C11 6.7.4p7 lets a call use either).
+- An external symbol a unit uses (C11 6.9p5, `Program.usedExternals`)
+  that the AST no longer refers to (constant folding, or an operand typed
+  but not evaluated, dropped the reference) must be defined by some unit,
+  unless it is weak or the C library's (declared in system-header
+  context, or a name of the standard library, `libraryNames`), or the
+  using unit defines it through an assembler name: otherwise the link is an
+  error, `undefined reference` (`checkUses`; after the choice of the
+  definitions, whose references are the ones that remain). GCC links such
+  programs, its output having no reference left; the frontend is stricter on purpose (decision 78). The linked
+  program's `usedExternals` are those of every unit.
 - The other names of each unit's symbols (`Program.sharedGlobals`,
   `Program.sharedFunctions`) are dropped: a reference through one
   (`VarRef.global s (some n)`) becomes one to the symbol's entry, `*(T
@@ -52,13 +63,25 @@ compiler core links objects itself.
   transparent when any unit's is. Enumerations likewise, by tag,
   type and enumerators. A forward declaration (an incomplete tagged
   structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
-  definition of its tag, when there is one; when several units define the
-  tag differently, to the one its declarations connect it to (an external
-  symbol declared in both units, whose types have the forward declaration
-  and the definition at the same position), whatever the order of the
-  units. Otherwise the forward declarations of a tag share one incomplete
-  entry. Only entries actually added get a new number; types, members and
-  initialisation paths are renumbered accordingly.
+  definition of its tag, when there is one (for a structure or union, in
+  another unit: a unit's own definition of the tag is another type, as one
+  of prototype scope is). Otherwise the forward declarations of a tag share
+  one incomplete entry, whatever the order of the units. When other units
+  define a structure or union tag differently, the entry lists those
+  definitions (`Composite.linkedForward`; the forward declarations with
+  the same ones share it): it is compatible with each of them (C11
+  6.2.7p1: an incomplete type of one unit is compatible with the
+  completion of its tag in each other unit, and compatibility across units
+  is not transitive), so that each declaration and call of the forward
+  declaration's unit is compared, as C requires, with the definitions of
+  the unit it reaches, and two definitions that differ stay incompatible
+  (`Program.linkedTagCompat`, `Check.Compatible.linkedTag`). When several
+  units define an enum tag
+  differently, its forward declaration is bound to the one its
+  declarations connect it to (an external symbol declared in both units,
+  whose types have the forward declaration and the definition at the same
+  position). Only entries actually added get a new number; types, members
+  and initialisation paths are renumbered accordingly.
 -/
 
 namespace LeanCFrontend.Link
@@ -77,9 +100,14 @@ structure Remap where
   whether it is a function, and its type (before renumbering), for
   `lowerShared`. -/
   owners : Std.HashMap String (Bool × QualType) := {}
+  /-- A rewrite of the mapped expressions: what an expression, with its
+  operands already mapped, becomes, or none to keep it (printing `--emit=c`
+  output again turns the calls of its helpers back into the elementwise
+  builtins, `Emit.Elementwise.raise`). -/
+  rewrite : Option (Expr → Option Expr) := none
 
 mutual
-partial def mapCT (r : Remap) : CType → CType
+def mapCT (r : Remap) : CType → CType
   | .pointer q => .pointer (mapQT r q)
   | .array e n => .array (mapQT r e) n
   | .function f => .function (mapFT r f)
@@ -94,12 +122,20 @@ partial def mapCT (r : Remap) : CType → CType
       | none => .atomic b 0 0
     | _, _, _ => .atomic b sz al
   | t => t
+termination_by t => sizeOf t
 
-partial def mapQT (r : Remap) : QualType → QualType
+def mapQT (r : Remap) : QualType → QualType
   | .mk t q w => .mk (mapCT r t) q w
+termination_by q => sizeOf q
 
-partial def mapFT (r : Remap) : FunType → FunType
-  | .mk ret ps v p => .mk (mapQT r ret) (ps.map (mapQT r)) v p
+-- (`List.map` runs as the tail-recursive `List.mapTR`: a prototype may have
+-- very many parameters.)
+def mapFT (r : Remap) : FunType → FunType
+  | .mk ret ps v p => .mk (mapQT r ret) (ps.attach.map fun ⟨q, _⟩ => mapQT r q) v p
+termination_by f => sizeOf f
+decreasing_by
+  all_goals simp_wf
+  all_goals first | omega | (have := List.sizeOf_lt_of_mem ‹_›; omega)
 end
 
 def mapStep (r : Remap) : SubobjectStep → SubobjectStep
@@ -118,12 +154,12 @@ function designator is decayed rather than having its address taken. -/
 def lowerShared (isFunction : Bool) (sym : String) (own T : QualType) (loc : SrcPos) : Expr :=
   let x : Expr := .mk (.var (.global sym)) own .lvalue loc
   let addr : Expr :=
-    if isFunction then .mk (.conv .functionDecay x false false) (.ofType (.pointer own)) .rvalue loc
+    if isFunction then .mk (.conv .functionDecay x false false []) (.ofType (.pointer own)) .rvalue loc
     else .mk (.addrOf x) (.ofType (.pointer own)) .rvalue loc
-  .mk (.deref (.mk (.conv .pointerToPointer addr false false) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
+  .mk (.deref (.mk (.conv .pointerToPointer addr false false []) (.ofType (.pointer T)) .rvalue loc) false) T .lvalue loc
 
 mutual
-partial def mapE (r : Remap) : Expr → Expr
+def mapE (r : Remap) : Expr → Expr
   -- Through another name of the symbol, which the linked program does not
   -- keep: the entry, through the type the reference was made with.
   -- (`fixAtomics`, within one unit, has no `owners` and keeps the name.)
@@ -131,93 +167,102 @@ partial def mapE (r : Remap) : Expr → Expr
     match r.owners[s]? with
     | some (isF, own) => lowerShared isF (r.sym s) (mapQT r own) (mapQT r t) l
     | none => .mk (.var (.global (r.sym s) (some n))) (mapQT r t) c l
-  | .mk n t c l => .mk (mapN r n) (mapQT r t) c l
+  | .mk n t c l =>
+    let x : Expr := .mk (mapN r n) (mapQT r t) c l
+    match r.rewrite with
+    | some f => (f x).getD x
+    | none => x
+termination_by e => sizeOf e
 
-partial def mapN (r : Remap) (n : ExprNode) : ExprNode :=
-  let e := mapE r
+def mapN (r : Remap) (n : ExprNode) : ExprNode :=
   match n with
   | .var (.global s n) => .var (.global (r.sym s) n)
   | .stringLit s => .stringLit (r.sym s)
-  | .sizeofType t v => .sizeofType (mapQT r t) v
-  | .alignofType t v => .alignofType (mapQT r t) v
-  | .vlaSizeof t x => .vlaSizeof (mapQT r t) (e x)
-  | .conv k x c fa => .conv k (e x) c fa
-  | .unary op k x => .unary op k (e x)
-  | .logNot x => .logNot (e x)
-  | .arith op k a b fa => .arith op k (e a) (e b) fa
-  | .cmp op k a b fa => .cmp op k (e a) (e b) fa
-  | .ptrAdd a i n s => .ptrAdd (e a) (e i) n s
-  | .ptrDiff a b n => .ptrDiff (e a) (e b) n
-  | .vmPtrAdd a i n s => .vmPtrAdd (e a) (e i) (e n) s
-  | .vmPtrDiff a b n => .vmPtrDiff (e a) (e b) (e n)
-  | .logAnd a b => .logAnd (e a) (e b)
-  | .logOr a b => .logOr (e a) (e b)
-  | .cond x a b => .cond (e x) (e a) (e b)
-  | .comma a b => .comma (e a) (e b)
-  | .deref x sb => .deref (e x) sb
-  | .addrOf x => .addrOf (e x)
-  | .member x c i => .member (e x) (r.comp[c]?.getD c) i
-  | .bitField x c i => .bitField (e x) (r.comp[c]?.getD c) i
-  | .complexPart im x => .complexPart im (e x)
-  | .assign a b => .assign (e a) (e b)
-  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (e a) (e b) (mapQT r ct) tc fc fa
-  | .ptrCompoundAssign a i n s => .ptrCompoundAssign (e a) (e i) n s
-  | .intPtrAddAssign a p n c => .intPtrAddAssign (e a) (e p) n c
-  | .incDec pre inc a k ct fa => .incDec pre inc (e a) k (mapQT r ct) fa
-  | .ptrIncDec pre inc a n => .ptrIncDec pre inc (e a) n
-  | .vmPtrCompoundAssign a i n s => .vmPtrCompoundAssign (e a) (e i) (e n) s
-  | .vmPtrIncDec pre inc a n => .vmPtrIncDec pre inc (e a) (e n)
-  | .vlaBoundExpr b x rest => .vlaBoundExpr b (e x) (e rest)
-  | .call f args ft => .call (e f) (args.map e) (mapFT r ft)
-  | .builtin b args n fa => .builtin b (args.map e) n fa
-  | .vaArg ap => .vaArg (e ap)
-  | .compoundLit n steps => .compoundLit n (steps.map (mapI r))
-  | .stmtExpr ls body v => .stmtExpr ls (body.map (mapS r)) (v.map e)
-  | .atomicLoad x o bf => .atomicLoad (e x) o bf
-  | .atomicStore x v o bf => .atomicStore (e x) (e v) o bf
-  | .atomicExchange x v o bf => .atomicExchange (e x) (e v) o bf
-  | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (e x) (e v) old o
-  | .atomicCompareExchange x ex d w s f bf wb => .atomicCompareExchange (e x) (e ex) (e d) w s f bf wb
+  | .labelAddr f l => .labelAddr (r.sym f) l
+  | .sizeofType t v m => .sizeofType (mapQT r t) v m
+  | .alignofType t v m => .alignofType (mapQT r t) v m
+  | .vlaSizeof t x => .vlaSizeof (mapQT r t) (mapE r x)
+  | .conv k x c fa rp => .conv k (mapE r x) c fa rp
+  | .unary op k x => .unary op k (mapE r x)
+  | .logNot x => .logNot (mapE r x)
+  | .arith op k a b fa => .arith op k (mapE r a) (mapE r b) fa
+  | .cmp op k a b fa => .cmp op k (mapE r a) (mapE r b) fa
+  | .ptrAdd a i n s => .ptrAdd (mapE r a) (mapE r i) n s
+  | .ptrDiff a b n => .ptrDiff (mapE r a) (mapE r b) n
+  | .vmPtrAdd a i n s => .vmPtrAdd (mapE r a) (mapE r i) (mapE r n) s
+  | .vmPtrDiff a b n => .vmPtrDiff (mapE r a) (mapE r b) (mapE r n)
+  | .logAnd a b => .logAnd (mapE r a) (mapE r b)
+  | .logOr a b => .logOr (mapE r a) (mapE r b)
+  | .cond x a b => .cond (mapE r x) (mapE r a) (mapE r b)
+  | .comma a b => .comma (mapE r a) (mapE r b)
+  | .deref x sb => .deref (mapE r x) sb
+  | .addrOf x => .addrOf (mapE r x)
+  | .member x c i => .member (mapE r x) (r.comp[c]?.getD c) i
+  | .bitField x c i => .bitField (mapE r x) (r.comp[c]?.getD c) i
+  | .complexPart im x => .complexPart im (mapE r x)
+  | .assign a b => .assign (mapE r a) (mapE r b)
+  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (mapE r a) (mapE r b) (mapQT r ct) tc fc fa
+  | .ptrCompoundAssign a i n s => .ptrCompoundAssign (mapE r a) (mapE r i) n s
+  | .intPtrAddAssign a p n c => .intPtrAddAssign (mapE r a) (mapE r p) n c
+  | .incDec pre inc a k ct fa => .incDec pre inc (mapE r a) k (mapQT r ct) fa
+  | .ptrIncDec pre inc a n => .ptrIncDec pre inc (mapE r a) n
+  | .vmPtrCompoundAssign a i n s => .vmPtrCompoundAssign (mapE r a) (mapE r i) (mapE r n) s
+  | .vmPtrIncDec pre inc a n => .vmPtrIncDec pre inc (mapE r a) (mapE r n)
+  | .vlaBoundExpr b x rest => .vlaBoundExpr b (mapE r x) (mapE r rest)
+  | .call f args ft g => .call (mapE r f) (args.attach.map fun ⟨x, _⟩ => mapE r x) (mapFT r ft) g
+  | .builtin b args n fa => .builtin b (args.attach.map fun ⟨x, _⟩ => mapE r x) n fa
+  | .vaArg ap => .vaArg (mapE r ap)
+  | .compoundLit n steps => .compoundLit n (steps.attach.map fun ⟨x, _⟩ => mapI r x)
+  | .stmtExpr ls body v => .stmtExpr ls (body.attach.map fun ⟨x, _⟩ => mapS r x) (v.attach.map fun ⟨x, _⟩ => mapE r x)
+  | .atomicLoad x o bf => .atomicLoad (mapE r x) o bf
+  | .atomicStore x v o bf => .atomicStore (mapE r x) (mapE r v) o bf
+  | .atomicExchange x v o bf => .atomicExchange (mapE r x) (mapE r v) o bf
+  | .atomicRMW op x v old o => .atomicRMW (mapRMW r op) (mapE r x) (mapE r v) old o
+  | .atomicCompareExchange x ex d w s f bf wb => .atomicCompareExchange (mapE r x) (mapE r ex) (mapE r d) w s f bf wb
   | n => n
+termination_by sizeOf n
 
-partial def mapI (r : Remap) : InitStep → InitStep
+def mapI (r : Remap) : InitStep → InitStep
   | .store p v => .store (p.map (mapStep r)) (mapE r v)
   | .zero p => .zero (p.map (mapStep r))
   | .string p us n => .string (p.map (mapStep r)) us n
+termination_by i => sizeOf i
 
-partial def mapS (r : Remap) (s : Stmt) : Stmt :=
-  let e := mapE r
-  let st := mapS r
+def mapS (r : Remap) (s : Stmt) : Stmt :=
   match s with
-  | .expr x => .expr (e x)
-  | .init n steps => .init n (steps.map (mapI r))
-  | .block ls body => .block ls (body.map st)
-  | .ite c t el => .ite (e c) (st t) (st el)
-  | .while c b => .while (e c) (st b)
-  | .doWhile b c => .doWhile (st b) (e c)
-  | .for c step b i => .for (c.map e) (step.map e) (st b) i
-  | .switch x b => .switch (e x) (st b)
-  | .case lo hi b => .case lo hi (st b)
-  | .default b => .default (st b)
-  | .label n b => .label n (st b)
-  | .ret x => .ret (x.map e)
-  | .vlaBound b x => .vlaBound b (e x)
-  | .vlaAlloc n x al => .vlaAlloc n (e x) al
-  | .vlaExit ns j => .vlaExit ns (st j)
-  | .asm info outs ins => .asm info (outs.map e) (ins.map e)
+  | .expr x => .expr (mapE r x)
+  | .init n steps => .init n (steps.attach.map fun ⟨x, _⟩ => mapI r x)
+  | .block ls body => .block ls (body.attach.map fun ⟨x, _⟩ => mapS r x)
+  | .ite c t el => .ite (mapE r c) (mapS r t) (mapS r el)
+  | .while c b => .while (mapE r c) (mapS r b)
+  | .doWhile b c => .doWhile (mapS r b) (mapE r c)
+  | .for c step b i => .for (c.attach.map fun ⟨x, _⟩ => mapE r x) (step.attach.map fun ⟨x, _⟩ => mapE r x) (mapS r b) i
+  | .switch x b => .switch (mapE r x) (mapS r b)
+  | .case lo hi b => .case lo hi (mapS r b)
+  | .default b => .default (mapS r b)
+  | .label n b => .label n (mapS r b)
+  | .ret x => .ret (x.attach.map fun ⟨x, _⟩ => mapE r x)
+  | .computedGoto x => .computedGoto (mapE r x)
+  | .vlaBound b x => .vlaBound b (mapE r x)
+  | .vlaAlloc n x al => .vlaAlloc n (mapE r x) al
+  | .vlaExit ns j => .vlaExit ns (mapS r j)
+  | .asm info outs ins => .asm info (outs.attach.map fun ⟨x, _⟩ => mapE r x) (ins.attach.map fun ⟨x, _⟩ => mapE r x)
   | .vmStatic x t => .vmStatic (r.sym x) (mapQT r t)
   | s => s
+termination_by sizeOf s
 end
 
-partial def mapSI (r : Remap) : StaticInit → StaticInit
+def mapSI (r : Remap) : StaticInit → StaticInit
   | .scalar e => .scalar (mapE r e)
-  | .array es => .array (es.map (mapSI r))
-  | .struct ms => .struct (ms.map (mapSI r))
+  | .array es => .array (es.attach.map fun ⟨x, _⟩ => mapSI r x)
+  | .struct ms => .struct (ms.attach.map fun ⟨x, _⟩ => mapSI r x)
   | .union i v => .union i (mapSI r v)
   | si => si
+termination_by si => sizeOf si
 
 def mapItem (r : Remap) : DataItem → DataItem
   | .addr s o => .addr (r.sym s) o
+  | .labelAddr f l => .labelAddr (r.sym f) l
   | it => it
 
 def mapAttrs (r : Remap) (a : SymbolAttrs) : SymbolAttrs :=
@@ -341,7 +386,8 @@ partial def typePairs (a b : CType) (acc : Array (Bool × Nat × Nat)) : Array (
 each of its entries, and the linked entries with the unit and entry each
 is copied from (see the module documentation). -/
 def linkTables (units : Array Program) :
-    Except String (Array (Array Nat) × Array (Array Nat) × Array (Nat × Nat) × Array (Nat × Nat)) := do
+    Except String (Array (Array Nat) × Array (Array Nat) × Array (Nat × Nat) × Array (Nat × Nat) ×
+      Std.HashMap Nat (Array Nat)) := do
   -- Composites. Entry 0 is the `va_list` structure of every unit.
   let mut cslots : Array (Array Slot) := #[]
   let mut csrc : Array (Nat × Nat) := #[(0, 0)]
@@ -387,9 +433,10 @@ def linkTables (units : Array Program) :
     for (k, g) in enew do ebyKey := ebyKey.insert k (((ebyKey[k]?).getD #[]).push g)
     eslots := eslots.push es
   -- Forward declarations: the definition of the same tag, when there is
-  -- only one; otherwise the one the linked declarations connect them to
-  -- (an external object or function declared in both units, whose types
-  -- have the forward declaration and a definition at the same position).
+  -- only one; otherwise, for an enum, the one the linked declarations
+  -- connect them to (an external object or function declared in both
+  -- units, whose types have the forward declaration and a definition at the
+  -- same position).
   let tagOfC (g : Nat) : Option String := do
     let (u, i) ← csrc[g]?
     let c ← units[u]? >>= (·.composites[i]?)
@@ -412,11 +459,28 @@ def linkTables (units : Array Program) :
   let mut candE : Std.HashMap String (Array Nat) := {}
   for g in [0:esrc.size] do
     if let some t := tagOfE g then candE := candE.insert t (((candE[t]?).getD #[]).push g)
+  -- The units that provide each complete entry (the one it is copied from,
+  -- and those whose equal definitions share it).
+  let mut providers : Std.HashMap Nat (Std.HashSet Nat) := {}
+  for h : u in [0:units.size] do
+    for h' : i in [0:units[u].composites.size] do
+      let c := units[u].composites[i]
+      if c.complete && !c.inFunction && c.tag.isSome then
+        if let some g := cslots[u]![i]!.id? then
+          providers := providers.insert g (((providers[g]?).getD {}).insert u)
+  -- A structure or union forward declaration: the completions of its tag in
+  -- other units (C11 6.2.7p1, across units; a unit's own completion is
+  -- another type, as a tag of prototype scope is). With one, it is bound
+  -- to it; with several, it is an entry compatible with each
+  -- (`Composite.linkedForward`), shared by the forward declarations that
+  -- have the same ones, below; with none, an entry shared by the others.
+  let otherCompletions (u : Nat) (t : String) : Array Nat :=
+    ((candC[t]?).getD #[]).filter fun g => ((providers[g]?).getD {}).toList.any (· != u)
   for u in [0:units.size] do
     for i in [0:cslots[u]!.size] do
       if cslots[u]![i]! == .pending then
         if let some t := pendTagC u i then
-          if let some #[g] := candC[t]? then cslots := cslots.modify u (·.set! i (.shared g))
+          if let #[g] := otherCompletions u t then cslots := cslots.modify u (·.set! i (.shared g))
     for i in [0:eslots[u]!.size] do
       if eslots[u]![i]! == .pending then
         if let some t := pendTagE u i then
@@ -438,32 +502,32 @@ def linkTables (units : Array Program) :
         for (v, b) in ds do
           if u == v then continue
           for (isComp, i, j) in typePairs a b #[] do
-            if isComp then
-              match cslots[u]![i]?, cslots[v]![j]? with
-              | some .pending, some s =>
-                if let some g := s.id? then
-                  if tagOfC g == pendTagC u i && (tagOfC g).isSome then
-                    cslots := cslots.modify u (·.set! i (.shared g)); changed := true
-              | _, _ => pure ()
-            else
+            if !isComp then
               match eslots[u]![i]?, eslots[v]![j]? with
               | some .pending, some s =>
                 if let some g := s.id? then
                   if tagOfE g == pendTagE u i && (tagOfE g).isSome then
                     eslots := eslots.modify u (·.set! i (.shared g)); changed := true
               | _, _ => pure ()
-  -- What remains: one shared incomplete entry per tag, whatever the order.
+  -- What remains: one shared incomplete entry per tag and set of the
+  -- completions it is compatible with (`Composite.linkedForward`: those of
+  -- other units, when there are several), whatever the order.
   let mut fwdC : Std.HashMap String Nat := {}
   let mut fwdE : Std.HashMap String Nat := {}
+  let mut several : Std.HashMap Nat (Array Nat) := {}
   for u in [0:units.size] do
     for i in [0:cslots[u]!.size] do
       if cslots[u]![i]! == .pending then
         let t := (pendTagC u i).getD ""
-        match fwdC[t]? with
+        let others := otherCompletions u t
+        let others := if others.size ≥ 2 then others.qsort (· < ·) else #[]
+        let key := s!"{t}|{others}"
+        match fwdC[key]? with
         | some g => cslots := cslots.modify u (·.set! i (.shared g))
         | none =>
           let g := csrc.size
-          csrc := csrc.push (u, i); fwdC := fwdC.insert t g
+          csrc := csrc.push (u, i); fwdC := fwdC.insert key g
+          if !others.isEmpty then several := several.insert g others
           cslots := cslots.modify u (·.set! i (.fresh g))
     for i in [0:eslots[u]!.size] do
       if eslots[u]![i]! == .pending then
@@ -476,7 +540,90 @@ def linkTables (units : Array Program) :
           eslots := eslots.modify u (·.set! i (.fresh g))
   let cmaps := cslots.map (·.map fun s => s.id?.getD 0)
   let emaps := eslots.map (·.map fun s => s.id?.getD 0)
-  return (cmaps, emaps, csrc, esrc)
+  return (cmaps, emaps, csrc, esrc, several)
+
+/-! ## The link check of the uses (C11 6.9p5) -/
+
+/-- The symbols the AST of `p` refers to: the global references of its
+function bodies (inline definitions of other names included) and the
+addresses of its flattened initialisers. -/
+def astRefs (p : Program) : Std.HashSet String := Id.run do
+  let ofE (acc : Std.HashSet String) (e : Expr) : Std.HashSet String :=
+    match e.node with
+    | .var (.global s _) => acc.insert s
+    | _ => acc
+  let mut acc : Std.HashSet String := {}
+  for f in p.functions ++ p.sharedFunctions do
+    if let some b := f.body then acc := foldS ofE (fun a _ => a) acc b.body
+  for g in p.globals do
+    if let some gi := g.init then
+      for it in gi.flat do
+        if let .addr s _ := it then acc := acc.insert s
+  return acc
+
+/-- Whether a declaration is the C library's, as the program sees it: one
+written in system-header context (`DeclProvenance.system`), or one the
+frontend made itself, which no declaration of the program wrote (a
+function a builtin calls). -/
+def systemDeclared (ds : Array DeclLoc) : Bool :=
+  ds.isEmpty || ds.any fun d => d.provenance.any (·.system)
+
+/-- The symbols that a unit uses (`Program.usedExternals`) and that the
+link leaves undefined with nothing to resolve them: no unit defines the
+symbol (strongly or weakly; an inline definition is not an external one,
+C11 6.7.4p7), and the using unit defines nothing of that symbol (a use
+through an assembler name, `extern int v __asm__("actual")`, of the unit's
+`static int actual`); the linked program's AST does not refer to it
+(`refs`, the `astRefs` of the program as linked, the overridden weak
+definitions gone and the internal symbols renamed: the linker and the run
+see those references, as an object file has them, and resolve them against
+the C library); it is not a weak symbol (which may stay undefined; the
+weakness of the symbol's own entry, `Program.globals` and
+`Program.functions`, not of another spelling of it); no unit declares it in
+system-header context (`systemDeclared`: the C library's); and it is not a
+name of the C standard library (`libraryNames`: a program may declare a
+library function without its header, C11 7.1.4p2, and the implementation
+defines it). These are the uses that constant folding and the operands
+typed but not evaluated removed from the AST (`extern int missing; int x =
+0 && &missing;`): C11 6.9p5 requires a definition all the same, which GCC
+does not check, as its output has no reference left. In order of the
+units, then of the symbols. -/
+def undefinedUses (units : Array Program) (refs : Std.HashSet String) : Array String := Id.run do
+  let mut provided : Std.HashSet String := {}
+  for p in units do
+    for g in p.globals do
+      if g.linkage == .external && (g.status != .declaration || g.common || g.attrs.weak ||
+          systemDeclared g.declLocs) then
+        provided := provided.insert g.symbol
+    for g in p.sharedGlobals do
+      if g.linkage == .external && (g.status != .declaration || g.common || systemDeclared g.declLocs) then
+        provided := provided.insert g.symbol
+    for f in p.functions do
+      if f.linkage == .external && (strongFunction f || f.attrs.weak || systemDeclared f.declLocs) then
+        provided := provided.insert f.symbol
+    for f in p.sharedFunctions do
+      if f.linkage == .external && (strongFunction f || systemDeclared f.declLocs) then
+        provided := provided.insert f.symbol
+  let mut seen : Std.HashSet String := {}
+  let mut out : Array String := #[]
+  for p in units do
+    if p.usedExternals.all (fun s => provided.contains s || libraryNames.contains s) then continue
+    -- What the unit defines itself, with any linkage.
+    let own : Std.HashSet String :=
+      (p.globals.filter (·.status != .declaration)).foldl (fun acc g => acc.insert g.symbol)
+        ((p.functions.filter fun f => f.body.isSome && (f.linkage != .external || strongFunction f)).foldl (fun acc f => acc.insert f.symbol) {})
+    for s in p.usedExternals do
+      if provided.contains s || libraryNames.contains s || own.contains s || refs.contains s ||
+          seen.contains s then continue
+      seen := seen.insert s; out := out.push s
+  return out
+
+/-- The error for the first undefined use (`undefinedUses`), if any. -/
+def checkUsesWith (units : Array Program) (refs : Std.HashSet String) : Except String Unit :=
+  match (undefinedUses units refs)[0]? with
+  | some s => throw s!"undefined reference to '{s}': it is used (C11 6.9p5) but defined nowhere \
+      (the AST keeps no reference to it, as GCC's output keeps none, and GCC links the program)"
+  | none => pure ()
 
 /-- A definition the linker sees, of an object or a function. -/
 structure Def where
@@ -489,7 +636,7 @@ def link (units : Array Program) : Except String Program := do
   for h : u in [0:units.size] do
     if units[u].target != first.target then
       throw s!"unit {u} is for target {units[u].target}, unit 0 for {first.target}"
-  let (cmaps, emaps, csrc, esrc) ← linkTables units
+  let (cmaps, emaps, csrc, esrc, several) ← linkTables units
   -- Each unit's own names: internal (or no) linkage, and string literals.
   let syms : Array (String → String) := (List.range units.size).toArray.map fun u =>
     let p := units[u]!
@@ -515,15 +662,30 @@ def link (units : Array Program) : Except String Program := do
     { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join,
       owners }
   -- A union is transparent when it is in any unit.
+  -- A structure or union `may_alias` in one unit and defined without it in
+  -- another is not supported: the linked entry is one, and an access
+  -- through it in the unit without the attribute is not exempt (#480).
   let mut transparent : Std.HashSet Nat := {}
+  let mut mayAlias : Std.HashSet Nat := {}
+  let mut plain : Std.HashSet Nat := {}
   for h : u in [0:units.size] do
     for h : i in [0:units[u].composites.size] do
-      if units[u].composites[i].transparentUnion then
+      let c := units[u].composites[i]
+      if c.transparentUnion then
         if let some g := cmaps[u]![i]? then transparent := transparent.insert g
+      if let some g := cmaps[u]![i]? then
+        if c.mayAlias then mayAlias := mayAlias.insert g
+        else if c.complete then plain := plain.insert g
+  for g in mayAlias do
+    if plain.contains g then
+      let tag := (csrc[g]?.bind fun (u, i) => (units[u]!.composites[i]!.tag)).getD "<anonymous>"
+      throw s!"the structure or union '{tag}' is 'may_alias' in one unit and not in another (not supported)"
   let comps : Array Composite := (csrc.zipIdx).map fun ((u, i), g) =>
     let c := units[u]!.composites[i]!
     { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
-             transparentUnion := c.transparentUnion || transparent.contains g }
+             transparentUnion := c.transparentUnion || transparent.contains g,
+             mayAlias := c.mayAlias || mayAlias.contains g,
+             linkedForward := (several[g]?).getD #[] }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]
@@ -603,6 +765,30 @@ def link (units : Array Program) : Except String Program := do
   for (u, f) in functions do
     if let some t := f.attrs.aliasOf then aliasTargets := aliasTargets.insert (u, t)
   let overridden (u : Nat) (sym : String) : Bool := (winner[sym]?).any (· != u)
+  -- A label address denotes a label of its own unit's definition too: a
+  -- weak definition whose labels a static of its unit takes is kept in
+  -- the same way, and the label addresses of the unit name it.
+  for (u, g) in globals do
+    if let some gi := g.init then
+      for f in gi.typed.labelFunctions #[] do aliasTargets := aliasTargets.insert (u, f)
+      for it in gi.flat do
+        if let .labelAddr f _ := it then aliasTargets := aliasTargets.insert (u, f)
+  let kept (u : Nat) (f : String) : Bool := overridden u f && (defs[f]?).any (·.any (·.unit == u))
+  let labelRemap (u : Nat) : Remap :=
+    { comp := #[], enum := #[], sym := id,
+      rewrite := some fun
+        | .mk (.labelAddr f l) t c loc => if kept u f then some (.mk (.labelAddr s!"{f}@{u}" l) t c loc) else none
+        | _ => none }
+  let relabelGlobal (u : Nat) (g : GlobalVar) : GlobalVar :=
+    if !(g.init.any fun gi => !(gi.typed.labelFunctions #[]).isEmpty ||
+          gi.flat.any fun | .labelAddr .. => true | _ => false) then g
+    else { g with init := g.init.map fun gi =>
+      { gi with typed := mapSI (labelRemap u) gi.typed,
+                flat := gi.flat.map fun
+                  | .labelAddr f l => if kept u f then .labelAddr s!"{f}@{u}" l else .labelAddr f l
+                  | it => it } }
+  let relabelBody (u : Nat) (f : FunctionDecl) : FunctionDecl :=
+    { f with body := f.body.map fun b => { b with body := mapS (labelRemap u) b.body } }
   let retarget (u : Nat) (a : SymbolAttrs) : SymbolAttrs :=
     match a.aliasOf with
     | some t => if overridden u t && (defs[t]?).any (·.any (·.unit == u)) then { a with aliasOf := some s!"{t}@{u}" } else a
@@ -610,7 +796,7 @@ def link (units : Array Program) : Except String Program := do
   let mut gs : Array GlobalVar := #[]
   let mut declared : Std.HashSet String := {}
   for (u, g) in globals do
-    let g := { g with attrs := retarget u g.attrs }
+    let g := relabelGlobal u { g with attrs := retarget u g.attrs }
     if g.linkage != .external then gs := gs.push g; continue
     if g.common then
       if winner[g.symbol]? == some u then
@@ -631,7 +817,7 @@ def link (units : Array Program) : Except String Program := do
     if strongFunction f then
       if winner[f.symbol]? == some u then fs := fs.push f
       else if aliasTargets.contains (u, f.symbol) then
-        fs := fs.push { f with symbol := s!"{f.symbol}@{u}", linkage := .internal, definition := .internal }
+        fs := fs.push { relabelBody u f with symbol := s!"{f.symbol}@{u}", linkage := .internal, definition := .internal }
       continue
     -- Declarations and inline definitions: only when no unit defines the
     -- symbol, one entry each, an inline definition first.
@@ -642,7 +828,23 @@ def link (units : Array Program) : Except String Program := do
         fdeclared := fdeclared.insert f.symbol
     else if !fdeclared.contains f.symbol then
       fdeclared := fdeclared.insert f.symbol; fs := fs.push f
-  return { target := first.target, composites := comps, enums, globals := gs, functions := fs,
-           strings, typedefs, fileAsms, builtins, pragmas }
+  -- The uses of every unit, each once, sorted.
+  let used := units.foldl (fun acc p => p.usedExternals.foldl (·.insert ·) acc) ({} : Std.HashSet String)
+  let linked : Program :=
+    { target := first.target, composites := comps, enums, globals := gs, functions := fs,
+      strings, typedefs, fileAsms, builtins, pragmas, usedExternals := used.toArray.qsort (· < ·),
+      -- A program of one unit keeps its order (`Program.sections`); one
+      -- of several has none, its positions coming from several units.
+      sections := if units.size == 1 then first.sections else #[] }
+  -- The link check of the uses, against the references that survive the
+  -- choice of the definitions.
+  checkUsesWith units (astRefs linked)
+  return linked
+
+/-- The link check of the uses (C11 6.9p5; `undefinedUses`): of one unit,
+against its own references; of several, as `link` makes it. -/
+def checkUses (units : Array Program) : Except String Unit :=
+  if units.size ≤ 1 then checkUsesWith units ((units[0]?.map astRefs).getD {})
+  else (link units).map fun _ => ()
 
 end LeanCFrontend.Link

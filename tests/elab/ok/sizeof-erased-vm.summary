@@ -1,0 +1,10 @@
+function scalar: int (void), external linkage, external definition
+function pointer: int (void), external linkage, external definition
+function nested: int (void), external linkage, external definition
+function nested_type: int (void), external linkage, external definition
+function alignof_type: int (void), external linkage, external definition
+function alignof_expr: int (void), external linkage, external definition
+function typeof_type: int (void), external linkage, external definition
+function typeof_expr: int (void), external linkage, external definition
+function typeof_vm: int (int, int (*)[*]), external linkage, external definition
+  variably modified parameters: p: int (*)[*]

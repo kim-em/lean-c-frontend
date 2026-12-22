@@ -177,6 +177,21 @@ structure LocalVar where
   register, the operand is in that register (docs/AST.md, *Inline
   assembly*). `none` for every other local and every parameter. -/
   asmRegister : Option String := none
+  /-- The object could not have been declared `register` (C17 6.3.2.1p2,
+  6.5.3.2p1, 6.7.5p2): the source takes its address somewhere in its
+  scope, or its declaration has an alignment specifier (`_Alignas(0)`
+  included, which `explicitAlign` does not record). Its address is taken
+  by `&`, or by an array's decay, whose operand designates the object or
+  a part of it (through member selections, the real and imaginary parts
+  of a complex object and the result of a statement expression; a
+  compound literal designates its own object), in any
+  operand, evaluated or not: those of `sizeof`, `_Alignof` and `typeof`,
+  a generic selection's controlling expression and each of its
+  associations, an integer constant expression that is folded away. An
+  object declared `register` never has it (the elaborator rejects `&` and
+  alignment specifiers on one, and the decay of a `register` array, which
+  is undefined, 6.3.2.1p3, does not set it). -/
+  notRegisterable : Bool := false
   deriving Repr, Inhabited, BEq
 
 /-- One step from an object to one of its subobjects. -/
@@ -192,6 +207,60 @@ inductive SubobjectStep where
 inductive OverflowOp where
   | add | sub | mul
   deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The IEEE 754-2019 minimum and maximum operations (§9.6) of Clang's
+elementwise builtins (`Builtin.elementwise`). -/
+inductive MinMaxOp where
+  /-- `minimum` (`__builtin_elementwise_minimum`): a NaN operand gives a
+  quiet NaN, and `−0 < +0`. -/
+  | minimum
+  /-- `maximum` (`__builtin_elementwise_maximum`). -/
+  | maximum
+  /-- `minimumNumber` (`__builtin_elementwise_minimumnum`): a NaN operand
+  loses to a number, and `−0 < +0`. -/
+  | minimumNumber
+  /-- `maximumNumber` (`__builtin_elementwise_maximumnum`). -/
+  | maximumNumber
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The ops, in their order. -/
+def MinMaxOp.all : List MinMaxOp := [.minimum, .maximum, .minimumNumber, .maximumNumber]
+
+/-- The suffix of the builtin's name (`__builtin_elementwise_` and this). -/
+def MinMaxOp.suffix : MinMaxOp → String
+  | .minimum => "minimum" | .maximum => "maximum"
+  | .minimumNumber => "minimumnum" | .maximumNumber => "maximumnum"
+
+/-- The builtin's name, `__builtin_elementwise_minimum` and the others. -/
+def MinMaxOp.builtinName (op : MinMaxOp) : String := "__builtin_elementwise_" ++ op.suffix
+
+/-- The operation a builtin's name names. -/
+def MinMaxOp.ofBuiltinName? (n : String) : Option MinMaxOp :=
+  MinMaxOp.all.find? (·.builtinName == n)
+
+/-- The rounding of a value to an integral value of its own floating type
+(C11 7.12.9; IEEE 754's `roundToIntegral`), by the builtin named
+`__builtin_` and the suffix. -/
+inductive IntegralOp where
+  /-- `floor`: toward negative infinity. -/
+  | floor
+  /-- `ceil`: toward positive infinity. -/
+  | ceil
+  /-- `trunc`: toward zero. -/
+  | trunc
+  /-- `round`: to nearest, halfway cases away from zero. -/
+  | round
+  /-- `rint`: in the current rounding direction, raising inexact when the
+  result differs from the operand (C11 F.10.6.4). -/
+  | rint
+  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+
+/-- The ops, in their order. -/
+def IntegralOp.all : List IntegralOp := [.floor, .ceil, .trunc, .round, .rint]
+
+/-- The libm name of the `double` function, and the builtin's suffix. -/
+def IntegralOp.suffix : IntegralOp → String
+  | .floor => "floor" | .ceil => "ceil" | .trunc => "trunc" | .round => "round" | .rint => "rint"
 
 /-- Builtin functions that are not ordinary calls. The argument types are
 fixed per builtin and documented in `docs/AST.md`. -/
@@ -217,13 +286,25 @@ inductive Builtin where
   | ctz (width : Nat)
   /-- `__builtin_popcount` and its variants. -/
   | popcount (width : Nat)
-  /-- `__builtin_fabs` on `double`. -/
+  /-- `__builtin_fabs`, `__builtin_fabsf` and `__builtin_fabsl`: the
+  operand and the result have one real floating type (`double`, `float`,
+  `long double`). -/
   | fabs
   /-- `__builtin_sqrt` on `double`. -/
   | sqrt
   /-- `__builtin_memcpy(dst, src, n)`, with `void *`, `const void *` and
   `size_t` operands; the value is `dst`. -/
   | memcpy
+  /-- `__builtin_floor`, `__builtin_ceil`, `__builtin_trunc`,
+  `__builtin_round` and `__builtin_rint` (`op`), with their `f` (`float`)
+  and `l` (`long double`) variants: the operand and the result have one
+  real floating type, and the result is the operand rounded to an
+  integral value as `op` says (C11 7.12.9). -/
+  | toIntegral (op : IntegralOp)
+  /-- `__builtin_copysign(x, y)` and its `f` and `l` variants: both
+  operands and the result have one real floating type; the value is `x`
+  with the sign bit of `y` (C11 7.12.11.1), a NaN included. -/
+  | copysign
   /-- `__builtin_{add,sub,mul}_overflow(a, b, res)`: `a` and `b` are integer
   values of their own (promoted) types, and `res` points to a non-`_Bool`,
   non-enum integer type. The infinitely precise result is wrapped into
@@ -269,6 +350,26 @@ inductive Builtin where
   rvalues of one real floating type `R` (`float` or `double`); the value,
   of type `R _Complex`, has them as its real and imaginary parts. -/
   | complex
+  /-- Clang's `__builtin_elementwise_{minimum,maximum,minimumnum,maximumnum}(a, b)`
+  on scalars, accepted with `Env.elementwiseBuiltins`: two rvalues of one
+  real floating type `R`, `float` or `double` (not converted), and the
+  result, of type `R`, is IEEE 754-2019's `minimum`, `maximum`,
+  `minimumNumber` or `maximumNumber` of them (`op`), with its exception
+  (invalid, for a signalling NaN operand). -/
+  | elementwise (op : MinMaxOp)
+  /-- `__builtin_alloca(n)` (`align = none`), `__builtin_alloca_with_align(n,
+  a)` (`align = some a`, `max = none`) and
+  `__builtin_alloca_with_align_and_max(n, a, m)` (`max = some m`), and in
+  the GNU dialects a call of the program's `void *alloca(size_t)` (GCC
+  manual, *Other Builtins*). The one operand `n` is a `size_t` rvalue; the
+  value, of type `void *`, points to a fresh object of `n` bytes with
+  indeterminate contents, aligned to the target's biggest alignment
+  (`Target.biggestAlignment`, 16 bytes on both targets) without `align`,
+  and to `a` bits with it (`a` a power of two from 8 to 2^31,
+  `Builtin.allocaAlignOK`). Its lifetime ends when the enclosing function
+  returns, not at the end of the enclosing block. `m` (a byte count) is a
+  hint that GCC does not check: it bounds nothing. -/
+  | alloca (align : Option Nat) (max : Option Nat)
   /-- A builtin the embedder declared (`Env.builtins`, `Program.builtins`):
   the declaration of the node's name gives its operands and result
   (`BuiltinDecl`). The frontend does not know what it computes. -/
@@ -292,7 +393,37 @@ def Builtin.defaultName : Builtin → String
   | .objectSize _ false => "__builtin_object_size"
   | .objectSize _ true => "__builtin_dynamic_object_size"
   | .vaArgPack => "__builtin_va_arg_pack" | .vaArgPackLen => "__builtin_va_arg_pack_len"
+  | .elementwise op => op.builtinName
+  | .toIntegral op => "__builtin_" ++ op.suffix
+  | .copysign => "__builtin_copysign"
+  | .alloca none _ => "__builtin_alloca"
+  | .alloca (some _) none => "__builtin_alloca_with_align"
+  | .alloca (some _) (some _) => "__builtin_alloca_with_align_and_max"
   | .embedder => ""
+
+/-- The alignment arguments (in bits) that `__builtin_alloca_with_align`
+accepts, as GCC 14 does: a power of two from 8 to 2^31. -/
+def Builtin.allocaAlignOK (a : Nat) : Bool :=
+  8 ≤ a && a ≤ 2 ^ 31 && a &&& (a - 1) == 0
+
+/-- The suffix of a `<math.h>` function of type `k`: none for `double`,
+`f` for `float`, `l` for `long double`. -/
+def _root_.LeanCFrontend.FloatKind.mathSuffix : FloatKind → String
+  | .float => "f" | .double => "" | .longDouble => "l"
+
+/-- The `<math.h>` builtins with a node of their own and one real floating
+type, given by the suffix of their name (`FloatKind.mathSuffix`): `fabs`,
+the roundings to an integral value (`toIntegral`) and `copysign`, in the
+order of `mathBuiltinNames`. -/
+def mathBuiltins : List Builtin :=
+  .fabs :: IntegralOp.all.map .toIntegral ++ [.copysign]
+
+/-- The builtin and the type that a name `__builtin_F` with a suffix
+(`__builtin_floorf`) names among `mathBuiltins`. -/
+def mathBuiltin? (name : String) : Option (Builtin × FloatKind) :=
+  if !name.startsWith "__builtin_" then none else
+  mathBuiltins.findSome? fun b => [FloatKind.double, .float, .longDouble].findSome? fun k =>
+    if name == b.defaultName ++ k.mathSuffix then some (b, k) else none
 
 /-- GCC's typed overflow builtins, `__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`
 (GCC manual, *Integer Overflow Builtins*): the operation, and the type of
@@ -332,6 +463,13 @@ def ctzBits : Nat → Nat → Nat
 /-- The low `w` bits of `x` (a multiple of 8) with their bytes reversed. -/
 def bswapBits (w x : Nat) : Nat :=
   ((List.range (w / 8)).map fun i => x / 2 ^ (8 * i) % 256).foldl (fun acc byte => acc * 256 + byte) 0
+
+/-- Whether the builtin is a floating-point operation, which raises
+exceptions (`fenvAccess`): `sqrt`, the elementwise minimum and maximum,
+and the roundings to an integral value. -/
+def floatingOp : Builtin → Bool
+  | .sqrt | .elementwise _ | .toIntegral _ => true
+  | _ => false
 
 /-- The width of the operand of a bit builtin (`bswap`, `clz`, `ctz`,
 `popcount`); none for the other builtins. -/
@@ -457,13 +595,34 @@ private def qualWords (q : BuiltinQuals) : List String :=
   (if q.const then ["const"] else []) ++ (if q.volatile then ["volatile"] else []) ++
     (if q.restrict then ["restrict"] else [])
 
+/-- The spelling of GCC's integer type of a width (`IntKind.bits`), which C
+does not name: GCC's own name for it in diagnostics, `<unnamed-signed:40>`
+or `<unnamed-unsigned:5>`. -/
+def bitsName (signed : Bool) (w : Nat) : String :=
+  s!"<unnamed-{if signed then "signed" else "unsigned"}:{w}>"
+
+/-- The base type a word of a spelling names: one of `baseNames`, or GCC's
+type of a width (`bitsName`) that `IntKind.bitsWidthOK` allows. -/
+def ofBaseName? (w : String) : Option BuiltinType :=
+  match baseNames.find? (·.1 == w) with
+  | some (_, b) => some b
+  | none =>
+    let bits (pre : String) (signed : Bool) : Option BuiltinType := do
+      guard (w.startsWith pre && w.endsWith ">")
+      let n ← ((w.drop pre.length).dropEnd 1).toString.toNat?
+      guard (IntKind.bitsWidthOK n && bitsName signed n == w)
+      return .int (.bits signed n)
+    bits "<unnamed-signed:" true <|> bits "<unnamed-unsigned:" false
+
 /-- The C spelling, with qualifiers before the base type and after each
-`*`: `const char *`, `int * const *`. -/
+`*`: `const char *`, `int * const *`; GCC's type of a width has GCC's name
+for it (`bitsName`). -/
 def spelling (t : BuiltinType) : String :=
   go t {}
 where
   go : BuiltinType → BuiltinQuals → String
     | .pointer p qp, q => " ".intercalate ([go p qp, "*"] ++ qualWords q)
+    | .int (.bits sg w), q => " ".intercalate (qualWords q ++ [bitsName sg w])
     | b, q => " ".intercalate (qualWords q ++ [(baseNames.find? (·.2 == b)).map (·.1) |>.getD "?"])
 
 /-- Read a spelling (`spelling`): qualifiers and one of the base type
@@ -478,7 +637,7 @@ def parse? (s : String) : Option BuiltinType := do
     else { q with restrict := true }
   let (head, rest) := words.span (· ≠ "*")
   let q0 := (head.filter isQual).foldl addQual {}
-  let base ← (baseNames.find? (·.1 == " ".intercalate (head.filter (!isQual ·)))).map (·.2)
+  let base ← ofBaseName? (" ".intercalate (head.filter (!isQual ·)))
   let mut t := base
   let mut q := q0
   let mut rest := rest
@@ -721,10 +880,8 @@ inductive ForInit where
   evaluates it. -/
   | expr
   /-- A declaration of the automatic objects `objects`, in order (C11
-  6.8.5p3), then the temporaries of their initialisers (`__initv.N`,
-  `docs/AST.md`, *Initialisers*): the statements before the loop in its
-  block are the declaration's (initialisations, variably modified
-  declarations). -/
+  6.8.5p3): the statements before the loop in its block are the
+  declaration's (initialisations, variably modified declarations). -/
   | decl (objects : Array String)
   deriving DecidableEq, Repr, Inhabited, BEq
 
@@ -758,16 +915,26 @@ inductive ExprNode where
   not kept: an array operand keeps its array type and an lvalue its
   qualifiers, since no conversion applies to the operand. A variably
   modified operand type that is not a variable length array (a pointer to
-  one) is recorded with its bounds `[*]`. -/
-  | sizeofType (operand : QualType) (value : Nat)
+  one) is recorded with its bounds `[*]`. `erasedVM`: the operand as
+  written had a size expression of a variable length array declarator, or
+  a `typeof` operand of variably modified type, that the AST does not keep
+  (`sizeof (int (*)[++n])`, `sizeof ((int (*)[++n])0 == 0)`; whether it is
+  evaluated is unspecified, C17 6.7.6.2p5, and it is not: `docs/AST.md`,
+  *Variably modified types*). -/
+  | sizeofType (operand : QualType) (value : Nat) (erasedVM : Bool)
   /-- `_Alignof(T)` or `__alignof__` (C11 6.5.3.4p3): `value`, of the node's
   type `size_t`, is the alignment in bytes of `operand`, with that of an
-  aligned type (`Quals.align`; 1 for `void` and function types). For
-  `__alignof__ e`, `operand` is the type of `e`; when the object or member
-  `e` designates was declared with another alignment, that alignment is the
-  value and the node is an `intConst` instead. Variably modified operand
-  types are recorded with their bounds `[*]`. -/
-  | alignofType (operand : QualType) (value : Nat)
+  aligned type (`Quals.align`; 1 for `void`, `Target.functionAlign` for
+  function types). For `__alignof__ e`, `operand` is the type of `e`; when
+  GCC gives `e` another alignment (that of the object or member it
+  designates, also through an indirection GCC folds, `*&x`, or of the
+  pointer an indirection's operand converts, `docs/AST.md`), that alignment
+  is the value and the node is an `intConst` instead, but with `erasedVM`
+  an `alignofType` whose `operand` is `e`'s type with that alignment
+  (`Quals.align`), so that the node keeps the marker. Variably modified
+  operand types are recorded with their bounds `[*]`. `erasedVM`: as for `sizeofType` (the
+  operand of `_Alignof` is never evaluated, 6.5.3.4p3). -/
+  | alignofType (operand : QualType) (value : Nat) (erasedVM : Bool)
   /-- `sizeof` of a variable length array type (6.5.3.4p2), computed at run
   time: `size` is the canonical expression of `operand`'s size, a `size_t`
   rvalue that reads the saved bounds (`docs/AST.md`, *Variably modified
@@ -795,8 +962,14 @@ inductive ExprNode where
   operand (lvalue conversion, decay) and every implicit conversion have it
   false. `fenvAccess`: the conversion is a floating-point operation in the
   scope of `#pragma STDC FENV_ACCESS ON` (`docs/AST.md`, *The floating-point
-  environment*), as for `arith`. -/
-  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool)
+  environment*), as for `arith`. `replaced`: empty, except on a
+  `pointerToPointer` conversion of a static initialiser that the frontend
+  folded from an address converted to an integer and back
+  (`(F)(unsigned long)impl`, `(int *)((long)a + 4)`), where it lists the
+  kinds of the source's conversions this one stands for, in source order:
+  `pointerToInt`, the conversions between integers on the way, then
+  `intToPointer` (`docs/AST.md`, *Static and thread storage*). -/
+  | conv (kind : ConvKind) (e : Expr) (fromCast : Bool) (fenvAccess : Bool) (replaced : List ConvKind)
   /-- `-e` or `~e` in `kind`. A negation is exact and raises no floating-point
   exception, so it is never in FENV_ACCESS scope. -/
   | unary (op : UnaryArith) (kind : ArithKind) (e : Expr)
@@ -834,6 +1007,15 @@ inductive ExprNode where
   | deref (e : Expr) (subscript : Bool)
   /-- `&e`. -/
   | addrOf (e : Expr)
+  /-- GNU `&&label` (GCC manual, *Labels as Values*): the address of the
+  label `label` of the function whose symbol is `function`, an rvalue of
+  type `void *` (unqualified). In a function body, the function is the
+  enclosing one and the label one of its body's, outside any statement
+  expression; in the initialiser of an object with static storage
+  duration (a block-scope `static` object, lifted), a function the program
+  defines, with that label. The only use of the value the AST gives a
+  meaning to is a `computedGoto` in that function. -/
+  | labelAddr (function : String) (label : String)
   /-- A non-bit-field member of a structure or union lvalue (or rvalue). -/
   | member (e : Expr) (composite : CompositeId) (index : Nat)
   /-- A bit-field member: an lvalue whose layout is that of member `index`
@@ -885,12 +1067,18 @@ inductive ExprNode where
   | vmPtrIncDec (pre inc : Bool) (lhs : Expr) (elemSize : Expr)
   /-- A call. `fnType` is the callee's function type; arguments are
   converted to the parameter types, and arguments from position
-  `fnType.params.length` on are variadic, already default-promoted. -/
-  | call (fn : Expr) (args : Array Expr) (fnType : FunType)
+  `fnType.params.length` on are variadic, already default-promoted.
+  `generated` marks a call the builtin lowering made, on the program's
+  behalf, of one of the generic `libatomic` helpers (`generatedHelpers`:
+  `__atomic_load`, `__atomic_store`, `__atomic_exchange`,
+  `__atomic_compare_exchange`), as opposed to one the program writes, even
+  of the same symbol (docs/AST.md, *Calls the lowering generates*; #228).
+  It has no effect on the meaning of the call. -/
+  | call (fn : Expr) (args : Array Expr) (fnType : FunType) (generated : Bool)
   /-- A builtin, applied to its arguments. `name` is the callee as
   written (`__builtin_clzl` and `__builtin_clzll` are both `clz 64` on
   LP64 targets); for an `embedder` builtin, the name of its declaration.
-  `fenvAccess`, for `sqrt`, as for `arith`. -/
+  `fenvAccess`, for `sqrt` and `elementwise`, as for `arith`. -/
   | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   /-- `__builtin_va_arg(ap, T)`: `ap` is a pointer to the `va_list`
   structure, as for `Builtin.vaStart`; the node's type is `T`. -/
@@ -1005,6 +1193,15 @@ inductive Stmt where
   | default (s : Stmt)
   | label (name : String) (s : Stmt)
   | goto (name : String)
+  /-- GNU `goto *target;` (GCC manual, *Labels as Values*): `target` is an
+  rvalue of type `void *` (unqualified); control goes to the label of the
+  current function whose address (`labelAddr`) it is, taken in any
+  activation of the function, continuing in the current one. Any other
+  value is undefined: a label of another function, or an address that is
+  not a label's. A function with a computed
+  goto has no variably modified declarations (`docs/AST.md`, *Labels as
+  values*). -/
+  | computedGoto (target : Expr)
   | «break»
   | «continue»
   /-- `return`, with the value converted to the return type. -/
@@ -1078,14 +1275,14 @@ theorem sizeOf_node_lt (e : Expr) : sizeOf e.node < sizeOf e := by
 /-- Whether a call argument is converted into a transparent union
 (`ConvKind.toTransparentUnion`). -/
 def isTransparentArg : Expr → Bool
-  | .mk (.conv .toTransparentUnion _ _ _) _ _ _ => true
+  | .mk (.conv .toTransparentUnion _ _ _ _) _ _ _ => true
   | _ => false
 
 /-- What a call argument passes: for one converted into a transparent union
 (`ConvKind.toTransparentUnion`), the operand of the conversion, which is
 part of the call; otherwise the argument. -/
 def argOperand : Expr → Expr
-  | .mk (.conv .toTransparentUnion x _ _) _ _ _ => x
+  | .mk (.conv .toTransparentUnion x _ _ _) _ _ _ => x
   | a => a
 
 /-- Whether a call argument is `__builtin_va_arg_pack()` (`Builtin.vaArgPack`),
@@ -1111,8 +1308,8 @@ def effectFree (e : Expr) : Bool :=
   !e.ty.quals.volatile &&
   match _h : e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => true
-  | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .alignofType .. | .labelAddr .. => true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x => effectFree x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b | .comma a b => effectFree a && effectFree b
@@ -1139,7 +1336,7 @@ also allows registers, which the clobbers take (`"ai"(&g)` with `eax`
 clobbered), but computes `&a[1]` printed as `&*(a + 1)` into a register. -/
 def plainAddress : Expr → Bool
   | .mk (.ptrAdd ..) _ _ _ => false
-  | .mk (.conv _ x _ _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x _) _ _ _
+  | .mk (.conv _ x _ _ _) _ _ _ | .mk (.addrOf x) _ _ _ | .mk (.deref x _) _ _ _
   | .mk (.member x _ _) _ _ _ | .mk (.complexPart _ x) _ _ _ => plainAddress x
   | .mk (.cond c a b) _ _ _ => plainAddress c && plainAddress a && plainAddress b
   | _ => true
@@ -1153,8 +1350,8 @@ def Expr.namesLocal (P : String → Bool) : Expr → Bool
 def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .var (.local n) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .alignofType .. | .labelAddr .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesLocal P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1169,7 +1366,7 @@ def ExprNode.namesLocal (P : String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.namesLocal P a || Expr.namesLocal P b || Expr.namesLocal P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.namesLocal P f || Expr.namesLocalL P args
+  | .call f ⟨args⟩ _ _ => Expr.namesLocal P f || Expr.namesLocalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesLocalL P args
   | .compoundLit _ ⟨steps⟩ => InitStep.namesLocalL P steps
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesLocalL P body || Expr.namesLocalO P v
@@ -1193,6 +1390,7 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesLocal P s
   | .ret e => Expr.namesLocalO P e
+  | .computedGoto e => Expr.namesLocal P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesLocal P e
   | .vlaExit _ j => Stmt.namesLocal P j
@@ -1211,8 +1409,8 @@ def Expr.namesGlobal (P : String → Bool) : Expr → Bool
 def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .var (.global n _) => P n
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => false
-  | .vlaSizeof _ e | .conv _ e _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .alignofType .. | .labelAddr .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
   | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
     Expr.namesGlobal P e
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
@@ -1227,7 +1425,7 @@ def ExprNode.namesGlobal (P : String → Bool) : ExprNode → Bool
   | .vmPtrCompoundAssign a b c _ =>
     Expr.namesGlobal P a || Expr.namesGlobal P b || Expr.namesGlobal P c
   | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f ⟨args⟩ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
+  | .call f ⟨args⟩ _ _ => Expr.namesGlobal P f || Expr.namesGlobalL P args
   | .builtin _ ⟨args⟩ _ _ => Expr.namesGlobalL P args
   | .compoundLit _ ⟨steps⟩ => InitStep.namesGlobalL P steps
   | .stmtExpr _ ⟨body⟩ v => Stmt.namesGlobalL P body || Expr.namesGlobalO P v
@@ -1251,6 +1449,7 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
   | .case _ _ s | .default s | .label _ s => Stmt.namesGlobal P s
   | .ret e => Expr.namesGlobalO P e
+  | .computedGoto e => Expr.namesGlobal P e
   | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
   | .vlaBound _ e | .vlaAlloc _ e _ => Expr.namesGlobal P e
   | .vlaExit _ j => Stmt.namesGlobal P j
@@ -1260,25 +1459,83 @@ def Stmt.namesGlobalL (P : String → Bool) : List Stmt → Bool
   | s :: ss => Stmt.namesGlobal P s || Stmt.namesGlobalL P ss
 end
 
+mutual
+/-- Whether `e` takes the address of a label `l` of a function `f`
+(`ExprNode.labelAddr`) with `P f l`, anywhere in it. -/
+def Expr.takesLabel (P : String → String → Bool) : Expr → Bool
+  | .mk n _ _ _ => ExprNode.takesLabel P n
+def ExprNode.takesLabel (P : String → String → Bool) : ExprNode → Bool
+  | .labelAddr f l => P f l
+  | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
+  | .alignofType .. => false
+  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e | .member e _ _
+  | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e | .atomicLoad e _ _ =>
+    Expr.takesLabel P e
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _
+  | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ =>
+    Expr.takesLabel P a || Expr.takesLabel P b
+  | .cond a b c | .atomicCompareExchange a b c _ _ _ _ _ | .vmPtrAdd a b c _ | .vmPtrDiff a b c =>
+    Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
+  | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
+    Expr.takesLabel P a || Expr.takesLabel P b
+  | .vmPtrCompoundAssign a b c _ =>
+    Expr.takesLabel P a || Expr.takesLabel P b || Expr.takesLabel P c
+  | .atomicFence _ | .atomicSignalFence _ => false
+  | .call f ⟨args⟩ _ _ => Expr.takesLabel P f || Expr.takesLabelL P args
+  | .builtin _ ⟨args⟩ _ _ => Expr.takesLabelL P args
+  | .compoundLit _ ⟨steps⟩ => InitStep.takesLabelL P steps
+  | .stmtExpr _ ⟨body⟩ v => Stmt.takesLabelL P body || Expr.takesLabelO P v
+def Expr.takesLabelO (P : String → String → Bool) : Option Expr → Bool
+  | none => false
+  | some e => Expr.takesLabel P e
+def Expr.takesLabelL (P : String → String → Bool) : List Expr → Bool
+  | [] => false
+  | e :: es => Expr.takesLabel P e || Expr.takesLabelL P es
+def InitStep.takesLabelL (P : String → String → Bool) : List InitStep → Bool
+  | [] => false
+  | .store _ v :: ss => Expr.takesLabel P v || InitStep.takesLabelL P ss
+  | _ :: ss => InitStep.takesLabelL P ss
+def Stmt.takesLabel (P : String → String → Bool) : Stmt → Bool
+  | .expr e => Expr.takesLabel P e
+  | .init _ ⟨steps⟩ => InitStep.takesLabelL P steps
+  | .block _ ⟨body⟩ => Stmt.takesLabelL P body
+  | .ite c a b => Expr.takesLabel P c || Stmt.takesLabel P a || Stmt.takesLabel P b
+  | .while c s | .switch c s => Expr.takesLabel P c || Stmt.takesLabel P s
+  | .doWhile s c => Stmt.takesLabel P s || Expr.takesLabel P c
+  | .for c st s _ => Expr.takesLabelO P c || Expr.takesLabelO P st || Stmt.takesLabel P s
+  | .case _ _ s | .default s | .label _ s => Stmt.takesLabel P s
+  | .ret e => Expr.takesLabelO P e
+  | .computedGoto e => Expr.takesLabel P e
+  | .goto _ | .break | .continue | .null | .vlaFree _ | .vmDecl _ | .vmStatic .. | .pragma _ => false
+  | .vlaBound _ e | .vlaAlloc _ e _ => Expr.takesLabel P e
+  | .vlaExit _ j => Stmt.takesLabel P j
+  | .asm _ ⟨outs⟩ ⟨ins⟩ => Expr.takesLabelL P outs || Expr.takesLabelL P ins
+def Stmt.takesLabelL (P : String → String → Bool) : List Stmt → Bool
+  | [] => false
+  | s :: ss => Stmt.takesLabel P s || Stmt.takesLabelL P ss
+end
+
 /-! ## Traversal -/
 
 mutual
 /-- Fold `f` over every expression and `g` over every statement in `e`,
 outermost first. -/
-partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
+@[specialize] partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (e : Expr) : σ :=
   let acc := f acc e
   let r := foldE f g
   match e.node with
   | .var _ | .intConst _ | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. => acc
-  | .vlaSizeof _ x | .conv _ x _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
+  | .alignofType .. | .labelAddr .. => acc
+  | .vlaSizeof _ x | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .bitField x _ _ | .complexPart _ x | .vaArg x | .incDec _ _ x _ _ _ | .ptrIncDec _ _ x _ => r acc x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
   | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _ | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _
   | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
     r (r acc a) b
   | .cond x a b | .vmPtrAdd x a b _ | .vmPtrDiff x a b | .vmPtrCompoundAssign x a b _ => r (r (r acc x) a) b
-  | .call fn args _ => args.foldl r (r acc fn)
+  | .call fn args _ _ => args.foldl r (r acc fn)
   | .builtin _ args _ _ => args.foldl r acc
   | .compoundLit _ steps => steps.foldl (foldI f g) acc
   | .stmtExpr _ body v =>
@@ -1291,11 +1548,11 @@ partial def foldE {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
   | .atomicStore a b _ _ | .atomicExchange a b _ _ | .atomicRMW _ a b _ _ => r (r acc a) b
   | .atomicCompareExchange a b d .. => r (r (r acc a) b) d
 
-partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
+@[specialize] partial def foldI {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) : InitStep → σ
   | .store _ v => foldE f g acc v
   | _ => acc
 
-partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
+@[specialize] partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) (acc : σ) (s : Stmt) : σ :=
   let acc := g acc s
   let e := foldE f g
   let st := foldS f g
@@ -1315,7 +1572,7 @@ partial def foldS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → σ) 
     st acc b
   | .switch x b => st (e acc x) b
   | .case _ _ b | .default b | .label _ b | .vlaExit _ b => st acc b
-  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ => e acc x
+  | .ret (some x) | .vlaBound _ x | .vlaAlloc _ x _ | .computedGoto x => e acc x
   | .asm _ outs ins => ins.foldl e (outs.foldl e acc)
   | _ => acc
 end

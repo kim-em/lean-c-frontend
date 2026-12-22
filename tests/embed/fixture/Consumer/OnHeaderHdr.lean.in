@@ -1,0 +1,21 @@
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under the Apache License 2.0, see the file LICENSE.
+-/
+import LeanCFrontendEmbed
+import LeanCFrontend.Check.Header
+
+/-! tests/embed/run.sh, section 12 (#409): the header program `hdr_p.c`,
+which only includes `pair.h`, and its parts, once. A module of its own:
+`Consumer/OnHeader.lean` elaborates the units on it from its `.olean`. -/
+
+open LeanCFrontend LeanCFrontend.Check
+
+c_header hdrP := include_c "hdr_p.c" using "../c/embed.json"
+
+set_option maxHeartbeats 4000 in
+theorem hdrP_ok : HeaderOK .x86_64_linux hdrP.elaborated.program hdrP.summary :=
+  headerOK_of_parts (by decide +kernel) (by decide +kernel)
+    (globalsFrom_step (n := 64) (by decide +kernel) (globalsFrom_done (by decide +kernel)))
+    (functionsFrom_step (n := 64) (by decide +kernel) (functionsFrom_done (by decide +kernel)))
+    (sharedGlobalsFrom_done (by decide +kernel)) (sharedFunctionsFrom_done (by decide +kernel))

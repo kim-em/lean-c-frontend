@@ -196,6 +196,12 @@ def is_expr(v):
 MUTATIONS = [
     ("an unknown version", lambda v: isinstance(v, dict) and "version" in v,
      lambda v: v.__setitem__("version", 2)),
+    ("a document without its capabilities", lambda v: isinstance(v, dict) and "version" in v,
+     lambda v: v.pop("capabilities")),
+    ("an unknown capability", lambda v: isinstance(v, dict) and "version" in v,
+     lambda v: v.__setitem__("capabilities", ["sizeof-erased-vm", "from-the-future"])),
+    ("an erasedVM member that is false", lambda v: isinstance(v, dict) and v.get("kind") == "sizeofType",
+     lambda v: v.__setitem__("erasedVM", False)),
     ("a missing member", is_expr, lambda v: v.pop("type")),
     ("an unknown member", is_expr, lambda v: v.__setitem__("extra", 1)),
     ("an unknown value category", is_expr, lambda v: v.__setitem__("cat", "xvalue")),
@@ -232,6 +238,12 @@ MUTATIONS = [
      lambda v: v.__setitem__("im", "0x" + "0" * 20)),
     ("a statement without its kind", lambda v: isinstance(v, dict) and v.get("kind") == "block",
      lambda v: v.pop("kind")),
+    ("a file hash of a provenance from line markers",
+     lambda v: isinstance(v, dict) and "sha256" in v and v.get("origin") == "include",
+     lambda v: v.__setitem__("origin", "marker")),
+    ("an upper-case file hash",
+     lambda v: isinstance(v, dict) and "sha256" in v and v.get("origin") == "include",
+     lambda v: v.__setitem__("sha256", v["sha256"].upper())),
 ]
 
 
@@ -242,6 +254,9 @@ ACCEPTED = [
      lambda v: v.__setitem__("value", "-9007199254740992")),
     ("a 17-digit integer as a string", lambda v: isinstance(v, dict) and v.get("kind") == "intConst",
      lambda v: v.__setitem__("value", "10000000000000000")),
+    ("a provenance from line markers, without a hash",
+     lambda v: isinstance(v, dict) and "sha256" in v and v.get("origin") == "include",
+     lambda v: (v.pop("sha256"), v.__setitem__("origin", "marker"))),
 ]
 
 

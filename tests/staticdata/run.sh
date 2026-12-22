@@ -16,7 +16,9 @@ for std in gnu17 gnu23; do
   python3 "$DIR/crosscheck.py" "$BIN" "$std" "$DIR"/*.c || fail=1
   # The JSON encoding of every program decodes to the same program.
   for f in "$DIR"/*.c; do
-    if ! out=$("$BIN" -std="$std" -w --emit=json-roundtrip "$f" 2>&1); then
+    # (-fcommon where the first line names it, as crosscheck.py.)
+    fc=(); head -1 "$f" | grep -q -- -fcommon && fc=(-fcommon)
+    if ! out=$("$BIN" -std="$std" -w "${fc[@]}" --emit=json-roundtrip "$f" 2>&1); then
       echo "FAIL $(basename "$f") [-std=$std]: JSON round trip:"; echo "$out" | head -5; fail=1
     fi
   done
@@ -27,6 +29,14 @@ for m in int addr size string string-addend string-end; do
     echo "FAIL mutation '$m' was not detected"; fail=1
   else echo "ok mutation '$m' detected"; fi
 done
+# The address of a file-scope object taken for that of a block-scope
+# static of its name (#363): detected as that address.
+out=$(CFRONTEND_MUTATE=static-target python3 "$DIR/crosscheck.py" "$BIN" gnu17 "$DIR/static-shadow.c")
+if [ $? = 1 ] && printf '%s\n' "$out" | grep -qE ': address x\.f\.[0-9]+\+0, GCC x\+0$'; then
+  echo "ok mutation 'static-target' detected"
+else
+  echo "FAIL mutation 'static-target' was not detected as expected:"; printf '%s\n' "$out" | head -5 | sed 's/^/  /'; fail=1
+fi
 # Each common-symbol mutation must be detected as the mismatch it makes,
 # for the object it changed (crosscheck.py prints `mutated NAME`), with
 # the corpus exemptions too.

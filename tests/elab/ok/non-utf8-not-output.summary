@@ -1,0 +1,4 @@
+object n: int, external linkage, definition, align 4
+  data: int4 42
+object a: int, external linkage, tentative definition, align 4
+object tl: int, external linkage, tentative definition, align 4, thread-local

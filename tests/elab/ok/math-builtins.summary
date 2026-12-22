@@ -1,0 +1,5 @@
+function d: double (double, double), external linkage, external definition
+function f: float (float, float), external linkage, external definition
+function l: long double (long double, long double), external linkage, external definition
+function conv: double (int, float), external linkage, external definition
+function narrow: float (double), external linkage, external definition

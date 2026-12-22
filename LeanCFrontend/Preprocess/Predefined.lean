@@ -121,23 +121,35 @@ chosen deliberately: it keeps glibc away from newer extensions (such as
 `_Float128`) that this frontend does not implement. -/
 def gnucVersion : Nat × Nat × Nat := (4, 2, 1)
 
+/-- The macro predefined (1) with the setting `Env.minimalMath`
+(`--minimal-math`), under which the frontend serves the minimal `<math.h>`
+(`Headers.mathMinimal`), for programs to test; it does not select the
+header. -/
+def minimalMathMacro : String := "__LEAN_C_FRONTEND_MINIMAL_MATH__"
+
 /-- The predefined macros for a target, dialect, feature set and elaboration
 profile, in the order they are defined. A profile that rejects variable
 length arrays, atomics or complex types adds `__STDC_NO_VLA__`,
 `__STDC_NO_ATOMICS__` or `__STDC_NO_COMPLEX__` (C11 6.10.8.3), the last with
-`__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic), and one that
+`__GCC_IEC_559_COMPLEX` 0 (no Annex G complex arithmetic); one that rejects
+atomics also omits GCC's `__GCC_ATOMIC_*_LOCK_FREE`,
+`__GCC_ATOMIC_TEST_AND_SET_TRUEVAL` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_N`,
+which advertise the atomic builtins and types it rejects (the memory orders,
+`__ATOMIC_RELAXED` and the rest, stay); and one that
 rejects `__int128` omits `__SIZEOF_INT128__`, as GCC does on targets without
 it. One that rejects `long double` defines `__LEAN_C_FRONTEND_NO_LONG_DOUBLE__`
 (1), for the frontend's `<math.h>`, whose `long double` functions are then
 declared and not defined, so that including it is not a use of `long double`
 values. One that rejects the libc builtins defines
 `__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__` (1), for programs (`__has_builtin`
-is then 0 for them, from the profile itself). One that rejects Annex F omits `__STDC_IEC_559__` and sets
+is then 0 for them, from the profile itself). With `minimalMath` (the
+setting `Env.minimalMath`, under which the minimal `<math.h>`,
+`Headers.mathMinimal`, is served), `__LEAN_C_FRONTEND_MINIMAL_MATH__` (1). One that rejects Annex F omits `__STDC_IEC_559__` and sets
 `__GCC_IEC_559` and `__GCC_IEC_559_COMPLEX` to 0. Rejecting thread-local storage does not define `__STDC_NO_THREADS__`:
 that macro says that `<threads.h>` is missing (C11 6.10.8.3), and the header
 needs no thread-local storage. -/
 def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.current)
-    (p : Profile := {}) : List MacroDef := Id.run do
+    (p : Profile := {}) (minimalMath : Bool := false) : List MacroDef := Id.run do
   let mut ms : Array MacroDef := #[]
   let obj (n b : String) : MacroDef := { name := n, body := b }
   -- This frontend, and the GCC dialect it accepts.
@@ -164,6 +176,8 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   if p.rejects .longDouble then ms := ms.push (obj "__LEAN_C_FRONTEND_NO_LONG_DOUBLE__" "1")
   -- For programs: `__has_builtin` follows the profile itself.
   if p.rejects .libcBuiltin then ms := ms.push (obj "__LEAN_C_FRONTEND_NO_LIBC_BUILTINS__" "1")
+  -- The frontend's `<math.h>` then defines only `isnan` and `signbit`.
+  if minimalMath then ms := ms.push (obj minimalMathMacro "1")
   -- Annex F (IEC 60559), unless the profile rejects the claim: then the
   -- standard macro is not defined, and GCC's macros are 0, so that glibc's
   -- `stdc-predef.h` does not define it either (nor, in C23,
@@ -293,7 +307,9 @@ def predefinedMacros (t : Target) (d : Dialect) (f : Features := Features.curren
   ms := ms ++ #[obj "__ATOMIC_RELAXED" "0", obj "__ATOMIC_CONSUME" "1",
     obj "__ATOMIC_ACQUIRE" "2", obj "__ATOMIC_RELEASE" "3", obj "__ATOMIC_ACQ_REL" "4",
     obj "__ATOMIC_SEQ_CST" "5"]
-  if f.atomics then
+  -- GCC's advertisements of its atomic builtins and lock-free atomic
+  -- types: not with a profile that rejects them, as without the feature.
+  if f.atomics && !p.rejects .atomics then
     let lf (k : IntKind) := if t.isLockFree (t.intLayout k).size then "2" else "1"
     ms := ms ++ #[obj "__GCC_ATOMIC_BOOL_LOCK_FREE" (lf .bool),
       obj "__GCC_ATOMIC_CHAR_LOCK_FREE" (lf .char),

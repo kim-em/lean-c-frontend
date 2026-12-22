@@ -1,4 +1,4 @@
-object sv: int, none linkage, definition, align 4, symbol sv.0
+object sv: int, none linkage, definition, align 4, symbol sv.sec.0
   data: int4 1
 function f: int (int), external linkage, no definition
 function g: int (int), external linkage, external definition

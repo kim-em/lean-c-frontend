@@ -15,6 +15,10 @@
 #   - the layout and static data cross-checks (tests/layout/crosscheck.py,
 #     tests/staticdata/crosscheck.py) on progs/*.c, against
 #     gcc -mlong-double-64;
+#   - the minimal <math.h> (--minimal-math, #296): isnan and signbit on
+#     the binary64 long double, NaNs too, against gcc -mlong-double-64;
+#   - the bytes of NaNs whose payloads C fixes (tests/interp/progs/nan_bytes.c)
+#     through the interpreter, against gcc -mlong-double-64;
 #   - the must-fail programs fail/*.c (first line `/* expect: ID */`):
 #     long double _Complex values, however they arise, are rejected with ID;
 #   - the external preprocessor with GCC itself (no wrapper): the probes and
@@ -59,12 +63,68 @@ printf '#!/bin/sh\nexec %s -mlong-double-64 "$@"\n' "$GCC" > "$WORK/gcc"; chmod 
 printf '#!/bin/sh\nexec "%s" --target=x86_64-linux-ldbl64 --cc="%s" -w "$@"\n' "$BIN" "$GCC" > "$WORK/fe"
 chmod +x "$WORK/fe"
 
+# The C library's long double rounding functions, which on x86-64 glibc
+# take and return the x87 format whatever -mlong-double-64 says.
+X87_ROUNDINGS="roundl floorl ceill truncl rintl nearbyintl roundevenl lrintl llrintl lroundl llroundl fabsl copysignl"
+# x87_calls OBJ: the undefined symbols of OBJ among them (comma-separated,
+# ELF version suffixes stripped); fails if nm cannot read OBJ.
+x87_calls() {
+  local syms
+  syms=$(nm -u "$1") || return 1
+  awk '{ print $NF }' <<< "$syms" | sed 's/@.*//' | sort -u |
+    { grep -Fxf <(tr ' ' '\n' <<< "$X87_ROUNDINGS") || true; } | paste -sd, -
+}
+
+# The roundings (#230): GCC lowers __builtin_roundl (and GCC 15 floorl,
+# ceill and truncl) to the C library's x87 functions, so GCC's output is
+# no reference: each program checks its results against known values and
+# exits 43 when all hold (roundl.c: 3 * 10 + 13; each.c checks every
+# rounding on its own). The interpreter and the --emit=c output must exit
+# 43, the --emit=c output must call no C library rounding function (it
+# uses the double ones), and it must normalise to the original's
+# declarations.
+for p in "$ROOT"/tests/ldbl64/roundings/*.c; do
+  n=$(basename "$p")
+  "$BIN" -mlong-double-64 --cc="$GCC" -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+  if grep -qx "observation 1: exit 43" "$WORK/run.out" && grep -q "^run: 1 observation" "$WORK/run.out"; then ok
+  else bad "$n: interpreter: $(sed -n 3p "$WORK/run.out")"; fi
+  if ! "$BIN" -mlong-double-64 --cc="$GCC" -w --emit=c -o "$WORK/r.c" "$p" 2> "$WORK/err"; then
+    bad "$n: --emit=c: $(head -1 "$WORK/err")"; continue
+  fi
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/r" "$WORK/r.c" -lm 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"; continue
+  fi
+  "$GCC" -mlong-double-64 -O0 -w -c -o "$WORK/r.o" "$WORK/r.c"
+  if ! l=$(x87_calls "$WORK/r.o"); then bad "$n: nm cannot read the --emit=c output's object"
+  elif [ -n "$l" ]; then bad "$n: the --emit=c output calls $l"
+  else ok; fi
+  "$WORK/r"; est=$?
+  if [ "$est" = 43 ]; then ok; else bad "$n: the --emit=c output exits $est, not 43"; fi
+  "$BIN" -mlong-double-64 --cc="$GCC" -w --emit=decls "$p" > "$WORK/d1" 2> /dev/null
+  "$BIN" -mlong-double-64 --cc="$GCC" -w --emit=decls "$WORK/r.c" > "$WORK/d2" 2> /dev/null
+  if [ -s "$WORK/d1" ] && cmp -s "$WORK/d1" "$WORK/d2"; then ok
+  else bad "$n: the --emit=c output normalises differently"; fi
+done
+
 # The programs.
 fe() { "$BIN" -mlong-double-64 --cc="$GCC" -w "$@"; }
 for p in "$ROOT"/tests/ldbl64/progs/*.c; do
   n=$(basename "$p")
   if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/p" "$p" -lm 2> "$WORK/err"; then
     bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
+  fi
+  # GCC's output is the reference only if it calls none of the C library's
+  # long double math functions, which take the x87 format (see roundings/).
+  # (A fresh object for each program; if it cannot be made or read, the
+  # program is no reference either.)
+  o="$WORK/${n%.c}.o"
+  if ! "$GCC" -mlong-double-64 -O0 -w -c -o "$o" "$p" 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 -c fails: $(head -1 "$WORK/err")"; continue
+  fi
+  if ! l=$(x87_calls "$o"); then bad "$n: nm cannot read GCC's object"; continue; fi
+  if [ -n "$l" ]; then
+    bad "$n: GCC calls the C library's x87 $l, so its output is no reference (see roundings/)"
+    continue
   fi
   st=$("${RUNPROG[@]}" "$WORK/p" "$WORK/gcc.out")
   for cpp in internal external; do
@@ -111,6 +171,45 @@ for p in "$ROOT"/tests/ldbl64/fail/*.c; do
   elif grep -q "\[$id\]" "$WORK/err" && ! grep -q "internal" "$WORK/err"; then ok
   else bad "fail/$n: not $id: $(head -1 "$WORK/err")"; fi
 done
+
+# The minimal <math.h> (#296) on the binary64 long double, against
+# gcc -mlong-double-64's builtins (glibc's macros): isnan and signbit of
+# NaNs (tests/emitc/progs/minimal_math_nan.c) and of the other values
+# (tests/interp/progs/minimal_math.c), through the --emit=c output and the
+# interpreter. The output defines the header's binary64 long double
+# functions, so it used the minimal header.
+for p in "$ROOT"/tests/emitc/progs/minimal_math_nan.c "$ROOT"/tests/interp/progs/minimal_math.c; do
+  n=$(basename "$p")
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/mo" "$p" 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; continue
+  fi
+  st=$("${RUNPROG[@]}" "$WORK/mo" "$WORK/mo.out")
+  if ! fe --minimal-math --emit=c -o "$WORK/me.c" "$p" 2> "$WORK/err"; then
+    bad "$n: --minimal-math --emit=c: $(head -1 "$WORK/err")"; continue
+  fi
+  if grep -q '__lean_cfront_isnanl' "$WORK/me.c" && grep -q '__lean_cfront_signbitl' "$WORK/me.c" &&
+      ! grep -q 'FENV' "$WORK/me.c"; then ok
+  else bad "$n: the --emit=c output lacks the minimal header's long double functions"; fi
+  if ! "$GCC" -mlong-double-64 -O0 -w -o "$WORK/me" "$WORK/me.c" 2> "$WORK/err"; then
+    bad "$n: gcc -mlong-double-64 rejects the --emit=c output: $(head -1 "$WORK/err")"; continue
+  fi
+  est=$("${RUNPROG[@]}" "$WORK/me" "$WORK/me.out")
+  if [ "$est" = "$st" ] && cmp -s "$WORK/mo.out" "$WORK/me.out"; then ok
+  else bad "$n: the --emit=c output gives $est, GCC $st (or stdout differs)"; diff "$WORK/mo.out" "$WORK/me.out" | head -5; fi
+  timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" -w --minimal-math --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+  if d=$("${CMP[@]}" prog "$WORK/run.out" "$WORK/mo.out" "$st"); then ok
+  else bad "$n: interpreter: $d"; head -3 "$WORK/run.err"; fi
+done
+
+# The bytes of NaNs whose payloads C fixes, binary64 long double ones
+# among them (docs/INTERP.md, Floating point), through the interpreter.
+p="$ROOT/tests/interp/progs/nan_bytes.c"
+if "$GCC" -mlong-double-64 -O0 -w -o "$WORK/nb" "$p" -lm 2> "$WORK/err"; then
+  st=$("${RUNPROG[@]}" "$WORK/nb" "$WORK/nb.out")
+  timeout 300 "$BIN" -mlong-double-64 --cc="$GCC" -w --run "$p" > "$WORK/run.out" 2> "$WORK/run.err"
+  if d=$("${CMP[@]}" prog "$WORK/run.out" "$WORK/nb.out" "$st"); then ok
+  else bad "nan_bytes.c: interpreter: $d"; head -3 "$WORK/run.err"; fi
+else bad "nan_bytes.c: gcc -mlong-double-64 rejects it: $(head -1 "$WORK/err")"; fi
 
 # The external preprocessor with GCC itself: the target's -mlong-double-64
 # reaches the probes (which would otherwise refuse GCC's __LDBL_MANT_DIG__

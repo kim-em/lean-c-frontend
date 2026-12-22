@@ -1,0 +1,3 @@
+enum #0 E: compatible type int
+  M = -1
+function abs: enum E (), external linkage, external definition

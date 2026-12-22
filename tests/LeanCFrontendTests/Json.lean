@@ -299,6 +299,29 @@ def longDoubleProgram (target : String) (v : FloatBits) (items : Array DataItem)
     target, composites := #[], enums := #[], globals := #[g],
     functions := #[f], strings := #[] }
 
+/-- The globals' (but `t`'s and `s`'s) alignments, by name. -/
+def globalAligns (p : Program) : Array (String × Nat × Option Nat) :=
+  ((p.globals.filter fun g => g.name != "t" && g.name != "s").map fun g =>
+    (g.name, g.align, g.explicitAlign)).qsort (·.1 < ·.1)
+
+/-- The alignments of `f`'s locals. -/
+def localAligns (p : Program) : Option (Array (String × Nat × Option Nat)) :=
+  ((p.functions.find? (·.name == "f")).bind (·.body)).map fun b =>
+    b.locals.map fun v => (v.source, v.align, v.explicitAlign)
+
+/-- Whether explicit alignments survive the `--emit=c` round trip (of
+`alignSrc`). (Not `t`, whose aligned typedef the output does not spell: it
+gets an `aligned` attribute instead; the lifted `s` has another name
+there.) -/
+def alignsSurviveEmitC : Bool :=
+  let q := elabC alignSrc
+  let q2 := elabC (Emit.emitC Target.x86_64_linux Dialect.default q)
+  let sa (p : Program) := (p.globals.find? (·.name.startsWith "s")).map (·.explicitAlign)
+  -- `k`'s request (2) is below its alignment (4): the output asks for 4.
+  let fixK (xs : Option (Array (String × Nat × Option Nat))) :=
+    xs.map (·.map fun (n, a, e) => if n == "k" then (n, a, some a) else (n, a, e))
+  globalAligns q == globalAligns q2 && fixK (localAligns q) == localAligns q2 && sa q2 == some (some 8)
+
 def ast : List TestCase :=
   let p := sampleProgram
   let enc := (JsonCodec.encode p).toOption.getD .null
@@ -342,6 +365,20 @@ def ast : List TestCase :=
         count "\"kind\":\"vaArgPack\"}", count "\"kind\":\"vaArgPackLen\"}", count "\"dynamic\":false",
         encodeDecode fp == some fp)
       ([], 1, 1, 1, 1, 1, 0, true)),
+   -- The alloca builtins of #365: `align` and `max` only when given, and
+   -- the `alloca` spelling of the GNU dialects.
+   (let src := "void *alloca(unsigned long);\nvoid g(char *, char *, char *, char *);\n" ++
+      "void f(unsigned long n) { g(__builtin_alloca(n), __builtin_alloca_with_align(n, 64), " ++
+      "__builtin_alloca_with_align_and_max(n, 128, 4096), alloca(n)); }\n"
+    let fp := elabC src
+    let t := JsonCodec.encodeString fp
+    let count (k : String) := (t.splitOn k).length - 1
+    -- (The name `alloca`: the function's declaration and the node's spelling.)
+    checkEq "alloca: the three forms encoded and read back"
+      (errorsOf src, count "\"kind\":\"alloca\"}", count "\"kind\":\"alloca\",\"align\":64}",
+        count "\"kind\":\"alloca\",\"align\":128,\"max\":4096}", count "\"name\":\"alloca\"",
+        encodeDecode fp == some fp)
+      ([], 2, 1, 1, 2, true)),
    check "no fenvAccess member without the pragma"
      ((text.splitOn "fenvAccess").length == 1),
    check "a floating constant whose format is not its type's is not encoded"
@@ -390,8 +427,8 @@ def ast : List TestCase :=
    check "decode (encode p) = p on an empty program" (encodeDecode (elabC "") == some (elabC "")),
    check "the encoding is deterministic" (JsonCodec.encodeString (elabC sample) == text),
    check "the text is compact with a final newline" (text.endsWith "}\n" && !(text.splitOn "\n ").length > 1),
-   checkEq "format and version come first" (enc.render.take 50).toString
-     "{\"format\":\"cfrontend/ast\",\"version\":1,\"target\":\"x8",
+   checkEq "format, version and capabilities come first" (enc.render.take 103).toString
+     "{\"format\":\"cfrontend/ast\",\"version\":1,\"capabilities\":[\"sizeof-erased-vm\",\"used-externals\"],\"target\":\"x8",
    check "2^64 - 1 is a string" ((text.splitOn "\"value\":\"18446744073709551615\"").length > 1),
    check "-2^63 is a string" ((text.splitOn "\"value\":\"-9223372036854775808\"").length > 1),
    check "4000000000 is a number" ((text.splitOn "\"value\":4000000000").length > 1),
@@ -565,6 +602,18 @@ def ast : List TestCase :=
    check "a redeclaration in an unselected _Generic association has a position"
      (let q := elabC "int x;\nint f(void) { return _Generic(0, long: ({ extern int x; x; }), default: 1); }\nextern int x;"
       (((q.globals.find? (·.name == "x")).map (·.declLocs.toList.map (·.loc.line))) == some [1, 2, 3])),
+   -- #344 review: what typing makes for code not evaluated is not the
+   -- program's, but for what declares something in scope.
+   check "a default before the matching association makes no string of the program (#344)"
+     (let q := elabC "const char *f(void) { return _Generic(0, default: \"dead\", int: \"live\"); }\nconst char *g(void) { return \"after\"; }"
+      q.strings.toList.map (fun d => (d.symbol, d.units.toList)) ==
+        [(".str.f.0", [108, 105, 118, 101, 0]), (".str.g.0", [97, 102, 116, 101, 114, 0])]),
+   check "an extern declared in an unselected association keeps its strings out of the program (#344)"
+     (let q := elabC "int f(void) { return sizeof(_Generic(0, int: 0, long: ({ extern int external; \"only in unselected\"; }))); }"
+      q.strings.isEmpty && !q.globals.any (·.name == "external")),
+   check "a static object made in an unselected association is not the program's (#344)"
+     (let q := elabC "extern int missing;\nint probe = _Generic(0, int: 0, long: sizeof((int *[]){ &missing }));\nint f(void) { return _Generic(0, int: 1, long: ({ static int *q = &missing; 0; })) + __builtin_constant_p(({ static int *r = &missing; 0; })); }"
+      q.globals.toList.map (·.name) == ["missing", "probe"]),
    check "a block-scope thread-local's outputLoc is the function's, not a declaration"
      (let q := elabC "int f(void) { extern _Thread_local int x; return x; }\n_Thread_local int x = 1;"
       match q.globals.find? (·.name == "x"), q.functions.find? (·.name == "f") with
@@ -592,6 +641,7 @@ def ast : List TestCase :=
       ((q.functions.find? (·.name == "h")).map (·.declLocs.toList.map fun d =>
           (d.scope, d.status, d.storage, d.implicit))) == some [(.block, .declaration, .none, true)] &&
         encodeDecode q == some q),
+   -- (`k`'s `aligned(2)` lowers its alignment, as in GCC 14, #350.)
    check "explicit object alignments are recorded, even when they are the ABI's (#77)"
      (let q := elabC alignSrc
       let gal (n : String) := (q.globals.find? (·.name == n)).map fun g => (g.align, g.explicitAlign)
@@ -600,23 +650,11 @@ def ast : List TestCase :=
       gal "g" == some (16, some 16) && gal "h" == some (16, none) && gal "a" == some (8, some 8) &&
         gal "z" == some (4, none) && gal "w" == some (8, some 8) && gal "v" == some (8, some 8) &&
         gal "t" == some (16, none) && gal "c" == some (4, some 4) && gal "s" == some (8, some 8) &&
-        lal "l" == some (32, some 32) && lal "m" == some (4, none) && lal "k" == some (4, some 2) &&
+        lal "l" == some (32, some 32) && lal "m" == some (4, none) && lal "k" == some (2, some 2) &&
         encodeDecode q == some q &&
         (JsonCodec.encodeString q |>.splitOn "\"explicitAlign\"").length == 9),
    check "explicit alignments survive the --emit=c round trip"
-     (let q := elabC alignSrc
-      let q2 := elabC (Emit.emitC Target.x86_64_linux Dialect.default q)
-      -- (Not `t`, whose aligned typedef the output does not spell: it gets an
-      -- `aligned` attribute instead; the lifted `s` has another name there.)
-      let ga (p : Program) := ((p.globals.filter fun g => g.name != "t" && g.name != "s").map fun g =>
-        (g.name, g.align, g.explicitAlign)).qsort (·.1 < ·.1)
-      let la (p : Program) := ((p.functions.find? (·.name == "f")).bind (·.body)).map fun b =>
-        b.locals.map fun v => (v.source, v.align, v.explicitAlign)
-      let sa (p : Program) := (p.globals.find? (·.name.startsWith "s")).map (·.explicitAlign)
-      -- `k`'s request (2) is below its alignment (4): the output asks for 4.
-      let fixK (xs : Option (Array (String × Nat × Option Nat))) :=
-        xs.map (·.map fun (n, a, e) => if n == "k" then (n, a, some a) else (n, a, e))
-      ga q == ga q2 && fixK (la q) == la q2 && sa q2 == some (some 8)),
+     alignsSurviveEmitC,
    check "a weaker explicit alignment from another declaration is printed as the object's (review of #86)"
      (let q := elabC "extern int x __attribute__((aligned(2))); int x = 42;"
       let out := Emit.emitC Target.x86_64_linux Dialect.default q
@@ -646,6 +684,128 @@ def ast : List TestCase :=
       (q.globals.map fun g => (g.name, g.common)) == #[("c", true), ("d", false), ("e", false)] &&
         encodeDecode q == some q && (s.splitOn "\"common\":true").length == 2 &&
         (s.splitOn "\"common\"").length == 2),
+   check "with -fcommon, every external tentative definition is a common symbol but those GCC excludes (#419)"
+     (let src := "int a; const int b; _Alignas(16) int c; __attribute__((visibility(\"hidden\"))) int d;
+        int e[]; extern int f; int f; int g = 0; int h = 1; static int i; __attribute__((weak)) int j;
+        __attribute__((section(\".s\"))) int k; __thread int l; int m __attribute__((nocommon));
+        int n; int n __attribute__((nocommon)); int o __attribute__((nocommon)); int o;
+        int *use(void) { return &i; }"
+      let (tu, _) := Syntax.parseText Dialect.default "t.c" src
+      let q := (Elab.elaborate { fcommon := true } {} tu).1
+      let commons := (q.globals.filter (·.common)).map (·.name)
+      let nocommons := (q.globals.filter (·.nocommon)).map (·.name)
+      commons == #["a", "b", "c", "d", "e", "f", "o"] && nocommons == #["m", "n"] &&
+        encodeDecode q == some q),
+   check "without -fcommon, only the attribute makes a common symbol, and nocommon is recorded (#419)"
+     (let q := elabC "int a; int m __attribute__((nocommon)); int c __attribute__((common));
+        int r __attribute__((common)); int r __attribute__((nocommon));
+        static int s __attribute__((nocommon)); int t __attribute__((nocommon)) = 1;
+        int *use(void) { return &s; }"
+      let s := JsonCodec.encodeString q
+      (q.globals.map fun g => (g.name, g.common, g.nocommon)) ==
+          #[("a", false, false), ("m", false, true), ("c", true, false), ("r", false, false),
+            ("s", false, false), ("t", false, false)] &&
+        encodeDecode q == some q && (s.splitOn "\"nocommon\":true").length == 2),
+   -- `--empty-params-as-void` (#430, #460): it only refuses. A definition's
+   -- `()` keeps its C17 type, without a prototype; a call with arguments of
+   -- a function so defined is `expr.call-args`, before or after the definition.
+   check "with --empty-params-as-void, a program without calls with arguments is as without it (#460)"
+     (let elabE (on : Bool) (src : String) (d : Dialect := Dialect.default) : Program × Array Diagnostic :=
+        let (tu, _) := Syntax.parseText d "t.c" src
+        Elab.elaborate { emptyParamsAsVoid := on, dialect := d } {} tu
+      let same (src : String) (d : Dialect := Dialect.default) : Bool :=
+        let (q, ds) := elabE true src d
+        let (q0, ds0) := elabE false src d
+        q == q0 && JsonCodec.encodeString q == JsonCodec.encodeString q0 &&
+          (ds.map (·.id)) == (ds0.map (·.id)) && !ds.any (·.severity == .error)
+      let proto (q : Program) (n : String) : Option Bool :=
+        (q.functions.find? (·.name == n)).map (·.type.prototyped)
+      -- Quake's two shapes (`R_CleanupSpan`, `R_SetupAndDrawSprite`): defined
+      -- with `()`, and called with no arguments.
+      let quake := "typedef struct surf_s { struct surf_s *next; int spanstate; } surf_t;
+        surf_t surfaces[4];
+        void R_CleanupSpan () { surf_t *surf = surfaces[1].next;
+          do { surf->spanstate = 0; surf = surf->next; } while (surf != &surfaces[1]); }
+        void R_ScanEdges (void) { R_CleanupSpan (); }
+        static int drawn;
+        void R_SetupAndDrawSprite () { drawn++; }
+        void R_DrawSprite (void) { R_SetupAndDrawSprite (); }"
+      -- The type-sensitive constructs: `void ()` is compatible with
+      -- `void (int)` (6.7.6.3p15), as in GCC (`-std=c17 -pedantic`: 1, 3, 3;
+      -- tests/cli/run.sh runs them).
+      let generic := "void f() {}\nint main(void) { return _Generic(&f, void (*)(int): 1, default: 0); }"
+      let btc := "void f() {}\nint main(void) { return __builtin_types_compatible_p(__typeof__(f), void (int)) + 2 * __builtin_types_compatible_p(__typeof__(&f), void (*)(int)); }"
+      let cond := "void f() {}\nvoid g(int x) { (void)x; }\nint c;\nint main(void) { return _Generic(c ? f : g, void (*)(int): 1, default: 0) + 2 * _Generic(c ? &f : (void (*)())0, void (*)(void): 1, default: 0); }"
+      -- `()` declarations around the definition, a call through a pointer
+      -- object with arguments, an identifier list, the `()` of a returned
+      -- function type, an aligned result type.
+      let around := "void f();\nvoid h(void) { f(); }\nvoid f() {}\nvoid g(void) { f(); }\nvoid f();\nvoid (*p)() = f;\nvoid u(void) { p(1); void (*q)() = &f; q(2, 3); (*q)(4); }"
+      let ret := "int k() { return 1; }\nint (*g())() { return k; }\nint h(a) int a; { return a; }\nint m(void) { return g()(1) + h(2); }"
+      -- (`__alignof__ (p(0))` is `unsupported.alignof-expr` either way.)
+      let aligned := "typedef long L __attribute__((aligned(16)));\nL f() { return 0; }\nlong g(long (*p)(int)) { return __alignof__(p(0)) + __alignof__(f()); }"
+      let (qa, dsa) := elabE true aligned
+      let (qa0, dsa0) := elabE false aligned
+      let c23 : Dialect := ⟨.c23, true⟩
+      same quake && proto (elabE true quake).1 "R_CleanupSpan" == some false &&
+        same generic && same btc && same cond && same around && same ret &&
+        qa == qa0 && (dsa.map (·.id)) == (dsa0.map (·.id)) &&
+        proto (elabE true ret).1 "h" == some false &&
+        -- In C23, `()` is `(void)` with or without the option.
+        same quake c23 && proto (elabE true quake c23).1 "R_CleanupSpan" == some true),
+   check "with --empty-params-as-void, a call with arguments of a function defined with () is refused, wherever it is (#460)"
+     (let errIds (on : Bool) (src : String) (permissive := false) : List String :=
+        let (tu, _) := Syntax.parseText Dialect.default "t.c" src
+        ((Elab.elaborate { emptyParamsAsVoid := on, permissive } {} tu).2.filter (·.severity == .error)).toList.map (·.id)
+      let four := ["expr.call-args", "expr.call-args", "expr.call-args", "expr.call-args"]
+      let calls := "void h(void) { f(1); (f)(2); (&f)(3); (*f)(4); f(); }"
+      -- After the definition, and before it (through a declaration).
+      let after := "void f() {}\n" ++ calls
+      let before := "void f();\n" ++ calls ++ "\nvoid f() {}"
+      -- After a later `()` declaration; in its own body; in operands that are
+      -- not evaluated; and through an implicit declaration (with -fpermissive).
+      let later := "void f();\nvoid f() {}\nvoid f();\nvoid g(void) { f(1); }"
+      let own := "void f() { f(1); }"
+      let uneval := "int f();\nint x = sizeof f(1);\n__typeof__(f(2)) y;\nint f() { return 0; }\nint g(void) { return sizeof(f(4)) + _Generic(f(5), int: 0); }"
+      let implicit := "int g(void) { return f(1); }\nint f() { return 0; }"
+      -- The callee of `g()(1)` is not a designator; `g(1)` is.
+      let ret := "int k() { return 1; }\nint (*g())() { return k; }\nint m(void) { return g(1)() + g()(2); }"
+      -- A declaration that is not a definition, and an identifier list, are unchanged.
+      let decl := "void f();\nvoid g(void) { f(1, 2); }"
+      let knr := "int h(a) int a; { return a; }\nint g(void) { return h(1); }"
+      -- Codex review of #460: a qualified function type, whose designator's
+      -- address is converted to the unqualified pointer type (`unqualCallee`);
+      -- a prototype with parameters that GCC accepts after the definition
+      -- (`abs`, a library function's); and a `gnu_inline` definition with
+      -- `()` that a definition with an identifier list replaces (whose
+      -- calls reach the replacement, GCC: 17).
+      let qual := "typedef int F();\nconst F f;\nint f() { return 0; }\nint g(void) { return f(1) + (&f)(2) + (*f)(3); }"
+      let abs := "int abs() { return 0; }\nint abs(int);\nint g(void) { return abs(17); }"
+      let gnuInline := "extern inline __attribute__((gnu_inline)) int f() { return 0; }\nint g(void) { return f(17); }\nint f(x) int x; { return x; }\nint h(void) { return f(18); }"
+      let gnuInline2 := "extern inline __attribute__((gnu_inline)) int f(x) int x; { return x; }\nint g(void) { return f(17); }\nint f() { return 0; }"
+      errIds true after == four && errIds false after == [] &&
+        errIds true before == four && errIds false before == [] &&
+        errIds true later == ["expr.call-args"] && errIds false later == [] &&
+        errIds true own == ["expr.call-args"] && errIds false own == [] &&
+        errIds true uneval == ["expr.call-args", "expr.call-args", "expr.call-args", "expr.call-args"] &&
+        errIds false uneval == [] &&
+        errIds true implicit true == ["expr.call-args"] && errIds false implicit true == [] &&
+        errIds true ret == ["expr.call-args"] && errIds false ret == [] &&
+        errIds true decl == [] && errIds true knr == [] &&
+        errIds true qual == ["expr.call-args", "expr.call-args", "expr.call-args"] && errIds false qual == [] &&
+        errIds true abs == ["expr.call-args"] && errIds false abs == [] &&
+        errIds true gnuInline == [] && errIds false gnuInline == [] &&
+        errIds true gnuInline2 == ["expr.call-args"] && errIds false gnuInline2 == []),
+   check "with --empty-params-as-void, a definition () after a prototype with parameters conflicts, as without it (#430)"
+     (let (tu, _) := Syntax.parseText Dialect.default "t.c" "void f(int);\nvoid f() {}"
+      let (tu0, _) := Syntax.parseText Dialect.default "t.c" "void f(void);\nvoid f() {}"
+      ((Elab.elaborate { emptyParamsAsVoid := true } {} tu).2.toList.map (·.id)).contains "decl.conflicting-types" &&
+        (Elab.elaborate { emptyParamsAsVoid := true } {} tu0).2.isEmpty),
+   errorIs "`nocommon` present but false"
+     (setGlobalMember (elabC "int x __attribute__((nocommon));") "nocommon" (.bool false)) "json.decode" "only when true",
+   errorIs "`nocommon` on a definition"
+     (setGlobalMember (elabC "int x = 1;") "nocommon" (.bool true)) "json.decode" "nocommon object",
+   errorIs "`nocommon` on a common symbol"
+     (setGlobalMember (elabC "int x __attribute__((common));") "nocommon" (.bool true)) "json.decode" "nocommon object",
    errorIs "`common` present but false"
      (setGlobalMember (elabC "int x __attribute__((common));") "common" (.bool false)) "json.decode" "only when true",
    errorIs "`common` on a definition"
@@ -729,6 +889,200 @@ def ast : List TestCase :=
         "\"storage\":\"none\"}" "\"storage\":\"none\",\"alignas\":8}") with
       | .error e => ((toString e).splitOn "alignment specifier").length > 1
       | .ok _ => false),
+   -- #117: each member's own alignment specifiers.
+   check "members record their own alignment specifiers (#117)"
+     (let q := elabC ("struct S { _Alignas(16) int a; int b __attribute__((aligned(8))); char c;\n" ++
+        "  int bf : 3 __attribute__((aligned(4))); _Alignas(0) int z; _Alignas(int) char w;\n" ++
+        "  _Alignas(8) int m __attribute__((aligned(32))); _Alignas(8) struct { int q; }; };\n" ++
+        "struct __attribute__((packed)) P { _Alignas(4) int a; char b; int c __attribute__((aligned(2))); };\n" ++
+        "typedef int A8 __attribute__((aligned(8))); struct T { A8 t; };\n" ++
+        "struct U { char a; __attribute__((aligned(16))) struct { int r; }; };\n" ++
+        "struct S s; struct P p; struct T t; struct U u;")
+      let specs (tag : String) := (q.composites.find? (·.tag == some tag)).map fun c =>
+        c.members.toList.map fun m => (m.name, m.align, m.alignas, m.gnuAligned)
+      specs "S" == some [(some "a", 16, some 16, none), (some "b", 8, none, some 8), (some "c", 1, none, none),
+          (some "bf", 4, none, some 4), (some "z", 4, none, none), (some "w", 4, some 4, none),
+          (some "m", 32, some 8, some 32), (none, 8, some 8, none)] &&
+        specs "P" == some [(some "a", 4, some 4, none), (some "b", 1, none, none), (some "c", 2, none, some 2)] &&
+        specs "T" == some [(some "t", 8, none, none)] &&
+        -- GCC ignores a GNU attribute before an anonymous member (#117 review).
+        specs "U" == some [(some "a", 1, none, none), (none, 4, none, none)] &&
+        encodeDecode q == some q),
+   check "a member's alignas below its type's alignment is rejected (#117 review)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "struct S { _Alignas(8) int b; } s;")).replace
+        "\"alignas\":8" "\"alignas\":2") with
+      | .error e => ((toString e).splitOn "below the alignment 4").length > 1
+      | .ok _ => false),
+   check "member alignment specifiers are omitted when absent (#117)"
+     (let t := JsonCodec.encodeString (elabC "struct S { int a; _Alignas(8) int b; int c __attribute__((aligned(16))); } s;")
+      (t.splitOn "\"alignas\":8").length == 2 && (t.splitOn "\"gnuAligned\":16").length == 2 &&
+        (t.splitOn "\"alignas\"").length == 2 && (t.splitOn "\"gnuAligned\"").length == 2),
+   check "a member's specifier above its alignment is rejected (#117)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "struct S { _Alignas(8) int b; } s;")).replace
+        "\"alignas\":8" "\"alignas\":16") with
+      | .error e => ((toString e).splitOn "above its alignment").length > 1
+      | .ok _ => false),
+   check "a bit-field with alignas is rejected (#117)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString
+        (elabC "struct S { int b : 3 __attribute__((aligned(4))); } s;")).replace
+        "\"gnuAligned\":4" "\"alignas\":4") with
+      | .error e => ((toString e).splitOn "bit-field has an alignment specifier").length > 1
+      | .ok _ => false),
+   -- #117: where a block-scope declaration's scope ends.
+   check "a block-scope declaration's scope end (#117)"
+     (let src := "_Alignas(4) int x;\nint f(int c) {\n  {\n    extern _Alignas(8) int x;\n    x = 1;\n  }\n" ++
+        "  for (int i = 0; i < 3; i++) { extern int y; y = i; }\n" ++
+        "  if (c) g();\n  return x + ({ extern int z; z; });\n}\n"
+      match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true } src "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let ends (n : String) := ((q.globals.find? (·.name == n)).map (·.declLocs) <|>
+            (q.functions.find? (·.name == n)).map (·.declLocs)).map fun ds =>
+          ds.toList.map fun d => (d.scope, d.scopeEnd.map fun p => (p.line, p.col))
+        ends "x" == some [(.file, none), (.block, some (6, 3))] &&
+          ends "y" == some [(.block, some (7, 54))] &&
+          -- Implicit: bound at file scope, no declarator (#117 review).
+          ends "g" == some [(.block, none)] &&
+          ends "z" == some [(.block, some (9, 34))] &&
+          ends "f" == some [(.file, none)] && encodeDecode q == some q &&
+          -- Each scope end is after its identifier, in the lexed text.
+          q.globals.all fun g => g.declLocs.all fun d =>
+            d.scopeEnd.all fun (p : SrcPos) => d.loc.offset < p.offset),
+   check "scope starts: after the whole declarator (#117 review)"
+     (let src := "int x[4];\nvoid f(void) { extern int x[sizeof x / sizeof(int)]; }\n" ++
+        "int __attribute__((aligned(8))) *p = 0, (*q)(int z);\nint g(int i) { if (i) h(); return h(); }\n" ++
+        "int k(int a[h2()]) { return a[0]; }\n"
+      match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true } src "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let at_ (n : String) := ((q.globals.find? (·.name == n)).map (·.declLocs) <|>
+            (q.functions.find? (·.name == n)).map (·.declLocs)).map fun ds =>
+          ds.toList.map fun d => (d.scopeStart.map fun p => (p.line, p.col), d.scopeEnd.map fun p => (p.line, p.col))
+        -- The block-scope x's scope starts at its `]`, after `sizeof x`.
+        at_ "x" == some [(some (1, 8), none), (some (2, 51), some (2, 54))] &&
+          at_ "p" == some [(some (3, 34), none)] && at_ "q" == some [(some (3, 51), none)] &&
+          at_ "f" == some [(some (2, 12), none)] && at_ "k" == some [(some (5, 18), none)] &&
+          at_ "h" == some [(none, none)] && at_ "h2" == some [(none, none)] &&
+          encodeDecode q == some q),
+   check "each member has the range of its declaration, which round-trips"
+     (let src := "struct outer { struct inner *p; struct inner { int a; } in; };\n" ++
+        "struct m { int a, b; union { int u; float f; }; __extension__ struct { int x; } ; };\n" ++
+        "struct bf { unsigned x : 3, : 0, y : 2 __attribute__((aligned(4))); _Static_assert(1, \"ok\"); char fam[]; };\n"
+      match elaborate (Env.x86_64LinuxGlibc #[]) src "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let lc (p : SrcPos) := (p.line, p.col)
+        let ranges (t : String) := (q.composites.find? (·.tag == some t)).map fun c =>
+          c.members.toList.map fun m => (m.name, m.declRange.map fun r => (lc r.start, lc r.stop))
+        let within (r s : SrcRange) := s.start.offset ≤ r.start.offset && r.stop.offset ≤ s.stop.offset
+        let outer := (q.composites.find? (·.tag == some "outer")).map (·.members)
+        let inner := (q.composites.find? (·.tag == some "inner")).bind (·.defRange)
+        -- Both members of `outer`; `inner`, defined in the second, is
+        -- inside that member's range only.
+        ranges "outer" == some [(some "p", some ((1, 16), (1, 31))), (some "in", some ((1, 33), (1, 59)))] &&
+          (match outer, inner with
+           | some #[p, i], some d =>
+             d.start == (i.declRange.map (·.start)).getD d.stop &&
+               (i.declRange.map (within d)) == some true && (p.declRange.map (within d)) == some false
+           | _, _ => false) &&
+          -- One range for `int a, b;`; the anonymous members have theirs
+          -- (the second without its `__extension__`).
+          ranges "m" == some [(some "a", some ((2, 12), (2, 20))), (some "b", some ((2, 12), (2, 20))),
+                              (none, some ((2, 22), (2, 47))), (none, some ((2, 63), (2, 81)))] &&
+          -- Named and unnamed bit-fields of one attributed declaration share
+          -- its range; the `_Static_assert` gives none; a flexible array
+          -- member has its own.
+          ranges "bf" == some [(some "x", some ((3, 13), (3, 67))), (none, some ((3, 13), (3, 67))),
+                               (some "y", some ((3, 13), (3, 67))), (some "fam", some ((3, 94), (3, 104)))] &&
+          ((JsonCodec.encodeString q).splitOn "\"declRange\"").length == 15 && encodeDecode q == some q),
+   check "a member has no range when typing has no tokens"
+     ((elabC "struct s { int a; };").composites.all fun c => c.members.all (·.declRange.isNone)),
+   check "typing gives the scopes from the tokens it is given, and none without them (#305)"
+     (let src := "int a[1];\nint f(void) { static int s; return s + a[0]; }\n"
+      let (toks, _) := Syntax.lex Dialect.default "t.c" src
+      let (tu, _) := Syntax.parse Dialect.default toks
+      let scopes (p : Program) := p.globals.toList.map fun g =>
+        g.declLocs.toList.map fun d => (d.scopeStart.map fun p => (p.line, p.col), d.scopeEnd.map fun p => (p.line, p.col))
+      let without := (Elab.elaborate {} {} tu).1
+      let with_ := (Elab.elaborate {} {} tu (declSource toks none (provenance := false))).1
+      scopes without == [[(none, none)], [(none, none)]] &&
+        scopes with_ == [[(some (1, 8), none)], [(some (2, 26), some (2, 46))]]),
+   -- #305: a declaration in a statement expression in an old-style
+   -- parameter declaration, which the pass before typing gave none, has
+   -- the scope of its declarator and of the statement expression's block.
+   check "a declaration in an old-style parameter declaration's statement expression (#305)"
+     (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true }
+        "int f(a) int a[({ static int s; 1; })]; { return 0; }\n" "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let at_ := (q.globals.find? (·.name == "s")).map fun g => g.declLocs.toList.map fun d =>
+          (d.scopeStart.map fun p => (p.line, p.col), d.scopeEnd.map fun p => (p.line, p.col))
+        at_ == some [(some (1, 30), some (1, 36))] && encodeDecode q == some q),
+   check "scope positions with line or column 0, or on an implicit declaration, are rejected (#117 review)"
+     (match elaborate { Env.x86_64LinuxGlibc #[] with permissive := true }
+        "int x;\nvoid f(void) { extern int x; g(); }\n" "t.c" with
+      | .error _ => false
+      | .ok e =>
+        let q := e.program
+        let edit (f : DeclLoc → DeclLoc) : Program :=
+          { q with globals := q.globals.map fun g => { g with declLocs := g.declLocs.map f },
+                   functions := q.functions.map fun g => { g with declLocs := g.declLocs.map f } }
+        let refused (p : Program) (frag : String) :=
+          match JsonCodec.decodeString (JsonCodec.encodeString p) with
+          | .error e => ((toString e).splitOn frag).length > 1
+          | .ok _ => false
+        refused (edit fun d => { d with scopeEnd := d.scopeEnd.map ({ · with line := 0, col := 0 }) })
+            "not a token's position" &&
+          refused (edit fun d => { d with scopeStart := d.scopeStart.map ({ · with col := 0 }) })
+            "not a token's position" &&
+          refused (edit fun d => if d.implicit then { d with scopeStart := some d.loc } else d)
+            "implicit declaration has no scope" &&
+          encodeDecode q == some q),
+   check "a file-scope declaration with a scope end is rejected (#117)"
+     (match JsonCodec.decodeString ((JsonCodec.encodeString (elabC "int w;")).replace
+        "\"storage\":\"none\"}" "\"storage\":\"none\",\"scopeEnd\":[0,1,1,0]}") with
+      | .error e => ((toString e).splitOn "no scope end").length > 1
+      | .ok _ => false),
+   -- #402: positions of two files are ordered by the program's sections.
+   check "a scope that ends in another file decodes, with sections or none (#402 review)"
+     (let src := "# 1 \"m.c\"\nint f(void) {\n  { extern int x;\n# 1 \"h.h\" 1\n  x = 1; }\n  return 0;\n}\n"
+      let (toks, _) := Syntax.lex Dialect.default "m.c" src
+      let (tu, _) := Syntax.parse Dialect.default toks
+      let q := (Elab.elaborate {} {} tu (declSource toks none (provenance := false))).1
+      let xEnd := (q.globals.find? (·.name == "x")).bind fun g =>
+        g.declLocs.findSome? fun d => d.scopeEnd.map fun e => (d.loc.file, e.file, decide (e.offset < d.loc.offset))
+      -- The scope end, in h.h, has a smaller offset than x's identifier.
+      xEnd == some ("m.c", "h.h", true) && q.sections.size == 2 && encodeDecode q == some q &&
+        -- As after linking several units: no sections, no order to check.
+        encodeDecode { q with sections := #[] } == some { q with sections := #[] }),
+   check "sections not in order, or two consecutive of one file, are rejected (#402 review)"
+     (let q := elabC "int a;"
+      let refused (secs : Array (String × Nat)) :=
+        match JsonCodec.decodeString (JsonCodec.encodeString { q with sections := secs }) with
+        | .error e => ((toString e).splitOn "sections:").length > 1
+        | .ok _ => false
+      q.sections == #[("t.c", 0)] && refused #[("t.c", 0), ("t.c", 5)] &&
+        refused #[("t.c", 5), ("u.c", 0), ("t.c", 3)] && refused #[("t.c", 5), ("u.c", 0), ("t.c", 5)] &&
+        encodeDecode { q with sections := #[("t.c", 0), ("u.c", 0), ("t.c", 9)] } ==
+          some { q with sections := #[("t.c", 0), ("u.c", 0), ("t.c", 9)] }),
+   check "places in the unit compare by section, then offset, at any offset (#402 review)"
+     (let x := Ast.SectionIndex.of #[("a", 0), ("b", 0), ("a", 2 ^ 50)]
+      let p (f : String) (o : Nat) : SrcPos := { file := f, line := 1, col := 1, offset := o }
+      x.lt (p "a" (2 ^ 48 + 28)) (p "b" 10) && !x.lt (p "b" 10) (p "a" (2 ^ 48 + 28)) &&
+        x.lt (p "b" 10) (p "a" (2 ^ 50 + 1)) && x.ordered (p "a" 0) (p "b" 0) &&
+        !x.ordered (p "a" 0) (p "c" 0) && x.ordered (p "c" 0) (p "c" 1)),
+   check "the elaborator orders positions of two files without the tokens (#402 review)"
+     (let d : Dialect := ⟨.c17, false⟩
+      let src := "# 1 \"m.c\"\n__extension__ int x =\n# 1 \"h.h\" 1\nsizeof(void);\n"
+      let (toks, _) := Syntax.lex d "m.c" src
+      let (tu, _) := Syntax.parse d toks
+      let errs (src : Elab.DeclSource) :=
+        ((Elab.elaborate { dialect := d } {} tu src).2.filter (·.severity == .error)).size
+      tu.sections.size == 2 && errs {} == 0 && errs (declSource toks none (provenance := false)) == 0),
    -- #114: an asm operand's constraint as written, when it is not the rendering.
    check "an asm constraint as written, when the elaborator changed it (#114)"
      (let q := elabC "void f(unsigned short p, int r) { __asm__ volatile (\"\" : : \"Nd\"(p), \"Nd\"(0x80), \"ri\"(1));\n__asm__ (\"\" : \"=ri\"(r) : \"0\"(r)); }"
@@ -759,6 +1113,75 @@ def ast : List TestCase :=
      (match enc with | .obj fs => .obj ((fs.push ("fileAsms", .arr #[])).push ("fileAsms", .arr #[])) | j => j)
      "json.decode" "duplicate member"]
 
+/-! ## Integer kinds outside the type table (#276) -/
+
+/-- Every integer kind: the standard ones and every `bits` kind that
+occurs (`IntKind.bitsWidthOK`), of both signednesses. -/
+def everyIntKind : List IntKind :=
+  IntKind.all ++ ([false, true].flatMap fun s =>
+    ((List.range 128).filter IntKind.bitsWidthOK).map (IntKind.bits s))
+
+/-- A program with an enum of compatible type `c` and a string literal
+object of element type `e`, neither used. -/
+def kindProgram (c e : IntKind) : Program :=
+  { target := "x86_64-linux", composites := #[], globals := #[], functions := #[],
+    enums := #[{ tag := some "E", compatible := c, fixedUnderlying := true,
+                 enumerators := #[("A", 0)], constantsHaveEnumType := true, complete := true }],
+    strings := #[{ symbol := ".str", elem := e, units := #[0] }] }
+
+/-- `p`'s encoding with the member `k` of its first enum (`enums`) or
+string (`strings`), `table`, replaced by `v`, or removed when `v` is
+none. -/
+def withTableMember (p : Program) (table k : String) (v : Option Json) : Json :=
+  let edit : Json → Json
+    | .obj fs => .obj (match v with
+        | some v => if fs.any (·.1 == k) then fs.map fun (k', w) => (k', if k' == k then v else w)
+                    else fs.push (k, v)
+        | none => fs.filter (·.1 != k))
+    | j => j
+  match (JsonCodec.encode p).toOption.getD .null with
+  | .obj fs => .obj (fs.map fun (k', w) => (k', if k' == table then
+      (match w with | .arr xs => .arr (xs.modify 0 edit) | w => w) else w))
+  | j => j
+
+def intKinds : List TestCase :=
+  let ks := everyIntKind
+  let texts := ks.map fun k => JsonCodec.encodeString (kindProgram k k)
+  let b40 := kindProgram (.bits false 40) (.bits true 7)
+  [check "every integer kind: 14 standard ones and 238 of bit-field widths" (ks.length == 14 + 2 * 123),
+   -- decode (encode p) = p, with the derived (structural) `BEq`, for each
+   -- kind as an enum's compatible type and as a string's element type.
+   check "decode (encode p) = p for an enum's compatible type and a string's element type of every kind"
+     (ks.all fun k => encodeDecode (kindProgram k .char) == some (kindProgram k .char) &&
+       encodeDecode (kindProgram .int k) == some (kindProgram .int k) &&
+       (JsonCodec.roundTrip (kindProgram k k)).toOption.isSome),
+   check "programs that differ only in such a kind encode differently"
+     (texts.eraseDups.length == texts.length),
+   check "a bits kind is its carrier with a width member"
+     (let t := JsonCodec.encodeString b40
+      (t.splitOn "\"compatible\":\"ulong\",\"compatibleWidth\":40,").length == 2 &&
+        (t.splitOn "\"elem\":\"schar\",\"elemWidth\":7,").length == 2),
+   check "no width member for a standard kind"
+     (let t := JsonCodec.encodeString (kindProgram .ulong .char)
+      (t.splitOn "Width").length == 1),
+   check "a document without the width members decodes as the carrier"
+     ((JsonCodec.decode (withTableMember b40 "enums" "compatibleWidth" none)).toOption.map (·.enums.map (·.compatible))
+        == some #[.ulong] &&
+      (JsonCodec.decode (withTableMember b40 "strings" "elemWidth" none)).toOption.map (·.strings.map (·.elem))
+        == some #[.schar]),
+   -- Codex review of #276: a width the decoder refuses is not written.
+   check "encodeChecked refuses a kind of a width no bit-field type has"
+     (([kindProgram (.bits true 8) .char, kindProgram .int (.bits true 8), kindProgram (.bits false 128) .char,
+        kindProgram (.bits false 0) .char].all fun p =>
+         match JsonCodec.encodeChecked p with
+         | .error e => e.startsWith JsonCodec.badWidthPrefix
+         | .ok _ => false) &&
+       (JsonCodec.encodeChecked (kindProgram (.bits true 7) .char)).toOption.isSome),
+   errorIs "a width that no type of the carrier has"
+     (withTableMember b40 "enums" "compatibleWidth" (some (.num 20))) "json.decode" "no 20-bit integer type is carried by \"ulong\"",
+   errorIs "a standard width"
+     (withTableMember b40 "strings" "elemWidth" (some (.num 8))) "json.decode" "no 8-bit integer type is carried by \"schar\""]
+
 /-! ## Diagnostics -/
 
 def diagnostics : List TestCase :=
@@ -777,8 +1200,183 @@ def diagnostics : List TestCase :=
      ((({ d with expansion := [{ «macro» := "M", range := none }] } : Diagnostic).toJson.render.splitOn
        "\"expansion\":[{\"macro\":\"M\",\"range\":null}]").length > 1)]
 
+/-- Automatic objects whose address the source takes, or that have an
+alignment specifier, in operands evaluated or not (issue #285). The first
+five are the issue's examples. -/
+def notRegSrc : String :=
+  "int f1(void) { unsigned char c; (void)sizeof &c; return c; }
+   int f2(void) { unsigned char c; char b[sizeof &c]; b[0] = 0; return c + b[0]; }
+   int f3(void) { unsigned char c; (void)_Generic(0, int: 0, default: (void *)&c); return c; }
+   int f4(void) { unsigned char c; (void)_Generic(&c, unsigned char *: 0); return c; }
+   int f5(void) { _Alignas(0) unsigned char c; return c; }
+   int plain(void) { int c = 1; int d = c + 1; return c + d; }
+   int reg(void) { register int r = 1; register int a[2]; a[0] = r; return a[0] + r; }
+   int other(void) { int a = 1, b = 2; int *p = &a; return *p + b; }
+   struct S { int m; char arr[4]; };
+   int member(void) { struct S s; s.m = 0; return (int)sizeof &s.m + s.m; }
+   int decay(void) { struct S s; int a[2]; s.m = 0; a[1] = 0; return (int)sizeof s.arr[0] + (int)sizeof a[1] + a[1] + s.m; }
+   int element(void) { int a[2]; a[0] = 0; return (int)sizeof &a[0]; }
+   int stmtexpr(void) { int c = 0; return (int)sizeof ({ int *p = &c; *p; }) + c; }
+   int stmtres(void) { struct S s; s.m = 0; return (int)sizeof &({ s; }).arr + s.m; }
+   int vla(int n) { int c = 0; char v[n + sizeof &c]; v[0] = 0; return v[0] + c; }
+   int caselab(int x) { int c = 0; switch (x) { case sizeof &c: return 1; } return c; }
+   int enumer(void) { int c = 0; enum { E = sizeof &c }; return E + c; }
+   int alignof_(void) { int c = 0; return (int)__alignof__(&c) + c; }
+   int typeof_(void) { int c = 0; typeof(&c) p = 0; return p == 0 ? c : 0; }
+   int alignas_(void) { int c = 0; _Alignas(sizeof &c) char d = 0; return c + d; }
+   int lifted(void) { int c = 0; static char b[sizeof &c]; return b[0] + c; }
+   int param(int n, char (*q)[sizeof &n]) { return n + (int)sizeof *q; }
+   int param2(int n, int m) { return (int)sizeof &n + m; }
+   int lit(void) { int *p = &(int){ 1 }; return *p; }
+   int cpx(void) { double _Complex z = 0; return (int)sizeof &__real__ z; }
+   int constp(void) { int c = 0; return __builtin_constant_p(&c) + c; }"
+
+/-- Whether the object of C name `n` (a parameter or a local) of `fn` is
+`notRegisterable`. -/
+def notRegOf (q : Program) (fn n : String) : Option Bool :=
+  ((q.functions.find? (·.name == fn)).bind (·.body)).bind fun b =>
+    ((b.params.map (·.var) ++ b.locals).find? (·.source == n)).map (·.notRegisterable)
+
+def notRegisterable : List TestCase :=
+  let q := elabC notRegSrc
+  let on (fn n : String) := notRegOf q fn n == some true
+  let off (fn n : String) := notRegOf q fn n == some false
+  let text := JsonCodec.encodeString q
+  [checkEq "the source elaborates without errors" (errorsOf notRegSrc) [],
+   check "the issue's examples: sizeof, an array bound, _Generic's associations and controlling expression, _Alignas(0) (and b, subscripted)"
+     (on "f1" "c" && on "f2" "c" && on "f2" "b" && on "f3" "c" && on "f4" "c" && on "f5" "c"),
+   check "_Alignas(0) is recorded as no explicit alignment"
+     ((((q.functions.find? (·.name == "f5")).bind (·.body)).bind (·.locals.find? (·.source == "c"))).map
+       (·.explicitAlign) == some none),
+   check "plain uses, register objects (a register array decays), another object's address"
+     (off "plain" "c" && off "plain" "d" && off "reg" "r" && off "reg" "a" &&
+      on "other" "a" && off "other" "b" && off "other" "p"),
+   check "a member, an array member's and an array's decay, an element"
+     (on "member" "s" && on "decay" "s" && on "decay" "a" && on "element" "a"),
+   check "inside a statement expression, and through its result"
+     (on "stmtexpr" "c" && off "stmtexpr" "p" && on "stmtres" "s"),
+   check "a VLA bound (and the subscripted VLA), a case label, an enumerator, __alignof__, typeof"
+     (on "vla" "c" && on "vla" "v" && off "vla" "n" && on "caselab" "c" && on "enumer" "c" &&
+      on "alignof_" "c" && on "typeof_" "c" && off "typeof_" "p"),
+   check "an alignment specifier, and an address in one"
+     (on "alignas_" "c" && on "alignas_" "d"),
+   check "the bound of a block-scope static object" (on "lifted" "c"),
+   check "a parameter: in a later parameter's declarator, and in the body"
+     (on "param" "n" && off "param" "q" && on "param2" "n" && off "param2" "m"),
+   check "a compound literal, a part of a complex object, __builtin_constant_p's operand"
+     ((((q.functions.find? (·.name == "lit")).bind (·.body)).map
+        (·.locals.toList.map fun v => (v.source, v.notRegisterable))) == some [("p", false), ("", true)] &&
+      on "cpx" "z" && on "constp" "c"),
+   check "the flag survives the JSON round trip, written only when set"
+     (encodeDecode q == some q && (text.splitOn "\"notRegisterable\":true").length == 28 &&
+      (text.splitOn "\"notRegisterable\"").length == 28),
+   check "a prototype's parameter is not the enclosing function's object of that name"
+     (let q := elabC "int g(void) { int n = 0; void h(int n, char (*p)[sizeof &n]); return n; }"
+      notRegOf q "g" "n" == some false),
+   check "an address in an unselected association, in a function after a prototype that takes its parameter's"
+     (let q := elabC "void h(int n, char (*p)[sizeof &n]);
+        int g(int n) { int c = 0; return _Generic(1, int: n, default: &c) + c; }"
+      notRegOf q "g" "n" == some false && notRegOf q "g" "c" == some true),
+   -- The review of #285: objects by identity, not by a name another may take.
+   check "a prototype's register parameter, and a local of its name in a later declarator"
+     (let src := "int g(void) { void (*h)(register int x, char (*p)[sizeof ({ int x; &x; })]); h = 0; return h == 0; }
+        int k(void) { void (*h)(int x, char (*p)[sizeof ({ int x; &x; })]); h = 0; return h == 0; }"
+      let q := elabC src
+      errorsOf src == [] && notRegOf q "g" "x" == some true && notRegOf q "k" "x" == some true),
+   check "an address taken in a discarded compound literal type name is not a later object's"
+     (let src := "int f(void) { int a = (typeof(({ int x; &x; 0; }))){0}; int x = a; return x; }"
+      errorsOf src == [] && notRegOf (elabC src) "f" "x" == some false),
+   check "so a later explicit register variable of that name passes the checker"
+     (let src := "int f(void) { int a = (typeof(({ int x; &x; 0; }))){0};
+        register int x __asm__(\"r12\") = a; return x; }"
+      let q := elabC src
+      errorsOf src == [] && notRegOf q "f" "x" == some false &&
+        (Check.checkWellTyped Target.x86_64_linux q).toOption.isSome),
+   check "an address taken in a discarded type name of an object that remains is kept"
+     (let src := "int f(void) { int c = 0; int a = (typeof(({ (void)&c; 0; }))){0}; return a + c; }"
+      errorsOf src == [] && notRegOf (elabC src) "f" "c" == some true),
+   check "the address of a compound literal of variably modified type"
+     (let src := "void f(int n) { (void)&(int (*)[n]){0}; }"
+      errorsOf src == [] && (((elabC src).functions.find? (·.name == "f")).bind (·.body)).map
+        (fun b => b.locals.toList.filter (·.name.startsWith "__compound_literal") |>.map (·.notRegisterable)) == some [true]),
+   check "a compound literal of variably modified type whose address the source does not take"
+     (let src := "int f(int n) { return *(int (*)[n]){0} == 0; }"
+      errorsOf src == [] && (((elabC src).functions.find? (·.name == "f")).bind (·.body)).map
+        (fun b => b.locals.toList.filter (·.name.startsWith "__compound_literal") |>.map (·.notRegisterable)) == some [false]),
+   -- lean-verified-c-compiler's cases: the only address use is erased or folded.
+   check "_Alignof and _Alignas of type names, block-scope prototype and typedef bounds, __alignof__, __typeof__, __builtin_constant_p (also in an enumerator), __builtin_types_compatible_p, __builtin_expect's hint"
+     (let src := "int t1(void) { unsigned char c; (void)_Alignof(int (*)[(&c, 1)]); return c; }
+        int t2(void) { unsigned char c; _Alignas(int (*)[(&c, 1)]) long d = 0; return c + d; }
+        int t3a(void) { unsigned char c; int g(int x[(&c, 1)]); return c; }
+        int t3b(void) { unsigned char c; typedef int F(int x[(&c, 1)]); return c; }
+        int t4(void) { unsigned char c; (void)__alignof__(&c); return c; }
+        int t5(void) { unsigned char c; __typeof__(&c) p = 0; return c + (p == 0); }
+        int t6a(void) { unsigned char c; (void)__builtin_constant_p(&c); return c; }
+        int t6b(void) { unsigned char c; enum { K = __builtin_constant_p(&c) }; return c + K; }
+        int t7(void) { unsigned char c; (void)__builtin_types_compatible_p(int (*)[(&c, 1)], int (*)[1]); return c; }
+        int t8(void) { unsigned char c; (void)__builtin_expect(0, (long)&c); return c; }"
+      let q := elabC src
+      errorsOf src == [] &&
+        ["t1", "t2", "t3a", "t3b", "t4", "t5", "t6a", "t6b", "t7", "t8"].all (notRegOf q · "c" == some true)),
+   -- #312: memory-only `asm` operands take the object's address, erased or not.
+   check "a memory-only asm operand (=m, +m, m) in an erased statement expression: sizeof, _Alignof's and __builtin_types_compatible_p's type names, __alignof__, typeof, __builtin_constant_p, _Generic's unselected association and controlling expression, an array bound, a case label, an enumerator, _Alignas, a block-scope static's bound; through a member, a statement expression's result, a complex part; evaluated"
+     (let src := "struct S { char m; char n; };
+        int issue(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; }); return c + 1; }
+        int rw(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"+m\" (c)); 0; }); return c + 1; }
+        int in(void) { char c; (void) sizeof ({ __asm__ (\"\" : : \"m\" (c)); 0; }); return c + 1; }
+        int alignof1(void) { char c; (void) _Alignof (int (*)[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })]); return c + 1; }
+        int alignof2(void) { char c; (void) __alignof__ (({ __asm__ (\"\" : \"=m\" (c)); 0; })); return c + 1; }
+        int typeof1(void) { char c; typeof (({ __asm__ (\"\" : \"=m\" (c)); 0; })) d = 0; return c + d; }
+        int constp(void) { char c; int k = __builtin_constant_p (({ __asm__ (\"\" : \"=m\" (c)); 0; })); return c + k; }
+        int gen(void) { char c; int k = _Generic (1, int: 0, default: ({ __asm__ (\"\" : \"=m\" (c)); 0; })); return c + k; }
+        int genc(void) { char c; int k = _Generic (({ __asm__ (\"\" : \"=m\" (c)); 0; }), int: 0, default: 1); return c + k; }
+        int bound(void) { char c; char b[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })] = {0}; return c + b[0]; }
+        int caselab(int x) { char c; switch (x) { case sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; }): return c + 1; } return 0; }
+        int enumer(void) { char c; enum { K = sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; }) }; return c + K; }
+        int alignas1(void) { char c; _Alignas (sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })) char d = 0; return c + d; }
+        int lifted(void) { char c; static char b[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })]; return c + b[0]; }
+        int typesc(void) { char c; return __builtin_types_compatible_p (int (*)[sizeof ({ __asm__ (\"\" : \"=m\" (c)); 0; })], int (*)[4]) + c; }
+        int member(void) { struct S c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (c.m)); 0; }); return c.m + 1; }
+        int stmtres(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (({ c; }))); 0; }); return c + 1; }
+        int cpx(void) { _Complex double c; (void) sizeof ({ __asm__ (\"\" : \"=m\" (__real__ c)); 0; }); return (int)__real__ c + 1; }
+        int evald(void) { char c; __asm__ (\"\" : \"=m\" (c)); return c + 1; }
+        int evaldin(void) { char c = 0; __asm__ (\"\" : : \"m\" (c)); return c + 1; }"
+      let q := elabC src
+      errorsOf src == [] &&
+        ["issue", "rw", "in", "alignof1", "alignof2", "typeof1", "constp", "gen", "genc", "bound",
+         "caselab", "enumer", "alignas1", "lifted", "typesc", "member", "stmtres", "cpx", "evald",
+         "evaldin"].all (notRegOf q · "c" == some true) &&
+        notRegOf q "typeof1" "d" == some false && notRegOf q "constp" "k" == some false &&
+        notRegOf q "caselab" "x" == some false),
+   check "asm operands whose constraint allows a register do not set it (GCC accepts them of a register object), in memory or not"
+     (let src := "struct Big { long a, b, c, d, e; };
+        int rm(void) { char c; (void) sizeof ({ __asm__ (\"\" : \"=rm\" (c)); 0; }); return c + 1; }
+        int r(void) { char c = 0; __asm__ (\"\" : : \"r\" (c)); return c + 1; }
+        int rw(void) { char c = 0; __asm__ (\"\" : \"+rm\" (c)); return c + 1; }
+        int bigin(void) { struct Big c; (void) sizeof ({ __asm__ (\"\" : : \"rm\" (c)); 0; }); return (int)c.a + 1; }
+        int bigout(void) { struct Big c; __asm__ (\"\" : \"=rm\" (c)); return (int)c.a + 1; }"
+      let q := elabC src
+      errorsOf src == [] && ["rm", "r", "rw", "bigin", "bigout"].all (notRegOf q · "c" == some false)),
+   errorIs "`notRegisterable` present but false"
+     (match (JsonCodec.encode (elabC "int f(void) { int x = 0; return x; }")).toOption.getD .null with
+      | .obj fs => .obj (fs.map fun (n, x) =>
+          if n == "functions" then match x with
+            | .arr #[.obj ffs] => (n, .arr #[.obj (ffs.map fun (k, y) =>
+                if k == "body" then match y with
+                  | .obj bfs => (k, .obj (bfs.map fun (bk, by_) =>
+                      if bk == "locals" then match by_ with
+                        | .arr #[.obj lfs] => (bk, .arr #[.obj (lfs.push ("notRegisterable", .bool false))])
+                        | o => (bk, o)
+                      else (bk, by_)))
+                  | o => (k, o)
+                else (k, y))])
+            | o => (n, o)
+          else (n, x))
+      | j => j) "json.decode" "present only when true"]
+
 def suites : List (String × List TestCase) :=
   [("JSON printer", printing), ("JSON parser", parsing), ("JSON limits", limits),
-   ("AST JSON encoding", ast), ("JSON diagnostics", diagnostics)]
+   ("AST JSON encoding", ast), ("AST JSON integer kinds", intKinds),
+   ("JSON diagnostics", diagnostics), ("AST notRegisterable (#285, #312)", notRegisterable)]
 
 end LeanCFrontendTests.JsonTests

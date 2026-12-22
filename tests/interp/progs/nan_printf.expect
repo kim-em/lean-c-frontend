@@ -1,0 +1,8 @@
+exit 0
+"nan -NAN -nan nan nan -NAN\n-nan nan +nan  nan\nnan -nan nan -nan nan\n"
+exit 0
+"nan -NAN -nan nan nan -NAN\n-nan nan +nan  nan\nnan -nan nan -nan -nan\n"
+exit 0
+"nan -NAN -nan nan nan -NAN\n-nan nan +nan  nan\n-nan -nan nan -nan nan\n"
+exit 0
+"nan -NAN -nan nan nan -NAN\n-nan nan +nan  nan\n-nan -nan nan -nan -nan\n"

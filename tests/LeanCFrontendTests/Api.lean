@@ -76,6 +76,16 @@ def pureCases : List TestCase := [
       match elaborateOpts opts "int a[N];", optsIds (elaborateOpts opts "void f(int n) { int a[n]; }") with
       | .ok p, ["profile.vla"] => if p.target == "aarch64-linux" then none else some p.target
       | _, d => some s!"unexpected {d}" },
+  -- The C23 syntax of a statement's attributes that GCC 14 knows on x86-64
+  -- only is checked there, and not on AArch64, where GCC ignores them as
+  -- unknown (#389).
+  { name := "statement attributes known on x86-64 only are checked by target", run := pure <|
+      let src := "int g(void) {\n  [[gnu::ms_hook_prologue(1)]] return 0;\n}\n"
+      let c23 : Dialect := ⟨.c23, false⟩
+      match optsIds (elaborateOpts { dialect := c23 } src),
+          optsIds (elaborateOpts { dialect := c23, target := Target.aarch64_linux } src) with
+      | ["parse.ignored-attribute", "attr.bad-argument"], [] => none
+      | x, a => some s!"x86-64 {x}, aarch64 {a}" },
   { name := "elaborateOpts refuses the external preprocessor", run := pure <|
       match optsIds (elaborateOpts { cpp := .external } "int x;") with
       | ["cpp.external-unavailable"] => none
@@ -207,6 +217,59 @@ def jsonCases : List TestCase :=
         | .ok e => if e.program.builtins == withBuiltins.builtins then none else some "not recorded"
         | .error ds => some s!"{ds.toList.map (·.render)}" },
     jsonRoundTrip "the default environment" {},
+    jsonRoundTrip "an environment with -fcommon" { v with fcommon := true },
+    { name := "-fcommon is written only when on, and reads back (#419)", run := pure <|
+        let on := text { v with fcommon := true }
+        if ((text v).splitOn "fcommon").length == 1 && (on.splitOn "\"fcommon\":true").length == 2 &&
+            (Env.parse on).toOption.map (·.fcommon) == some true &&
+            (Env.parse (text v)).toOption.map (·.fcommon) == some false &&
+            (Env.ofOptions { fcommon := true }).fcommon && { v with fcommon := true }.toOptions.fcommon
+        then none else some on },
+    jsonRefused "a member fcommon that is not a Boolean"
+      ((text { v with fcommon := true }).replace "\"fcommon\":true" "\"fcommon\":1"),
+    jsonRoundTrip "an environment with --empty-params-as-void" { v with emptyParamsAsVoid := true },
+    { name := "--empty-params-as-void is written only when on, and reads back (#430)", run := pure <|
+        let on := text { v with emptyParamsAsVoid := true }
+        if ((text v).splitOn "emptyParamsAsVoid").length == 1 &&
+            (on.splitOn "\"emptyParamsAsVoid\":true").length == 2 &&
+            (Env.parse on).toOption.map (·.emptyParamsAsVoid) == some true &&
+            (Env.parse (text v)).toOption.map (·.emptyParamsAsVoid) == some false &&
+            (Env.ofOptions { emptyParamsAsVoid := true }).emptyParamsAsVoid &&
+            { v with emptyParamsAsVoid := true }.toOptions.emptyParamsAsVoid
+        then none else some on },
+    jsonRefused "a member emptyParamsAsVoid that is not a Boolean"
+      ((text { v with emptyParamsAsVoid := true }).replace "\"emptyParamsAsVoid\":true" "\"emptyParamsAsVoid\":1"),
+    { name := "elaborate and elaborateOpts with --empty-params-as-void (#430)", run := pure <|
+        let src := "void f() {}\nvoid g(void) { f(1); }"
+        let e := ids (elaborate { v with emptyParamsAsVoid := true } src)
+        let e0 := ids (elaborate v src)
+        let o := optsIds (elaborateOpts { emptyParamsAsVoid := true } src)
+        if e == ["expr.call-args"] && e0 == [] && o == ["expr.call-args"] then none
+        else some s!"{e}, {e0}, {o}" },
+    jsonRoundTrip "an environment with warning options"
+      { v with warnings := #[.error "int-conversion", .disable "pointer-sign", .noError "implicit-int"] },
+    { name := "the warning options are written only when given, in order, and read back (#473)", run := pure <|
+        let ws : Array WarningOption := #[.error "int-conversion", .disable "pointer-sign", .enable "all"]
+        let on := text { v with warnings := ws }
+        if ((text v).splitOn "warnings").length == 1 &&
+            (on.splitOn "\"warnings\":[\"-Werror=int-conversion\",\"-Wno-pointer-sign\",\"-Wall\"]").length == 2 &&
+            (Env.parse on).toOption.map (·.warnings) == some ws &&
+            (Env.ofOptions { warnings := ws }).warnings == ws && { v with warnings := ws }.toOptions.warnings == ws
+        then none else some on },
+    jsonRefused "a warning option that is not a string"
+      ((text { v with warnings := #[.error "int-conversion"] }).replace "\"-Werror=int-conversion\"" "1"),
+    jsonRefused "a warning option that is not one"
+      ((text { v with warnings := #[.error "int-conversion"] }).replace "\"-Werror=int-conversion\"" "\"-O2\""),
+    { name := "elaborate and elaborateOpts with warning options (#473)", run := pure <|
+        let src := "__attribute__((deprecated)) int v;\nint *p = 1;\nint g(void) { return v; }"
+        let e0 := ids (elaborate v src)
+        let e := ids (elaborate { v with warnings := #[.error "deprecated-declarations", .noError "int-conversion"] } src)
+        let o := optsIds (elaborateOpts { warnings := #[.error "deprecated-declarations", .noError "int-conversion"] } src)
+        let r := optsIds (elaborateOpts { warnings := #[.error "foo", .error "format"] } src)
+        if e0 == ["conv.int-to-pointer", "warn.deprecated"] && e == ["conv.int-to-pointer", "warn.deprecated"] &&
+            o == ["conv.int-to-pointer", "warn.deprecated"] &&
+            r == ["option.unknown-warning", "option.unsupported-warning"] then none
+        else some s!"{e0}, {e}, {o}, {r}" },
     jsonRoundTrip "an AArch64 environment" (Env.aarch64LinuxGlibc #["/usr/include"]),
     { name := "the JSON form keeps every field", run := pure <|
         match Env.parse (text env) with
@@ -301,6 +364,16 @@ def profileCases : List TestCase :=
     rejected .nonscalarCast "struct S { int a; } s;\nstruct S f(void) { return (struct S)s; }",
     rejected .bitFieldType "struct S { unsigned f : 3; } s;\nunsigned long n = sizeof ((0, s.f));",
     rejected .bitInt "_BitInt(4) x;",
+    -- #356: only the indirections whose value depends on GCC's folding.
+    rejected .alignofExpr
+      "extern long a __attribute__((aligned(16)));\nunsigned long n = __alignof__(*(long *)&a);",
+    elabFails "an alignof-expr query is unsupported without the profile" (env [])
+      "extern long a __attribute__((aligned(16)));\nunsigned long f(int i) { return __alignof__(*(&a + (i & 0))); }"
+      "unsupported.alignof-expr",
+    elabOk "__alignof__ of an indirection GCC folds is not rejected" (env [.alignofExpr])
+      ("extern long a __attribute__((aligned(16)));\n" ++
+       "_Static_assert(__alignof__(*&a) == 16 && __alignof__((&a)[0]) == 16, \"\");\n" ++
+       "_Static_assert(__alignof__(*(char *)&a) == 8, \"\");"),
     -- #114.
     rejected .modeAttr "int x __attribute__((mode(DI)));",
     rejected .modeAttr "double d __attribute__((mode(SF)));",
@@ -366,6 +439,27 @@ def profileCases : List TestCase :=
         builtins := #[{ name := "__builtin_strlen", params := #[], result := .typed (.int .ulong) }] }
       "unsigned long f(void) { return __builtin_strlen(); }",
     rejected .memcpyNonConstant "void f(void *d, void *s, int n) { __builtin_memcpy(d, s, n); }",
+    rejected .alloca "void g(void *); void f(unsigned long n) { g(__builtin_alloca(n)); }",
+    rejected .alloca "void *f(unsigned long n) { return __builtin_alloca_with_align(n, 64); }",
+    rejected .alloca "void *f(unsigned long n) { return __builtin_alloca_with_align_and_max(n, 64, 8); }",
+    elabFails "the alloca spelling is rejected in the GNU dialects" (env [.alloca])
+      "void *alloca(unsigned long); void *f(unsigned long n) { return alloca(n); }" "profile.alloca",
+    elabFails "so are its calls through & and *" (env [.alloca])
+      "void *alloca(unsigned long); void *f(unsigned long n) { return (&alloca)(n); }" "profile.alloca",
+    elabFails "and an implicitly declared alloca with -fpermissive" { env [.alloca] with permissive := true }
+      "void *f(unsigned long n) { return alloca(n); }" "profile.alloca",
+    elabOk "an alloca of another type is an ordinary function" (env [.alloca])
+      "int alloca(int n) { return n; } int f(void) { return alloca(1); }",
+    elabOk "in the ISO dialects alloca is an ordinary function"
+      { env [.alloca] with dialect := ⟨.c17, false⟩ }
+      "void *alloca(unsigned long); void *f(unsigned long n) { return alloca(n); }",
+    elabOk "__has_builtin is 0 for the alloca builtins under the profile" (env [.alloca])
+      ("#if __has_builtin(__builtin_alloca) || __has_builtin(__builtin_alloca_with_align) || " ++
+       "__has_builtin(__builtin_alloca_with_align_and_max) || !__has_builtin(__builtin_memcpy)\n" ++
+       "#error wrong\n#endif\n"),
+    elabOk "__has_builtin is 1 for the alloca builtins otherwise" (env [])
+      ("#if !__has_builtin(__builtin_alloca) || !__has_builtin(__builtin_alloca_with_align) || " ++
+       "!__has_builtin(__builtin_alloca_with_align_and_max)\n#error wrong\n#endif\n"),
     elabFails "a statement expression in the type of a compound literal used as a list"
       (env [.stmtExpr]) "int f(void) { int x = (__typeof__(({ 1; }))){2}; return x; }" "profile.stmt-expr",
     elabFails "a bound of the --emit=c form" (env [.vla])
@@ -402,6 +496,54 @@ def profileCases : List TestCase :=
     elabOk "the Annex F claim by default" (env [])
       "#if __STDC_IEC_559__ != 1 || __GCC_IEC_559 != 2\n#error wrong\n#endif\n",
     check "the annex-f class" ((Profile.parseNames "annex-f").toOption == some [.annexF]),
+    check "the nested-tag-body class"
+      ((Profile.parseNames "nested-tag-body").toOption == some [.nestedTagBody]),
+    check "the array-self-init class"
+      ((Profile.parseNames "array-self-init").toOption == some [.arraySelfInit]),
+    elabOk "an array of inferred length whose initialiser names another object" (env [.arraySelfInit])
+      "int n = 2; int a[] = { 1, 2 }; int f(void) { int b[] = { n, sizeof a }; return b[0]; }",
+    elabOk "a tag body in one of several array bounds under nested-tag-body (since #347)"
+      (env [.nestedTagBody]) "int a[sizeof(struct S { int x; })][2];",
+    elabOk "a tag body in an aligned attribute's argument under nested-tag-body (since #347)"
+      (env [.nestedTagBody]) "__attribute__((aligned(sizeof(struct S { int x; })))) char c;",
+    elabFails "a tag body in an atomic builtin's argument under nested-tag-body" (env [.nestedTagBody])
+      "int x; int f(void) { return __atomic_fetch_add(&x, sizeof(struct S { int a; }), 0); }"
+      "profile.nested-tag-body",
+    elabOk "a designator naming the array under array-self-init (no longer rejected, #347)"
+      (env [.arraySelfInit])
+      "int a[4]; int f(void) { static char a[] = { [sizeof a[0]] = 1 }; return sizeof a; }",
+    elabOk "a tag body in an array bound without the profile" (env [])
+      "int a[sizeof(struct S { int x; })][2];",
+    elabOk "a tag body in a single array bound under nested-tag-body" (env [.nestedTagBody])
+      "int a[sizeof(struct S { int x; })];",
+    elabOk "tag bodies in declarations under nested-tag-body" (env [.nestedTagBody])
+      "__attribute__((aligned(16))) struct S { enum { A } e; } s; int n = sizeof(struct S);",
+    elabOk "a tag body in the argument of __builtin_expect under nested-tag-body"
+      (env [.nestedTagBody])
+      "int f(void) { return __builtin_expect(({ struct R { int x; } r = {1}; r.x; }), 1); }",
+    elabOk "a tag body in the operand of __builtin_add_overflow_p under nested-tag-body"
+      (env [.nestedTagBody])
+      "int f(void) { return __builtin_add_overflow_p(({ struct S { int x; } s = {1}; s.x; }), 2, 0); }",
+    elabOk "a body after an attribute the elaborator does not evaluate under nested-tag-body"
+      (env [.nestedTagBody])
+      "__attribute__((format(printf, 1, 2))) enum E { OK } log_message(const char *, ...);",
+    elabOk "a body after _Alignas under nested-tag-body" (env [.nestedTagBody])
+      "_Alignas(int) struct S { int x; } s;",
+    elabOk "a shadowing name in an array of inferred length under array-self-init"
+      (env [.arraySelfInit])
+      "int f(void) { int a[] = { ({ int a = 3; a; }) }; return sizeof a; }",
+    elabOk "a self-reference in a value, not a designator, under array-self-init"
+      (env [.arraySelfInit])
+      "int f(void) { static long a[] = { 1, sizeof a[0] }; return sizeof a; }",
+    elabOk "va_start's second operand before C23 under nested-tag-body" (env [.nestedTagBody])
+      "int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); __builtin_va_end(ap); return n; }",
+    { name := "one nested-tag-body error in a system header", run := pure <|
+        let e := { envWith [("/sys/h.h",
+            "static inline int h1(int *x) { return __atomic_fetch_add(x, sizeof(struct A { int x; }), 0); }\n" ++
+            "static inline int h2(int *x) { return __atomic_fetch_add(x, sizeof(enum { B }), 0); }\n")] with
+            profile := Profile.ofList [.nestedTagBody] }
+        let n := (ids (elaborate e "#include <h.h>\n")).filter (· == "profile.nested-tag-body") |>.length
+        if n == 1 then none else some s!"{n} errors" },
     elabOk "a profile rejects only its classes" (env (ProfileFeature.all.toList.filter (· != .vla)))
       "void f(int n) { int a[n]; (void)a; }",
     elabOk "the profile's macros"
@@ -412,6 +554,31 @@ def profileCases : List TestCase :=
     elabOk "no profile macros by default" (env [])
       ("#if defined(__STDC_NO_VLA__) || defined(__STDC_NO_ATOMICS__) || " ++
        "defined(__STDC_NO_COMPLEX__) || !defined(__SIZEOF_INT128__)\n#error wrong\n#endif\n"),
+    -- #330: what a program can detect of atomics follows the class.
+    elabOk "the atomics class withdraws the atomics feature tests" (env [.atomics])
+      ("#if __has_extension(c_atomic) || __has_feature(c_atomic) || " ++
+       "defined(__GCC_ATOMIC_INT_LOCK_FREE) || defined(__GCC_ATOMIC_POINTER_LOCK_FREE) || " ++
+       "defined(__GCC_ATOMIC_TEST_AND_SET_TRUEVAL) || defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) || " ++
+       "!defined(__ATOMIC_SEQ_CST)\n#error wrong\n#endif\n"),
+    elabOk "the atomics feature tests by default" (env [])
+      ("#if !__has_extension(c_atomic) || __has_feature(c_atomic) || " ++
+       "__GCC_ATOMIC_INT_LOCK_FREE != 2 || __GCC_ATOMIC_POINTER_LOCK_FREE != 2 || " ++
+       "!defined(__GCC_ATOMIC_TEST_AND_SET_TRUEVAL) || !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) || " ++
+       "!defined(__ATOMIC_SEQ_CST)\n#error wrong\n#endif\n"),
+    -- The predefined-macro set, and so the record's digest of it, has the
+    -- class's macros; the `__has_extension` answer follows the manifest's
+    -- `reject` list, which is in its digest.
+    check "the atomics class in the predefined-macro set"
+      (match (env [.atomics]).predefines, (env []).predefines with
+       | .ok a, .ok d =>
+         (a.splitOn "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_").length == 1 &&
+         (a.splitOn "#define __GCC_ATOMIC_").length == 1 &&
+         (a.splitOn "#define __STDC_NO_ATOMICS__ 1\n").length == 2 &&
+         (a.splitOn "#define __ATOMIC_SEQ_CST 5\n").length == 2 &&
+         (d.splitOn "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4 1\n").length == 2 &&
+         (d.splitOn "#define __GCC_ATOMIC_INT_LOCK_FREE 2\n").length == 2 &&
+         (env [.atomics]).predefinesDigest.toOption != (env []).predefinesDigest.toOption
+       | _, _ => false),
     elabOk "rejecting thread-local storage leaves __STDC_NO_THREADS__ undefined" (env [.threadLocal])
       "#ifdef __STDC_NO_THREADS__\n#error wrong\n#endif\n",
     check "--reject= names" ((Profile.parseNames "vla,switch").toOption == some [.vla, .unstructuredSwitch]),
@@ -425,60 +592,81 @@ def profileCases : List TestCase :=
 
 /-! ## The feature classes in an elaborated program -/
 
-mutual
-partial def typeF : CType → List ProfileFeature
+/-- The feature classes of a type node itself (not of its components). -/
+def nodeF : CType → List ProfileFeature
   | .int .int128 | .int .uint128 => [.int128]
+  | .int (.bits ..) => [.bitFieldType]
   | .complex _ => [.complex]
-  | .atomic b _ _ => .atomics :: typeF b
-  | .pointer p => typeF p.ty
-  | .array e n => (if n matches .variable _ | .unspecified then [.vla] else []) ++ typeF e.ty
-  | .function f => funF f
+  | .atomic .. => [.atomics]
+  | .array _ (.variable _) | .array _ .unspecified => [.vla]
   | _ => []
 
-partial def funF (f : FunType) : List ProfileFeature :=
-  typeF f.ret.ty ++ f.params.flatMap (typeF ·.ty)
-end
+/-- No node of a type, through its pointees, elements, atomic bases, and
+return and parameter types (`Check.tyChildren`), has the class `f`:
+decided node by node through a memo of the nodes met (`TypeMemo.query`),
+so that a type exponentially larger as a tree than in memory (the chains
+of tests/emitc/progs/typedef_chains.c, #298) is walked once per node. -/
+def featDag (f : ProfileFeature) : TypeMemo.DagProp :=
+  { here := fun c => !(nodeF c).contains f, children := Check.tyChildren,
+    children_lt := (Check.tyDag Target.x86_64_linux default).children_lt }
+
+/-- Whether a node of `c` has the class `f`. -/
+def hasF (f : ProfileFeature) (c : CType) : Bool :=
+  !(TypeMemo.query (featDag f) (TypeMemo.Cache.empty _) c).1.1
+
+/-- The feature classes in a type (but GCC's types of bit-field widths,
+`bitsF`). -/
+def typeF (c : CType) : List ProfileFeature :=
+  [ProfileFeature.int128, .complex, .atomics, .vla].filter (hasF · c)
+
+def funF (f : FunType) : List ProfileFeature := typeF (.function f)
 
 /-- GCC's types of bit-field widths (`IntKind.bits`) in a type that is
 declared (of an object, member, typedef or function), which only `typeof`
 and `__auto_type` give (the type of an expression may be one: the
 promotion of a bit-field's value, which the profile does not reject). -/
-partial def bitsF : CType → List ProfileFeature
-  | .int (.bits ..) => [.bitFieldType]
-  | .atomic b _ _ => bitsF b
-  | .pointer p => bitsF p.ty
-  | .array e _ => bitsF e.ty
-  | .function f => bitsF f.ret.ty ++ f.params.flatMap (bitsF ·.ty)
-  | _ => []
+def bitsF (c : CType) : List ProfileFeature :=
+  if hasF .bitFieldType c then [.bitFieldType] else []
 
 /-- A `stmtExpr` that only evaluates the operand of a `typeof` in a
 variably modified type name (`(({ (void) y; })), x`, `Elab/Body.lean`,
 `afterBounds` and `boundStmts`) is part of the lowering of variable length
 arrays, not a statement expression of the source. -/
 def boundsOnly (body : Array Stmt) (v : Option Expr) : Bool :=
-  v.isNone && body.all fun s => s matches .expr (.mk (.conv .toVoid _ _ _) _ _ _)
+  v.isNone && body.all fun s => s matches .expr (.mk (.conv .toVoid _ _ _ _) _ _ _)
 
 /-- A `stmtExpr` that is the compare-exchange loop of a read-modify-write
 of an atomic object that is not lock-free (a `libatomic` call, then
-`do ... while (!call)`, `Elab/Body.lean`, `casLoop`) is part of the
-lowering of atomics, not a statement expression of the source. -/
+`do ... while (!call)`, `Elab/Body.lean`, `casLoop`), or of a
+`__sync_val_compare_and_swap` on one (perhaps a store of a constant, a
+`libatomic` call, then `while (v == e && !call);`, `syncValCasLoop`), is
+part of the lowering of atomics, not a statement expression of the
+source. -/
 def casLoopOnly (body : Array Stmt) : Bool :=
   let callOf (g : String) (x : Expr) : Bool := match x.node with
-    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _) _ _ _) _ _ => f == g
+    | .call (.mk (.conv .functionDecay (.mk (.var (.global f _)) _ _ _) _ _ _) _ _ _) _ _ _ => f == g
     | _ => false
-  body.size == 2 &&
-    (match body[0]! with
-     | .expr x => callOf "__atomic_load" x
-     | _ => false) &&
+  let loadAt (i : Nat) : Bool := match body[i]? with
+    | some (.expr x) => callOf "__atomic_load" x
+    | _ => false
+  let rmw := body.size == 2 && loadAt 0 &&
     (match body[1]! with
      | .doWhile _ (.mk (.logNot x) _ _ _) => callOf "__atomic_compare_exchange" x
      | _ => false)
+  let syncVal := (body.size == 2 || body.size == 3) &&
+    (body.size == 2 || body[0]! matches .expr (.mk (.assign ..) _ _ _)) &&
+    loadAt (body.size - 2) &&
+    (match body[body.size - 1]! with
+     | .while (.mk (.logAnd (.mk (.cmp .eq ..) _ _ _) (.mk (.logNot x) _ _ _)) _ _ _) .null =>
+       callOf "__atomic_compare_exchange" x
+     | _ => false)
+  rmw || syncVal
 
 mutual
 partial def exprF (x : Expr) : List ProfileFeature :=
   typeF x.ty.ty ++ match x.node with
     | .complexConst .. => [.complex]
-    | .conv .cast a true _ => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
+    | .conv .cast a true _ _ => (if x.ty.ty matches .composite _ then [.nonscalarCast] else []) ++ exprF a
     | .stmtExpr _ body v =>
       (if boundsOnly body v then [] else if casLoopOnly body then [.atomics] else [.stmtExpr]) ++
         body.toList.flatMap stmtF ++ v.toList.flatMap exprF
@@ -490,14 +678,14 @@ partial def exprF (x : Expr) : List ProfileFeature :=
     | .vmPtrDiff a b c => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrCompoundAssign a b c _ => .vla :: exprF a ++ exprF b ++ exprF c
     | .vmPtrIncDec _ _ a b | .vlaBoundExpr _ a b => .vla :: exprF a ++ exprF b
-    | .conv _ a _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
+    | .conv _ a _ _ _ | .unary _ _ a | .logNot a | .deref a _ | .addrOf a | .member a _ _ | .bitField a _ _
     | .complexPart _ a | .vaArg a | .incDec _ _ a _ _ _ | .ptrIncDec _ _ a _ => exprF a
     | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
     | .comma a b | .assign a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ =>
       exprF a ++ exprF b
     | .cond a b c => exprF a ++ exprF b ++ exprF c
-    | .call f args ft => exprF f ++ args.toList.flatMap exprF ++ funF ft
-    | .builtin _ args _ _ => args.toList.flatMap exprF
+    | .call f args ft _ => exprF f ++ args.toList.flatMap exprF ++ funF ft
+    | .builtin b args _ _ => (if b matches .alloca .. then [.alloca] else []) ++ args.toList.flatMap exprF
     | .compoundLit _ init => init.toList.flatMap initF
     | _ => []
 
@@ -571,7 +759,7 @@ partial def labelsInStmt (sys : Std.HashSet String) : Syntax.Stmt → Bool
     | .decl d => labelsInDecl sys d
     | .stmt s => labelsInStmt sys s
   | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .switch _ _ s
-  | .while _ _ s | .doWhile _ s _ | .withPragma _ _ s => labelsInStmt sys s
+  | .while _ _ s | .doWhile _ s _ | .withPragma _ _ s | .attributed _ _ s => labelsInStmt sys s
   | .if _ _ t e => labelsInStmt sys t || e.any (labelsInStmt sys)
   | .for _ i _ _ b => (match i with | .decl d => labelsInDecl sys d | _ => false) || labelsInStmt sys b
   | _ => false
@@ -595,8 +783,10 @@ def libcBuiltinsIn (text : String) : Bool :=
       !((parts[i]!.toList.getLast?).any identChar) && !((parts[i + 1]!.toList.head?).any identChar)
 
 /-- The feature classes that occur in a program, except `asm-label`
-(`asmLabelsIn`), `libc-builtin` (`libcBuiltinsIn`) and `mode`, which leaves
-no trace in the AST but the type it gives. -/
+(`asmLabelsIn`), `libc-builtin` (`libcBuiltinsIn`), `mode`, which leaves
+no trace in the AST but the type it gives, and `nested-tag-body` and
+`array-self-init`, which leave none (the elaborator's checks are
+themselves a scan of the syntax tree). -/
 def featuresIn (p : Program) : List ProfileFeature :=
   let declT (t : CType) := typeF t ++ bitsF t
   let fs := p.composites.toList.flatMap (fun c => c.members.toList.flatMap (declT ·.type.ty)) ++
@@ -643,38 +833,79 @@ def completeness : TestCase :=
       let mut envs : Std.HashMap String Env := {}
       let mut found : List ProfileFeature := []
       let mut problems : Array String := #[]
+      -- Programs are read as bytes: some are not UTF-8 text
+      -- (tests/elab/ok/non-utf8-*.c, with such bytes in comments and in
+      -- tokens that do not reach the output); one of those must be scanned.
+      let mut nonUtf8Found : List ProfileFeature := []
+      -- Each program's classes, as tests/staged/profile-classes.txt lists
+      -- them (#501).
+      let mut classLines : Array String := #[]
       for f in files do
-        let src ← IO.FS.readFile f
-        let d := (dialectOf src).getD Dialect.default
+        let src ← IO.FS.readBinFile f
+        let d := (dialectOf (String.fromUTF8Lossy src)).getD Dialect.default
         if !envs.contains d.name then
           if let .ok e ← Env.probe { dialect := d } then envs := envs.insert d.name e
         -- A dialect the host compiler lacks is skipped.
         let some env := envs.get? d.name | continue
-        let (r, env') ← elaborateIO env src f.toString
+        let (r, env') ← elaborateBytesIO env src f.toString
         let .ok e := r | continue
         -- The syntax tree, through the built-in preprocessor on the files
         -- elaborateIO read, for the assembler names.
-        let pre := InternalCpp.runPure env' f.toString src.toUTF8
+        let pre := InternalCpp.runPure env' f.toString src
         let (tu, _, sys) := Syntax.parseTextFull env'.dialect f.toString pre.text
         -- A libc builtin counts when its call survives preprocessing under
         -- the profile, where `__has_builtin` is 0 for it (a program may
         -- guard it with a fallback).
         let preL := InternalCpp.runPure { env' with profile := Profile.ofList [.libcBuiltin] }
-          f.toString src.toUTF8
+          f.toString src
         let fs := featuresIn e.program ++ (if asmLabelsIn tu sys then [.asmLabel] else []) ++
           (if preL.ok && libcBuiltinsIn preL.text then [.libcBuiltin] else [])
         found := found ++ fs
+        if (String.fromUTF8? src).isNone then nonUtf8Found := nonUtf8Found ++ fs
+        let cs := ProfileFeature.all.filter fs.contains
+        if !cs.isEmpty then classLines := classLines.push s!"{f} {",".intercalate (cs.toList.map (·.name))}"
         for c in fs do
-          match elaborate { env' with profile := Profile.ofList [c] } src f.toString with
+          match elaborateBytes { env' with profile := Profile.ofList [c] } src f.toString with
           | .ok _ => problems := problems.push s!"{f}: {c} is not rejected"
           | .error ds =>
             if !ds.any (·.id == c.diagId) then
               problems := problems.push s!"{f}: {c} fails without [{c.diagId}]: {ds.toList.take 2 |>.map (·.render)}"
       let missing := [ProfileFeature.stmtExpr, .unstructuredSwitch, .vla, .atomics, .threadLocal,
         .complex, .int128, .asmLabel, .registerVariable, .nonscalarCast, .bitFieldType,
-        .machineConstraint, .libcBuiltin].filter
+        .machineConstraint, .libcBuiltin, .alloca].filter
         (!found.contains ·)
       if !missing.isEmpty then problems := problems.push s!"the corpus has no program with {missing}"
+      if !nonUtf8Found.contains .threadLocal then
+        problems := problems.push "tests/elab/ok/non-utf8-not-output.c (thread-local) was not scanned"
+      -- The staged oracle records each program again under each class
+      -- found in it, as this test elaborates it (tests/staged/configs.py
+      -- reads the classes from tests/staged/profile-classes.txt, #501),
+      -- so the list must be the classes found here. They depend on the
+      -- host's headers, as the oracle's entries do: the list's first line
+      -- is the host's fingerprint (tests/staged/run.sh --fingerprints), and
+      -- on another host it is not compared. With
+      -- CFRONTEND_RECORD_PROFILE_CLASSES=1, this test writes it.
+      let listed := "tests/staged/profile-classes.txt"
+      let fp ← try
+          let o ← IO.Process.output { cmd := "bash", args := #["tests/staged/run.sh", "--fingerprints"] }
+          pure (if o.exitCode == 0 then (o.stdout.splitOn "\n").headD "" else "")
+        catch _ => pure ""
+      let want := String.join (classLines.toList.map (· ++ "\n"))
+      if !fp.startsWith "native: " then
+        problems := problems.push s!"no fingerprint of the host for {listed} (tests/staged/run.sh --fingerprints)"
+      else if (← IO.getEnv "CFRONTEND_RECORD_PROFILE_CLASSES") == some "1" then
+        IO.FS.writeFile listed s!"# {fp}\n{want}"
+      else
+        let cur ← try IO.FS.readFile listed catch _ => pure ""
+        let (head, rest) := match cur.splitOn "\n" with
+          | h :: r => (h, "\n".intercalate r)
+          | [] => ("", "")
+        if head == s!"# {fp}" && rest != want then
+          let hs := rest.splitOn "\n"; let ws := want.splitOn "\n"
+          let extra := hs.filter (!ws.contains ·); let lacking := ws.filter (!hs.contains ·)
+          problems := problems.push s!"{listed} is not the classes found (CFRONTEND_RECORD_PROFILE_CLASSES=1 writes it, and the staged oracle then records the new entries): it lacks {lacking.take 3}, and has {extra.take 3}"
+        else if !head.startsWith "# native: " then
+          problems := problems.push s!"{listed} has no recording header"
       return if problems.isEmpty then none else some ("; ".intercalate (problems.toList.take 5)) }
 
 /-- Run `x` in a fresh temporary directory (under `TMPDIR`, else the
@@ -700,6 +931,35 @@ def ioCases : List TestCase := [
       | .ok b, .ok c =>
         return if a.program == b.program && b.program == c.program then none else some "the programs differ"
       | r, _ => return some s!"pure elaboration failed: {ids r}" },
+  -- The typed source tree, not only the program: lowering drops what the
+  -- tree keeps (parentheses, spans, typedef names), so the replay of the
+  -- typing forms is checked on the tree's exact encoding and the warnings.
+  { name := "typeSourceIO, then typeSource on the environment it returns", run := do
+      let .ok env ← Env.probe {} | return some "probe failed"
+      let src := "#include <stdio.h>\n#include <stdlib.h>\ntypedef int myint;\n" ++
+        "int main(void) { myint x = (abs((-3))); printf(\"%d\\n\", (x)); return 0; }\n"
+      let (r, env') ← typeSourceIO env src "t.c"
+      let .ok a := r | return some "typeSourceIO failed"
+      if env'.files.isEmpty then return some "no files recorded"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      let enc (t : Typed) := TypedSource.JsonCodec.encodeString t.program
+      match typeSource env' src "t.c", typeSource env'' src "t.c" with
+      | .ok b, .ok c =>
+        return if enc a == enc b && enc b == enc c && a.diagnostics == b.diagnostics &&
+            b.diagnostics == c.diagnostics then none else some "the typed source trees differ"
+      | _, _ => return some "pure typing failed" },
+  { name := "typeSourceBytesIO with a header from the disk, then typeSourceBytes", run := withTmpDir fun dir => do
+      IO.FS.writeFile (dir / "h.h") "#define TWICE(x) ((x) + (x))\ntypedef long hl;\nstatic hl h = TWICE(2);\n"
+      let src := "#include \"h.h\"\nint f(void) { return (int)(sizeof (h)) + (TWICE(1)); }\n".toUTF8
+      let main := (dir / "m.c").toString
+      let (r, env') ← typeSourceBytesIO (Env.x86_64LinuxGlibc #[]) src main
+      let .ok a := r | return some "typeSourceBytesIO failed"
+      if !env'.files.toList.any (·.1.endsWith "/h.h") then return some "the header is not recorded"
+      let enc (t : Typed) := TypedSource.JsonCodec.encodeString t.program
+      match typeSourceBytes env' src main with
+      | .ok b => return if enc a == enc b && a.diagnostics == b.diagnostics then none
+                  else some "the typed source trees differ"
+      | .error _ => return some "pure typing failed" },
   { name := "Env.probe gives the options' search list, profile and macros", run := do
       let opts : Options := { profile := Profile.ofList [.vla], macros := #[.define "Z"], includeDirs := #["."] }
       let .ok env ← Env.probe opts | return some "probe failed"
@@ -745,6 +1005,36 @@ def ioCases : List TestCase := [
       if (env'.files.get? u.toString).map (·.readable) != some false then return some "not recorded as unreadable"
       let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
       match elaborate env' src main, elaborate env'' src main with
+      | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
+                         else some "the programs differ"
+      | r, _ => return some s!"pure elaboration failed: {ids r}" },
+  -- lean-c-frontend#125: the main file as bytes that are not UTF-8 (Latin-1
+  -- comments), read as a header's bytes are, and the recorded environment
+  -- reproducing the result through `elaborateBytes`, also after JSON.
+  { name := "elaborateBytesIO on a main file that is not UTF-8", run := withTmpDir fun dir => do
+      let latin1 (s : String) : ByteArray :=
+        ⟨s.toList.toArray.map fun c => c.toNat.toUInt8⟩
+      let hdr := latin1 "/* caf\xe9 */\nstatic const char hs[] = \"h\";\n"
+      IO.FS.writeBinFile (dir / "h.h") hdr
+      let src := latin1 ("/* \xe9t\xe9 \xff */\n#include \"h.h\"\n// na\xefve\n" ++
+        "const char *s = hs; /* \xe9 */ int n = sizeof hs;\n")
+      if (String.fromUTF8? src).isSome then return some "the source is UTF-8"
+      let main := (dir / "m.c").toString
+      let (r, env') ← elaborateBytesIO (Env.x86_64LinuxGlibc #[]) src main
+      let .ok a := r | return some s!"elaborateBytesIO failed: {ids r}"
+      if !a.program.globals.any (·.name == "s") then return some "no s"
+      -- The bytes themselves: the header as recorded, and the digests of
+      -- the declarations' provenance, against the original bytes.
+      let some (_, he) := env'.files.toList.find? (·.1.endsWith "/h.h") | return some "the header is not recorded"
+      if he.contents != hdr then return some "the recorded header differs from its bytes"
+      let digestOf (n : String) := (a.program.globals.find? (·.name == n)).bind fun g =>
+        g.declLocs[0]?.bind (·.provenance) |>.bind (·.sha256)
+      if digestOf "s" != some (Sha256.hexDigest src) then
+        return some s!"the main file's digest {digestOf "s"} is not that of its bytes"
+      if digestOf "hs" != some (Sha256.hexDigest hdr) then
+        return some s!"the header's digest {digestOf "hs"} is not that of its bytes"
+      let .ok env'' := env'.render >>= Env.parse | return some "the JSON form does not read back"
+      match elaborateBytes env' src main, elaborateBytes env'' src main with
       | .ok b, .ok c => return if a.program == b.program && b.program == c.program then none
                          else some "the programs differ"
       | r, _ => return some s!"pure elaboration failed: {ids r}" },

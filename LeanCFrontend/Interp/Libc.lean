@@ -120,6 +120,7 @@ def validPtr (p : Ptr) (loc : SrcPos) (what : String) : M Unit := do
   | .addr id o _ =>
     let a ← getAlloc id
     if let .function _ := a.kind then ub "invalid-pointer" loc s!"{what} with a pointer to a function"
+    if let .label _ l := a.kind then ub "invalid-pointer" loc s!"{what} with the address of the label '{l}'"
     if !a.live then
       if a.kind == .heap then ub "use-after-free" loc s!"{what} with a pointer to freed memory"
       else ub "dead-object" loc s!"{what} with a pointer to '{a.name}' after the end of its lifetime"
@@ -327,6 +328,16 @@ def hexFloatBodyX87 (x : FloatBits) (prec : Option Nat) (alt upper : Bool) : Str
   let expStr := (if exp < 0 then "-" else "+") ++ toString exp.natAbs
   digitsIn 16 upper leadDigit ++ point ++ digits ++ (if upper then "P" else "p") ++ expStr
 
+/-- Whether `printf` prints the floating value `x` with a minus sign: its
+sign bit, which glibc prints, also of a NaN; but of a NaN whose sign C
+leaves open (`signFree`, `Value.float`: from an operation with a free
+result, or an unspecified byte), both signs are explored (decision 73b),
+and of every NaN once a free sign may have been lost
+(`IState.signLost`). A number's sign is printed as computed. -/
+def printfNeg (x : FloatBits) (signFree : Bool) : M Bool := do
+  if x.isNaN && (signFree || (← get).signLost) then return (← choose 2) == 1
+  return x.signbit
+
 /-- The bytes `printf` writes for format `fmt` and the variadic arguments
 `args` (C11 7.21.6.1), and the number of arguments it consumed. -/
 def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcPos) :
@@ -478,12 +489,10 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
         else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let x ← asFloat v loc
+      let (x, sf) ← asFloatF v loc
       let x := if len == "L" && x87LD then x87DecimalOperand x else x
       let body := formatPrintf x conv sp.prec sp.alt
-      let nan := x.isNaN
-      -- A NaN's sign is part of its unspecified payload: both are permitted.
-      let neg ← if nan then pure ((← choose 2) == 1) else pure x.signbit
+      let neg ← printfNeg x sf
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := x.isFinite
       out := out ++ (pad sp sign "" body finite).toUTF8
@@ -492,9 +501,8 @@ def printfBytes (fmt : ByteArray) (args : Array (QualType × Value)) (loc : SrcP
       let (v, ai') ← if len == "L" then next "a long double" (fun ty => ty.ty == .float .longDouble) ai
         else next "a double" (fun ty => ty.ty == .float .double) ai
       ai := ai'
-      let x ← asFloat v loc
-      let nan := x.isNaN
-      let neg ← if nan then pure ((← choose 2) == 1) else pure x.signbit
+      let (x, sf) ← asFloatF v loc
+      let neg ← printfNeg x sf
       let sign := if neg then "-" else if sp.plus then "+" else if sp.space then " " else ""
       let finite := x.isFinite
       let pfx := if !finite then "" else if conv == 'A' then "0X" else "0x"
@@ -581,6 +589,19 @@ def emitTo (f : Ptr) (bs : ByteArray) (fn : String) (loc : SrcPos) : M Unit := d
   | none =>
     if f == .null then ub "null-dereference" loc s!"{fn} with a null stream"
     unsupported "stream" loc s!"{fn} to a stream other than stdout and stderr"
+
+/-- The stream the program's `stdout` points to now, to which `printf`,
+`vprintf`, `puts` and `putchar` write (C11 7.21.6.3p2, 7.21.7.9p2: they
+write to `stdout`; glibc's `stdout` is an object, so a program that declares
+it can assign another stream to it). Without that declaration, or with a
+`stdout` the program defines, which is not glibc's, it is the stdout
+stream. -/
+def curStdout (loc : SrcPos) : M Ptr := do
+  let s ← get
+  if let some id := s.libcObjs["var:stdout"]? then
+    if s.symbols["stdout"]? == some id then
+      return ← decodePtr ((← getAlloc id).bytes.extract 0 8) loc
+  streamPtr "stdout"
 
 /-- The length of the wide string at `p` (`wchar_t` is a 4-byte `int`). -/
 def wcsLen (p : Ptr) (loc : SrcPos) (what : String) : M Nat := do
@@ -675,7 +696,7 @@ def fenvCall (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
 /-- Floating output (`printf`'s conversions) rounds in the dynamic mode, as
 glibc's does; only the default one is modelled. -/
 def floatOutputMode (vs : Array (QualType × Value)) (loc : SrcPos) : M Unit := do
-  if (← get).fenv.mode != .nearestEven && vs.any (fun (_, v) => v matches .float _ | .complex _ _) then
+  if (← get).fenv.mode != .nearestEven && vs.any (fun (_, v) => v matches .float .. | .complex ..) then
     unsupported "fenv-printf" loc "formatted output of a floating value in a rounding mode other than \
       to nearest"
 
@@ -690,6 +711,21 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   let argPtr (i : Nat) : M Ptr := do asPtr (← arg i) loc
   let argInt (i : Nat) : M Int := do forceInt (← arg i) none loc
   let argSize (i : Nat) : M Nat := do return toBits 64 (← argInt i)
+  -- The status of `exit`, `_Exit` and `quick_exit` (`void (int)`), modulo
+  -- 256 as the host sees it. Without a prototype the call must pass one
+  -- argument whose promoted type is `int`, or `unsigned int` with a value
+  -- that fits `int` (C11 6.5.2.2p6).
+  let exitStatus : M Nat := do
+    if args.size != 1 then ub "incompatible-call" loc s!"{name} called with {args.size} arguments"
+    -- (The type first: the value of an argument of another type, such as
+    -- a `double`, is not an integer.)
+    let k := intKindOf? (← prog) (args[0]!.1.ty)
+    if !(k matches some .int | some .uint) then
+      ub "incompatible-call" loc s!"{name} called with an argument whose type is not int"
+    let v ← argInt 0
+    if k == some .uint && v ≥ 2 ^ 31 then
+      ub "incompatible-call" loc s!"{name} called with an unsigned int argument that int cannot represent"
+    return toBits 8 v
   match name with
   | "fesetround" | "fegetround" | "feclearexcept" | "feraiseexcept" | "fetestexcept" =>
     fenvCall name args loc
@@ -697,7 +733,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     floatOutputMode args loc
     let fmt ← cString (← argPtr 0) loc "printf"
     let (bs, _) ← printfBytes fmt (args.extract 1 args.size) loc
-    emit bs
+    emitTo (← curStdout loc) bs "printf" loc
     return .int bs.size
   | "fprintf" =>
     floatOutputMode args loc
@@ -720,7 +756,7 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     -- Like glibc, the va_list has consumed the arguments (C11 7.21.6.8p2
     -- makes its value indeterminate).
     modify fun s => { s with vaLists := s.vaLists.modify h fun st => { st with pos := st.pos + used } }
-    if name == "vprintf" then emit bs else emitTo (← argPtr 0) bs name loc
+    emitTo (← if name == "vprintf" then curStdout loc else argPtr 0) bs name loc
     return .int bs.size
   | "fputs" =>
     let bs ← cString (← argPtr 0) loc "fputs"
@@ -738,8 +774,11 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
     return .int (if size == 0 then 0 else n)
   | "fflush" =>
     let f ← argPtr 0
-    if f != .null && (← whichStream f).isNone then
+    let which ← whichStream f
+    if f != .null && which.isNone then
       unsupported "stream" loc "fflush of a stream other than stdin, stdout and stderr"
+    if f == .null || which == some "stdout" then
+      modify fun s => { s with flushedOut := s.out.size }
     return .int 0
   | "__ctype_b_loc" => ctypeLoc "b"
   | "__ctype_toupper_loc" => ctypeLoc "toupper"
@@ -761,11 +800,11 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   | "wcslen" => return .int (← wcsLen (← argPtr 0) loc "wcslen")
   | "puts" =>
     let bs ← cString (← argPtr 0) loc "puts"
-    emit (bs.push 10)
+    emitTo (← curStdout loc) (bs.push 10) "puts" loc
     return .int (bs.size + 1)
   | "putchar" =>
     let c := toBits 8 (← argInt 0)
-    emit (ByteArray.empty.push (UInt8.ofNat c))
+    emitTo (← curStdout loc) (ByteArray.empty.push (UInt8.ofNat c)) "putchar" loc
     return .int c
   | "malloc" | "calloc" =>
     let n ← if name == "malloc" then argSize 0 else do
@@ -952,14 +991,27 @@ def callLibc (name : String) (args : Array (QualType × Value)) (loc : SrcPos) :
   -- `<complex.h>`'s exact functions (C11 7.3.9): parts and conjugate.
   | "creal" | "crealf" | "cimag" | "cimagf" | "conj" | "conjf" =>
     match ← arg 0 with
-    | .complex re im =>
-      if name.startsWith "creal" then return .float re
-      if name.startsWith "cimag" then return .float im
+    | .complex re im fr fi =>
+      if name.startsWith "creal" then return .float re fr
+      if name.startsWith "cimag" then return .float im fi
       noteFloat loc true [im] [im.neg]
-      return .complex re im.neg
+      return .complex re im.neg fr fi
     | _ => internal loc s!"{name} of a value that is not complex"
   | "abort" => throw (.abort "abort() called")
-  | "exit" => throw (.exit (toBits 8 (← argInt 0)))
+  | "exit" => throw (.exit (← exitStatus))
+  -- C11 7.22.4.5 and 7.22.4.7: termination without the `atexit` handlers
+  -- (which are not modelled), and for `quick_exit` after the `at_quick_exit`
+  -- handlers (not modelled either, so there are none). Unlike `exit`, neither
+  -- need flush the streams (glibc does not), and the interpreter writes stdout
+  -- at once: output written since the last flush would be observed though a
+  -- real run may lose it in its buffer.
+  | "_Exit" | "quick_exit" =>
+    let status ← exitStatus
+    let s ← get
+    if s.out.size > s.flushedOut then
+      unsupported "exit-unflushed" loc s!"{name} with output written to stdout since its last \
+        flush: {name} does not flush stdout, so whether that output appears depends on its buffering"
+    throw (.exit status)
   | _ => unsupported "external-call" loc s!"call to '{name}', which is neither defined in this translation unit nor modelled"
 
 /-- glibc's checking functions (`__memcpy_chk`, ...), which `_FORTIFY_SOURCE`

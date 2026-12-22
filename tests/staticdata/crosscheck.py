@@ -12,7 +12,13 @@ with GCC and compare, per symbol:
     marks it unspecified (a `defined` mask);
   - its relocations: their kind and width (an 8-byte absolute pointer is
     R_X86_64_64, or R_AARCH64_ABS64 on AArch64), and the target normalised to (object, offset), or to the
-    string literal's contents and offset in it for anonymous strings.
+    string literal's contents and offset in it for anonymous strings; for
+    the address of a label (GNU `&&L`, the item `label FUNCTION LABEL`),
+    the target must be inside the function (GCC's own offset of the label
+    is not compared).
+
+A file whose first line names -fcommon is compiled with -fcommon by both
+(#419); every other with GCC's -fno-common, the frontend's default.
 
 Whole sections are never compared. Usage:
   crosscheck.py LEAN_CFRONT STD FILE...
@@ -58,8 +64,18 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def fcommon(path):
+    """Whether the file's first line names -fcommon (#419): then both the
+    frontend and GCC are given it, and otherwise GCC -fno-common, its
+    default since GCC 10, as the frontend's."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return "-fcommon" in f.readline()
+
+
 def frontend_data(binary, std, path):
     topts = [f"--target={TARGET}", f"--cc={GCC}"] if TARGET else []
+    if fcommon(path):
+        topts.append("-fcommon")
     # Warnings are not failures: GCC gives the same ones (target.c's
     # multi-character constant).
     r = run([binary] + topts + [f"-std={std}", "-w", "--emit=data", path])
@@ -156,6 +172,12 @@ def mutate_data(mutate, objects, strings, items):
         o["kind"] = "common"
         o["align"] = 4
         mutated(o["name"])
+    elif mutate == "static-target":
+        # The address of a file-scope object taken for that of a block-scope
+        # static of its name, `x.N`, which hides it.
+        it = next(it for it in items if it[0] == "addr" and it[1] not in strings and any(
+            n != it[1] and base_name(n) == it[1] for n in objects))
+        it[1] = next(n for n in objects if n != it[1] and base_name(n) == it[1])
     elif mutate == "string-end":
         # One past the end of a string literal (a valid address) instead of
         # its start.
@@ -194,7 +216,8 @@ def elf(path):
         if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
             name = w[7] if len(w) >= 8 else ""
             ndx = w[6]
-            symbols.append({"value": int(w[1], 16), "size": int(w[2]), "type": w[3],
+            # (readelf prints a size of 100000 or more in hexadecimal, `0x186a00`.)
+            symbols.append({"value": int(w[1], 16), "size": int(w[2], 0), "type": w[3],
                             "bind": w[4], "ndx": ndx, "name": name,
                             "section": sections.get(int(ndx)) if ndx.isdigit() else None})
     relocs = {}
@@ -235,9 +258,16 @@ def section_bytes(path, name, cache, secinfo):
 
 
 def base_name(sym):
-    """GCC names a block-scope static `x.N`; so does the frontend, with a
-    different N. Compare them by `x`."""
+    """GCC names a block-scope static `x.N`; the frontend `x.f.N`, qualified
+    by its function `f` (issue #405). Compare them by `x`."""
     return sym.split(".")[0] if "." in sym and not sym.startswith(".") else sym
+
+
+def identity(sym):
+    """The object a symbol names, as `base_name` compares them but with a
+    file-scope `x` apart from a block-scope static `x.N` (one that hides
+    it): its base name, and whether it is such a static."""
+    return (base_name(sym), base_name(sym) != sym)
 
 
 def check_file(binary, std, path):
@@ -245,18 +275,27 @@ def check_file(binary, std, path):
     objects, strings = frontend_data(binary, std, path)
     with tempfile.TemporaryDirectory() as tmp:
         obj = os.path.join(tmp, "t.o")
-        r = run([GCC, f"-std={gccstd(std)}", "-O0", "-fno-common", "-w", "-c", path, "-o", obj])
+        common = "-fcommon" if fcommon(path) else "-fno-common"
+        r = run([GCC, f"-std={gccstd(std)}", "-O0", common, "-w", "-c", path, "-o", obj])
         if r.returncode != 0:
             return [f"GCC failed:\n{r.stderr}"]
         sections, secinfo, symbols, relocs = elf(obj)
         cache = {}
-        defined = [s for s in symbols if s["section"] and s["type"] in ("OBJECT", "FUNC", "TLS")]
+        # (Not the private labels of Clang's string literals, `.L.str.N`,
+        # which are anonymous objects: addressed by section and offset.)
+        defined = [s for s in symbols if s["section"] and s["type"] in ("OBJECT", "FUNC", "TLS")
+                   and not s["name"].startswith(".L")]
         by_name = {}
         for s in defined:
             by_name.setdefault(base_name(s["name"]), []).append(s)
 
         def gcc_symbol(ours):
             c = by_name.get(base_name(ours), [])
+            # A file-scope `x` and a block-scope static `x.N` (one that
+            # hides it): the one of the same kind.
+            if len(c) > 1:
+                c = [s for s in c if (s["name"] == ours) or
+                     ("." in ours and base_name(s["name"]) != s["name"])]
             return c[0] if len(c) == 1 else None
 
         def gcc_absolute(r):
@@ -272,18 +311,18 @@ def check_file(binary, std, path):
             sec = None
             addr = r["addend"]
             named = [s for s in symbols if s["name"] == sym and s["section"]]
-            if named and named[0]["type"] in ("OBJECT", "FUNC", "TLS"):
-                return ("sym", base_name(sym), addr)
+            if named and named[0]["type"] in ("OBJECT", "FUNC", "TLS") and not sym.startswith(".L"):
+                return ("sym", identity(sym), addr)
             if named:  # a section symbol
                 sec = named[0]["section"]
                 addr += named[0]["value"]
             elif sym in sections.values():
                 sec = sym
             if sec is None:
-                return ("sym", base_name(sym), addr)
+                return ("sym", identity(sym), addr)
             for s in defined:
                 if s["section"] == sec and s["value"] <= addr < s["value"] + max(s["size"], 1):
-                    return ("sym", base_name(s["name"]), addr - s["value"])
+                    return ("sym", identity(s["name"]), addr - s["value"])
             # An anonymous string literal: the section and the address in it.
             return ("section", sec, addr)
 
@@ -375,6 +414,9 @@ def check_file(binary, std, path):
                 elif it[0] == "addr":
                     orel[len(ours)] = (it[1], int(it[2]))
                     ours += bytes(8)
+                elif it[0] == "label":
+                    orel[len(ours)] = (it[1], None)
+                    ours += bytes(8)
             if o["kind"] in ("zero", "tls-zero") and not o["items"]:
                 ours = bytearray(o["size"])
             if len(ours) != o["size"]:
@@ -409,8 +451,14 @@ def check_file(binary, std, path):
                                   f"{grel[off]['type']}")
                     continue
                 kind, x, goff = normalise_gcc_target(grel[off])
+                # (For the messages: a block-scope static as `x.N`.)
+                xs = (x[0] + (".N" if x[1] else "")) if kind == "sym" else x
                 sym, oo = orel[off]
-                if sym in strings:
+                if oo is None:
+                    # A label of the function `sym`: somewhere in its code.
+                    if (kind, x) != ("sym", identity(sym)):
+                        errors.append(f"{name}+{off}: the address of a label of {sym}, GCC {kind} {xs}+{goff}")
+                elif sym in strings:
                     lit = strings[sym]
                     # Anywhere in the literal, or one past its end; the literal
                     # starts `oo` bytes before GCC's target and must be there
@@ -426,12 +474,12 @@ def check_file(binary, std, path):
                         got = bytes(len(lit)) if data is None else data[start:start + len(lit)]
                     if got != lit:
                         errors.append(f"{name}+{off}: address {oo} bytes into string {lit!r}, "
-                                      f"GCC {kind} {x}+{goff}"
+                                      f"GCC {kind} {xs}+{goff}"
                                       + ("" if got is None else f" ({got!r} from {oo} bytes before)"))
-                elif (kind, x, goff) != ("sym", base_name(sym), oo) and not (
+                elif (kind, x, goff) != ("sym", identity(sym), oo) and not (
                         gcc_symbol(sym) is not None and
                         (gcc_symbol(sym)["section"], gcc_symbol(sym)["value"] + oo) == gcc_absolute(grel[off])):
-                    errors.append(f"{name}+{off}: address {sym}+{oo}, GCC {x}+{goff}")
+                    errors.append(f"{name}+{off}: address {sym}+{oo}, GCC {xs}+{goff}")
             for i in range(o["size"]):
                 if i in relocated:
                     continue

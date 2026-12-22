@@ -1,0 +1,1 @@
+function f: int (int), external linkage, external definition

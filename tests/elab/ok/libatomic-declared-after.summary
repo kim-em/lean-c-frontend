@@ -1,0 +1,4 @@
+composite #1 struct big: size 32, align 1
+  c: char [32] at byte 0
+function f: struct big (_Atomic(struct big) *), external linkage, external definition
+function __atomic_load: void (unsigned long, void *, void *, int), external linkage, no definition
