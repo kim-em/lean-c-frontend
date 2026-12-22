@@ -872,17 +872,22 @@ requirement `hardwarefloat`).
   (`__attribute__((assume (e)))`, `[[gnu::assume (e)]]`) was never typed,
   so `__attribute__((assume (undeclared_y > 0)));` was accepted; it is now
   typed as GCC 14 types it, wherever the attribute is written (a null
-  statement, a label, before another statement, a declaration), not
-  evaluated: undeclared names, the address of a `register` object, an
-  assignment not in parentheses (a syntax error, as in GCC) and, on a null
-  statement, an argument that is not a scalar (`expr.type`, with GCC's
-  messages) are errors, and an `assume` GCC ignores is ignored with a
-  warning (`attr.ignored`; the standard `[[assume (e)]]`, which GCC 14
-  does not know, is ignored, its argument not typed). It is kept as a `writtenParts` entry of the existing
-  kind `attrExpr` (`attribute` `"assume"`, `index` 0, `e`, `value`); the
+  statement, a label, before another statement, a declaration, a tag's
+  specifier), every argument, not evaluated: undeclared names, the address
+  of a `register` object, a label used but not defined, an assignment not
+  in parentheses (a syntax error, as in GCC), a number of arguments other
+  than one where GCC counts them (a null statement, a label, a
+  declaration, a member: `attr.bad-argument`) and, on a null statement, an
+  argument that is not a scalar (`expr.type`, with GCC's messages) are
+  errors, and an `assume` GCC ignores is ignored with a warning
+  (`attr.ignored`; the standard `[[assume (e)]]`, which GCC 14 does not
+  know, is ignored, its argument not typed). Each argument is kept as a `writtenParts` entry of the existing
+  kind `attrExpr` (`attribute` `"assume"`, its `index`, `e`, `value`); the
   JSON codec and schema are unchanged. Lowering drops it: the AST, its
   JSON and every other output of an accepted program are unchanged (what
-  it names is not used, what it declares is not the program's). The
+  it names is not used, what it declares is not the program's, and a
+  redeclaration in it adds no alignment to an object, where GCC applies
+  one). The
   syntax tree (`Syntax.Stmt`) has a new constructor, `attributed`, for C23
   attributes before a statement other than a null, expression or
   labelled one, which the parser warned about and dropped
@@ -890,7 +895,9 @@ requirement `hardwarefloat`).
   checks `assume`'s argument (it was left out), and now checks each
   typedef name at its place in the type it is written in, rather than
   among all the names of the type: `_Atomic (T (*)(T))` passed against a
-  tree that lost the parameter's `T`; also `_Alignas (T)`'s typedef names
+  tree that lost the parameter's `T` (and not inside a typedef name the
+  tree has where the source has a declarator: `sizeof (T *)` against
+  `sizeof (P const)` for `typedef T *P`); also `_Alignas (T)`'s typedef names
   against its `ConstExpr`'s type (they were checked against all the
   tree's names). Its time is now linear in the program (it was quadratic:
   12000 lines took 8 s, now 0.4 s).

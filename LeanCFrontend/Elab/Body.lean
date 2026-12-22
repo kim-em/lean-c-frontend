@@ -5387,8 +5387,9 @@ partial def condition (c : Syntax.Expr) : ElabM AExpr := do
 
 /-- The arguments of the GNU `assume` attributes among `attrs`, those of a
 statement or a label, typed as GCC 14 types them and kept as written
-(`keepAssumeArg`, #520). On a null statement (`onNull`), where the
-attribute is GCC's, the argument must have scalar type, as a controlling
+(`keepAssumeArg`, #520), each of them, whatever their number. On a null
+statement (`onNull`), where the attribute is GCC's, its one argument (any
+other number is an error there, `checkStmtAttrs`) must have scalar type, as a controlling
 expression must, but is not converted from an array or a function first,
 with GCC's messages ("used struct type value where scalar is required"; GCC
 14 crashes on a function); elsewhere GCC ignores the attribute after
@@ -5402,27 +5403,30 @@ partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) 
   for .mk loc ns name args std in attrs do
     if normAttrName name != "assume" then continue
     if std && !(ns == some "gnu" || ns == some "__gnu__") then continue
-    -- (Another number of arguments is an error on a null statement,
-    -- `checkStmtAttrs`.)
-    let .exprs #[e] := args | continue
-    keepAssumeArg do
-      let x ← elabRaw e
-      if !onNull then return x
-      let notScalar (m : String) : ElabM AExpr := fail loc.pos "expr.type" m
-      let base := match x.ty.ty with
-        | .atomic b _ _ => b
-        | t => t
-      match base with
-      | .array .. => notScalar "used array that cannot be converted to pointer where scalar is required"
-      | .function _ => notScalar "used function designator where scalar is required (GCC 14 crashes on it)"
-      | .void => notScalar "void value not ignored as it ought to be"
-      | .composite c =>
-        let k := if (← getComposite c).isUnion then "union" else "struct"
-        notScalar s!"used {k} type value where scalar is required"
-      | _ =>
-        let v ← lvalueConv x
-        requireScalar v "the argument of 'assume'"
-        return v
+    -- (Every argument is typed; another number than one is an error on
+    -- a null statement, `checkStmtAttrs`, where one is checked as a
+    -- scalar.)
+    let .exprs es := args | continue
+    let check := onNull && es.size == 1
+    for h : i in [0:es.size] do
+      keepAssumeArg i do
+        let x ← elabRaw es[i]
+        if !check then return x
+        let notScalar (m : String) : ElabM AExpr := fail loc.pos "expr.type" m
+        let base := match x.ty.ty with
+          | .atomic b _ _ => b
+          | t => t
+        match base with
+        | .array .. => notScalar "used array that cannot be converted to pointer where scalar is required"
+        | .function _ => notScalar "used function designator where scalar is required (GCC 14 crashes on it)"
+        | .void => notScalar "void value not ignored as it ought to be"
+        | .composite c =>
+          let k := if (← getComposite c).isUnion then "union" else "struct"
+          notScalar s!"used {k} type value where scalar is required"
+        | _ =>
+          let v ← lvalueConv x
+          requireScalar v "the argument of 'assume'"
+          return v
     if ignored then warn loc.pos "attr.ignored" "attribute 'assume' ignored"
 
 partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
@@ -5497,7 +5501,7 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       let (id, _, body) ← closeScope [] body
       return .block id body
   | .expr _ as none =>
-    checkStmtAttrs as
+    checkStmtAttrs as (null := true)
     assumeArgs as (onNull := true) (ignored := false)
     return .null
   | .expr _ as (some e) =>

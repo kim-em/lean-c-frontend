@@ -39,7 +39,9 @@ place in the type it is written in (#521): the type a declaration's
 specifiers give is found by following its declarator through the type it
 declares (`declViews`: a pointer's pointee, an array's element, a
 function's result and each parameter, an atomic type's base), so that
-`_Atomic (T (*)(T))` needs both `T`s. The type is, for a type name inside
+`_Atomic (T (*)(T))` needs both `T`s; the walk stops at a typedef name of
+the tree's type (`View.named`: `sizeof (T *)` does not pass for a tree's
+`sizeof (P)` with `typedef T *P`). The type is, for a type name inside
 an expression (a cast, a compound literal, `sizeof`, `_Alignof`,
 `va_arg`, `offsetof`, a generic association,
 `__builtin_types_compatible_p`), one the node of that expression holds
@@ -61,7 +63,7 @@ What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not
 expressions of the program (`format (printf, 1, 2)`, `nonnull (1)`,
 `access (read_only, 1)`, `cleanup`'s, which typing refuses), and of
-statement attributes but `assume`, whose argument typing types and keeps
+statement attributes but `assume`, whose arguments typing types and keeps
 (`WrittenPart.attrExpr`, #520), and
 statements, declarators and specifiers, which have no spans of their own:
 their keywords and punctuation are implied by the node (a `Stmt`, a type)
@@ -217,13 +219,24 @@ structure View where
   there gives a pointer, and a function declarator a pointer to the
   function. -/
   adjusted : Bool := false
+  /-- Whether `q` is the type as written at this place, rather than one
+  composed from several declarations (`Ast.DeclLoc`) of the entity, whose
+  typedef names may be another declaration's. -/
+  exact : Bool := true
+  /-- Whether `alt` is the declaration's own name at this place, as its
+  spelling records it (`Ast.DeclLoc.spelling`: none when it was written
+  without one). For a type composed from several declarations, only that
+  tells which name this one was written with (`void f (T); void f
+  (int);`). -/
+  spelt : Bool := false
   deriving Inhabited
 
 namespace View
 
 def ofType (q : QualType) : View := { q }
 
-def has (v : View) (n : String) : Bool := v.q.written == some n || v.alt == some n
+def has (v : View) (n : String) : Bool :=
+  if v.spelt && !v.exact then v.alt == some n else v.q.written == some n || v.alt == some n
 
 /-- `q`, or the base of an atomic `q` (`T * _Atomic p`). -/
 def unatomic : QualType → QualType
@@ -235,19 +248,31 @@ def pointee? (q : QualType) : Option QualType :=
   | .mk (.pointer p) _ _ => some p
   | _ => none
 
+/-- Whether the type at this place was written as a typedef name, so that
+a declarator there (a pointer, an array, a function) cannot be the one
+that gave it: the derivations inside it were written in the typedef's
+declaration (`typedef T *P;`), and a typedef name in them is not one the
+source wrote here (#521 review: `sizeof (T *)` does not pass for a tree's
+`sizeof (P)`). For a type composed from several declarations, only the
+typedef name this declaration was written with (`alt`) tells. -/
+def named (v : View) : Bool := v.alt.isSome || (v.exact && v.q.written.isSome)
+
 /-- The type a pointer declarator points to. -/
-def ptr (v : View) : Option View := (pointee? v.q).map ofType
+def ptr (v : View) : Option View :=
+  if v.named then none else (pointee? v.q).map fun q => { q, exact := v.exact }
 
 /-- The element type of an array declarator (the pointee, for a parameter's). -/
 def arr (v : View) : Option View :=
   if v.adjusted then v.ptr else
+  if v.named then none else
   match unatomic v.q with
-  | .mk (.array p _) _ _ => some (ofType p)
+  | .mk (.array p _) _ _ => some { q := p, exact := v.exact }
   | _ => none
 
 /-- The function type of a function declarator (the pointee, for a
 parameter's), with the spelling of the declaration. -/
 def fn? (v : View) : Option (Ast.FunType × Option Ast.Spelling) :=
+  if v.named then none else
   let q? := if v.adjusted then pointee? v.q else some v.q
   match q?.map unatomic with
   | some (.mk (.function f) _ _) => some (f, if v.adjusted then none else v.spelling)
@@ -256,13 +281,14 @@ def fn? (v : View) : Option (Ast.FunType × Option Ast.Spelling) :=
 /-- The result type of a function declarator. -/
 def ret (v : View) : Option View :=
   v.fn?.map fun (f, sp) => match f with
-    | .mk r _ _ _ => { q := r, alt := sp.bind (·.ret) }
+    | .mk r _ _ _ => { q := r, alt := sp.bind (·.ret), exact := v.exact, spelt := sp.isSome }
 
 /-- The type of the parameter `i` of a function declarator. -/
 def param (v : View) (i : Nat) : Option View :=
   v.fn?.bind fun (f, sp) => match f with
     | .mk _ ps _ _ => ps[i]?.map fun p =>
-      { q := p, alt := sp.bind fun s => (s.params[i]?).join, adjusted := true }
+      { q := p, alt := sp.bind fun s => (s.params[i]?).join, adjusted := true, exact := v.exact,
+        spelt := sp.isSome }
 
 end View
 
@@ -441,7 +467,9 @@ def declared (ix : Index) (q : QualType) (ls : Array Ast.DeclLoc) (more : Array 
   ls.foldl (init := ix) fun ix l =>
     let sp := l.spelling
     let ix := ix.addNames (sp.type.toArray ++ sp.ret.toArray ++ sp.params.filterMap id)
-    ix.addAt l.loc (#[{ q, alt := sp.type, spelling := some sp }] ++ more.map .ofType)
+    -- (The type of an entity declared more than once is composed from
+    -- its declarations: `View.named`.)
+    ix.addAt l.loc (#[{ q, alt := sp.type, spelling := some sp, exact := ls.size ≤ 1, spelt := true }] ++ more.map .ofType)
 
 def function (ix : Index) (d : FunctionDecl) : Index :=
   let ix := ix.declared (.ofType (.function d.type)) d.declLocs
@@ -846,9 +874,15 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
           -- position; otherwise against all the tree's typedef names.)
           let mems := (← read).ix.members[l.pos]?
           let named := ds.filterMap fun (.mk _ d _ as) => d.map (·, as)
+          -- (By name, so that a declaration of many members is linear.)
+          let byName : Std.HashMap String (Array View) := (mems.getD #[]).foldl (init := {})
+            fun m (n, q) => match n with
+              | some n => appendAt m n #[View.ofType q]
+              | none => m
           let viewsOf (d : Syntax.Declarator) : Option (Array View) := mems.map fun ms =>
-            let own := ms.filter fun (n, _) => n.isSome && n == declIdent? d
-            (if own.isEmpty then ms else own).map (View.ofType ·.2)
+            match (declIdent? d).bind (byName[·]?) with
+            | some own => own
+            | none => ms.map (View.ofType ·.2)
           if named.isEmpty then
             -- (An anonymous structure or union, `T;`: against the
             -- declaration's members.)
@@ -893,7 +927,7 @@ partial def attr (a : Syntax.Attribute) (pointer : Bool := false) : M Unit := do
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
   | .none => pure ()
 
-/-- An attribute of a statement or a label: GNU `assume`'s argument, which
+/-- An attribute of a statement or a label: GNU `assume`'s arguments, which
 typing types and keeps (`Elab.assumeArgs`, #520), or the arguments of
 another, which typing does not type (GCC ignores them, but checks their
 number, `Elab.checkStmtAttrs`). -/
@@ -901,7 +935,7 @@ partial def stmtAttr (a : Syntax.Attribute) : M Unit := do
   let .mk _ _ name args _ := a
   match args with
   | .exprs xs =>
-    if isGnuAssume a && xs.size == 1 then within "attribute 'assume'" do
+    if isGnuAssume a then within "attribute 'assume'" do
       for x in xs do expr x
     else for _ in xs do exclude s!"argument of a statement attribute ('{normAttr name}', not typed)"
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"

@@ -4895,7 +4895,16 @@ argument is a conditional expression (`assume (x = 1)` is a syntax error,
 "expected ')' before '=' token", and `assume ((x = 1))` is not), and is
 typed as GCC types it, not evaluated: a name not declared there is an
 error (`expr.undeclared`), as is the address of a `register` object, and
-side effects and calls are accepted. On a null statement it must have
+side effects and calls are accepted, but a label it takes the address of
+or jumps to must be defined in the function (`stmt.undefined-label`).
+GCC types every argument, whatever their number, and wants exactly one
+(`attr.bad-argument`, "wrong number of arguments specified for 'assume'
+attribute") on a null statement, a label, a declaration and a member, but
+not on another statement (`[[gnu::assume (x, y)]] return x;`) nor on a
+declaration that declares only a tag or on a tag's specifier without a
+body (`struct __attribute__((assume (1, 2))) T *p;`), where it ignores the
+attribute without counting them (and without a warning, on those
+declarations). On a null statement its one argument must have
 scalar type, and is not converted from an array or a function first, with
 GCC's messages (`expr.type`: "used struct type value where scalar is
 required", "used array that cannot be converted to pointer where scalar
@@ -4912,13 +4921,20 @@ places. The standard `[[assume (e)]]`, which GCC 14 does not know, is
 ignored, its argument not typed (GCC warns, as it does for every C23
 attribute it ignores on a statement, which the frontend ignores
 silently). The argument is kept in
-the typed source tree (`WrittenPart.attrExpr` of `assume`, index 0) and
+the typed source tree (`WrittenPart.attrExpr` of `assume`, with each
+argument's index) and
 dropped by lowering, as GCC drops it (at `-O0`; it otherwise only assumes
 it): the AST is as without it. So typing it changes nothing in the
 program: the external objects and functions it names are not used by it,
 the automatic objects whose address it takes keep `notRegisterable` as
 they were, and what it declares (in a statement expression or a compound
-literal) is not part of the program (`typedOnly`). Unlike in GCC, a tag,
+literal) is not part of the program (`typedOnly`); a redeclaration in it
+of an object or a function adds no declaration and no alignment to it
+(GCC applies an `aligned` attribute there, `extern int g
+__attribute__((aligned (32)))` in a statement expression of the argument
+aligns `g`: the frontend does not, keeping the AST as without the
+argument). The labels it defines and the jumps and label addresses in it
+are kept for the function's checks. Unlike in GCC, a tag,
 an enumerator or an implicit declaration of a function in it is not in
 scope after it (`__attribute__((assume (sizeof (enum E { A }))));` does
 not declare `A` for later code), as in C23 `va_start`'s second argument.
@@ -7777,7 +7793,16 @@ those must have (#518); one of a declarator whose `mode` attributes
 replace its type (in the specifiers, the declarator, before or after it)
 may instead be a written name of the `modeBase` at the last of those
 attributes, and one of a sole `void` parameter must be one of its
-`voidParam` (#518). A declarator with no entity at its position is
+`voidParam` (#518). The walk stops at a place where the tree's type has a
+typedef name (its `written` name, or the name the declaration was written
+with there): a declarator there cannot be the one that gave the type, so
+`sizeof (T *)` does not pass for a tree's `sizeof (P const)` with
+`typedef T *P;`, whose `T` was written in `P`'s declaration (for an
+entity declared more than once, whose type is composed from its
+declarations, only the name its declaration was written with there, as
+its `spelling` records it, stops it and is matched, at the top, the
+result and each parameter: `void f (T); void f (T);` does not pass for a
+tree of `void f (T); void f (int);`). A declarator with no entity at its position is
 checked against all the tree's typedef names, and counted as left out.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing

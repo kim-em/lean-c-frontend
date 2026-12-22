@@ -49,7 +49,10 @@ limited number of arguments (it reports a wrong number for 13 arguments
 or for none), each on both targets. Writing no parentheses and writing
 empty ones are both 0 arguments. `x86AttrArities` has the x86-64 ones; the
 other target-specific attributes (`ms_abi`, `regparm`, `interrupt`, ...)
-are rejected whatever their arguments (`Elab.rejectedAttrs`). -/
+are rejected whatever their arguments (`Elab.rejectedAttrs`). With them
+`assume`, one argument, which GCC 14 counts on a declaration, a member, a
+label and a null statement (and not on another statement or a declaration
+that declares nothing, where it ignores it; black-box tests, #520). -/
 def gnuAttrArities : List (String × Nat × Option Nat) :=
   (["noreturn", "packed", "weak", "used", "unused", "always_inline", "noinline", "gnu_inline",
     "transparent_union", "common", "nocommon", "pure", "const", "returns_twice",
@@ -70,7 +73,7 @@ def gnuAttrArities : List (String × Nat × Option Nat) :=
     "scalar_storage_order", "ifunc", "cleanup", "copy", "alloc_align", "format_arg", "error",
     "warning", "zero_call_used_regs", "null_terminated_string_arg", "strict_flex_array",
     "fd_arg", "fd_arg_read", "fd_arg_write", "objc_nullability", "signed_bool_precision",
-    "target_version", "transaction_wrap"].map
+    "target_version", "transaction_wrap", "assume"].map
     (·, 1, some 1)) ++
   (["alloc_size", "assume_aligned", "patchable_function_entry"].map (·, 1, some 2)) ++
   [("access", 1, some 3), ("format", 3, some 3), ("nonnull", 0, none)] ++
@@ -114,10 +117,7 @@ def c23AttrSyntaxError? (ns : Option String) (name : String) (args : AttrArgs) (
     match gnuAttrArity? n x86 with
     | some (_, some 0) => some s!"'{n}' attribute does not take any arguments"
     | some _ => if empty then some "parentheses must be omitted if attribute argument list is empty" else none
-    -- (`assume`, which GCC knows on a statement only.)
-    | none =>
-      if n == "assume" && empty then some "parentheses must be omitted if attribute argument list is empty"
-      else none
+    | none => none
   else if ns.isNone then
     if noArgStdAttrs.contains n then some s!"'{n}' attribute does not take any arguments"
     else if (n == "deprecated" || n == "nodiscard") && empty then
