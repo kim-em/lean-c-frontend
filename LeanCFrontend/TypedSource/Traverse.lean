@@ -111,7 +111,7 @@ def Init.namesLocal (P : String → Bool) : Init → Bool
 /-- (The items lowering lowers: not those later ones override.) -/
 def InitItem.namesLocalL (P : String → Bool) : List InitItem → Bool
   | [] => false
-  | .mk _ _ x o :: is => (o == .live && Init.namesLocal P x) || InitItem.namesLocalL P is
+  | .mk _ _ x o _ _ :: is => (o == .live && Init.namesLocal P x) || InitItem.namesLocalL P is
 def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesLocal P e
   | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
@@ -232,7 +232,7 @@ def Init.namesGlobal (P : String → Bool) : Init → Bool
 /-- (The items lowering lowers: not those later ones override.) -/
 def InitItem.namesGlobalL (P : String → Bool) : List InitItem → Bool
   | [] => false
-  | .mk _ _ x o :: is => (o == .live && Init.namesGlobal P x) || InitItem.namesGlobalL P is
+  | .mk _ _ x o _ _ :: is => (o == .live && Init.namesGlobal P x) || InitItem.namesGlobalL P is
 def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .expr e => Expr.namesGlobal P e
   | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps

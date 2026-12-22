@@ -1299,9 +1299,9 @@ lowering refuses it, not writing past the object. -/
 def staticRangeBounds : TestCase :=
   { name := "lowering refuses a static initialiser's item outside its array",
     run := pure <| Id.run do
-      let widen := changeFirstItem fun (.mk ds _ x o) => .mk ds #[(0, 2)] x o
-      let outside := changeFirstItem fun (.mk ds _ x o) => .mk ds #[(5, 5)] x o
-      let intoScalar := changeFirstItem fun (.mk ds _ x o) => .mk ds #[(0, 0), (0, 0)] x o
+      let widen := changeFirstItem fun (.mk ds _ x o sp dl) => .mk ds #[(0, 2)] x o sp dl
+      let outside := changeFirstItem fun (.mk ds _ x o sp dl) => .mk ds #[(5, 5)] x o sp dl
+      let intoScalar := changeFirstItem fun (.mk ds _ x o sp dl) => .mk ds #[(0, 0), (0, 0)] x o sp dl
       for (what, f) in [("a range past the end", widen), ("an element past the end", outside),
           ("a path into a scalar", intoScalar)] do
         match crafted "int a[2] = { 1, 2 };\n" (changeFirstInit f) with
@@ -1365,7 +1365,7 @@ def staticOnePass : TestCase :=
 
 /-- The first item of each list marked overridden (`ItemUse.overridden`). -/
 def markFirstOverridden : TypedSource.Init → TypedSource.Init
-  | .list items l s => .list (items.modify 0 fun (.mk ds p x _) => .mk ds p x .overridden) l s
+  | .list items l s => .list (items.modify 0 fun (.mk ds p x _ isp dl) => .mk ds p x .overridden isp dl) l s
   | i => i
 
 /-- `f` on the initialiser of each `initObject` among the statements of a
@@ -1757,7 +1757,7 @@ def flexReplay : TestCase :=
       let some (some oi) := p.globalInits[0]? | return some "no initialiser"
       let S : TypedSource.StaticCtx := { target := p.target, composites := p.composites, enums := p.enums }
       let unmark : TypedSource.Init → TypedSource.Init
-        | .list items l s => .list (items.map fun (.mk ds p x _) => .mk ds p x .live) l s
+        | .list items l s => .list (items.map fun (.mk ds p x _ isp dl) => .mk ds p x .live isp dl) l s
         | i => i
       for (what, oi) in [("as typed", oi), ("unmarked", { oi with init := unmark oi.init })] do
         for direct in [true, false] do
@@ -1782,7 +1782,7 @@ def resolveOrder : TestCase :=
         | .error ds => return some s!"diagnostics: {ds.toList.map (·.render)}"
         | .ok t => pure t
       let unmark : TypedSource.Init → TypedSource.Init
-        | .list items l s => .list (items.map fun (.mk ds p x _) => .mk ds p x .live) l s
+        | .list items l s => .list (items.map fun (.mk ds p x _ isp dl) => .mk ds p x .live isp dl) l s
         | i => i
       let rec unmarkS : TypedSource.Stmt → TypedSource.Stmt
         | .initObject n ty i => .initObject n ty (unmark i)
@@ -3116,7 +3116,7 @@ def designatorsKept : TestCase :=
           if field fs "kind" == some (.str "empty") then
             #[("kind", .str "list"), ("loc", (field fs "loc").getD .null), ("span", (field fs "span").getD .null),
               ("items", .arr #[.obj #[("designators", .arr #[]), ("path", .arr #[.obj #[("lo", .num 0), ("hi", .num 0)]]),
-                ("init", .obj #[("kind", .str "none")])]])]
+                ("init", .obj #[("kind", .str "none")]), ("span", .arr #[.num 0, .num 0])]])]
           else fs, "items of a braced initialiser", env),
         (decls ++ "struct S s = { 1 };\n", mapDesignators fun ds =>
           if ds.isEmpty then #[.obj #[("kind", .str "member"), ("name", .str "a"),
@@ -3294,6 +3294,304 @@ def coveragePositions : TestCase :=
         | .ok gs => if !gs.contains k then return some s!"{a} against {b}: found {gs}, not {k}"
       return none }
 
+/-- The objects of `j` that `p` picks, each broken alone by `f` (the
+others kept as they are, inner ones first): what the check finds on each
+such tree of `src` (#530). -/
+def eachBrokenJson (src : String) (e : Env) (p : Array (String × Json) → Bool)
+    (f : Array (String × Json) → Array (String × Json)) : Except String (Array (Array String)) := do
+  let j ← typedJson' src e
+  let n := ((objects j).filter p).size
+  if n == 0 then throw s!"{src}: no object to break"
+  (Array.range n).mapM fun i =>
+    brokenJsonGaps src (mapObjectsCounted (fun k fs => if p fs then some (if k == i then f fs else fs) else none)) e
+where
+  typedJson' (src : String) (e : Env) : Except String Json :=
+    match typeSource e src with
+    | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+    | .ok t => Json.parse (TypedSource.JsonCodec.encodeString t.program)
+
+/-- `j` with the span of the operand of `typeof` `i` (of the members
+`typeofOperands`, in order) broken (#530). -/
+partial def breakTypeofOperand (i : Nat) (j : Json) : Json := (go j).run' 0
+where
+  go : Json → StateM Nat Json
+    | .obj fs => do
+      let fs ← fs.mapM fun (k, v) => do
+        if k == "typeofOperands" then
+          match v with
+          | .arr xs => return (k, .arr (← xs.mapM fun x => do
+              let n ← get
+              set (n + 1)
+              match x with
+              | .obj o => if n == i then return .obj (setField o "span" (.arr #[.num 0, .num 0])) else go x
+              | _ => return x))
+          | _ => return (k, ← go v)
+        else return (k, ← go v)
+      return .obj fs
+    | .arr xs => return .arr (← xs.mapM go)
+    | j => return j
+
+/-- Each written part of `src`'s tree that `p` picks, dropped alone: what
+the check finds on each such tree (#530). -/
+def eachDroppedPart (src : String) (e : Env) (p : TypedSource.WrittenPart → Bool) :
+    Except String (Array (Array String)) := do
+  let t ← match typeSource e src with
+    | .error ds => throw s!"diagnostics: {ds.toList.map (·.render)}"
+    | .ok t => pure t.program
+  let ps := (t.functions.foldl (fun acc d => acc ++ ((d.body.map (·.writtenParts)).getD #[])) t.writtenParts).filter p
+  if ps.isEmpty then throw s!"{src}: no part to drop"
+  let (toks, _) := Syntax.lex e.dialect "<input>" src
+  let (tu, _) := Syntax.parse e.dialect toks true
+  return ps.map fun q =>
+    (TypedSource.Coverage.check toks tu (mapParts (fun x => if x == q then none else some x) t)).gaps.map (·.kind)
+
+/-- #530: every construct PLAN.md *Staged elaboration* names has a node or
+part of the tree with exactly its written span, and the coverage check
+requires that node or part itself, not only what is inside it: the
+initialiser item and its designator list (`InitItem.span`,
+`designatorList`), the compound assignment (its node, with its operator),
+the operand of `sizeof`, `__alignof__` and `typeof` (expression and type
+name, `typeof_unqual` and `__typeof__` too: the type name's
+`WrittenPart.typeName` at its span), the variable length array
+declarator (`WrittenPart.vlaDeclarator`, in every declarator: objects,
+typedefs, type names of casts, `sizeof` and compound literals,
+parameters of prototypes and definitions, nested and multi-dimensional,
+`[*]`, `static` and qualifiers in the brackets), the atomic builtin call
+(its `builtinCall`, by name), the statement expression and the
+parentheses (of expressions, declarators and type names). The check passes
+on the frontend's own trees, and for each construct finds the tree with
+just that construct's span broken, one occurrence at a time, and the tree
+of a source of the same tokens' shape without the construct. The typedef
+name of a declaration that declares nothing (`T;`) is kept (its
+`typeName` at the declaration's span) and checked, not left out. -/
+def namedSpansKept : TestCase :=
+  { name := "#530: each named construct has its own span, and the check requires it", run := pure <| Id.run do
+      let gnu23 : Env := { env with dialect := ⟨.c23, true⟩ }
+      let zero : Json := .arr #[.num 0, .num 0]
+      let isKind (k : String) (fs : Array (String × Json)) : Bool := field fs "kind" == some (.str k)
+      let setSpan (fs : Array (String × Json)) : Array (String × Json) := setField fs "span" zero
+      -- (The member `k` of the object, its span broken.)
+      let setInner (k : String) (fs : Array (String × Json)) : Array (String × Json) :=
+        match field fs k with
+        | some (.obj o) => setField fs k (.obj (setSpan o))
+        | _ => fs
+      let desig := "struct S { int a, b; int c[3]; struct { int x; } in; };\n" ++
+        "struct S t = { .b = 2, .in.x = 1, .c = { [1 ... 2] = 3 } };\n" ++
+        "void f(int k) { struct S s = { .a = k, .c[1] = 2, 3 }; struct S *p = &(struct S){ .b = k };\n" ++
+        "  int q[4] = { [2] = k, 1 }; (void)s; (void)p; (void)q; }\n"
+      let compound := "int g; void f(int *p, _Atomic int a, int n) { int (*v)[n] = 0;\n" ++
+        "  g += 1; g <<= 2; p -= 1; p += 2; a *= 2; g |= 1; v += 1; v -= 1; }\n"
+      let sizeofs := "typedef int T; int g;\nunsigned long f(int n) { int v[n];\n" ++
+        "  return sizeof g + sizeof (v) + sizeof(T) + sizeof(int[n]) + _Alignof(T) + __alignof__(int) +\n" ++
+        "    __alignof__(g) + sizeof(int (*)[n]); }\n"
+      let typeofs := "typedef const int T; int g; typeof(T) a; typeof_unqual(T) b; __typeof__(int) c;\n" ++
+        "__typeof__(g) d; typeof_unqual(g) e;\nvoid f(int n) { int v[n]; int (*pv)[n] = &v; __typeof__(g) x; typeof(v) y;\n" ++
+        "  typeof(*pv) w; __typeof__(T) z; (void)x; (void)y; (void)w; (void)z; }\n"
+      let vlas := "void p1(int n, int a[n], int b[static n], int c[const n][n], int d[*], int (*e)[n]);\n" ++
+        "void p2(int n, int a[n], int b[static 3][n], int (*e)[n], int c[restrict n]) {\n" ++
+        "  int v[n]; int w[n][n + 1]; int (*q)[n] = 0; typedef int VT[n]; VT x;\n" ++
+        "  unsigned long s = sizeof(int[n]) + sizeof(int (*)[n][2]);\n" ++
+        "  int (*r)[n] = (int (*)[n])q; int (*cl)[n] = (int (*)[n]){ 0 };\n" ++
+        "  void (*fp)(int m, int z[m]) = 0;\n" ++
+        "  (void)a; (void)b; (void)e; (void)c; (void)v; (void)w; (void)x; (void)s; (void)r; (void)cl; (void)fp;\n}\n"
+      let atomics := "int g; _Atomic int a;\nvoid f(void) { __atomic_load_n(&g, 0); (__atomic_store_n)(&g, 1, 0);\n" ++
+        "  __atomic_add_fetch(&g, 1, 5); __sync_fetch_and_add(&g, 1); __c11_atomic_fetch_add(&a, 1, 5);\n" ++
+        "  __atomic_thread_fence(5); __sync_synchronize(); int r; __atomic_load(&g, &r, 5); (void)r; }\n"
+      let stmtExprs := "int f(int x) { return ({ int t = x; t + 1; }) + ({ x; }) + ({ ({ x; }); }); }\n"
+      let parens := "int (a); int (*(b))[2];\nint f(int (c)) { int (d) = (c); return ((d)) + (a); }\n"
+      let typeParens := "unsigned long n = sizeof(int (*)(void)) + sizeof(int (*)[2]);\nvoid *p = (int (*)(int))0;\n"
+      let empty := "typedef int T; typedef T U; T; void f(void) { U; const T; }\nstruct s { int m; T; };\n"
+      let shadow := "static int __atomic_load_n(int *p, int m) { return *p + m; }\nint g; int h(void) { return __atomic_load_n(&g, 0); }\n"
+      -- The frontend's own trees.
+      for (own, e) in #[(desig, env), (desig, gnu23), (compound, env), (sizeofs, env), (typeofs, c23),
+                        (vlas, env), (vlas, c23), (atomics, env), (stmtExprs, env), (parens, env), (typeParens, env),
+                        (empty, env), (shadow, env)] do
+        match coverageGaps own own e with
+        | .error err => return some s!"{own}: {err}"
+        | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
+      -- (`T;` is checked, not left out.)
+      let (toks, _) := Syntax.lex env.dialect "<input>" empty
+      let (tu, _) := Syntax.parse env.dialect toks true
+      match typeSource env empty with
+      | .error _ => return some s!"{empty}: does not type"
+      | .ok t =>
+        let r := TypedSource.Coverage.check toks tu t.program
+        if r.excluded.toList.any (·.1.startsWith "typedef name of a declaration") then
+          return some s!"{empty}: left out {r.excluded.toList}"
+      -- Each VLA declarator has its part, with its span: `a[n]`, `(*e)[n]`,
+      -- `[n]`, each of `w[n][n + 1]` and `w[n]`, and `[*]`.
+      match partsOf vlas with
+      | .error err => return some err
+      | .ok ps =>
+        let vs := ps.filterMap fun | .vlaDeclarator b _ sp => some (b.isSome, sp.first, sp.last) | _ => none
+        let (toks, _) := Syntax.lex env.dialect "<input>" vlas
+        let text (f l : Nat) : String := " ".intercalate ((List.range (l + 1 - f)).map fun i =>
+          (toks[f + i]?.map fun t => Syntax.Print.tokKind t.kind).getD "")
+        let got := vs.map fun (b, f, l) => (b, text f l)
+        for w in #[(true, "a [ n ]"), (true, "b [ static n ]"), (true, "c [ const n ]"), (false, "d [ * ]"),
+                   (true, "c [ const n ] [ n ]"), (true, "b [ static 3 ] [ n ]"),
+                   (true, "( * e ) [ n ]"), (true, "v [ n ]"), (true, "w [ n ]"), (true, "w [ n ] [ n + 1 ]"),
+                   (true, "[ n ]"), (true, "( * ) [ n ]"), (true, "c [ restrict n ]"), (true, "VT [ n ]"),
+                   (true, "z [ m ]")] do
+          if !got.contains w then return some s!"no VLA declarator {w.2}: {got}"
+        if got.any (·.2 == "b [ static 3 ]") then return some s!"a fixed array declarator kept as a VLA: {got}"
+      -- Each construct's own span broken, one occurrence at a time.
+      let isAtomicCall (fs : Array (String × Json)) : Bool :=
+        isKind "builtinCall" fs && match field fs "name" with
+          | some (.str n) => n.startsWith "__atomic_" || n.startsWith "__sync_" || n.startsWith "__c11_atomic_"
+          | _ => false
+      let jsonCases : Array (String × String × Env × (Array (String × Json) → Bool) ×
+          (Array (String × Json) → Array (String × Json)) × String) := #[
+        ("initialiser item", desig, env, (field · "path" |>.isSome), setSpan, "initialiser item"),
+        ("designator list", desig, env, (field · "designatorList" |>.isSome),
+          fun fs => setField fs "designatorList" zero, "designator list"),
+        ("compound assignment (arithmetic)", compound, env, isKind "compoundAssign", setSpan, "compound assignment"),
+        ("compound assignment (pointer)", compound, env, isKind "ptrCompoundAssign", setSpan, "compound assignment"),
+        ("compound assignment (VLA pointer)", compound, env, isKind "vmPtrCompoundAssign", setSpan, "compound assignment"),
+        ("compound assignment (atomic)", compound, env, isKind "atomicCompound", setSpan, "compound assignment"),
+        ("operand of sizeof", sizeofs, env, isKind "sizeofExpr", setInner "operand", "operand of sizeof"),
+        ("operand of sizeof (VLA)", sizeofs, env, isKind "vlaSizeofExpr", setInner "operand", "operand of sizeof"),
+        ("operand of __alignof__", sizeofs, env, isKind "alignofExpr", setInner "operand", "operand of __alignof__"),
+        ("operand of typeof (evaluated)", typeofs, c23, isKind "typeofOperand", setInner "operand", "operand of typeof"),
+        ("atomic builtin call", atomics, env, isAtomicCall, setSpan, "atomic builtin call"),
+        ("statement expression", stmtExprs, env, isKind "stmtExpr", setSpan, "statement expression"),
+        ("parentheses (expression)", parens, env, isKind "paren", setSpan, "parentheses")]
+      for (what, src, e, p, f, k) in jsonCases do
+        match eachBrokenJson src e p f with
+        | .error err => return some s!"{what}: {err}"
+        | .ok gss =>
+          for h : i in [0:gss.size] do
+            if !gss[i].any (·.startsWith k) then return some s!"{what}: occurrence {i} broken: found {gss[i]}, not {k}"
+      -- (The operands of `typeof` not evaluated: each one's span broken.)
+      match (match typeSource c23 typeofs with
+          | .ok t => Json.parse (TypedSource.JsonCodec.encodeString t.program)
+          | .error _ => .error "does not type") with
+      | .error err => return some s!"typeof operands: {err}"
+      | .ok j =>
+        let n := (objects j).foldl (fun n fs => match field fs "typeofOperands" with
+          | some (.arr xs) => n + xs.size
+          | _ => n) 0
+        if n < 3 then return some s!"typeof operands: {n} kept"
+        for i in [0:n] do
+          match brokenJsonGaps typeofs (breakTypeofOperand i) c23 with
+          | .error err => return some s!"typeof operands: {err}"
+          | .ok gs => if !gs.contains "operand of typeof" then return some s!"typeof operand {i} broken: found {gs}"
+      -- Each written part of a construct dropped, one at a time.
+      let partCases : Array (String × String × Env × (TypedSource.WrittenPart → Bool) × String) := #[
+        ("VLA declarator", vlas, env, (· matches .vlaDeclarator ..), "variable length array declarator"),
+        ("VLA declarator (C23)", vlas, c23, (· matches .vlaDeclarator ..), "variable length array declarator"),
+        ("type name of sizeof and _Alignof", sizeofs, env, (· matches .typeName none ..), "type name of"),
+        ("type name of typeof", typeofs, c23, fun
+          | .typeName none q _ _ => !(q.written == some "U")
+          | _ => false, "type name of typeof"),
+        ("declarator parentheses", parens, env, (· matches .parens ..), "declarator parentheses"),
+        ("type name parentheses", typeParens, env, (· matches .parens ..), "declarator parentheses"),
+        ("typedef name of a declaration that declares nothing", empty, env, (· matches .typeName none ..),
+          "typedef name")]
+      for (what, src, e, p, k) in partCases do
+        match eachDroppedPart src e p with
+        | .error err => return some s!"{what}: {err}"
+        | .ok gss =>
+          for h : i in [0:gss.size] do
+            if !gss[i].any (·.startsWith k) then return some s!"{what}: part {i} dropped: found {gss[i]}, not {k}"
+      -- A VLA declarator's part on an array declarator of fixed length.
+      let fixed := "void f(int n) { int a[3]; int b[n]; (void)a; (void)b; }\n"
+      let (toks, _) := Syntax.lex env.dialect "<input>" fixed
+      match toks.findIdx? (·.kind == .ident "a"), typeSource env fixed with
+      | some i, .ok t =>
+        let (tu, _) := Syntax.parse env.dialect toks true
+        let extra : TypedSource.WrittenPart := .vlaDeclarator none default (.ofPair i (i + 3))
+        let fn (d : TypedSource.FunctionDecl) : TypedSource.FunctionDecl :=
+          { d with body := d.body.map fun b => { b with writtenParts := b.writtenParts.push extra } }
+        let gs := (TypedSource.Coverage.check toks tu
+          { t.program with functions := t.program.functions.map fn }).gaps.map (·.kind)
+        if !gs.contains "array declarator of fixed length" then return some s!"{fixed}: with a VLA part: {gs}"
+      | _, _ => return some s!"{fixed}: does not type"
+      -- Sources of the same tokens' shape without the construct.
+      let shapes : Array (String × String × Env × String) := #[
+        ("int g; void f(void) { g -= 1; }\n", "int g; void f(void) { g += 1; }\n", env, "compound assignment -="),
+        ("int g; void f(void) { g += 1; }\n", "int g; void f(void) { g  = 1; }\n", env, "compound assignment +="),
+        ("int g; void f(void) { g  = 1; }\n", "int g; void f(void) { g |= 1; }\n", env, "assignment"),
+        -- (A VLA's size against a constant: the tree of the fixed array has
+        -- no node of the identifier, nor the VLA declarator.)
+        ("void f(int n) { int a[n]; (void)a; }\n", "void f(int n) { int a[3]; (void)a; }\n", env, "identifier"),
+        ("void f(int n, int a[*]);\n", "void f(int n, int a[ ]);\n", env, "variable length array declarator"),
+        ("int g; int f(void) { return ({ g; }); }\n", "int g; int f(void) { return  ( g  ); }\n", env,
+          "statement expression"),
+        ("int g; int f(void) { return __atomic_load_n(&g, 0); }\n",
+         "int g; int f(void) { return __atomic_fetch_or(&g, 0, 5); }\n", env, "atomic builtin call '__atomic_load_n'"),
+        ("typedef int T; void f(void) { T  ; }\n", "typedef int T; void f(void) { int; }\n", env, "typedef name 'T'"),
+        ("int g; unsigned long n = sizeof (g);\n", "int g; unsigned long n = sizeof +g ;\n", env, "operand of sizeof")]
+      for (a, b, e, k) in shapes do
+        match coverageGaps a b e with
+        | .error err => return some s!"{a}: {err}"
+        | .ok gs => if !gs.any (·.startsWith k) then return some s!"{a} against the tree of {b}: found {gs}, not {k}"
+      return none }
+
+/-- #530 review: a cast to a pointer to a variable length array in the
+initialiser of an object with static storage, whose type has the array
+incomplete, passes; a declaration of an atomic builtin's name elsewhere
+does not waive the check of a builtin's call (its name changed is a gap);
+an enumeration constant is checked by its name, so that an array bound of
+fixed length is not another constant's (`int a[k]` for `int a[n]`); each
+operand of `sizeof` and `__alignof__` is its own node's (two swapped are a
+gap); and the type name of `sizeof`, `_Alignof` and `typeof` is checked
+against the type of its own `typeName` part. -/
+def namedSpansReview : TestCase :=
+  { name := "#530 review: static VLA casts, shadowed builtins, bound kinds, operands, type names", run := pure <| Id.run do
+      let casts := "int a[4];\nint f(int n) {\n  static int (*p)[n] = (int (*)[n])a;\n" ++
+        "  static int (*q)[2][n] = (int (*)[2][n])a;\n  static void *l = (int (*)[n][n])a;\n" ++
+        "  return (p != 0) + (q != 0) + (l != 0);\n}\n"
+      let shadow := "int g; int h(void) { int __atomic_load_n = 1; return __atomic_load_n; }\n" ++
+        "int k(void) { return __atomic_load_n(&g, 0); }\n"
+      let enums := "enum { k = 3 }; void f(int n) { int a[n]; (void)a; }\n"
+      let sizeofs := "int a; long b; unsigned long n = sizeof a + sizeof b + __alignof__(a) + __alignof__(b);\n"
+      let tnames := "typedef int T; unsigned long n = sizeof(T) + _Alignof(T); typeof(T) x;\n"
+      for (own, e) in #[(casts, env), (shadow, env), (enums, env), (sizeofs, env), (tnames, c23)] do
+        match coverageGaps own own e with
+        | .error err => return some s!"{own}: {err}"
+        | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
+      -- (The builtin's call renamed, with a variable of its name elsewhere.)
+      let isLoad (fs : Array (String × Json)) : Bool :=
+        field fs "kind" == some (.str "builtinCall") && field fs "name" == some (.str "__atomic_load_n")
+      match eachBrokenJson shadow env isLoad (setField · "name" (.str "__atomic_fetch_add")) with
+      | .error err => return some s!"shadowed builtin: {err}"
+      | .ok gss =>
+        if !gss.all (·.contains "atomic builtin call '__atomic_load_n'") then
+          return some s!"shadowed builtin renamed: found {gss}"
+      -- (Another constant for the size of a VLA.)
+      match coverageGaps enums "enum { k = 3 }; void f(int n) { int a[k]; (void)a; }\n" with
+      | .error err => return some s!"enum bound: {err}"
+      | .ok gs => if !gs.contains "enumeration constant 'n'" then return some s!"enum bound: found {gs}"
+      -- (Two operands swapped, the nodes kept.)
+      for (k, what) in #[("sizeofExpr", "operand of sizeof"), ("alignofExpr", "operand of __alignof__")] do
+        let some j := (match typeSource env sizeofs with
+            | .ok t => (Json.parse (TypedSource.JsonCodec.encodeString t.program)).toOption
+            | .error _ => none) | return some s!"{sizeofs}: does not type"
+        let ops := ((objects j).filter (field · "kind" == some (.str k))).filterMap (field · "operand")
+        if ops.size != 2 then return some s!"{k}: {ops.size} operands"
+        let swap := mapObjectsCounted fun i fs =>
+          if field fs "kind" == some (.str k) then some (setField fs "operand" ops[1 - i]!) else none
+        match brokenJsonGaps sizeofs swap with
+        | .error err => return some s!"{k}: {err}"
+        | .ok gs => if !gs.contains what then return some s!"{k} operands swapped: found {gs}"
+      -- (The type name part's type without its typedef name.)
+      let (toks, _) := Syntax.lex c23.dialect "<input>" tnames
+      let (tu, _) := Syntax.parse c23.dialect toks true
+      match typeSource c23 tnames with
+      | .error _ => return some s!"{tnames}: does not type"
+      | .ok t =>
+        let ps := t.program.writtenParts.filter (· matches .typeName none ..)
+        if ps.size != 3 then return some s!"{tnames}: {ps.size} type name parts"
+        for q in ps do
+          let f (x : TypedSource.WrittenPart) : Option TypedSource.WrittenPart :=
+            if x != q then some x else match x with
+              | .typeName n (.mk ty qs _) pos sp => some (.typeName n (.mk ty qs none) pos sp)
+              | x => some x
+          let gs := (TypedSource.Coverage.check toks tu (mapParts f t.program)).gaps.map (·.kind)
+          if !gs.any (·.startsWith "typedef name 'T'") then return some s!"{tnames}: type name part retyped: {gs}"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -3310,6 +3608,6 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

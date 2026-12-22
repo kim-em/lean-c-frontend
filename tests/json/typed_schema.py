@@ -190,7 +190,11 @@ def derive(ast):
                         "(TypedSource.ItemUse), written only when not lowered: overridden, later items "
                         "override all of what it initialises, or noop, it initialises and overrides "
                         "nothing (empty braces for a flexible array member of an object with static "
-                        "storage); never both."),
+                        "storage); never both. And, as written, the item's span (from its first designator, "
+                        "or its initialiser, to the end of its initialiser; empty, [0, 0], for an item of a "
+                        "split read, which is not written) and its designator list's (designatorList, from "
+                        "the first designator to the last, without the =; omitted for an item without "
+                        "designators)."),
         # (Two forms, so that an item is never both overridden and noop.)
         "oneOf": [
             {"type": "object",
@@ -198,8 +202,9 @@ def derive(ast):
                             "path": {"type": "array", "items": {
                                 "type": "object", "properties": {"lo": nat, "hi": nat},
                                 "required": ["lo", "hi"], "additionalProperties": False}},
-                            "init": ini, **use},
-             "required": ["designators", "path", "init", *req], "additionalProperties": False}
+                            "init": ini, "span": {"$ref": "#/$defs/span"},
+                            "designatorList": {"$ref": "#/$defs/span"}, **use},
+             "required": ["designators", "path", "init", "span", *req], "additionalProperties": False}
             for use, req in [({"overridden": {"const": True}}, []), ({"noop": {"const": True}}, ["noop"])]]}
     span = {"$ref": "#/$defs/span"}
     defs["init"] = {
@@ -570,7 +575,8 @@ def derive(ast):
                         "argument of an attribute (its name and the argument's index), an expression, with "
                         "its value when it is an integer constant (null otherwise), or an identifier, with "
                         "the operators around it (outermost first), its position and span; the * of a [*] "
-                        "declarator, its position and span; a typeof (type-name) or typeof_unqual "
+                        "declarator, its position and span; a variable length array declarator, the id or name of its "
+                        "bound (null for [*]), its position and span; a typeof (type-name) or typeof_unqual "
                         "(type-name) specifier, its operand's type as written, position and span; or a "
                         "string literal typing reads as text (an attribute's argument, the message of "
                         "_Static_assert, owner _Static_assert and index 1, or a declarator's assembler name, owner asm "
@@ -579,7 +585,9 @@ def derive(ast):
                         "a compound literal taken as its object's initialiser list, which nothing evaluates, or "
                         "one that reads a bound); or the assignment "
                         "as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type "
-                        "name as written of an expression whose node does not hold it (va_arg's); or the parentheses "
+                        "name as written of an expression whose node does not hold it (va_arg's), of the operand of "
+                        "sizeof, _Alignof or typeof (at the type name's span), or of the specifiers of a declaration "
+                        "that declares nothing (at the declaration's span); or the parentheses "
                         "around a compound literal taken as its object's initialiser list, an attribute's string "
                         "argument or a declarator; or the type of one declaration of an object or function as "
                         "written, when it has a typedef name below the outermost ones its spelling records "
@@ -600,6 +608,13 @@ def derive(ast):
                           "required": ["kind", "span"], "additionalProperties": False}},
                       loc=pos, span=span),
                   obj("star", loc=pos, span=span),
+                  dict(obj("vlaDeclarator", bound={"oneOf": [{"type": "null"}, {"type": "string"}]},
+                           loc=pos, span=span),
+                       description=("A variable length array declarator as written (its size not an integer "
+                                    "constant expression, or [*], bound null), with the id or name of its "
+                                    "bound, its position and span, from the declarator's first token (or its "
+                                    "[ in an abstract declarator) to its ]: the type has it as an array of "
+                                    "variable length, adjusted to a pointer for a parameter.")),
                   obj("typeofType", unqual={"type": "boolean"}, type={"$ref": "#/$defs/typeRef"},
                       loc=pos, span=span),
                   obj("text", owner={"type": "string"}, index=nat, value={"type": "string"},

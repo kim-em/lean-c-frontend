@@ -7033,7 +7033,12 @@ constructors, with the same fields and meaning, and in addition:
   (6.7.9p19; the diagnostics, the `init.override` warning among them, are
   typing's); or `noop`, when it initialises and overrides nothing (empty
   braces for the whole of a flexible array member of an object with
-  static storage, which GCC ignores). Lowering lowers nothing of an item
+  static storage, which GCC ignores). Each item also has, from #530, its
+  own `span` as written (from its first designator, or its initialiser,
+  to the end of its initialiser; empty, `[0, 0]`, for an item of the split
+  read of a compound literal, which is not written) and its
+  `designatorList`'s (from its first designator to its last, without the
+  `=`; omitted for an item without designators). Lowering lowers nothing of an item
   that is not `live`. Each explicit initialiser's `key` is its position in the
   initialiser list (increasing in list order). Lowering resolves the
   initialiser (`TypedSource/Resolve.lean`): it applies the items of each
@@ -7146,7 +7151,16 @@ constructors, with the same fields and meaning, and in addition:
   of unspecified size (`[*]`), as the type has it as
   `ArrayLen.unspecified` but a parameter's own array is adjusted to a
   pointer, so that `void f(int a[*]);` and `void f(int a[]);` have the
-  same type; `typeofType unqual type loc span`, a `typeof (type-name)` or
+  same type; and, from #530, `vlaDeclarator bound loc span`, a variable
+  length array declarator (its size not an integer constant expression,
+  or `[*]`, whose `bound` is `null`; otherwise the id or name of its
+  bound), with its span, from the declarator's first token (its `[` in
+  an abstract declarator) to its `]` (`a[n]`, `(*p)[n]`, `[n]` in
+  `sizeof (int[n])`, both `w[n]` and `w[n][m]`), in every declarator and
+  type name (objects, typedefs, casts, `sizeof`, compound literals,
+  parameters, with `static` or qualifiers in the brackets), which the type
+  does not keep: a parameter's own array is adjusted to a pointer;
+  `typeofType unqual type loc span`, a `typeof (type-name)` or
   `typeof_unqual (type-name)` specifier, with the type name's type as
   written (with its typedef names and qualifiers, which `typeof_unqual`
   removes from the declared type); `text owner index value loc span`, a
@@ -7167,6 +7181,10 @@ constructors, with the same fields and meaning, and in addition:
   `assign`, `var`, each with its span); `typeName name type loc span`, the
   type name as written of an expression whose node does not hold it
   (`va_arg`'s, whose node has the type unqualified, as the AST has it),
+  or, from #530, the type name of `sizeof`, `_Alignof`, `__alignof__`,
+  `typeof`, `typeof_unqual` or `__typeof__` at the type name's own span,
+  or the type the specifiers of a declaration that declares nothing give
+  (`typedef int T; void f (void) { T; }`), at the declaration's span,
   or the type a typedef declaration gives a name, as written, at the
   identifier's position, with the init-declarator's span and, from #524,
   the name declared (`name`; none for the others: the name's
@@ -7764,6 +7782,7 @@ which `tests/json/run.sh` checks is up to date):
   `index`, `e` and `value`, an integer or `null`) or `attrName` (with
   `attribute`, `index`, `name`, `wrappers`, each with `kind`, `paren`,
   `addrOf` or `deref`, and `span`, `loc` and `span`), `star` (with `loc`
+  and `span`), `vlaDeclarator` (with `bound`, a string or `null`, `loc`
   and `span`), `typeofType` (with `unqual`, `type`, `loc` and `span`),
   `text` (with `owner`, `index`, `value`, `loc` and `span`), `boundSize`
   (with `bound` and `size`), `boundAssign` (with `bound`, `written`,
@@ -7810,7 +7829,37 @@ initialiser must have an `Init` list with its span, each `[*]` a `star`,
 each `typeof (type-name)` a `typeofType`, each `_Static_assert` message,
 string argument a `text`, and the assembler name of a declarator (#524)
 a `text` of owner `asm` and index 0, a `_Static_assert` message one of
-owner `_Static_assert` and index 1. Each typedef name must be the written name
+owner `_Static_assert` and index 1. Each construct PLAN.md's *Staged
+elaboration* names must have a node or part of its own with exactly its
+span, not only what is inside it (#530): a designated initialiser's item
+its `span` and its designator list its `designatorList` (in the list
+compared); a compound assignment one of its own nodes (`compoundAssign`,
+`ptrCompoundAssign`, `intPtrAddAssign`, `vmPtrCompoundAssign`,
+`atomicCompound`) with its operator (`+=` is not `-=`, nor `=`); the
+operand of `sizeof` and `__alignof__` the node's operand, and that of
+`typeof` an operand the tree keeps as one (`typeofOperands`, a
+`typeofOperand` statement, or a bound without a name); the type name of
+`sizeof`, `_Alignof` and `typeof` (`typeof_unqual`, `__typeof__`) its
+`typeName` at its span, `sizeof (type-name)` a `sizeofType` or
+`vlaSizeof` node and `_Alignof` an `alignofType` (not only a wrapper
+holding one); each array declarator a `vlaDeclarator` at its span, but
+one whose size is an array bound's `ConstExpr` (an array of fixed length,
+which has none), and `[*]` one too; a call of an atomic builtin
+(`__atomic_*`, `__c11_atomic_*`, `__sync_*`, and so `<stdatomic.h>`'s
+generic functions, which are macros of them) the `builtinCall` of that
+name, unless a declaration of the name hides the builtin and the call is
+one of the variable it declares (a `var` at the callee's span); a
+statement expression a `stmtExpr`; and parentheses a `paren` (expressions)
+or a `parens` (declarators, in type names too). The operand of `sizeof`
+and `__alignof__` must be that of the node with the whole expression's
+span (two swapped are not kept); the type name of `sizeof`, `_Alignof`
+and `typeof` is checked against the type of its own `typeName` part; an
+identifier with an `enumConst` node must be that constant's name; and an
+array declarator's length in the tree must be of the kind written (a
+variable or unspecified one for a variable length array declarator, or an
+incomplete one as a pointer's target, as in a cast in a static
+initialiser, whose bounds are not evaluated; an unspecified one for
+`[*]`; a fixed one otherwise). Each typedef name must be the written name
 of the tree's type at its place (#521): the type a declaration's
 specifiers give is found by following its declarator through the type it
 declares (a pointer's pointee, an array's element, a function's result
@@ -7929,7 +7978,8 @@ and of attributes where typing ignores them;
 the arguments of statement attributes other than `assume`, which typing
 does not type (`assume`'s are checked, #520); the arguments of a
 standard attribute kept as tokens; the typedef names of declarators with
-no entity at their position, and of declarations that declare nothing),
+no entity at their position; a declaration that declares nothing, `T;`,
+is checked against its `typeName`, #530),
 then a count, and exits 1 when some construct is not kept. Its time is
 linear in the size of the program (#521: its tables were keyed by
 `Span.packed`, whose hash put every one-token span in one bucket).

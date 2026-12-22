@@ -247,7 +247,7 @@ def Init.resolveStatic (L : InitCtx) (t : QualType) (flex : Option Nat) :
   | .list items _ _ =>
     items.attach.foldlM (init := L.empty t) fun tree ⟨it, h⟩ =>
       match it, h with
-      | .mk _ path init use, h => do
+      | .mk _ path init use _ _, h => do
         have : sizeOf init < sizeOf items := by
           have := Array.sizeOf_lt_of_mem h
           simp only [InitItem.mk.sizeOf_spec] at this
@@ -297,12 +297,12 @@ partial def Init.markOverridden (live : Nat → Bool) : Init → Init × Bool
   | .list items loc span => Id.run do
     let mut out := Array.mkEmpty items.size
     let mut any := false
-    for it@(.mk ds p x u) in items do
+    for it@(.mk ds p x u isp dl) in items do
       if u == .noop then
         out := out.push it
         continue
       let (x, l) := x.markOverridden live
-      out := out.push (.mk ds p x (if l then .live else .overridden))
+      out := out.push (.mk ds p x (if l then .live else .overridden) isp dl)
       any := any || l
     return (.list out loc span, any)
   | .compound ty loc span i =>
@@ -327,7 +327,7 @@ def Init.firstKey? : Init → Option Nat
   | .list items _ _ =>
     if h : 0 < items.size then
       match items[0], Array.sizeOf_getElem items 0 h with
-      | .mk _ _ init _, h' =>
+      | .mk _ _ init _ _ _, h' =>
         have : sizeOf init < sizeOf items := by simp only [InitItem.mk.sizeOf_spec] at h'; omega
         init.firstKey?
     else Option.none

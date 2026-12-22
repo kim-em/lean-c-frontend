@@ -657,9 +657,15 @@ subobject typing resolved it to (`path`: from the list's object, a step
 of a structure or union, `lo = hi`; deeper than the designators where
 braces are elided, 6.7.9p20, and anonymous members are crossed), its
 initialiser, and whether lowering lowers it (`use`), so that nothing of an
-item left out is lowered. -/
+item left out is lowered; and, as written, the item's span (`span`: from
+its first designator, or its initialiser, to the end of its initialiser;
+empty for an item of a split read, `Elab.splitWrittenForm`, which is not
+written) and its designator list's (`designatorList`: from the first
+designator to the last, without the `=`; none for an item without
+designators), #530. -/
 inductive InitItem where
   | mk (designators : Array Designator) (path : Array (Nat × Nat)) (init : Init) (use : ItemUse)
+      (span : Span) (designatorList : Option Span)
   deriving Repr, BEq
 
 /-- As `Ast.InitStep`. -/
@@ -770,10 +776,14 @@ instance : Inhabited AtomicLowering := ⟨.native default⟩
 def Designator.span : Designator → Span
   | .member _ _ sp | .index _ _ sp | .range _ _ _ _ sp => sp
 
-def InitItem.designators : InitItem → Array Designator | .mk ds _ _ _ => ds
-def InitItem.path : InitItem → Array (Nat × Nat) | .mk _ p _ _ => p
-def InitItem.init : InitItem → Init | .mk _ _ i _ => i
-def InitItem.use : InitItem → ItemUse | .mk _ _ _ u => u
+def InitItem.designators : InitItem → Array Designator | .mk ds _ _ _ _ _ => ds
+def InitItem.path : InitItem → Array (Nat × Nat) | .mk _ p _ _ _ _ => p
+def InitItem.init : InitItem → Init | .mk _ _ i _ _ _ => i
+def InitItem.use : InitItem → ItemUse | .mk _ _ _ u _ _ => u
+/-- The item's span as written (`InitItem.mk`). -/
+def InitItem.span : InitItem → Span | .mk _ _ _ _ sp _ => sp
+/-- The span of the item's designator list as written (`InitItem.mk`). -/
+def InitItem.designatorList : InitItem → Option Span | .mk _ _ _ _ _ dl => dl
 /-- Whether lowering leaves the item out (`ItemUse`). -/
 def InitItem.leftOut (it : InitItem) : Bool := it.use != .live
 
@@ -802,15 +812,15 @@ partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : I
   -- (The literal as written is not lowered: only the code units are.)
   | .string e us k => return .string (← if live then pure e else f e) us k
   | .steps ss => return .steps (← ss.mapM g)
-  | .list items l s => return .list (← items.mapM fun it@(.mk ds p i o) => do
+  | .list items l s => return .list (← items.mapM fun it@(.mk ds p i o isp dl) => do
       if live then
         if o != .live then return it
-        return .mk ds p (← Init.mapM f g v d live q i) o
+        return .mk ds p (← Init.mapM f g v d live q i) o isp dl
       let ds ← ds.mapM fun
         | .member n l sp => pure (.member n l sp)
         | .index e k sp => return .index (← f e) k sp
         | .range lo hi a b sp => return .range (← f lo) (← f hi) a b sp
-      return .mk ds p (← Init.mapM f g v d live q i) o) l s
+      return .mk ds p (← Init.mapM f g v d live q i) o isp dl) l s
   | .compound t l s i => return .compound (q t) l s (← Init.mapM f g v d live q i)
 
 /-- `i` with the position and span of its braces `loc` and `span`, if it
@@ -1186,6 +1196,17 @@ inductive WrittenPart where
   parameter's own array is adjusted to a pointer (6.7.6.3p7), so that
   `void f(int a[*]);` and `void f(int a[]);` have the same type (#514). -/
   | star (loc : SrcPos) (span : Span)
+  /-- A variable length array declarator as written (C11 6.7.6.2p4: one
+  whose size is not an integer constant expression, or `[*]`), at `loc`
+  with the span `span` (the declarator's, from its first token, or its
+  `[` in an abstract declarator, to its `]`: `a[n]`, `(*p)[n]`, `[n]` in
+  `sizeof (int [n])`, each of `a[n][m]` and `a[n]`), in any declarator
+  or type name (#530): the type has it as an array of variable length
+  (`Ast.ArrayLen.variable`, with `bound`, the id or the name of its
+  bound) or of unspecified size (`[*]`, `bound` none), and a parameter's
+  own array is adjusted to a pointer (6.7.6.3p7), so that the tree's
+  types do not keep the declarator, nor its span. -/
+  | vlaDeclarator (bound : Option String) (loc : SrcPos) (span : Span)
   /-- The type specifier `typeof (type-name)` or `typeof_unqual
   (type-name)` (C23 6.7.2.5; GCC's `__typeof__`), `unqual` for
   `typeof_unqual`, at `loc` with the span `span` (the specifier, from the
@@ -1307,7 +1328,7 @@ name's. -/
 def WrittenPart.span : WrittenPart → Span
   | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
   | .boundSize _ (.mk _ _ _ _ sp)
-  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ _ sp
+  | .star _ sp | .vlaDeclarator _ _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ _ sp
   | .atomicBase _ _ sp | .modeBase _ _ sp | .voidParam _ _ sp | .declaredType _ _ sp | .param _ _ _ _ _ sp => sp
   | .parens sps => sps[0]?.getD default
 
@@ -1317,7 +1338,7 @@ def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : 
   | .prototypeBound b x ps => .prototypeBound b (f x) (ps.map fun (n, q) => (n, t q))
   | .attrExpr a i e v => .attrExpr a i (f e) v
   | .boundSize b x => .boundSize b (f x)
-  | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p
+  | p@(.attrName ..) | p@(.star ..) | p@(.vlaDeclarator ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p
   | .typeName n q l sp => .typeName n (t q) l sp
   | .typeofType u q l sp => .typeofType u (t q) l sp
   | .atomicBase q l sp => .atomicBase (t q) l sp
