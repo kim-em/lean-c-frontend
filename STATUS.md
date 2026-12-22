@@ -934,6 +934,35 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Internal-linkage redeclarations with different aligned types, and
+  attributes on labels** (#550, leftovers of #548; values and acceptance
+  change; docs/AST.md, *Objects*, *Attributes*). Found by black-box tests
+  of GCC 14 (x86-64) and GCC 15 (AArch64):
+  - A reference to an object or function with internal linkage whose
+    declarations differ in the alignments of aligned types
+    (`Quals.align`) now has the latest declaration's at every depth (with
+    its typedef names), as GCC keeps the latest type there: after `static
+    L *p; static long *p;` (`L` an aligned typedef of `long`) a reference
+    to `p` has the type `long *` (it was `L *`'s alignment), and
+    `__alignof__ (*p)`, `__alignof__ (p[0])` for arrays, `__alignof__
+    ((0, v))` and `__alignof__ (*f ())` follow (they gave the first
+    declaration's value, silently); also through `extern` and a
+    block-scope `extern`, in its block. External linkage keeps the first
+    declaration's, as before. The entity's own `type` is unchanged (the
+    first declaration's alignments), compatible with every reference's.
+  - On a label, `aligned`, `warn_if_not_aligned`, `section`, `mode`,
+    `strict_flex_array`, `vector_size` and `designated_init` are now
+    rejected, as by GCC (`attr.label-attribute`, a new identifier;
+    `attr.section-not-allowed`; `attr.mode-type`): `l:
+    __attribute__((aligned(8)));` is "alignment may not be specified for
+    'l'". An `aligned` whose argument is in error gives that error alone,
+    as in GCC.
+  - A compound literal (or string literal) at file scope in the argument
+    of an ignored GNU attribute before the tag of a specifier without a
+    body (`struct __attribute__((aligned (sizeof ((int){1})))) T *p;`) no
+    longer makes an unused object of the program: it is in the typed
+    source tree's `sourceOnly` storage, as GCC makes no object.
+
 - **Ignored GNU attributes' arguments, `()` with attributes alone, and the
   alignment of a call's result** (#548, leftovers of #541-#544; values
   and acceptance change; the syntax tree's `Params.empty` gains the
@@ -978,7 +1007,7 @@ requirement `hardwarefloat`).
     types on every target; lowering drops them, so the AST is unchanged
     (but for a compound literal at file scope in one before such a tag,
     typed in place there, as `aligned`'s was, so that what the arguments
-    declare stays in scope: an unused object of the program).
+    declare stays in scope: an unused object of the program, until #550).
 
 - **GNU `__alignof__` through a compound assignment or a compound literal
   with side effects, `aligned` at the start of a parenthesised

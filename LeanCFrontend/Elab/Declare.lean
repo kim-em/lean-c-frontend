@@ -892,11 +892,16 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
                   | none => st.krForgotten }
     -- Its type here: the composite with the visible declaration's, if it
     -- has linkage, and else its own (C11 6.2.7p4).
+    -- As for an object (`declareObject`), GCC keeps this declaration's
+    -- aligned types for a function with internal linkage, the visible
+    -- one's for one with external linkage (`static L *f (void); static
+    -- long *f (void);` gives `__alignof__ (*f ())` 8; #550).
     let here : FunType ← if hidden then pure ft else do
       let pv := match ← visibleLinkedType? name (.function idx) with
         | some (.mk (.function pt) _ _) => pt
         | _ => f.type
-      pure (respellFun (compositeFun st pv ft) (if isDefinition then ft else pv))
+      if f.linkage == .internal then pure (respellFun (compositeFun st ft pv) ft)
+      else pure (respellFun (compositeFun st pv ft) (if isDefinition then ft else pv))
     -- The alignment of a call's value: for a function with external
     -- linkage, the visible prior declaration's, as GCC keeps its result
     -- type (`L f (void); long f (void);` gives 16 for `typedef long L
@@ -1189,11 +1194,22 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
       attrs, loc, outputLoc := place.filter (· != loc), declLocs := g.declLocs.push dl, common,
       nocommon }
     -- Its type here: the composite with the visible declaration's, if it
-    -- has linkage, and else its own (C11 6.2.7p4).
+    -- has linkage, and else its own (C11 6.2.7p4). Where the two differ in
+    -- the alignments of aligned types (`Quals.align`, which compatibility
+    -- ignores), GCC keeps the visible declaration's for an object with
+    -- external linkage, and this one's for one with internal linkage
+    -- (`static L *p; static long *p;` gives `__alignof__ (*p)` 8, `L *p;
+    -- long *p;` 16, for `typedef long L __attribute__((aligned(16)))`;
+    -- also through a block-scope `extern long *p;`, in its block; #550):
+    -- the composite has the qualifiers and typedef names of that one
+    -- first. (The object's own `type` keeps its declarations' composite.)
     let here : QualType ← if hidden then pure t else do
       let pv := (← visibleLinkedType? name (.global idx)).getD g.type
-      pure ((compositeQual st pv t).withWritten
-        (if status == .definition then t.written else pv.written))
+      if g.linkage == .internal then
+        pure ((compositeQual st t pv).withWritten t.written)
+      else
+        pure ((compositeQual st pv t).withWritten
+          (if status == .definition then t.written else pv.written))
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then
       bindOrdinary name (.global idx)

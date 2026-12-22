@@ -630,6 +630,35 @@ def checkStdArity (pos : SrcPos) (n : String) (args : AttrArgs) : ElabM Bool := 
       return true
   return false
 
+/-- The error GCC 14 (black-box tests, x86-64 and AArch64) gives a GNU
+attribute `n` (normalised) with the arguments `args` on the label `l`,
+which it checks as a declaration's (after their number, `checkGnuArity`),
+if it rejects it there: the identifier and the message (#550). `aligned`
+and `warn_if_not_aligned`, "alignment may not be specified" (GCC 14
+reports an argument that is not a power of 2, or not an integer constant,
+as such instead; an error all the same); `section`; `strict_flex_array`; `mode`, whose type a label does not have;
+`vector_size`; and `designated_init`, only for a structure. -/
+def labelAttrError? (n : String) (args : AttrArgs) (l : String) : Option (String × String) :=
+  match n with
+  | "aligned" | "warn_if_not_aligned" =>
+    some ("attr.label-attribute", s!"alignment may not be specified for '{l}'")
+  | "section" => some ("attr.section-not-allowed", s!"section attribute not allowed for '{l}'")
+  | "strict_flex_array" =>
+    some ("attr.label-attribute", s!"'strict_flex_array' attribute may not be specified for '{l}'")
+  | "mode" =>
+    let m := match args with
+      | .exprs #[.ident _ m] => s!"mode '{m}'"
+      | _ => "mode"
+    some ("attr.mode-type", s!"{m} applied to inappropriate type")
+  | "vector_size" => some ("attr.label-attribute", "invalid vector type for attribute 'vector_size'")
+  | "designated_init" =>
+    some ("attr.label-attribute", "'designated_init' attribute is only valid on 'struct' type")
+  | _ => none
+
+/-- Whether `labelAttrError?` rejects the attribute `n` on a label only when
+its arguments are typed without error (`checkLabelAligned`). -/
+def labelAlignAttr (n : String) : Bool := n == "aligned" || n == "warn_if_not_aligned"
+
 /-- Check the attributes of a statement, which are otherwise ignored, as
 GCC 14 does: the C23 syntax (`c23AttrSyntaxError?`), and, on a null
 statement (`null`), the number of arguments of `assume`, which GCC
@@ -639,15 +668,23 @@ x;`, it ignores it without counting them; it only warns about
 the others: `[[gnu::section]];` is accepted). With `label`, the
 attributes of a label, which GCC checks as a declaration's
 (`checkGnuArity`, `checkStdArity`: `l: __attribute__((unused(1)));` and
-`l: __attribute__((assume (x, y)));` are rejected). -/
-def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) (null : Bool := false) :
-    ElabM Unit := do
+`l: __attribute__((assume (x, y)));` are rejected), and those GCC 14
+rejects on a label, with a number of arguments it accepts (`labelAttrError?`:
+`l: __attribute__((section ("s")));` is "section attribute not allowed for
+'l'", #550), but for `aligned` and `warn_if_not_aligned`, which
+`checkLabelAligned` checks once their arguments are typed. -/
+def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Option String := none)
+    (null : Bool := false) : ElabM Unit := do
   let x86 ← targetX86
   for .mk loc ns name args std in attrs do
     let n := normAttrName name
     let gnuNs := ns == some "gnu" || ns == some "__gnu__"
-    if label then
-      if !std || gnuNs then discard <| checkGnuArity loc.pos n args std
+    if let some l := label then
+      if !std || gnuNs then
+        if !(← checkGnuArity loc.pos n args std) then
+          -- (`aligned` after its arguments are typed, `checkLabelAligned`.)
+          if let some (id, m) := labelAttrError? n args l then
+            if !labelAlignAttr n then error loc.pos id m
       else if ns.isNone then discard <| checkStdArity loc.pos n args
       continue
     if std then
@@ -660,6 +697,29 @@ def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) (nul
         error loc.pos "attr.bad-argument" "wrong number of arguments specified for 'assume' attribute"
     if !std && n == "fallthrough" && !(args matches .none) then
       warn loc.pos "attr.ignored" "'fallthrough' attribute specified with a parameter"
+
+/-- The `aligned` and `warn_if_not_aligned` attributes of the label `l`
+(`labelAlignAttr`), which GCC 14 rejects (`labelAttrError?`) unless an
+argument of theirs was in error (`l: __attribute__((aligned
+(missing)));` is only "'missing' undeclared", where `section (missing)`
+is also rejected; #550): `failed`, the indices in `attrs` of those whose
+arguments were (`keepAttrArgsFailing`). -/
+def checkLabelAligned (attrs : Array Syntax.Attribute) (l : String) (failed : Array Nat) :
+    ElabM Unit := do
+  let x86 ← targetX86
+  for h : k in [0:attrs.size] do
+    let .mk loc ns name args std := attrs[k]
+    let n := normAttrName name
+    if !labelAlignAttr n || failed.contains k then continue
+    if std && !(ns == some "gnu" || ns == some "__gnu__") then continue
+    -- (After a number of arguments GCC rejects, `checkStmtAttrs`, none.)
+    if std && (c23AttrSyntaxError? (some "gnu") n args x86).isSome then continue
+    if let some (lo, hi) := gnuAttrArity? n x86 then
+      let count := match args with
+        | .exprs es => es.size
+        | _ => 0
+      if count < lo || hi.any (count > ·) then continue
+    if let some (id, m) := labelAttrError? n args l then error loc.pos id m
 
 /-- The value of an attribute's argument as an integer constant, if it is
 one. It is typed as GCC types it, with its effects (an undeclared name is
@@ -703,27 +763,34 @@ those after it, as in GCC (`fallthrough (sizeof (enum { K = 1 }), K)`).
 Unlike in GCC, it is not in scope after them (as in C23 `va_start`'s
 second argument): a use of it there is an error. An error in an argument
 undoes it alone, and does not end the declaration or statement it is on
-(as in GCC: `__attribute__((assume (u))) int y = 0;` declares `y`). -/
-def keepAttrArgs (xs : Array (String × Nat × ElabM AExpr)) : ElabM Unit := recovering (do
+(as in GCC: `__attribute__((assume (u))) int y = 0;` declares `y`).
+The indices in `xs` of the arguments in error (an error reported while
+typing it), which GCC then does not process further (`checkLabelAligned`,
+#550). -/
+def keepAttrArgsFailing (xs : Array (String × Nat × ElabM AExpr)) : ElabM (Array Nat) := recovering (do
   let s0 ← get
   -- (The declarations in them are kept as written, `State.declaredTypesAll`.)
   modify fun s => { s with declaredTypesAll := true }
-  let c1? ← tryCatch (do
-    let (_, c1?) ← typedOnlyCore do
-      for (attr, index, x) in xs do
+  let (c1?, failed) ← tryCatch (do
+    let (_, r) ← typedOnlyCore do
+      let mut failed : Array Nat := #[]
+      for h : k in [0:xs.size] do
+        let (attr, index, x) := xs[k]
         let sb ← get
         -- An argument in error is undone (but for its diagnostics), and
         -- the others are typed all the same.
-        recovering (do
+        let ok ← recovering (do
           let r ← x
           let v? ← if !r.ty.ty.isInteger || r.cat != .rvalue then pure none else
             match (evalIntConstExpr (← get) r.toAstConst).run false with
             | .ok (v, _) => pure (some v)
             | .error _ => pure none
-          keepWritten (.attrExpr attr index r v?))
-          (modify fun s1 => (sb.withDiagnosticsOf s1).withNamesOf s1)
-      return (none, (← get).fn)
-    pure c1?) fun e => do
+          keepWritten (.attrExpr attr index r v?)
+          return (← get).errors == sb.errors)
+          (do modify fun s1 => (sb.withDiagnosticsOf s1).withNamesOf s1; return false)
+        if !ok then failed := failed.push k
+      return (none, ((← get).fn, failed))
+    pure r) fun e => do
       modify fun s => { s with declaredTypesAll := s0.declaredTypesAll }
       throw e
   modify fun s =>
@@ -737,7 +804,12 @@ def keepAttrArgs (xs : Array (String × Nat × ElabM AExpr)) : ElabM Unit := rec
                                gotoStmtExprs := c1.gotoStmtExprs, gotoLives := c1.gotoLives,
                                labelAddrs := c1.labelAddrs, computedGotos := c1.computedGotos,
                                nextStmtExpr := c1.nextStmtExpr }
-               | f, _ => f }) (pure ())
+               | f, _ => f }
+  return failed) (pure (Array.range xs.size))
+
+/-- `keepAttrArgsFailing`, for the arguments alone. -/
+def keepAttrArgs (xs : Array (String × Nat × ElabM AExpr)) : ElabM Unit :=
+  discard <| keepAttrArgsFailing xs
 
 /-- `keepAttrArgs` of one argument. -/
 def keepAssumeArg (index : Nat) (x : ElabM AExpr) (attr : String := "assume") : ElabM Unit :=
@@ -777,8 +849,11 @@ others in place, as an unevaluated operand is (their uses exempted, the
 objects they declare dropped), as the frontend typed `aligned`'s there
 before #548, so that a tag or an enumerator they declare is in scope
 after them, as in GCC (`struct __attribute__((aligned (sizeof (enum { K
-= 1 })))) T *p; int x = K;`, Codex review of #548). An argument in error
-does not end the declaration. -/
+= 1 })))) T *p; int x = K;`, Codex review of #548), but for the string
+literals and objects with static storage they make, which are not the
+program's (`typedInPlace`: a file-scope compound literal in one makes no
+object, as in GCC, #550). An argument in error does not end the
+declaration. -/
 def ignoredOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) :
     ElabM (Array Syntax.Attribute) := do
   let gnuNs (ns : Option String) : Bool := ns == some "gnu" || ns == some "__gnu__"
@@ -794,8 +869,10 @@ def ignoredOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) :
       continue
     for (i, e) in ignoredAttrArgs a x86 do
       recovering (do
-        let x ← exemptUses (H.raw e) (fun _ => pure true)
-        dropped x
+        -- (Moving the objects with static storage it makes, a file-scope
+        -- compound literal's, to the source-only storage, as GCC makes
+        -- none: `typedInPlace`, #550.)
+        let x ← typedInPlace (exemptUses (H.raw e) (fun _ => pure true))
         let v? ← if !x.ty.ty.isInteger || x.cat != .rvalue then pure none else
           match (evalIntConstExpr (← get) x.toAstConst).run false with
           | .ok (v, _) => pure (some v)

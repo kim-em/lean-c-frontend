@@ -125,6 +125,7 @@
 # #548: 13 entries added (newer than the oracle) with the #548 branch binary: the new tests of #548 (ignored attributes' arguments typed, () with GNU attributes alone, a call's result alignment)
 # #548: tests/elab/fail/alignof-call-paren-aligned-result.c and alignof-expr-call.c re-recorded with the #548 branch binary: their programs changed (the calls they refused are now accepted, so they refuse a call through a pointer and one of a function declared through a typedef name)
 # #548: tests/elab/ok/attr-ignored-arguments.c and tests/interp/progs/alignof_call_result_redecl.c re-recorded with the #548 branch binary after the Codex review: the tests gained the review's cases
+# lean-cfront of issue-550 (#550), new tests
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -449,9 +450,19 @@ tests/elab/fail/attr-gnu-block-label.c d4ce1b0b8d0c00807596674773bb5ed117d6e56ce
 tests/elab/fail/attr-gnu-block-statement.c d66d3b61896a99d40e93f149b52085fa1c4cbaacebaca8a2f0801369ebf603b8
 tests/elab/fail/attr-gnu-noreturn-parens.c cd28ce0cd3488a3e9873aa487b2e1eac1cfebf05293278f37eee17ca382d09a0
 tests/elab/fail/attr-hardbool.c b4e5ba0420689fc55e5e273d9a65055e619e8f43cb8454aab5d4bb9167b52234
+tests/elab/fail/attr-label-aligned-c23.c c92ff341282db77f928aa8420afa4f890268178d58d12761fa650c42b716af87
+tests/elab/fail/attr-label-aligned-section.c 33184675f1bdf61cf83caf03bcea1e97377b4e5b61fac497a88a63a3b40d864a
 tests/elab/fail/attr-label-aligned-undeclared.c 84cccb9f1108945bc73e5f9c4b8f6c88b54fb222195b8d731bef4c9e948a04d4
+tests/elab/fail/attr-label-aligned.c 6f192e3c5be6b457f135b8bd76b6b65489a45b697ef0a6305c1993a1a8cc759d
 tests/elab/fail/attr-label-arguments.c 7de0df28561264d80d69643c2a7c225ab8d66590cdf8a61e6d18075f40b68745
 tests/elab/fail/attr-label-c23-arguments.c 0b50d05154cb8225615b3efe41a0e0ac3e8e05ecf99c1689c64e1233136fcfd7
+tests/elab/fail/attr-label-designated-init.c 0e32d3146db907e1a9d41bef688b65ec044a1a5b2a1e997fd670f727e8385c3f
+tests/elab/fail/attr-label-mode.c 2bfd25d0275161e861cc14acb8cb6b3fc8e3d66975f9cea035105c01010d295f
+tests/elab/fail/attr-label-section-undeclared.c af1179a27c267975b382752bfc7361ad55e0584148ec37d6d3d629c9c255fa66
+tests/elab/fail/attr-label-section.c 93dcc7fe2e1956c1870e008523bbf11b407d6250f3b04dcd6f30d56ae451839e
+tests/elab/fail/attr-label-strict-flex-array.c f8c0112c30250842049e7d758bea70ce89732de176994a9b584afd449b6275ed
+tests/elab/fail/attr-label-vector-size.c 9e0be7ba7de7601469a6ffe0453a49651c66bcaecf2ac455b5878803f30c0d7b
+tests/elab/fail/attr-label-warn-if-not-aligned.c 45a8b9f9fac44a137c319c26911517a0f750dc55e90f8c3f09bf71dbebf429c6
 tests/elab/fail/attr-malloc-dealloc-expression.c bcc9715d658dc1b58f91877c7df74be2768b3e37e4335e720d1c2ad7a6150643
 tests/elab/fail/attr-malloc-dealloc-not-function.c 275f76bb5997e5c0a848bf0f1a984d730007dfa20c7f5c02653f866951a4ba2c
 tests/elab/fail/attr-malloc-dealloc-not-pointer.c 43f5211cd4bfe06681cd1014021c355de008cd8bb50bbf31c5867649e58ffb6a
@@ -1229,6 +1240,8 @@ tests/elab/ok/attr-stmt-ignored-arguments.c a494065abddd41aaf36244c423260e290b8d
 tests/elab/ok/attr-stmt-ignored-arguments.c@-std=c23,--erase-enums a494065abddd41aaf36244c423260e290b8d73f1682363a760936755086379fb
 tests/elab/ok/attr-tag-only-arguments.c 044be75e999c78bf26de938e632883b9a125d863b4ab256196fe85a129e7e241
 tests/elab/ok/attr-tag-only-arguments.c@-std=c23,--erase-enums 044be75e999c78bf26de938e632883b9a125d863b4ab256196fe85a129e7e241
+tests/elab/ok/attr-tag-reference-compound-literal.c 6baedff1eeeb956e1c0b95412c8e6f167525403dc4aa9d15b1d59295a8936053
+tests/elab/ok/attr-tag-reference-compound-literal.c@-std=gnu17,--erase-enums 153d539c9bba5f6eaba54839ae432502ec2f1d6e8b5abb06f23be42008d09945
 tests/elab/ok/auto-type.c 669f7579bba5ace6d4952dae0353666a65a3a908bc46472e50a8261dfc7957fe
 tests/elab/ok/auto-type.c@-std=gnu17,--erase-enums 669f7579bba5ace6d4952dae0353666a65a3a908bc46472e50a8261dfc7957fe
 tests/elab/ok/auto-type.c@-std=gnu17,--reject=atomics ab2235006a8b5a87839e41f4cb5368d789f84318d0d540be0c9a1e39c1b7ce33
@@ -2323,6 +2336,8 @@ tests/interp/progs/alignof_object.c b436e606a94f6d6ad83a37d618a6478278e8613fad90
 tests/interp/progs/alignof_object.c@-std=gnu17,--erase-enums b436e606a94f6d6ad83a37d618a6478278e8613fad90a1f67c4dfbf9b0701008 host
 tests/interp/progs/alignof_offset_effects.c 4d87548d1d6efa41d4b38c088fe4fe70c71f57558bcd6eea8a340db579c05649 host
 tests/interp/progs/alignof_offset_effects.c@-std=gnu17,--erase-enums 4d87548d1d6efa41d4b38c088fe4fe70c71f57558bcd6eea8a340db579c05649 host
+tests/interp/progs/alignof_static_redecl.c 108429fd80a056429201915bd5e5da551d684e765e3ee03055f89349f45bc7fe host
+tests/interp/progs/alignof_static_redecl.c@-std=gnu17,--erase-enums 108429fd80a056429201915bd5e5da551d684e765e3ee03055f89349f45bc7fe host
 tests/interp/progs/alloca.c ce993497f0d5f07fba759c31ba9b0d0231223e7ade5a0b0d71c81d1f63dc4f89 host
 tests/interp/progs/alloca.c@-std=gnu17,--erase-enums ce993497f0d5f07fba759c31ba9b0d0231223e7ade5a0b0d71c81d1f63dc4f89 host
 tests/interp/progs/alloca_declared.c c97ee5c753a1659948abe7e900c9b2de2d904cba90bf8bad6669503d64450613 host

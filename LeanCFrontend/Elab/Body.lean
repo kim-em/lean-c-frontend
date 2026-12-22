@@ -5486,15 +5486,22 @@ So are those of every other GNU attribute GCC knows, which it ignores
 there, but for an identifier it takes as one (`Syntax.ignoredAttrArgs`:
 `__attribute__((hot (missing)));` and `[[gnu::aligned (missing)]];` are
 errors, "'missing' undeclared"; `__attribute__((mode (DI)));` and
-`__attribute__((foo (missing)));` are not; #548). -/
-partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit := do
+`__attribute__((foo (missing)));` are not; #548). The indices in `attrs`
+of the attributes with an argument in error (`keepAttrArgsFailing`). -/
+partial def assumeArgsFailing (attrs : Array Syntax.Attribute) (onNull ignored : Bool) :
+    ElabM (Array Nat) := do
   let x86 ← targetX86
   let mut xs : Array (String × Nat × ElabM AExpr) := #[]
+  -- (The index in `attrs` of the attribute of each of `xs`.)
+  let mut owners : Array Nat := #[]
   let mut ignoredAt : Array SrcPos := #[]
-  for a@(.mk loc ns name args std) in attrs do
+  for h : j in [0:attrs.size] do
+    let a@(.mk loc ns name args std) := attrs[j]
     let isAssume := normAttrName name == "assume" && (!std || ns == some "gnu" || ns == some "__gnu__")
     if !isAssume then
-      for (i, e) in ignoredAttrArgs a x86 do xs := xs.push (normAttrName name, i, elabRaw e)
+      for (i, e) in ignoredAttrArgs a x86 do
+        xs := xs.push (normAttrName name, i, elabRaw e)
+        owners := owners.push j
       continue
     -- (Every argument is typed; another number than one is an error on
     -- a null statement, `checkStmtAttrs`, where one is checked as a
@@ -5520,9 +5527,15 @@ partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) 
           let v ← lvalueConv x
           requireScalar v "the argument of 'assume'"
           return v)
+      owners := owners.push j
     if ignored then ignoredAt := ignoredAt.push loc.pos
-  if !xs.isEmpty then keepAttrArgs xs
+  let failed ← if xs.isEmpty then pure #[] else keepAttrArgsFailing xs
   for pos in ignoredAt do warn pos "attr.ignored" "attribute 'assume' ignored"
+  return failed.filterMap (owners[·]?)
+
+/-- `assumeArgsFailing`, for the arguments alone. -/
+partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit :=
+  discard <| assumeArgsFailing attrs onNull ignored
 
 partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
   recovering (return fillTop (spanOf st.loc) (← stmt st)) (pure .null)
@@ -5540,9 +5553,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   let some c ← getFn | fail default "internal.stmt" "statement outside a function"
   match st with
   | .labeled l name as s =>
-    checkStmtAttrs as (label := true)
+    checkStmtAttrs as (label := some name)
     -- (GCC types `assume`'s argument on a label, and ignores it.)
-    assumeArgs as (onNull := false) (ignored := true)
+    let failed ← assumeArgsFailing as (onNull := false) (ignored := true)
+    checkLabelAligned as name failed
     if c.labels.contains name then
       error l.pos "stmt.duplicate-label" s!"duplicate label '{name}'"
     modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs,

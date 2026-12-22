@@ -1128,7 +1128,18 @@ Each `GlobalVar` records:
   else its own), compatible with the entity's `type`, the composite of all
   its declarations. So a block-scope `extern int a[4];` completes `a` in
   its block only, and one whose prior declaration a local hides has its
-  own type (#363, #369). (A call `h(1)` through an object `h` whose
+  own type (#363, #369). Where two such declarations differ in the
+  alignments of aligned types (`Quals.align`, which compatibility
+  ignores), the composite has those of the visible prior declaration for
+  an entity with external linkage, and those of the later one, with its
+  typedef names, for one with internal linkage, as GCC 14 keeps the
+  latest declaration's type there (#550): after `static L *p; static long
+  *p;`, with `typedef long L __attribute__((aligned(16)))`, a reference
+  to `p` has the type `long *` and `__alignof__ (*p)` is 8 (16 for `L *p;
+  long *p;`), also through `extern long *p;` and, in its block, a
+  block-scope `extern long *p;`; and so for a function (`__alignof__ (*f
+  ())`). The entity's `type` is the composite as before, with the first
+  declaration's alignments. (A call `h(1)` through an object `h` whose
   declarations are all out of scope, which GCC 14 makes, has the entity's
   `type`: *Functions*, #398.) A reference
   records the C identifier it was made through: `var (global s none)`
@@ -4924,7 +4935,15 @@ apply wherever the attribute is written, even on a statement, where GCC
 then ignores it (`[[gnu::noreturn(1)]] return;` is rejected), while GCC
 counts the arguments only where it processes the attribute: on a
 declaration with a declarator, a label (`l: __attribute__((unused(1)));`
-is rejected) and, on a statement, `assume`; not on another statement
+is rejected) and, on a statement, `assume`; on a label GCC 14 also
+rejects, with a number of arguments it accepts, `aligned` and
+`warn_if_not_aligned` ("alignment may not be specified for 'l'",
+`attr.label-attribute`; not when an argument is in error, `l:
+__attribute__((aligned (missing)));` being only "'missing' undeclared"),
+`section` (`attr.section-not-allowed`), `mode` (`attr.mode-type`),
+`strict_flex_array`, `vector_size` and `designated_init`
+(`attr.label-attribute`), each with GCC's message, which the frontend
+accepted (#550); not on another statement
 (`[[gnu::section]];` is accepted), nor among the specifiers of a
 declaration that declares nothing but a tag
 (`__attribute__((noreturn(1))) struct T;`), whose GNU attributes GCC
@@ -5033,8 +5052,11 @@ place, as an unevaluated operand is (their uses exempted, the objects
 they declare in a function dropped), as `aligned`'s were before: a tag or
 an enumerator they declare is in scope after them, as in GCC (`struct
 __attribute__((aligned (sizeof (enum { K = 1 })))) T *p; int x = K;`),
-and a compound literal among them at file scope is an object of the
-program, unused (GCC makes none). GNU attributes alone in a parameter list are an
+but the string literals and objects with static storage they make are
+not the program's: a compound literal among them at file scope is in the
+typed source tree's source-only storage (`sourceOnly`), as one in a
+generic selection's other association is, and makes no object (as in GCC,
+#550; it was an unused object of the program). GNU attributes alone in a parameter list are an
 empty one, `()` (`Syntax.Params.empty` keeps them): `int f
 (__attribute__((unused)));` declares `int f ()`, and in an abstract
 declarator `int (__attribute__((unused)))` is the function type `int
