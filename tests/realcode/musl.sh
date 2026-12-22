@@ -39,10 +39,10 @@
 #    programs are listed in libc-test-exclusions.txt). Each test runs under
 #    libc-test's runtest (built against the reference) and `timeout`, the two
 #    builds of a test one after the other, in a new directory. A test whose
-#    builds differ is run again, once, in both builds, and logged (a note
-#    with the first run's outputs), and only the second run's results count
-#    (some tests are flaky at a second boundary, #551). The results
-#    must agree test by test, with exactly one result for each test run; a
+#    builds differ (in result, or in output when both fail) is run again,
+#    once, in both builds, and logged (a note with the first run's
+#    outputs), and only the second run's results count (some tests are
+#    flaky at a second boundary, #551). The results must agree test by test, with exactly one result for each test run; a
 #    test that fails in both builds must be listed in
 #    libc-test-exclusions.txt, with its reason, and fail as documented there:
 #    the same output from both builds, with each of its `expect` strings.
@@ -62,19 +62,26 @@ t0=$SECONDS
 # (libc-test-exclusions.txt), one per line.
 lt_expect() { awk -v t="$1" '!/^#/ && $1 == t && $2 == "expect" { sub(/^[^ ]+ expect /, ""); print }' "${2:-$LTEXCL}"; }
 
-# lt_differ RESULT-EMIT RESULT-REF: whether two results of a test differ:
-# one passes and the other does not, or one is not a result (PASS or
-# FAIL[...]) at all. A failure in both is not a difference here (lt_check
-# compares the outputs of those).
+# lt_same_out DIR NAME: whether the two builds of NAME gave the same output
+# (DIR/emit/NAME.out and DIR/ref/NAME.out, apart from the build's directory).
+lt_same_out() {
+  cmp -s <(sed 's|/emit/|/BUILD/|g' "$1/emit/$2.out") <(sed 's|/ref/|/BUILD/|g' "$1/ref/$2.out")
+}
+
+# lt_differ DIR NAME RESULT-EMIT RESULT-REF: whether the two builds of NAME
+# differ in a way lt_check rejects whatever LIST says: one passes and the
+# other does not, one is not a result (PASS or FAIL[...]) at all, or both
+# fail with different output.
 lt_differ() {
-  if [ "$1" = PASS ] && [ "$2" = PASS ]; then return 1; fi
-  if [ "${1%%[*}" = FAIL ] && [ "${2%%[*}" = FAIL ]; then return 1; fi
+  if [ "$3" = PASS ] && [ "$4" = PASS ]; then return 1; fi
+  if [ "${3%%[*}" = FAIL ] && [ "${4%%[*}" = FAIL ]; then ! lt_same_out "$1" "$2"; return; fi
   return 0
 }
 
 # lt_retry DIR RUN: re-runs, once, each test whose results in DIR/results
-# differ (lt_differ) between the two builds, with `RUN NAME` (lt_run, which
-# runs both builds again and prints the line of the new results), and puts
+# (or outputs) differ (lt_differ) between the two builds, with `RUN NAME`
+# (lt_run, which runs both builds again and prints the line of the new
+# results), and puts
 # the new results in DIR/results in place of the old. The first run's
 # outputs are kept as DIR/emit/NAME.out.1 and DIR/ref/NAME.out.1. Some
 # tests compare the kernel's clock with time(), which can trail it by a
@@ -88,9 +95,10 @@ lt_retry() {
   lt_nr=0
   : > "$d/results.retry"
   while read -r n a b; do
-    if lt_differ "$a" "$b"; then
+    if lt_differ "$d" "$n" "$a" "$b"; then
       lt_nr=$((lt_nr + 1))
-      echo "note: libc-test $n: the --emit=c build gives $a, the reference $b; running both again"
+      if [ "$a" = "$b" ]; then echo "note: libc-test $n: both builds give $a, with different output; running both again"
+      else echo "note: libc-test $n: the --emit=c build gives $a, the reference $b; running both again"; fi
       for w in emit ref; do
         sed "s/^/  $w (first run): /" "$d/$w/$n.out" 2>/dev/null | head -5
         mv -f "$d/$w/$n.out" "$d/$w/$n.out.1" 2>/dev/null
@@ -126,12 +134,12 @@ lt_check() {
   lt_np=0; lt_nf=0; lt_nb=0
   while read -r n a b; do
     if [ "$a" = PASS ] && [ "$b" = PASS ]; then lt_np=$((lt_np + 1))
-    elif ! lt_differ "$a" "$b"; then
+    elif [ "${a%%[*}" = FAIL ] && [ "${b%%[*}" = FAIL ]; then
       lt_nb=$((lt_nb + 1))
       if [ -z "${may_fail[$n]:-}" ]; then
         echo "FAIL libc-test $n: fails in both builds ($a, $b) and is not listed in $(basename "$list")"; bad=1; continue
       fi
-      if ! cmp -s <(sed 's|/emit/|/BUILD/|g' "$d/emit/$n.out") <(sed 's|/ref/|/BUILD/|g' "$d/ref/$n.out"); then
+      if ! lt_same_out "$d" "$n"; then
         echo "FAIL libc-test $n: fails in both builds, with different output:"
         diff <(sed 's|/emit/|/BUILD/|g' "$d/emit/$n.out") <(sed 's|/ref/|/BUILD/|g' "$d/ref/$n.out") | head -10 | sed 's/^/  /'; bad=1
       fi
@@ -205,6 +213,20 @@ st_retry() {
 }
 selftest "a difference between the builds that goes away when run again" 0 st_retry st_run_pass 0
 selftest "a difference between the builds that persists when run again" 0 st_retry st_run_fail 1
+# A documented failure in both builds whose outputs differ (one with an
+# extra line) is run again too; st_run_known gives the documented failure.
+st_run_known() { echo "$1" >> "$st/reruns"; echo "known failure" > "$st/emit/$1.out"; echo "known failure" > "$st/ref/$1.out"; echo "$1 FAIL[[status_1]1] FAIL[[status_1]1]"; }
+st_retry_out() {
+  printf 't/x\n' > "$st/scheduled"; printf 't/x FAIL[[status_1]1] FAIL[[status_1]1]\n' > "$st/results"
+  printf 'known failure\nan extra failure\n' > "$st/emit/t/x.out"; echo "known failure" > "$st/ref/t/x.out"
+  rm -f "$st/reruns"
+  lt_retry "$st" st_run_known > "$st/retry.log"
+  grep -q '^note: libc-test t/x: both builds give .*, with different output; running both again$' "$st/retry.log" &&
+    [ "$lt_nr" = 1 ] && [ "$(cat "$st/reruns")" = t/x ] ||
+    { echo "lt_retry did not run t/x again, with a note:"; cat "$st/retry.log"; return 2; }
+  lt_check "$st" "$st/list.txt"
+}
+selftest "a failure in both builds with different output that goes away when run again" 0 st_retry_out
 
 # Not fetched when the staged collection hashes none of its projects.
 if staged_skipped musl && staged_skipped musl-crt && staged_skipped musl-generic && staged_skipped musl-excluded; then staged_finish musl.sh; fi
