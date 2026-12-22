@@ -21,8 +21,8 @@ designator (`Init.rangeValue`) and the temporaries of an atomic operation
 then names them (`nameTemps`): in the function's AST, each id becomes the
 temporary's name (`TempId.name?`), wherever it is.
 
-A function without a temporary is left as it is (`Stmt.anyDecl`, on the
-tree). In one with temporaries, the bounds are renamed in the types
+A function without a temporary is left as it is (none of its objects,
+`Ast.FunctionBody.locals`, is one). In one with temporaries, the bounds are renamed in the types
 through a memo of the types' nodes (`RenameBoundsMemo`), threaded through
 the program's functions, so that a type met in many places is renamed once
 and the renamed types share what the AST's share, and a type without a
@@ -44,137 +44,6 @@ open LeanCFrontend.Ast.RenameBoundsMemo (Cache addQ addF lookupQ lookupF hasBoun
 
 /-- The renaming of the ids of temporaries (`TempId.name?`). -/
 abbrev tempσ : String → Option String := TempId.name?
-
-/-! The declarations lowering lists (`Locals.collect`, visited in the same
-places): a function has a temporary only if one of them is one (each
-temporary is declared, a hidden bound by its `vlaBound` statement or, a
-bound of a parameter's type name, by a `declare`), and a type has a hidden
-bound only if one of them is a bound. -/
-
-mutual
-
-def Expr.anyDecl (p : LocalDecl → Bool) : Expr → Bool
-  | .mk n _ _ _ _ => ExprNode.anyDecl p n
-termination_by e => sizeOf e
-
-def ExprNode.anyDecl (p : LocalDecl → Bool) : ExprNode → Bool
-  | .paren e _ | .sizeofExpr _ e | .offsetof _ _ _ e | .typesCompatible _ _ _ _ e | .generic _ e _ _ _
-  | .alignofExpr _ e | .unevaluatedBounds _ e | .folded _ e | .foldedArgs _ e
-  | .extension e | .plus e | .calleeWrappers _ e | .staticCompoundLit e | .realImag _ e
-  | .vlaSizeof _ e | .conv _ e _ _ _ | .unary _ _ e | .logNot e | .deref e _ | .addrOf e
-  | .member e _ _ | .bitField e _ _ | .complexPart _ e | .incDec _ _ e _ _ _ | .ptrIncDec _ _ e _ | .vaArg e
-  | .atomicLoad e _ _ =>
-    Expr.anyDecl p e
-  | .vlaSizeofExpr x sz ev => (ev && Expr.anyDecl p x) || Expr.anyDecl p sz
-  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _
-  | .logAnd a b | .logOr a b | .comma a b | .assign a b | .compoundAssign _ _ a b _ _ _ _
-  | .ptrCompoundAssign a b _ _ | .intPtrAddAssign a b _ _ | .atomicStore a b _ _ | .atomicExchange a b _ _
-  | .atomicRMW _ a b _ _ | .vlaBoundExpr _ a b | .vmPtrIncDec _ _ a b =>
-    Expr.anyDecl p a || Expr.anyDecl p b
-  | .cond a b d | .atomicCompareExchange a b d _ _ _ _ _ | .vmPtrAdd a b d _ | .vmPtrDiff a b d
-  | .vmPtrCompoundAssign a b d _ =>
-    Expr.anyDecl p a || Expr.anyDecl p b || Expr.anyDecl p d
-  | .builtinCall _ args _ l =>
-    match l with
-    | .arg _ | .sequencedArg _ none | .libCall .. => args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
-    | .sequencedArg _ (some d) => p d || args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
-    | .atomic a => AtomicLowering.anyDecl p a
-    | _ => false
-  | .atomicCompound _ _ _ a | .atomicOp a => AtomicLowering.anyDecl p a
-  | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
-  | .alignofType .. | .labelAddr .. | .atomicFence _ | .atomicSignalFence _ => false
-  | .call f args _ _ => Expr.anyDecl p f || args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
-  | .builtin _ args _ _ => args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
-  | .compoundLit _ init d => d.any p || Init.anyDecl p init
-  | .stmtExprValue e d after =>
-    p d || Expr.anyDecl p e || after.attach.any fun ⟨s, _⟩ => Stmt.anyDecl p s
-  | .vaListCopy e d => p d || Expr.anyDecl p e
-  | .vmTypeName pre x => (pre.attach.any fun ⟨s, _⟩ => Stmt.anyDecl p s) || Expr.anyDecl p x
-  | .stmtExpr _ body v =>
-    (body.attach.any fun ⟨x, _⟩ => Stmt.anyDecl p x) ||
-      match v with
-      | some v => Expr.anyDecl p v
-      | none => false
-termination_by n => sizeOf n
-
-def AtomicLowering.anyDecl (p : LocalDecl → Bool) : AtomicLowering → Bool
-  | .native e => Expr.anyDecl p e
-  | .libCall _ args => args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
-  | .load _ x _ o t => p t || Expr.anyDecl p x || AtomicOrder.anyDecl p o
-  | .store _ x v _ o t _ => p t || Expr.anyDecl p x || Expr.anyDecl p v || AtomicOrder.anyDecl p o
-  | .exchange _ x v _ o t1 t2 =>
-    p t1 || p t2 || Expr.anyDecl p x || Expr.anyDecl p v || AtomicOrder.anyDecl p o
-  | .compareExchange _ x e d _ so fo t =>
-    p t || Expr.anyDecl p x || Expr.anyDecl p e || Expr.anyDecl p d || AtomicOrder.anyDecl p so ||
-      AtomicOrder.anyDecl p fo
-  | .rmwLoop _ _ _ obj v _ o _ _ ot pt vt t1 t2 =>
-    ot.any p || pt.any p || vt.any p || p t1 || p t2 || Expr.anyDecl p obj || Expr.anyDecl p v ||
-      AtomicOrder.anyDecl p o
-  | .syncCas obj old new _ t lib =>
-    p t || (match lib with
-      | some (_, _, t2) => p t2
-      | none => false) || Expr.anyDecl p obj || Expr.anyDecl p old || Expr.anyDecl p new
-  | .syncValLoop _ _ x d _ dt v eq =>
-    dt.any p || p v || Expr.anyDecl p x || Expr.anyDecl p d || Expr.anyDecl p eq
-  | .unseq ops inner =>
-    (ops.attach.any fun ⟨⟨x, t⟩, h⟩ =>
-      have : sizeOf x < sizeOf ops := by
-        have := Array.sizeOf_lt_of_mem h; simp only [Prod.mk.sizeOf_spec] at this; omega
-      Expr.anyDecl p x || t.any p) || AtomicLowering.anyDecl p inner
-  | .withPre pre inner => Expr.anyDecl p pre || AtomicLowering.anyDecl p inner
-termination_by a => sizeOf a
-
-def AtomicOrder.anyDecl (p : LocalDecl → Bool) : AtomicOrder → Bool
-  | .const _ => false
-  | .runtime e => Expr.anyDecl p e
-termination_by o => sizeOf o
-
-def InitStep.anyDecl (p : LocalDecl → Bool) : InitStep → Bool
-  | .store _ v => Expr.anyDecl p v
-  | _ => false
-termination_by s => sizeOf s
-
-def Init.anyDecl (p : LocalDecl → Bool) : Init → Bool
-  | .none | .empty .. | .string .. => false
-  | .expr e _ | .scalar e _ _ _ => Expr.anyDecl p e
-  | .rangeValue t e _ => p t || Expr.anyDecl p e
-  | .steps ss => ss.attach.any fun ⟨x, _⟩ => InitStep.anyDecl p x
-  | .list items _ _ => items.attach.any fun ⟨x, _⟩ => InitItem.anyDecl p x
-  | .compound _ _ _ i => Init.anyDecl p i
-termination_by i => sizeOf i
-
-def InitItem.anyDecl (p : LocalDecl → Bool) : InitItem → Bool
-  | .mk _ _ x o _ _ => o == .live && Init.anyDecl p x
-termination_by e => sizeOf e
-
-def Stmt.anyDecl (p : LocalDecl → Bool) : Stmt → Bool
-  | .expr e | .computedGoto e | .vlaAlloc _ e _ | .typeofOperand _ e => Expr.anyDecl p e
-  | .declare d => p d
-  | .init _ steps => steps.attach.any fun ⟨x, _⟩ => InitStep.anyDecl p x
-  | .initObject _ _ init => Init.anyDecl p init
-  | .block _ body | .seq body => body.attach.any fun ⟨x, _⟩ => Stmt.anyDecl p x
-  | .ite e a (some b) => Expr.anyDecl p e || Stmt.anyDecl p a || Stmt.anyDecl p b
-  | .ite e a none => Expr.anyDecl p e || Stmt.anyDecl p a
-  | .while e s | .switch e s | .doWhile s e => Expr.anyDecl p e || Stmt.anyDecl p s
-  | .for e st s _ =>
-    (match e with
-      | some e => Expr.anyDecl p e
-      | none => false) ||
-    (match st with
-      | some e => Expr.anyDecl p e
-      | none => false) || Stmt.anyDecl p s
-  | .case _ _ s | .default s | .label _ s => Stmt.anyDecl p s
-  | .ret e =>
-    match e with
-    | some e => Expr.anyDecl p e
-    | none => false
-  | .vlaBound _ e d => d.any p || Expr.anyDecl p e
-  | .goto _ | .break | .continue | .null | .vmStatic .. | .typedef .. | .pragma _ | .vlaObject .. => false
-  | .asm _ outs ins =>
-    (outs.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x) || ins.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
-termination_by s => sizeOf s
-
-end
 
 namespace Temps
 
@@ -512,13 +381,15 @@ def nameTemps (c : Cache tempσ) (f : FunctionDecl) (a : Ast.FunctionDecl) :
     Ast.FunctionDecl × Cache tempσ × Bool :=
   match f.body with
   | none => (a, c, false)
-  | some fb =>
-    -- (A function with a hidden bound has one early, before the
-    -- declaration that has its type.)
-    let bounds := fb.body.anyDecl fun d => TempId.kind? d.var.name == some .vlaBound
-    if !bounds && !fb.body.anyDecl (fun d => (TempId.kind? d.var.name).isSome) then (a, c, false) else
+  | some _ =>
     match a with
     | { body := some ⟨params, locals, knr, body⟩, type, .. } =>
+      -- The function's objects are the declarations in its body
+      -- (`collectBody`), so it has a temporary, or a hidden bound, only if
+      -- one of them is one: looked up in their list, not by a walk of the
+      -- body (two walks of every function, #539).
+      let bounds := locals.any fun v => TempId.kind? v.name == some .vlaBound
+      if !bounds && !locals.any (fun v => (TempId.kind? v.name).isSome) then (a, c, false) else
       let names := locals.foldl (fun ns v =>
         if v.name.front != '%' then ns else
         match TempId.name? v.name with
@@ -530,6 +401,6 @@ def nameTemps (c : Cache tempσ) (f : FunctionDecl) (a : Ast.FunctionDecl) :
       let R := p
       ({ a with type := R.fn type, body := some ⟨params.map R.param, locals.map R.localVar, knr, renS R body⟩ },
         R.cache, bounds)
-    | _ => (a, c, bounds)
+    | _ => (a, c, false)
 
 end LeanCFrontend.TypedSource

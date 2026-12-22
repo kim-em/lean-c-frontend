@@ -6340,21 +6340,9 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
   modify fun st => { st with protoLocals := #[], paramScopeDeps := #[] }
-  let d ← declarator H s.type f.decl .decl
   -- The bounds of the definition's own parameters are evaluated on entry
-  -- (6.9.1p10), not kept as a prototype's are (`ParamInfo.keptAt`, #508).
-  -- (Only the entries from the first of them on are looked at: the
-  -- declarator kept them, after those of the declarations before.)
-  if let some ps := d.params then
-    let own : Std.HashSet Nat := ps.foldl (init := {}) fun acc p =>
-      (List.range p.bounds.size).foldl (fun acc i => acc.insert (p.keptAt + i)) acc
-    if let some k0 := ps.foldl (init := none) fun m p =>
-        if p.bounds.isEmpty then m else some (min p.keptAt (m.getD p.keptAt)) then
-      modify fun st =>
-        let ws := st.writtenParts
-        let st := { st with writtenParts := #[] }
-        { st with writtenParts := ws.extract 0 k0 ++
-            ((ws.extract k0 ws.size).zipIdx.filter fun (_, i) => !own.contains (k0 + i)).map (·.1) }
+  -- (6.9.1p10), not kept as a prototype's are (`ownDef`, #508, #539).
+  let d ← declarator H s.type f.decl .decl (ownDef := true)
   let deps0 := (← get).paramScopeDeps
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty

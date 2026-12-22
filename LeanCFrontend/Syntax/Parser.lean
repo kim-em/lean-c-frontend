@@ -2327,28 +2327,30 @@ item boundary at or after that token. Also returns, when a pragma was
 lifted, the index in `toks` of each token of the new stream
 (`PState.orig`), and the index in `toks` of each lifted pragma. -/
 def liftPragmas (toks : Array Token) :
-    Array Token × Array (Nat × SrcPos × String) × Array Nat × Array Nat := Id.run do
+    Array Token × Array (Nat × SrcPos × String) × Array Nat × Array Nat :=
   let lifts (t : Token) := match t.kind with
     | .pragma text => !positionalPragma text
     | _ => false
-  if !toks.any lifts then return (toks, #[], #[], #[])
-  let mut out := Array.mkEmpty toks.size
-  let mut lifted := #[]
-  let mut liftedAt := #[]
-  let mut orig := #[]
-  for h : i in [0:toks.size] do
-    let t := toks[i]
-    match t.kind with
-    | .pragma text =>
-      if !positionalPragma text then
-        if lifted.isEmpty then orig := Array.range out.size
-        lifted := lifted.push (out.size, t.pos, text)
-        liftedAt := liftedAt.push i
-        continue
-    | _ => pure ()
-    out := out.push t
-    if !lifted.isEmpty then orig := orig.push i
-  return (out, lifted, orig, liftedAt)
+  match toks.findIdx? lifts with
+  | none => (toks, #[], #[], #[])
+  | some k =>
+    -- The tokens before the first lifted pragma are kept as they are, and
+    -- the loop is a recursive function of its accumulators, not a `for`
+    -- loop over a tuple of them (#539).
+    go k (toks.extract 0 k) #[] (Array.range k) #[]
+where
+  go (i : Nat) (out : Array Token) (lifted : Array (Nat × SrcPos × String)) (orig liftedAt : Array Nat) :
+      Array Token × Array (Nat × SrcPos × String) × Array Nat × Array Nat :=
+    if h : i < toks.size then
+      let t := toks[i]
+      match t.kind with
+      | .pragma text =>
+        if !positionalPragma text then
+          go (i + 1) out (lifted.push (out.size, t.pos, text)) orig (liftedAt.push i)
+        else go (i + 1) (out.push t) lifted (orig.push i) liftedAt
+      | _ => go (i + 1) (out.push t) lifted (orig.push i) liftedAt
+    else (out, lifted, orig, liftedAt)
+  termination_by toks.size - i
 
 /-- Parse a token stream. A stream that does not end in `.eof` (only the
 lexer guarantees one) gets an end-of-file token after its last token. Also

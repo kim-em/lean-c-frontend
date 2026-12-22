@@ -429,6 +429,12 @@ structure Deprecations where
   members : Std.HashMap (Nat × String) DeprecatedInfo := {}
   deriving Inhabited
 
+/-- Whether no ordinary identifier denotes a deprecated entity (the
+maps an ordinary identifier's deprecation is in are empty): almost every
+program, whose uses and declarations are then not looked up (#539). -/
+@[inline] def Deprecations.noOrdinary (ds : Deprecations) : Bool :=
+  ds.globals.isEmpty && ds.functions.isEmpty && ds.locals.isEmpty && ds.byScope.isEmpty
+
 structure State where
   target : Target
   dialect : Dialect
@@ -900,6 +906,7 @@ structure State where
 def State.noteDeprecation (s : State) (name : String) (depth : Nat) (b : OrdBinding)
     (pos : SrcPos) (dep : Option (Option String)) : State :=
   let ds := s.deprecations
+  if dep.isNone && ds.noOrdinary then s else
   let old := match b with
     | .global idx => ds.globals[idx]?
     | .function idx => ds.functions[idx]?
@@ -1027,12 +1034,15 @@ declared again at `pos`, deprecated (with the message, if any) when `dep`
 is some: a deprecated entity stays deprecated, and the note shows its
 latest declaration. -/
 def noteDeclaration (name : String) (pos : SrcPos) (dep : Option (Option String)) : ElabM Unit := do
+  -- (Nothing to record: not deprecated, nor deprecated before.)
+  if dep.isNone && (← get).deprecations.noOrdinary then return
   let some (depth, b) ← lookupOrdinaryDepth name | return
   modify (·.noteDeprecation name depth b pos dep)
 
 /-- Warn at `pos` if the ordinary identifier `name`, used there, denotes a
 deprecated entity. -/
 def checkDeprecatedUse (name : String) (pos : SrcPos) : ElabM Unit := do
+  if (← get).deprecations.noOrdinary then return
   let some (depth, b) ← lookupOrdinaryDepth name | return
   if let some info ← ordinaryDeprecation? name depth b then warnDeprecated pos info
 
@@ -1048,7 +1058,9 @@ def typeDeprecation? (t : CType) : ElabM (Option DeprecatedInfo) := do
 /-- Warn at `pos` if the member `name` of the structure or union `id` is
 deprecated. -/
 def checkDeprecatedMember (id : Nat) (name : String) (pos : SrcPos) : ElabM Unit := do
-  if let some info := (← get).deprecations.members[(id, name)]? then warnDeprecated pos info
+  let ms := (← get).deprecations.members
+  if ms.isEmpty then return
+  if let some info := ms[(id, name)]? then warnDeprecated pos info
 
 /-! ## Elaboration profiles -/
 
@@ -1476,18 +1488,27 @@ def popScopesTo (n : Nat) : ElabM Unit := modify fun s => Id.run do
   while s.scopes.size > max n 1 do
     let d := s.scopes.size - 1
     let sc := s.scopes.back!
-    s := { s with scopes := s.scopes.pop }
+    -- The maps are taken out of the state while the scope's names are
+    -- unbound, so that each is updated in place, not the state for each
+    -- name (#309, #539).
+    let mut ord := s.ordinary
+    let mut tags := s.tags
+    let mut ds := s.deprecations
+    s := { s with scopes := s.scopes.pop, ordinary := {}, tags := {}, deprecations := {} }
+    -- The deprecations of what the scope bound go with it: a local's
+    -- unique name is unique within a function only (`uniqueLocal`).
+    -- (Nothing to forget when no local is deprecated.)
+    let deps := !ds.locals.isEmpty || !ds.byScope.isEmpty
     for name in sc.ordinaryNames do
-      -- The deprecations of what the scope bound go with it: a local's
-      -- unique name is unique within a function only (`uniqueLocal`).
-      let ds := s.deprecations
-      let locals := match s.ordinary.findAt? d name with
-        | some (.local u _) => ds.locals.erase u
-        | _ => ds.locals
-      s := { s with ordinary := s.ordinary.unbind d name,
-                    deprecations := { ds with byScope := ds.byScope.erase (name, d), locals } }
+      if deps then
+        let locals := match ord.findAt? d name with
+          | some (.local u _) => ds.locals.erase u
+          | _ => ds.locals
+        ds := { ds with byScope := ds.byScope.erase (name, d), locals }
+      ord := ord.unbind d name
     for name in sc.tagNames do
-      s := { s with tags := s.tags.unbind d name }
+      tags := tags.unbind d name
+    s := { s with ordinary := ord, tags, deprecations := ds }
   return s
 
 def popScope : ElabM Unit := do

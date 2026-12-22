@@ -73,11 +73,12 @@ preprocessor's provenance, and for each token produced by macro
 replacement (pragma tokens apart), by its position's file and offset
 (`SrcPos.offset`, which identify the token in the unit), its index among
 the preprocessor's output entries, for the diagnostics' expansion notes. The records of the invocations that are not in a token's
-expansion record (`InternalCpp.Provenance.direct`) and the directives of
-each file are indexed when first needed. -/
+expansion record (`InternalCpp.Provenance.direct`), the directives of
+each file, and the tokens by position (`byPos`, only diagnostics need it,
+#539) are indexed when first needed. -/
 structure TokenOrigins where
   prov : InternalCpp.Provenance
-  byPos : Std.HashMap (String × Nat) Nat := {}
+  byPos : Thunk (Std.HashMap (String × Nat) Nat) := Thunk.mk fun _ => {}
   /-- The output entry of each `InternalCpp.Provenance.direct` record. -/
   direct : Thunk (Std.HashMap Nat Nat) := Thunk.mk fun _ => {}
   /-- For each physical file (`InternalCpp.Tok.ofile`), where its directives
@@ -101,7 +102,7 @@ def groupBy {α β : Type} (xs : Array α) (f : α → Nat × β) : Std.HashMap 
 
 /-- The origins of the tokens lexed with the provenance `prov`, with the
 indices built when first needed. -/
-def TokenOrigins.ofProvenance (prov : InternalCpp.Provenance) (byPos : Std.HashMap (String × Nat) Nat) :
+def TokenOrigins.ofProvenance (prov : InternalCpp.Provenance) (byPos : Thunk (Std.HashMap (String × Nat) Nat)) :
     TokenOrigins :=
   { prov, byPos,
     direct := Thunk.mk fun _ => prov.direct.foldl (init := {}) fun m (k, r) => m.insert k r,
@@ -179,11 +180,13 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
     let (toks, lexDiags) := Syntax.lex d name text
     return (toks, lexDiags, none)
   let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs
-  let mut byPos : Std.HashMap (String × Nat) Nat := {}
-  for t in toks do
-    -- A pragma token gets no expansion notes, as before it had a provenance.
-    if t.pp != 0 && prov.exps[t.pp - 1]! != 0 && !(t.kind matches .pragma _) then
-      byPos := byPos.insert (t.pos.file, t.pos.offset) (t.pp - 1)
+  let byPos := Thunk.mk fun _ => Id.run do
+    let mut byPos : Std.HashMap (String × Nat) Nat := {}
+    for t in toks do
+      -- A pragma token gets no expansion notes, as before it had a provenance.
+      if t.pp != 0 && prov.exps[t.pp - 1]! != 0 && !(t.kind matches .pragma _) then
+        byPos := byPos.insert (t.pos.file, t.pos.offset) (t.pp - 1)
+    return byPos
   return (toks, lexDiags, some (TokenOrigins.ofProvenance prov byPos))
 
 /-- A token's spelling range (`InternalCpp.Provenance.spelling?`). -/
@@ -527,7 +530,7 @@ def TokenOrigins.annotate (o? : Option TokenOrigins) (ds : Array Diagnostic) : A
   | some o => ds.map fun d =>
     match d.range with
     | some r =>
-      match o.byPos.get? (r.start.file, r.start.offset) with
+      match o.byPos.get.get? (r.start.file, r.start.offset) with
       | some k => { d with notes := d.notes ++ o.prov.notes k, expansion := d.expansion ++ o.prov.expansions k }
       | none => d
     | none => d

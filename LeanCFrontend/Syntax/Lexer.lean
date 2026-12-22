@@ -367,6 +367,15 @@ structure LexState where
   sysFile : Bool := false
   tokens : Array Token
   diags : Array LexDiag
+  /-- The offsets in the files' texts (`lex`): `base` is subtracted from a
+  byte's place in the text to give its offset in its presumed file's text;
+  `counted`, the bytes of each presumed file's text before its current
+  line, when another file is being read; `content`, whether the current
+  line has more than white space. (In the state, which the loop updates in
+  place, rather than in variables of their own, #539.) -/
+  base : Nat := 0
+  counted : Std.HashMap String Nat := {}
+  content : Bool := false
 
 /-- The literal elements for the bytes below 0x80, built once. -/
 def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
@@ -387,11 +396,10 @@ after another, without the line markers themselves and without the blank
 lines (those with nothing but white space). So the text before a header,
 the names of other files and the blank lines that a preprocessor writes to
 keep the line numbers (which depend on what it wrote before) do not move a
-header's offsets. The lexer counts as it goes: `base` is subtracted from a
-byte's place in `src` to give its offset in its file, and changes only at
-the end of a blank line or of a line marker (`bases` records the changes,
-from which `toFileOffsets` gives each token and diagnostic its offset at
-the end). -/
+header's offsets. The lexer counts as it goes: `LexState.base` is
+subtracted from a byte's place in `src` to give its offset in its file, and
+changes only at the end of a blank line or of a line marker, after the
+tokens and diagnostics before it, so each gets its offset as it is made. -/
 def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[]) :
     Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
@@ -402,38 +410,31 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     { file, line := 1, lineStart := 0, sysHeader := false, tokens := #[], diags := #[] }
   let mut i := 0
   let mut atLineStart := true
-  -- The offsets in the files' texts: `base`, and its changes `(from, base)`
-  -- in increasing order of `from`; the bytes of each presumed file's text
-  -- before its current line, when another file is being read (`counted`);
-  -- whether the current line has more than white space (`content`).
-  let mut base := 0
-  let mut bases : Array (Nat × Nat) := #[(0, 0)]
-  let mut counted : Std.HashMap String Nat := {}
-  let mut content := false
   -- `fuel` bounds the loop: every iteration consumes at least one byte.
   for _ in [0:n+1] do
     if i ≥ n then break
     let b := get i
-    let pos : SrcPos :=
-      { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
-    let push (st : LexState) (k : TokKind) (stop : Nat) : LexState :=
-      { st with tokens := st.tokens.push { kind := k, pos, stop, sysHeader := st.sysHeader, sysFile := st.sysFile } }
-    let err (st : LexState) (id msg : String) : LexState :=
-      { st with diags := st.diags.push { pos, id, message := msg } }
     if b == 10 then
       -- A blank line is not part of its file's text.
-      if !content then
-        base := base + (i + 1 - st.lineStart)
-        bases := bases.push (i + 1, base)
-      content := false
+      let base := if st.content then st.base else st.base + (i + 1 - st.lineStart)
       i := i + 1
-      st := { st with line := st.line + 1, lineStart := i }
+      st := { st with line := st.line + 1, lineStart := i, base, content := false }
       atLineStart := true
       continue
     if isHSpace b then
-      i := i + 1
+      -- (The whole run of white space at once, #539.)
+      let mut j := i + 1
+      while j < n && isHSpace (get j) do j := j + 1
+      i := j
       continue
-    content := true
+    let here := i
+    let pos : SrcPos :=
+      { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - st.base }
+    let push (st : LexState) (k : TokKind) (stop : Nat) : LexState :=
+      { st with tokens := st.tokens.push { kind := k, pos, start := here, stop, sysHeader := st.sysHeader, sysFile := st.sysFile } }
+    let err (st : LexState) (id msg : String) : LexState :=
+      { st with diags := st.diags.push { pos, id, message := msg } }
+    if !st.content then st := { st with content := true }
     -- Directive lines: line markers, `#pragma`, `#ident`. The preprocessor
     -- writes these at column 1; a `#` elsewhere (for example one produced
     -- by macro expansion after leading spaces) is an ordinary punctuator.
@@ -460,9 +461,8 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         if numStart == p || (p < e && !isHSpace (get p)) then
           st := err st "lex.bad-line-marker" s!"malformed line marker '#{lineText}'"
           i := if e < n then e + 1 else e
-          st := { st with line := st.line + 1, lineStart := i }
+          st := { st with line := st.line + 1, lineStart := i, content := false }
           atLineStart := true
-          content := false
           continue
         while p < e && isHSpace (get p) do p := p + 1
         let mut fname := st.file
@@ -510,11 +510,11 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         -- The marker is not part of any file's text: the text of the file
         -- it names continues after it, from where that file's text stopped.
         let me := if e < n then e + 1 else e
-        counted := counted.insert st.file (i - base)
-        base := me - (counted.getD fname 0)
-        bases := bases.push (me, base)
-        content := false
-        st := { st with file := fname, line := num, sysHeader := sys, sysFile }
+        let counted := st.counted
+        st := { st with counted := {} }
+        let counted := counted.insert st.file (i - st.base)
+        st := { st with file := fname, line := num, sysHeader := sys, sysFile,
+                        base := me - (counted.getD fname 0), counted, content := false }
         -- The marker's own newline does not advance the line.
         i := me
         st := { st with lineStart := i }
@@ -550,11 +550,9 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           j := j + 2
         else
           if get j == 10 then
-            if !lineContent then
-              base := base + (j + 1 - st.lineStart)
-              bases := bases.push (j + 1, base)
+            let base := if lineContent then st.base else st.base + (j + 1 - st.lineStart)
             lineContent := false
-            st := { st with line := st.line + 1, lineStart := j + 1 }
+            st := { st with line := st.line + 1, lineStart := j + 1, base }
           else if !isHSpace (get j) then
             lineContent := true
           j := j + 1
@@ -616,7 +614,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       | some pfx =>
         i := j
         -- Fall through to the literal code below, with the prefix.
-        let (st', i') := lexQuoted d bs i pfx pos st
+        let (st', i') := lexQuoted d bs i pfx pos here st
         st := st'
         i := i'
       | none =>
@@ -629,13 +627,13 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           -- `__extension__` and in a system header (see `Token.gnuOnly`).
           let g := some ("dialect.c11-keyword",
             s!"'{s}' is a C11 keyword: ISO C99 does not support it (it requires -std=c11, a GNU dialect or '__extension__')")
-          st := { st with tokens := st.tokens.push { kind, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g } }
+          st := { st with tokens := st.tokens.push { kind, pos, start := here, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g } }
         else st := push st kind j
         i := j
       continue
     -- Character constants and string literals without a prefix.
     if b == 34 || b == 39 then
-      let (st', i') := lexQuoted d bs i .none pos st
+      let (st', i') := lexQuoted d bs i .none pos here st
       st := st'
       i := i'
       continue
@@ -654,8 +652,8 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         else text := text.push (get j)
         j := j + 1
       let s := String.fromUTF8? text |>.getD "0"
-      let raw := String.fromUTF8? (bs.extract i j) |>.getD ""
-      let badSep := hasSep && (d.std != .c23 || !digitSeparatorsValid raw.toList)
+      let badSep := hasSep && (d.std != .c23 ||
+        !digitSeparatorsValid (String.fromUTF8? (bs.extract i j) |>.getD "").toList)
       if badSep then
         st := err st "lex.digit-separator" s!"invalid digit separator in '{s}' (C23 only, between digits)"
       else
@@ -667,14 +665,14 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
             else
               let g := some ("lex.binary-constant",
                 s!"binary constant '{s}' requires C23, a GNU dialect or '__extension__'")
-              let t : Token := { kind := k, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
+              let t : Token := { kind := k, pos, start := here, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | .float { imaginary := true, .. } =>
             if d.gnu then st := push st k j
             else
               let g := some ("lex.imaginary-constant",
                 s!"imaginary constant '{s}' requires a GNU dialect or '__extension__'")
-              let t : Token := { kind := k, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
+              let t : Token := { kind := k, pos, start := here, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | _ => st := push st k j
         | .error (id, msg) => st := err st id msg
@@ -755,41 +753,11 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       i := i + 1
   if !outs.isEmpty then st := { st with tokens := withCols cols outs st.tokens }
   -- A last line of white space alone, without a newline, is blank too.
-  if !content && st.lineStart < i then
-    base := base + (i - st.lineStart)
-    bases := bases.push (i, base)
-  let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i }
-  let toks := st.tokens.push { kind := .eof, pos := eofPos, sysHeader := st.sysHeader, sysFile := st.sysFile }
-  return toFileOffsets bases toks st.diags
+  let base := if !st.content && st.lineStart < i then st.base + (i - st.lineStart) else st.base
+  let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - base }
+  let toks := st.tokens.push { kind := .eof, pos := eofPos, start := i, sysHeader := st.sysHeader, sysFile := st.sysFile }
+  return (toks, st.diags)
 where
-  /-- The base in force at the byte `u` of the text: that of the last
-  change (`from`, base) with `from ≤ u`, by bisection (`bases` is in
-  increasing order of `from` and starts at 0). -/
-  baseAt (bases : Array (Nat × Nat)) (u : Nat) : Nat := Id.run do
-    let mut lo := 0
-    let mut hi := bases.size
-    for _ in [0:bases.size.log2 + 2] do
-      if lo + 1 < hi then
-        let mid := (lo + hi) / 2
-        if (bases[mid]?.map (·.1)).getD 0 ≤ u then lo := mid else hi := mid
-    return (bases[lo]?.map (·.2)).getD 0
-  /-- Give the tokens and diagnostics, lexed with `SrcPos.offset` their
-  place in the text, their offsets in their files' texts, and the tokens
-  that place as `Token.start`. The tokens are in text order, so one pass
-  over the changes of base serves them all. -/
-  toFileOffsets (bases : Array (Nat × Nat)) (toks : Array Token) (diags : Array LexDiag) :
-      Array Token × Array LexDiag := Id.run do
-    let mut toks := toks
-    let mut k := 0
-    for j in [0:toks.size] do
-      let t := toks[j]!
-      let u := t.pos.offset
-      while k + 1 < bases.size && (bases[k + 1]?.map (·.1)).getD 0 ≤ u do k := k + 1
-      let b := (bases[k]?.map (·.2)).getD 0
-      toks := toks.set! j default
-      toks := toks.set! j { t with start := u, pos := { t.pos with offset := u - b } }
-    let diags := diags.map fun d => { d with pos := { d.pos with offset := d.pos.offset - baseAt bases d.pos.offset } }
-    return (toks, diags)
   /-- Join the tokens to the preprocessor's output tokens by their place in
   the text (both are in text order): correct the column of each token that
   is an output token, and set its `Token.pp`. -/
@@ -799,9 +767,9 @@ where
     for i in [0:toks.size] do
       let t := toks[i]!
       if t.kind matches .eof then continue
-      let here := 16777216 * t.pos.offset
+      let here := 16777216 * t.start
       while k < outs.size && outs[k]! < here do k := k + 1
-      if k < outs.size && outs[k]! == here + min (t.stop - t.pos.offset) 16777215 then
+      if k < outs.size && outs[k]! == here + min (t.stop - t.start) 16777215 then
         toks := toks.set! i default
         let col := cols[k]?.getD 0
         let t := if col != 0 && col != t.pos.col then { t with pos := { t.pos with col } } else t
@@ -813,7 +781,7 @@ where
   asciiUnit (c : UInt8) : StrElem := asciiUnits[c.toNat]!
   /-- Lex a character constant or string literal whose opening quote is at
   `i`. -/
-  lexQuoted (d : Dialect) (bs : ByteArray) (i : Nat) (pfx : EncPrefix) (pos : SrcPos)
+  lexQuoted (d : Dialect) (bs : ByteArray) (i : Nat) (pfx : EncPrefix) (pos : SrcPos) (start : Nat)
       (st : LexState) : LexState × Nat := Id.run do
     let n := bs.size
     let get (k : Nat) : UInt8 := if k < n then bs[k]! else 0
@@ -924,7 +892,7 @@ where
     let gnuOnly := if gnuEscape then
         some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")
       else none
-    st := { st with tokens := st.tokens.push { kind, pos, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
+    st := { st with tokens := st.tokens.push { kind, pos, start, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)
 
 end LeanCFrontend.Syntax
