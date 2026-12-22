@@ -455,7 +455,7 @@ def pragmaTests : List TestCase :=
         ("_Pragma(\"pack(push, 2)\")", "pragma", some ("_Pragma", "_Pragma(\"pack(push, 2)\")")),
         ("_Pragma(\"pack(pop)\")", "pragma", some ("P", "P"))],
      checkEq "a pragma's expansion record does not give diagnostics notes"
-       (prags.toList.map fun t => q.origins.byPos.contains (t.pos.file, t.pos.offset)) [false, false, false],
+       (prags.toList.map fun t => q.origins.byPos.get.contains (t.pos.file, t.pos.offset)) [false, false, false],
      checkEq "the reconstruction test passes with pragmas" (recon src) none]
 
 /-- A direct `__LINE__` has a record that diagnostics do not see. -/
