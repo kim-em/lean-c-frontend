@@ -4426,17 +4426,19 @@ where
       return some (.expr r r key)
 
 /-- A split read of a compound literal (`splitLiteralRead?`) as written:
-the list of the reads of its parts, at the literal's position. -/
-partial def splitWrittenForm (pos : SrcPos) : ITree → TypedSource.Init
+the list of the reads of its parts, at the literal's position, with the
+span of the read, `span` (the lists inside it have none: no braces are
+written for them), #527. -/
+partial def splitWrittenForm (pos : SrcPos) (span : TypedSource.Span := {}) : ITree → TypedSource.Init
   | .expr e _ k => .expr e k
-  | .struct ms => .list (items ms.toList.zipIdx) pos {}
-  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos x) .live) pos {}
+  | .struct ms => .list (items ms.toList.zipIdx) pos span
+  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos {} x) .live) pos span
   | _ => .none
 where
   items : List (ITree × Nat) → Array TypedSource.InitItem
     | [] => #[]
     | (.none, _) :: rest => items rest
-    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos x) .live] ++ items rest
+    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos {} x) .live] ++ items rest
 
 /-- The initialiser as written `w` with the read `e` of key `k` replaced by
 its split form `r` (`State.initSplits`). -/
@@ -4460,7 +4462,7 @@ partial def splitAlong (t : QualType) (tree : ITree) (p : List (Nat × Nat)) : E
     match ← splitLiteralRead? e key with
     | some tree' =>
       modify fun s => { s with
-        initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc tree')
+        initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc e.span tree')
         initMultiReads := match literalRead? e with
           | some n => s.initMultiReads.insert n
           | none => s.initMultiReads }

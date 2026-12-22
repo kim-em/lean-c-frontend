@@ -632,7 +632,10 @@ inductive Init where
   | string (e : Expr) (units : Array Nat) (key : Nat)
   /-- A braced list (`{ ... }`, not empty) for an aggregate, or for a
   scalar or a character array from a string literal in braces: its items in
-  list order, and the position and span of the braces. -/
+  list order, and the position and span of the braces. (The reads of the
+  parts of a compound literal that a later designator overrides in part,
+  `Elab.splitWrittenForm`, are a list too, with the span of the read the
+  item has as written, and none for the lists inside it, #527.) -/
   | list (items : Array InitItem) (loc : SrcPos) (span : Span)
   /-- A compound literal of the object's type as its initialiser
   (`T s = (T){ .x = 1 };`), which GCC takes as the literal's braced list,

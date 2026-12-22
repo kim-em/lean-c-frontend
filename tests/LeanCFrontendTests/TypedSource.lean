@@ -2886,6 +2886,20 @@ partial def mapObjects (f : Array (String × Json) → Array (String × Json)) :
   | .arr xs => .arr (xs.map (mapObjects f))
   | j => j
 
+/-- `j` with `f n` applied to each of its objects, inner ones first, `n`
+counting the objects `f` changed before. -/
+partial def mapObjectsCounted (f : Nat → Array (String × Json) → Option (Array (String × Json))) (j : Json) : Json :=
+  (go j).run' 0
+where
+  go : Json → StateM Nat Json
+    | .obj fs => do
+      let fs ← fs.mapM fun (k, v) => return (k, ← go v)
+      match f (← get) fs with
+      | some fs' => modify (· + 1); return .obj fs'
+      | none => return .obj fs
+    | .arr xs => return .arr (← xs.mapM go)
+    | j => return j
+
 /-- The object `fs` with its member `k` set to `v`. -/
 def setField (fs : Array (String × Json)) (k : String) (v : Json) : Array (String × Json) :=
   fs.map fun (k', v') => if k' == k then (k, v) else (k', v')
@@ -2952,8 +2966,20 @@ def designatorsKept : TestCase :=
         "  if (k) g = 1; else ;\n  if (k) g = 2;\n  if (k) ; else if (g) ; else { }\n}\n"
       let voids := "void a(void); int (*fp)(void); int n = sizeof(int (*)(void)); void d(void) { }\n" ++
         "typedef void V; void v(V);\n"
+      -- (Codex review: the split read of a member of a literal, and one
+      -- under `__extension__`; a bound of the `--emit=c` output; `asm` and
+      -- `#pragma` statements; null branches and bodies.)
+      let split := "struct S { volatile int a, b; }; struct W { struct S i; }; struct O { struct S s; int c; };\n" ++
+        "int f(int v) { struct O o = { .s = ((struct W){ { v, 2 } }).i, .s.a = 3 };\n" ++
+        "  struct O p = { .s = __extension__ (struct S){ .a = v, .b = 2 }, .s.a = 3 }; return o.s.a + p.s.b; }\n"
+      let bound := "int f(int n) {\n  unsigned long __vla_bound_0;\n  __vla_bound_0 = n;\n  int a[__vla_bound_0];\n" ++
+        "  (a[0]) = 1;\n  return a[0];\n}\n"
+      let misc := "int g; void f(int k) {\n#pragma GCC diagnostic push\n  __asm__ volatile (\"nop\");\n" ++
+        "  __asm__ (\"\" : \"+r\" (k));\n  if (k) ; else g = 1;\n  while (k) ;\n  for (; k; k--) ;\n" ++
+        "  for (k = 0; k < 2; ) k++;\n  switch (k) ;\n  do ; while (0);\n}\n"
       for (own, e) in #[(statics, env), (autos, env), (voids, env), (voids, c23),
-                        ("void b(); void b(void); void c() { }\n", c23)] do
+                        ("void b(); void b(void); void c() { }\n", c23), (split, env), (split, c23),
+                        (bound, env), (misc, env)] do
         match coverageGaps own own e with
         | .error err => return some s!"{own}: {err}"
         | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
@@ -3060,12 +3086,66 @@ def designatorsKept : TestCase :=
          "initialiser of an item", env),
         (loops, rekind "while" "doWhile", "while statement", env),
         (loops, rekind "ret" "expr", "return statement", env),
-        (loops, rekind "expr" "ret", "expression statement", env)]
+        (loops, rekind "expr" "ret", "expression statement", env),
+        -- (Codex review: no one copy of a list keeps all its designators,
+        -- each of the two the read of a split literal holds keeping one;
+        -- an item added to `{}`, a designator to a positional item; a
+        -- null `else` made a `break`; a bound's statement made a `return`;
+        -- an `asm` and a `#pragma` statement dropped.)
+        (split, mapObjectsCounted (fun n fs =>
+          if field fs "kind" == some (.str "list") && field fs "span" != some (.arr #[.num 0, .num 0]) then
+            match field fs "items" with
+            | some (.arr items) =>
+              -- (The list of `(struct S){ .a = v, .b = 2 }`, of two items each
+              -- with a member designator: erase the first's span in the even
+              -- copies, the second's in the odd ones.)
+              let k := n % 2
+              match (items[k]? : Option Json) with
+              | some (Json.obj it) =>
+                match field it "designators" with
+                | some (.arr #[Json.obj d]) =>
+                  if field d "kind" == some (.str "member") && items.size == 2 then
+                    some (setField fs "items" (.arr (items.set! k (.obj (setField it "designators"
+                      (.arr #[.obj (setField d "span" (.arr #[.num 0, .num 0]))]))))))
+                  else none
+                | _ => none
+              | _ => none
+            | _ => none
+          else none), "member designator", env),
+        ("int x[1] = {};\n", mapObjects fun fs =>
+          if field fs "kind" == some (.str "empty") then
+            #[("kind", .str "list"), ("loc", (field fs "loc").getD .null), ("span", (field fs "span").getD .null),
+              ("items", .arr #[.obj #[("designators", .arr #[]), ("path", .arr #[.obj #[("lo", .num 0), ("hi", .num 0)]]),
+                ("init", .obj #[("kind", .str "none")])]])]
+          else fs, "items of a braced initialiser", env),
+        (decls ++ "struct S s = { 1 };\n", mapDesignators fun ds =>
+          if ds.isEmpty then #[.obj #[("kind", .str "member"), ("name", .str "a"),
+            ("loc", .arr #[.num 0, .num 1, .num 1, .num 0]), ("span", .arr #[.num 0, .num 0])]] else ds,
+         "designators of an item", env),
+        ("void f(int k) { while (k) if (k) k--; else ; }\n", mapObjects fun fs =>
+          if field fs "kind" == some (.str "ite") && field fs "e" == some (.obj #[("kind", .str "null")]) then
+            setField fs "e" (.obj #[("kind", .str "break")]) else fs, "else branch of an if statement", env),
+        (bound, mapObjects fun fs =>
+          if field fs "kind" == some (.str "vlaBound") then #[("kind", .str "ret"), ("e", (field fs "size").getD .null)]
+          else fs, "expression statement", env),
+        (misc, mapObjects fun fs =>
+          if field fs "kind" == some (.str "asm") && (field fs "outputs" == some (.arr #[])) then
+            #[("kind", .str "null")] else fs, "asm statement", env),
+        (misc, mapObjects fun fs =>
+          if field fs "kind" == some (.str "pragma") && (field fs "span").isNone then #[("kind", .str "null")] else fs,
+         "pragma", env)]
       for (src, f, k, e) in broken do
         match brokenJsonGaps src f e with
         | .error err => return some s!"{src}: {err}"
         | .ok gs => if !gs.contains k then return some s!"{src}: found {gs}, not {k}"
       let noVoid := mapParts fun | .voidParam .. => none | p => some p
+      -- (Codex review: a `voidParam` not of type `void`.)
+      let notVoid := mapParts fun
+        | .voidParam _ l sp => some (.voidParam (.ofType (.pointer (.ofType .void))) l sp)
+        | p => some p
+      match brokenGaps "void f(void);\n" notVoid with
+      | .error err => return some err
+      | .ok gs => if !gs.contains "sole void parameter" then return some s!"a voidParam of void *: found {gs}"
       -- (Without its part, `(V)` is taken as a parameter of a typedef name:
       -- one the function type does not have.)
       for (src, k) in #[("void f(void);\n", "sole void parameter"),
@@ -3095,7 +3175,13 @@ def designatorsKept : TestCase :=
         ("void f(int x) { switch (x) ; }\n", "void f(int x) { while  (x) ; }\n", "switch statement", env),
         ("void f(int x) { for (; x; ) ; }\n", "void f(int x) { for (x; ; ) ; }\n", "for statement", env),
         ("void f(void);\n", "void f(    );\n", "sole void parameter", c23),
-        ("int (*f)(void);\n", "int (*f)(    );\n", "sole void parameter", c23)]
+        ("int (*f)(void);\n", "int (*f)(    );\n", "sole void parameter", c23),
+        -- (Codex review: a `voidParam` inside C23's `()`; a step moved to
+        -- the body; null bodies.)
+        ("void f();\n", "void f(void);\n", "parameter list () (no void parameter)", c23),
+        ("void f(int n) { for (; n; n++) ; }\n", "void f(int n) { for (; n; ) n++; }\n", "for statement", env),
+        ("void f(int n) { while (n) ; }\n", "void f(int n) { while (n) n; }\n", "body of a while statement", env),
+        ("void f(int n) { while (n) n; }\n", "void f(int n) { while (n) ; }\n", "body of a while statement", env)]
       for (a, b, k, e) in cases do
         match coverageGaps a b e with
         | .error err => return some s!"{a}: {err}"

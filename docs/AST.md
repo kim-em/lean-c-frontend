@@ -4412,7 +4412,8 @@ the `compoundLit`, which evaluates it, and the others read its object
 (`var` of the literal's name); the designator overrides only the member it
 names (6.7.9p19), so `s.b` is 2. (In the typed source tree the split read
 is written as the list of those reads, each with the literal, at its
-position: lowering keeps the first.) GCC (11 and 14) zeroes `s.b` instead,
+position, with the span of the read as written, #527: lowering keeps the
+first.) GCC (11 and 14) zeroes `s.b` instead,
 with or without `volatile`.
 
 ### Static and thread storage
