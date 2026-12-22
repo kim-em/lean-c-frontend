@@ -5460,7 +5460,8 @@ partial def condition (c : Syntax.Expr) : ElabM AExpr := do
 
 /-- The arguments of the GNU `assume` attributes among `attrs`, those of a
 statement or a label, typed as GCC 14 types them and kept as written
-(`keepAssumeArg`, #520), each of them, whatever their number. On a null
+(`keepAttrArgs`, #520), each of them, whatever their number, all in one
+scope (with those of GNU `fallthrough`, below). On a null
 statement (`onNull`), where the attribute is GCC's, its one argument (any
 other number is an error there, `checkStmtAttrs`) must have scalar type, as a controlling
 expression must, but is not converted from an array or a function first,
@@ -5477,10 +5478,12 @@ syntax error) are typed and kept the same way, without the scalar check,
 wherever the attribute is (GCC 14 types them, an undeclared name is an
 error, and warns that the attribute has them, `checkStmtAttrs`, #544). -/
 partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit := do
+  let mut xs : Array (String × Nat × ElabM AExpr) := #[]
+  let mut ignoredAt : Array SrcPos := #[]
   for .mk loc ns name args std in attrs do
     if normAttrName name == "fallthrough" && !std then
       if let .exprs es := args then
-        for h : i in [0:es.size] do keepAssumeArg i (elabRaw es[i]) (attr := "fallthrough")
+        for h : i in [0:es.size] do xs := xs.push ("fallthrough", i, elabRaw es[i])
       continue
     if normAttrName name != "assume" then continue
     if std && !(ns == some "gnu" || ns == some "__gnu__") then continue
@@ -5490,7 +5493,7 @@ partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) 
     let .exprs es := args | continue
     let check := onNull && es.size == 1
     for h : i in [0:es.size] do
-      keepAssumeArg i do
+      xs := xs.push <| ("assume", i, do
         let x ← elabRaw es[i]
         if !check then return x
         let notScalar (m : String) : ElabM AExpr := fail loc.pos "expr.type" m
@@ -5507,8 +5510,10 @@ partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) 
         | _ =>
           let v ← lvalueConv x
           requireScalar v "the argument of 'assume'"
-          return v
-    if ignored then warn loc.pos "attr.ignored" "attribute 'assume' ignored"
+          return v)
+    if ignored then ignoredAt := ignoredAt.push loc.pos
+  if !xs.isEmpty then keepAttrArgs xs
+  for pos in ignoredAt do warn pos "attr.ignored" "attribute 'assume' ignored"
 
 partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
   recovering (return fillTop (spanOf st.loc) (← stmt st)) (pure .null)

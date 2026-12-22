@@ -78,12 +78,13 @@ end ITree
 /-! ## Side effects -/
 
 /-- Whether `e` is a compound literal outside a function, under the nodes
-`Expr.node` looks through (`TypedSource.ExprNode.staticCompoundLit`). -/
+`Expr.node` looks through (`TypedSource.ExprNode.staticCompoundLit`), and
+parentheses and generic selections (`(((int){0}), p)`). -/
 partial def staticLit (e : AExpr) : Bool :=
   match e.ownNode with
   | .staticCompoundLit _ => true
   | .alignofExpr _ v | .unevaluatedBounds _ v | .folded _ v | .foldedArgs _ v | .extension v | .plus v
-  | .calleeWrappers _ v | .realImag _ v => staticLit v
+  | .calleeWrappers _ v | .realImag _ v | .paren v _ | .generic _ v _ _ _ => staticLit v
   | _ => false
 
 mutual

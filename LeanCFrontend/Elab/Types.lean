@@ -675,8 +675,8 @@ def attrIntArg? (H : Hooks) (attr : String) (index : Nat) (e : Syntax.Expr) : El
   keepWritten (.attrExpr attr index x v?)
   return v?
 
-/-- The argument `index` of a GNU `assume` attribute (`__attribute__((assume
-(e)))`, `[[gnu::assume (e)]]`), typed by `x`, and kept as written, as the
+/-- Each of `xs`, `(attr, index, x)`: the argument `index` of a GNU `assume`
+attribute (`__attribute__((assume (e)))`, `[[gnu::assume (e)]]`), typed by `x`, and kept as written, as the
 argument `index` of `assume` (`TypedSource.WrittenPart.attrExpr`, with its
 value when it is an integer constant; #520). GCC 14 types each argument
 wherever the attribute is written, on a statement or a declaration, as an
@@ -693,42 +693,55 @@ was without the argument). The labels it defines, and the jumps and
 label addresses in it, are kept for the function's checks at its end
 (`Elab.finishBody`: a label used but not defined, a jump into a statement
 expression), and the statement expressions it opens keep their numbers.
-Unlike in GCC, a tag, an enumerator or an implicit declaration of a
-function in it is not in scope after it (as in C23 `va_start`'s second
-argument). An error in it does not end the declaration or statement
-it is on (as in GCC: `__attribute__((assume (u))) int y = 0;` declares
-`y`). The arguments of a GNU `fallthrough` attribute are typed and kept
+The arguments of a GNU `fallthrough` attribute are typed and kept
 the same way, as the arguments `index` of `fallthrough` (`attr`; GCC 14
 types them as it types `assume`'s, then warns that the attribute has
-them, #544). -/
-def keepAssumeArg (index : Nat) (x : ElabM AExpr) (attr : String := "assume") : ElabM Unit := do
-  let keep : ElabM Unit := do
-    let s0 ← get
-    -- (The declarations in it are kept as written, `State.declaredTypesAll`.)
-    modify fun s => { s with declaredTypesAll := true }
-    let (r, c1?) ← tryCatch (typedOnlyWith do
-      let r ← x
-      return (r, (← get).fn)) fun e => do
-        modify fun s => { s with declaredTypesAll := s0.declaredTypesAll }
-        throw e
-    modify fun s =>
-      { s with extUses := s0.extUses, addrTaken := s0.addrTaken, protoParams := s0.protoParams,
-               declaredTypesAll := s0.declaredTypesAll,
-               globals := s0.globals, functions := s0.functions, redeclarations := s0.redeclarations,
-               fn := match s.fn, c1? with
-                 | some c, some c1 =>
-                   some { c with labels := c1.labels, labelStmtExprs := c1.labelStmtExprs,
-                                 labelLives := c1.labelLives, gotos := c1.gotos,
-                                 gotoStmtExprs := c1.gotoStmtExprs, gotoLives := c1.gotoLives,
-                                 labelAddrs := c1.labelAddrs, computedGotos := c1.computedGotos,
-                                 nextStmtExpr := c1.nextStmtExpr }
-                 | f, _ => f }
-    let v? ← if !r.ty.ty.isInteger || r.cat != .rvalue then pure none else
-      match (evalIntConstExpr (← get) r.toAstConst).run false with
-      | .ok (v, _) => pure (some v)
-      | .error _ => pure none
-    keepWritten (.attrExpr attr index r v?)
-  recovering keep (pure ())
+them, #544). The arguments `xs` (those of one attribute, or of all the
+attributes of a statement) are typed in one scope, in order: a tag, an
+enumerator or an implicit declaration of a function in one is in scope in
+those after it, as in GCC (`fallthrough (sizeof (enum { K = 1 }), K)`).
+Unlike in GCC, it is not in scope after them (as in C23 `va_start`'s
+second argument): a use of it there is an error. An error in an argument
+undoes it alone, and does not end the declaration or statement it is on
+(as in GCC: `__attribute__((assume (u))) int y = 0;` declares `y`). -/
+def keepAttrArgs (xs : Array (String × Nat × ElabM AExpr)) : ElabM Unit := recovering (do
+  let s0 ← get
+  -- (The declarations in them are kept as written, `State.declaredTypesAll`.)
+  modify fun s => { s with declaredTypesAll := true }
+  let c1? ← tryCatch (do
+    let (_, c1?) ← typedOnlyCore do
+      for (attr, index, x) in xs do
+        let sb ← get
+        -- An argument in error is undone (but for its diagnostics), and
+        -- the others are typed all the same.
+        recovering (do
+          let r ← x
+          let v? ← if !r.ty.ty.isInteger || r.cat != .rvalue then pure none else
+            match (evalIntConstExpr (← get) r.toAstConst).run false with
+            | .ok (v, _) => pure (some v)
+            | .error _ => pure none
+          keepWritten (.attrExpr attr index r v?))
+          (modify fun s1 => (sb.withDiagnosticsOf s1).withNamesOf s1)
+      return (none, (← get).fn)
+    pure c1?) fun e => do
+      modify fun s => { s with declaredTypesAll := s0.declaredTypesAll }
+      throw e
+  modify fun s =>
+    { s with extUses := s0.extUses, addrTaken := s0.addrTaken, protoParams := s0.protoParams,
+             declaredTypesAll := s0.declaredTypesAll,
+             globals := s0.globals, functions := s0.functions, redeclarations := s0.redeclarations,
+             fn := match s.fn, c1? with
+               | some c, some c1 =>
+                 some { c with labels := c1.labels, labelStmtExprs := c1.labelStmtExprs,
+                               labelLives := c1.labelLives, gotos := c1.gotos,
+                               gotoStmtExprs := c1.gotoStmtExprs, gotoLives := c1.gotoLives,
+                               labelAddrs := c1.labelAddrs, computedGotos := c1.computedGotos,
+                               nextStmtExpr := c1.nextStmtExpr }
+               | f, _ => f }) (pure ())
+
+/-- `keepAttrArgs` of one argument. -/
+def keepAssumeArg (index : Nat) (x : ElabM AExpr) (attr : String := "assume") : ElabM Unit :=
+  keepAttrArgs #[(attr, index, x)]
 
 /-- Each argument of a GNU `assume` attribute (`args`), typed by `H.raw`
 and kept (`keepAssumeArg`): GCC 14 types them all, whatever their number
@@ -736,7 +749,7 @@ and kept (`keepAssumeArg`): GCC 14 types them all, whatever their number
 `checkGnuArity`). -/
 def keepAssumeArgs (H : Hooks) (args : AttrArgs) : ElabM Unit := do
   if let .exprs es := args then
-    for h : i in [0:es.size] do keepAssumeArg i (H.raw es[i])
+    keepAttrArgs (es.mapIdx fun i e => ("assume", i, H.raw e))
 
 /-- The attributes `attrs` before the tag of a structure, union or
 enumeration specifier without a body (`struct __attribute__ ((assume (1,

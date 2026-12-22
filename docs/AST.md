@@ -3093,7 +3093,19 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     assigned lvalue do not count, `*(char *)(pa[i++] += 1)` is 8; GCC 14,
     13, 11 and 15, at `-O0` and `-O2`); the address of a subscript of a
     conditional with an arm that is either is refused
-    (`*(char *)&(c ? (i++, p) : q)[0]` is 1); side effects as GCC counts them here: not a call of a
+    (`*(char *)&(c ? (i++, p) : q)[0]` is 1), but where the condition is
+    an integer constant expression, which selects its arm
+    (`*(char *)&(0 ? (i++, p) : q)[0]` is 8), and such a subscript of
+    either under a conversion or an addition is 1 too
+    (`*(char *)&((long *)(p += (i = 0)))[0]`, `*(char *)&((p += (i =
+    0)) + 1)[1]`, `*(char *)&((p + (i = 0)) + 1)[1]`, `*(char *)&((i++,
+    p) + 1)[0]`; Codex review); an offset whose only side effects are a
+    compound literal's or `sizeof` of a variable length array's is not
+    moved out but for a comma expression, such a conditional, and `l & 0`
+    with `l` a compound literal read (`p + ((int){0} & 0)` is 1; `p +
+    sizeof (vla)`, `p + ((int){0} + 1)`, `p + ((int){0} == 0)` are 8, and
+    other `&` of them are refused: `p + (sizeof (vla) & 0)` is 8, `p +
+    ((sizeof (vla) & 0) + 1)` 1); side effects as GCC counts them here: not a call of a
     function declared `pure` or `const`, nor a statement expression
     that is only an expression without one (`(({ 0; }), p)` is 8; not
     `({ static int s; 0; })`, above), and a store to a bit-field is not
@@ -4979,7 +4991,13 @@ evaluated, wherever the attribute is written (#544): an undeclared name,
 an implicit declaration of a function, the address of a `register` object
 or of a label the function does not define is an error there, as in GCC
 (`__attribute__((fallthrough (missing)));` was accepted with the warning
-only). The C23 spellings take no argument (a syntax error).
+only). The C23 spellings take no argument (a syntax error). The
+arguments of all the GNU `assume` and `fallthrough` attributes of a
+statement, and those of one such attribute of a declaration, are typed in
+one scope, in order: what one declares is in scope in those after it, as
+in GCC (`__attribute__((fallthrough (sizeof (enum { K = 1 }), K)));`,
+Codex review of #544), and an argument in error is undone alone, the
+others typed all the same.
 
 A C23 attribute in a declarator appertains to the identifier before it,
 to the array or function suffix before it, or to the pointer of the `*`

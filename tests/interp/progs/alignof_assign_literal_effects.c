@@ -31,12 +31,14 @@ int cf(void) { return 0; }
 /* At file scope, a compound literal has static storage. */
 static char lit[__alignof__(*(char *)((int){0}, p))];
 static char lit2[__alignof__(*(char *)(p += (int){0}))];
+static char lit3[__alignof__(*(char *)((((int){0})), p))];
 static void vla(int n) {
   char v[n];
   P(*(char *)(sizeof(v), p));
   P(*(char *)(p += sizeof(v)));
   P(*(char *)(p += sizeof(char[n])));
   P(*(char *)(sizeof(char[n]), p));
+  P(*(char *)(p + sizeof(v)));
 }
 int main(void) {
   /* #541: the offset has side effects. */
@@ -88,7 +90,23 @@ int main(void) {
   P(*(char *)(p + (int){0})); P(*(char *)(p + (int){1})); P(*(char *)&p[(int){0}]);
   P(*(char *)((char *)p + (int){0})); P(*(char *)(x + (int){0}));
   P(*(char *)(p + (i = (int){0}))); P(*(char *)(p + ((int){0} * 0)));
-  printf("%zu %zu\n", sizeof lit, sizeof lit2);
+  /* Under conversions and additions of the pointer whose subscript's
+     address is taken; a conditional with a constant condition is its arm
+     (Codex review). */
+  P(*(char *)&((long *)(p += (i = 0)))[0]); P(*(char *)&((p += (i = 0)) + 1)[1]);
+  P(*(char *)&((p + (i = 0)) + 1)[1]); P(*(char *)&((char *)(p += (i = 0)))[0]);
+  P(*(char *)&((p += (i = 0)) - 1)[1]); P(*(char *)&((p += (i = 0)) + i)[0]);
+  P(*(char *)&((long *)(i++, p))[0]); P(*(char *)&((i++, p) + 1)[0]);
+  P(*(char *)&(((int){0}, p) + 1)[0]); P(*(char *)&((p += (int){0}) + 1)[0]);
+  P(*(char *)&((p += 1) + 1)[0]); P(*(char *)&((p + i++) + 1)[0]); P(*(char *)&((0, p) + 1)[0]);
+  P(*(char *)&(0 ? (i++, p) : q)[0]); P(*(char *)&(1 ? q : (i++, p))[0]);
+  P(*(char *)&(0 ? p += (i = 0) : q)[0]);
+  /* Literal arithmetic as an offset: only `lit & 0` and a conditional with
+     equal arms are moved out. */
+  P(*(char *)(p + ((int){0} + 1))); P(*(char *)(p + ((int){0} & 0)));
+  P(*(char *)(p + ((int){0} == 0))); P(*(char *)(p + -(int){0}));
+  P(*(char *)(p + ((int){0} & 0) * 2));
+  printf("%zu %zu %zu\n", sizeof lit, sizeof lit2, sizeof lit3);
   vla(3);
   return 0;
 }

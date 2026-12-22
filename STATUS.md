@@ -953,7 +953,12 @@ requirement `hardwarefloat`).
     #542). The address of a subscript of a conditional with an arm that is
     a comma expression with side effects or such a compound assignment
     (`*(char *)&(c ? (i++, p) : q)[0]`, 1 in GCC, was 8) is now refused
-    (`unsupported.alignof-expr`).
+    (`unsupported.alignof-expr`), but where the condition is an integer
+    constant expression (`0 ? (i++, p) : q` is `q`, 8). An offset whose
+    only side effects are a compound literal or `sizeof` of a variable
+    length array is not moved out, but for `(int){0} & 0`, a comma and a
+    conditional (`p + sizeof (vla)` stays 8, `p + ((int){0} & 0)` is 1);
+    some other `&` of them are refused.
   - `aligned` at the start of a parenthesised declarator (#543) no longer
     aligns a function (`void (__attribute__((aligned(32))) g)(void);`:
     `__alignof__ (g)` is 1, was 32; with an `aligned (4)` elsewhere 4), and
@@ -980,7 +985,10 @@ requirement `hardwarefloat`).
     which stays). Each is kept in the typed source tree as a
     `writtenParts` entry of the existing kind `attrExpr` with `attribute`
     `"fallthrough"`, and `--emit=typed-coverage` checks it; lowering
-    drops it, so the AST is unchanged. The `assume` cases of #544
+    drops it, so the AST is unchanged. The arguments of the `assume` and
+    `fallthrough` attributes of a statement (of one attribute of a
+    declaration) are now typed in one scope: `fallthrough (sizeof (enum {
+    K = 1 }), K)` is accepted, as in GCC (it was an error). The `assume` cases of #544
     (`assume (missing)`, also after a statement expression's value under
     `sizeof`, `assume ((void)0)`, `assume` of a structure object) were
     fixed by #522 and are now tests.
