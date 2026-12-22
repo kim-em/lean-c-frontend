@@ -5471,9 +5471,17 @@ before a statement other than a null, an expression or a labelled one,
 `Syntax.Stmt.attributed`). The standard `[[assume (e)]]` is not GCC's:
 its argument is not typed (GCC 14 ignores it with a warning, as it does
 every C23 attribute it ignores on a statement, `[[maybe_unused]];`; the
-frontend ignores those silently). -/
+frontend ignores those silently). The arguments of GNU `fallthrough`
+(`__attribute__((fallthrough (e)))`; the C23 spellings take none, a
+syntax error) are typed and kept the same way, without the scalar check,
+wherever the attribute is (GCC 14 types them, an undeclared name is an
+error, and warns that the attribute has them, `checkStmtAttrs`, #544). -/
 partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit := do
   for .mk loc ns name args std in attrs do
+    if normAttrName name == "fallthrough" && !std then
+      if let .exprs es := args then
+        for h : i in [0:es.size] do keepAssumeArg i (elabRaw es[i]) (attr := "fallthrough")
+      continue
     if normAttrName name != "assume" then continue
     if std && !(ns == some "gnu" || ns == some "__gnu__") then continue
     -- (Every argument is typed; another number than one is an error on

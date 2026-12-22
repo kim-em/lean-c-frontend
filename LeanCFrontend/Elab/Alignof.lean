@@ -215,7 +215,7 @@ those of the value (`({ 0; })` has none, `({ i++; })` some; `none` when
 its source has items the tree does not show, see below). Otherwise as
 `hasSideEffects`. -/
 partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
-  if !hasSideEffects e then some false else
+  if !hasSideEffects e (gcc := true) then some false else
   if e.ty.quals.volatile then some true else
   let all (xs : List AExpr) : Option Bool :=
     let rs := xs.map (gccEffects st)
@@ -290,7 +290,7 @@ side effects, which GCC folds in ways the frontend does not follow (`p +
 ((i++, 0) + 1)` and `p + (i++ & 0)` are 1, `p + (1 + (i++, 0))` and `p +
 (i++ & 1)` are 8). -/
 partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
-  if !hasSideEffects e then some false else
+  if !hasSideEffects e (gcc := true) then some false else
   let ice (x : AExpr) : Option Int := ((evalIntConstExpr st x.toAstConst).run false).toOption.map (·.1)
   match (stripParens e).unparen.rawNode with
   | .conv .lvalue .. => some false
@@ -321,18 +321,33 @@ partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
     some false
   | _ => none
 
+/-- Whether the pointer `b` is, or may be, one GCC makes a comma expression
+whose left operand has side effects (#541): such a comma expression, a
+compound assignment whose offset has side effects (`p += (i = 0)`,
+`ptrAlignAt`), or a conditional with such an arm, whose folding the
+frontend does not follow (`&(c ? (i++, p) : q)[0]` and `&(1 ? p += (i =
+0) : q)[0]` are 1 for `long *p, *q` in GCC 14 and 11; `opensSubscript`
+then leaves each value). -/
+partial def effectsMoved (s : State) (b : AExpr) : Bool :=
+  match (stripParens b).unparen.rawNode with
+  | .comma l _ => gccEffects s l != some false
+  | .ptrCompoundAssign _ o .. | .vmPtrCompoundAssign _ o .. => gccEffects s o != some false
+  | .cond _ x y => effectsMoved s x || effectsMoved s y
+  | _ => false
+
 /-- Whether the address of the subscript of a pointer whose pointer operand
 is `q` (a `ptrAdd`) is taken as the pointer plus the index (#458): when the
 index has a side effect GCC moves out of the addition, or may have one
 (`offsetHoists`), or is a comma expression (`offsetComma`), or the pointer
 is a comma expression (`&(0, a)[0]` is 1). Otherwise it is the address of
 an object of the element's type, whatever the pointer (`&(p++)[i]` and
-`&(c ? p : q)[i]` are 8 for `long *p, *q`). -/
+`&(c ? p : q)[i]` are 8 for `long *p, *q`), but where GCC makes the
+pointer a comma expression with side effects (`effectsMoved`). -/
 def opensSubscript (s : State) (q : AExpr) : Bool :=
   match (stripParens q).unparen.rawNode with
   | .ptrAdd b i _ _ =>
     offsetHoists s i != some false || offsetComma i ||
-      ((stripParens b).unparen.rawNode matches .comma ..)
+      (stripParens b).unparen.rawNode matches .comma .. || effectsMoved s b
   | _ => false
 
 /-- Whether the subscript whose pointer operand is `q` (a `ptrAdd`) is a
@@ -1030,7 +1045,10 @@ value it may be (1, or the alignment of the target of the pointer's type):
   1;
 - an assignment, a compound assignment: the alignment of the target of
   its type (`*(char *)(p = q)` and `*(char *)(p += 1)` are 8), but 1 for
-  an assignment of a constant (`assignedConstant?`: `p = &x`, `p = 0`);
+  an assignment of a constant (`assignedConstant?`: `p = &x`, `p = 0`)
+  and for a compound assignment whose offset has side effects
+  (`gccEffects`: `*(char *)(p += (i = 0))`, which GCC makes a comma
+  expression, below; #541);
 - a statement expression that is not an lvalue: the alignment of the
   target of its type (`*(char *)({ (short *)p; })` is 2);
 - a comma expression whose left operand GCC takes as having side effects
@@ -1077,7 +1095,13 @@ partial def ptrAlignAt (steps : Array (PtrStep × AExpr)) (base : AExpr) (j : Na
       if hs.isNone then hoisted := none
     | _ => pure ()
   if hoisted != some true && reachesBase then
-    if let .comma l _ := (stripParens base).unparen.rawNode then
+    -- (A compound assignment to a pointer whose offset has side effects is
+    -- one too: GCC 14 and 11 make it a comma expression, `*(char *)(p +=
+    -- (i = 0))` and `*(char *)((p += f ()) + 1)` are 1 for `long *p`, #541.)
+    let effects? : Option AExpr := match (stripParens base).unparen.rawNode with
+      | .comma l _ | .ptrCompoundAssign _ l .. | .vmPtrCompoundAssign _ l .. => some l
+      | _ => none
+    if let some l := effects? then
       match gccEffects st l with
       | some true => hoisted := some true
       | none => hoisted := none

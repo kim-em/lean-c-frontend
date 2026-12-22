@@ -1746,15 +1746,18 @@ partial def attr (a : Syntax.Attribute) (pointer : Bool := false) : M Unit := do
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
   | .none => pure ()
 
-/-- An attribute of a statement or a label: GNU `assume`'s arguments, which
-typing types and keeps (`Elab.assumeArgs`, #520), or the arguments of
+/-- An attribute of a statement or a label: GNU `assume`'s and GNU
+`fallthrough`'s arguments, which typing types and keeps
+(`Elab.assumeArgs`, #520, #544), or the arguments of
 another, which typing does not type (GCC ignores them, but checks their
 number, `Elab.checkStmtAttrs`). -/
 partial def stmtAttr (a : Syntax.Attribute) : M Unit := do
-  let .mk _ _ name args _ := a
+  let .mk _ _ name args std := a
   match args with
   | .exprs xs =>
     if isGnuAssume a then within "attribute 'assume'" do
+      for x in xs do expr x
+    else if normAttr name == "fallthrough" && !std then within "attribute 'fallthrough'" do
       for x in xs do expr x
     else for _ in xs do exclude s!"argument of a statement attribute ('{normAttr name}', not typed)"
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"

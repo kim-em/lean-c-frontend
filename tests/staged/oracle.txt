@@ -123,6 +123,8 @@
 # #527: tests/json/designators.c, new in #527, added with main's binary at 41233f62
 # #533: added with the branch's binary: tests/aarch64/guest_preload.c, which tests/cpp/agree.sh elaborates (gnu17, no flags: its base configuration), gives a7f1831's output byte for byte (one diagnostic, unsupported.attribute for 'constructor'), on both targets; tests/json/compound_empty.c, new, gives main's (872aab86) output byte for byte in each of its configurations
 # #538: fixtures changed (builtin_expect_hint.c gains reads of a local; builtin_shadow_sysheader_definition.c's marker no longer uses flag 2); base and branch binaries give identical output on them
+# 17 entries added (newer than the oracle, left unrecorded by #540) with main's binary at b2900942; the #541-544 branch binary gives each the same hash
+# 22 entries added (newer than the oracle) with the #541-544 branch binary: the new tests of #541, #542, #543 and #544
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -199,6 +201,7 @@ tests/elab/fail/alignof-expr-cast.c 23d9fe0fa3c826c3e49b324fb3c91c16b24485968bf8
 tests/elab/fail/alignof-expr-comma-nested.c 00ccee2b89f52ee08e9d9bbd5053c2cc8343d61500b094b2c8886de31fb9e99a
 tests/elab/fail/alignof-expr-comma-offset-right.c 75436a8b82ebf90d644b9af610b8a3c308474f989868585c57906d146a768d83
 tests/elab/fail/alignof-expr-comma-offset.c a960a8e8f9605e78285da8b42c9cf650c43d8ab668121f5f2476b7710e6359f9
+tests/elab/fail/alignof-expr-cond-effects-sub.c 38b1bb5c77f2ffcc4a666c30f3c07786e772539766b3b390be3ec48660de192b
 tests/elab/fail/alignof-expr-cond-ptr.c ed86e533601717260c6e8aa50869178a16d36437fbed56991dce2dcfe9f47bc2
 tests/elab/fail/alignof-expr-cond.c 04612110a21e430b47e8fc45b394a6f76e1ac662d5eedb31400db12c96a0265b
 tests/elab/fail/alignof-expr-const-call.c 066174424e36cc4334fc6344e58aeeedd479b9c19396b5b8a1fd092ecefbe821
@@ -376,6 +379,9 @@ tests/elab/fail/atomic-sync-args.c 17d14a02cb2791e952ab7d946f86cfb4014229d7f52dd
 tests/elab/fail/atomic-variant.c c2254c08a8086bf6d8408a18a13e02b77b75146cd4994443a1693aac3ad76d32
 tests/elab/fail/attr-aligned-after-parameter.c 1c4af1f3297308e4758e64be75d82db4e84275251fb31e26c417cc45761bc6b6
 tests/elab/fail/attr-aligned-arguments.c 5066ec285771e5faea332e5ca95513556705fbdfdef84056ef5f0a8cefcc456d
+tests/elab/fail/attr-aligned-paren-array.c cacf3e67806d1687f63068e643a4cdd9d58c2245fc456b6834f9d155ccff5924
+tests/elab/fail/attr-aligned-paren-lowering.c a0733582109324f822ff68cbe96c4793eee84bc212249d6ba7f191ab5d61f4cf
+tests/elab/fail/attr-aligned-paren-void.c 09f4cf6ea3c8e0ab7b0afb7fa98aa592f5319c9a258860b8647785de2b528dd0
 tests/elab/fail/attr-aligned-pointer-lower.c c96619158aaad7eb6fdfb394cf861bb01754636acf508c8711348e080623ea92
 tests/elab/fail/attr-aligned-typedef.c 049585c5bbc40fd5dd94b6b97129d9a714cb2e97ea1e321bbc51ff7984ad1abf
 tests/elab/fail/attr-alloc-size-arguments.c a74edb3bf8b8529ea1e723b5c5548f610d38619b8c23418f3932f2447f64b3b6
@@ -392,17 +398,21 @@ tests/elab/fail/attr-assume-enum-reference.c f20a4d69ba02d8e0fbdce601b08fe5131de
 tests/elab/fail/attr-assume-expression-statement.c 68135bcca2bd348c1f4b6137670463021c88b37555d66e904391825c40038fe2
 tests/elab/fail/attr-assume-function.c 1ac9f0f1f13e9a00fe63f2a593d43d8fa2027e1181edc5dd3d9d7f84fe0b91c6
 tests/elab/fail/attr-assume-goto.c 1f6710ac6d515db2abbd036e9506f017601659a93ee109310adad937aabc3969
+tests/elab/fail/attr-assume-issue-undeclared.c dbe5d6ffd0a83bd7b9b321974cd3c01e098d39bbaf3efefae6883f56f9ed3794
 tests/elab/fail/attr-assume-label-address.c bf302f15a54d3c2224fdeecd388eb75a22ef51d4a2ece67ea80ccb7df7c53819
 tests/elab/fail/attr-assume-label.c 6c8959229a890638f9dc89a6bcc4703c889b5ef843773dcf14dfdf96dd3fda08
 tests/elab/fail/attr-assume-register.c a4534ebe57f5c7b54bf80aa00578c1794afff75b63c2dc70173bbc3c93c8dae4
 tests/elab/fail/attr-assume-second-undeclared.c b230923eebb6418dcd3545c60edd36a096367827e3246a1a0df11024c142f7c2
+tests/elab/fail/attr-assume-sizeof-stmt-expr.c 647331f7861d2c6259e11851587af7ebd69ab78e248291e3eb0d76a0ee2cbee2
 tests/elab/fail/attr-assume-statement.c c2e02454174909fe89b9d6dff692e39069ea92ed46d01cb71276c58cb1f02804
 tests/elab/fail/attr-assume-stmt-expr-value.c d7b6bc39d1a3740d30f147954582c1a68d6e885523b621eba0f2dbe111039a06
+tests/elab/fail/attr-assume-struct-object.c 506e63e62555cafba9822538e588535f374c02b6e0f5bd87c8d263f3f11e39ec
 tests/elab/fail/attr-assume-struct.c 0c1af5c1c4b33859011e79c37912cf6ffaf9c9dffcb1b8b3a092a783b53324ca
 tests/elab/fail/attr-assume-tag-declaration.c 14ad013eb318dc57d2a629be0abd154c11f719e23c0ba273d1fd25fd01b7d228
 tests/elab/fail/attr-assume-tag-reference.c aadd763e1ca648355dc3fb2f4ce9cf2da4eb2d6fb3f590c5d5fa1b4aa512fbe4
 tests/elab/fail/attr-assume-undeclared.c 5b52e3484b674aa8603ae510888dbf6875a13ca6f18113591e187092d807b0d8
 tests/elab/fail/attr-assume-union.c 8dae0a454522a141487aeb55704737d3d105d039577eb4c55a1a5a27c1cb6b73
+tests/elab/fail/attr-assume-void-cast.c 3b31e407c7e81ca0cfb7f43a377a22f189e44a647193e0c2abd6881b21137f17
 tests/elab/fail/attr-assume-void.c 8cc3baf1af794590312adb3e273621711d332afe419bb3d0012e1c021987f5a5
 tests/elab/fail/attr-bad-alignment.c 628229d141dcfde680c7d4dedd784f27423e43a4765b0ec906d691c44acbd2d1
 tests/elab/fail/attr-c23-after-declarator-gnu.c a1cbe046e7eacde0035f208ea438a9f705ae11bd3e34b50da7711ae8ccdb61a7
@@ -420,6 +430,12 @@ tests/elab/fail/attr-common-weak-asm.c 06c2dcbe81796b6dddcdac5a597d143efe8b59713
 tests/elab/fail/attr-deprecated-empty.c 469c480b5664e2d5c67bca6e461bc5b22d23ebc337f71d7cfd1a971065d27469
 tests/elab/fail/attr-deprecated-not-string.c 19c6ac58232515f145b59c573b6135b774bae3439ef9d12ab6af57a0a9d0e5a5
 tests/elab/fail/attr-fallthrough-argument.c 561c50e358416f05febfe37c720b5752c49425640ad6245fad493f2a14ef32bd
+tests/elab/fail/attr-fallthrough-implicit.c 097e1e95ef6d3277e2a5d763e2ed279d49a4fb700a3057121bb1bb9ce34f73f4
+tests/elab/fail/attr-fallthrough-label.c dc8c66f9ee7b096d82c74694fc265ca91f80547c96f64cead4fe28763b605e03
+tests/elab/fail/attr-fallthrough-register.c 7c6cdea5d2dc9e03748d231c45b2ac16d70c8879a516e1ddff83c03a1c42315b
+tests/elab/fail/attr-fallthrough-second-undeclared.c f257c9aa3dc0f24eaf193e69dff14097e25620fdea596e71147b97620feeb536
+tests/elab/fail/attr-fallthrough-stmt-expr.c 0ee020a41f6fb89792342cc3bf498c2939a3a8dcef99aff0fcca082724054ac3
+tests/elab/fail/attr-fallthrough-undeclared.c 08079892c221994486e46611cf99d0d7109d9d6178b288e9210f205dafa09e1e
 tests/elab/fail/attr-fd-arg-read-arguments.c c5677aeafb4281d69bd32a5ef2f282b87d3a56a577e6866e258054cf76212644
 tests/elab/fail/attr-format-arguments.c 9e8654c0fa9a6000f02609ac255ecd23ca75965708c8775beb9fc5a2d0012274
 tests/elab/fail/attr-gnu-aligned-empty.c bbcc38dc78218c280074696cf2d05b78270ccf294c738484f0fccb9644b33935
@@ -683,6 +699,7 @@ tests/elab/fail/cpp-include-syntax.c ad423d685cdb1d652c697e227fc04edaf2ddf6a84b3
 tests/elab/fail/cpp-invalid-directive.c 52dfaf4e9aa6d9fbb34dd7906badc12bab33037e9a999e479939163d307504cb
 tests/elab/fail/cpp-line-bad-ucn.c dd7c58031adc31921b66d5b32f51e388217715ad8b9a4f0005a4ff788852f9cf
 tests/elab/fail/cpp-line-hex-no-digits.c 7056fe08bc6fd482ad6ce2fafafd9a5cd6b1bbe89f6295f97557510cc9a3d655
+tests/elab/fail/cpp-line-marker-flag.c 061865f93bb7d33707dc189bfcc7c0d9b70658ed7a6d421aa3909d56e9c8c1da
 tests/elab/fail/cpp-line-not-integer.c ccd3646a2d20ddd943f9b6bb20a4e9c00c6f541a8cdd336a1f6854c03b156873
 tests/elab/fail/cpp-macro-params.c 171c215dcd3cd818303c12f74bfa30e1608e470953aec8401964143177ce73b4
 tests/elab/fail/cpp-missing-name.c 21f342597bbfb780b250c004c1eea30016839bbc10aa00a32fe164305780270b
@@ -1548,6 +1565,8 @@ tests/elab/warn/attr-common-split.c 1e1e4e09d8f77711ea842b73594e20468eaf1d7561ae
 tests/elab/warn/attr-common-split.c@-std=gnu17,--erase-enums 1e1e4e09d8f77711ea842b73594e20468eaf1d7561ae7f6e21db82d8cbe10ca9
 tests/elab/warn/attr-common-typedef.c 0c07674a2452e26eaa0e9633d746d41cb3f4e151a578e01aa1b325b123cbd8f4
 tests/elab/warn/attr-common-typedef.c@-std=gnu17,--erase-enums 0c07674a2452e26eaa0e9633d746d41cb3f4e151a578e01aa1b325b123cbd8f4
+tests/elab/warn/attr-fallthrough-gnu-argument-typed.c 8cd4c9672ce09951abb93d4550e72922d98fb3f7d608ecc7dca8cf00888d0251
+tests/elab/warn/attr-fallthrough-gnu-argument-typed.c@-std=gnu17,--erase-enums 8cd4c9672ce09951abb93d4550e72922d98fb3f7d608ecc7dca8cf00888d0251
 tests/elab/warn/attr-fallthrough-gnu-argument.c ddaf068380c4c6767be5190fb210de5884452579a4ac4a56e6217d61bb1bf890
 tests/elab/warn/attr-fallthrough-gnu-argument.c@-std=gnu17,--erase-enums ddaf068380c4c6767be5190fb210de5884452579a4ac4a56e6217d61bb1bf890
 tests/elab/warn/attr-gnu-block-implicit-int.c ffbcd1059c2fec334110dfd55114c47d607c180d2a8a8d67b8334836c3798a04
@@ -1589,6 +1608,8 @@ tests/elab/warn/attr-noreturn-type.c@-std=gnu17,--erase-enums 7dc818c6065ec2bd0a
 tests/elab/warn/attr-section-c23-type.c 4aba65837f9e8a232fd2279f560879f96f6aa71ed70db31d2ef57d6d73cb4e0a
 tests/elab/warn/attr-section-c23-type.c@-std=gnu17 51de37ccc76df7d196358a215c6f7f919064fb3bd96298f8dd3f16f61d162bc6
 tests/elab/warn/attr-section-c23-type.c@-std=gnu23,--erase-enums 4aba65837f9e8a232fd2279f560879f96f6aa71ed70db31d2ef57d6d73cb4e0a
+tests/elab/warn/attr-weak-paren-pointer.c d6f3b3bd3108a25eb647bb61cb78f9e8d408497fef4bfe36a223316ff86e1700
+tests/elab/warn/attr-weak-paren-pointer.c@-std=gnu17,--erase-enums d6f3b3bd3108a25eb647bb61cb78f9e8d408497fef4bfe36a223316ff86e1700
 tests/elab/warn/attribute-on-statement.c f80dc151c785e9aa71385a58f80a4bb3eead7a5341623b3f2e3c7fe521a3aeb7
 tests/elab/warn/attribute-on-statement.c@-std=c23,--erase-enums f80dc151c785e9aa71385a58f80a4bb3eead7a5341623b3f2e3c7fe521a3aeb7
 tests/elab/warn/attribute-on-statement.c@-std=gnu17 953513458ab1f3f5818a38eea0871a83b4e7640eb8472f499c1f500e1fd9fdb5
@@ -1645,6 +1666,8 @@ tests/elab/warn/cpp-if-unsigned.c 06aa5d1bf8b128c06bf44b06bd11203d3788524b22a763
 tests/elab/warn/cpp-if-unsigned.c@-std=gnu17,--erase-enums 06aa5d1bf8b128c06bf44b06bd11203d3788524b22a763037663b7ed4e785e4b
 tests/elab/warn/cpp-line-escape-out-of-range.c a35bac0a26f7807119a61b648ddf664d3f624b790ea16ba99ca5fb616121a908
 tests/elab/warn/cpp-line-escape-out-of-range.c@-std=gnu17,--erase-enums a35bac0a26f7807119a61b648ddf664d3f624b790ea16ba99ca5fb616121a908
+tests/elab/warn/cpp-line-marker-nesting.c 87aaa013679a8c3c4e3473205b28d51d5e43744192c90304f749bec3b2068175
+tests/elab/warn/cpp-line-marker-nesting.c@-std=gnu17,--erase-enums 87aaa013679a8c3c4e3473205b28d51d5e43744192c90304f749bec3b2068175
 tests/elab/warn/cpp-line-out-of-range.c e0eaa7d2a724a22fd3c24fd70068b364a447d7c93e64be11d5ec08d6aa00deb7
 tests/elab/warn/cpp-line-out-of-range.c@-std=gnu17,--erase-enums e0eaa7d2a724a22fd3c24fd70068b364a447d7c93e64be11d5ec08d6aa00deb7
 tests/elab/warn/cpp-missing-whitespace.c d76e0e566502d06723845dd4f2e34782e325101f7080fe6c3af4b2f51572aafa
@@ -2410,6 +2433,8 @@ tests/interp/progs/aligned_typedef_query.c c28ef418c8f3869fe128ad1dfbf3ec18ecb99
 tests/interp/progs/aligned_typedef_query.c@-std=gnu17,--erase-enums c28ef418c8f3869fe128ad1dfbf3ec18ecb996b478d575e0eba437c3e83c04c4 host
 tests/interp/progs/alignof_array_decay.c 79c3e77278ae1e7478becc51e970a5b6de84e8ec564838e624e81b792f66c350 host
 tests/interp/progs/alignof_array_decay.c@-std=gnu17,--erase-enums 79c3e77278ae1e7478becc51e970a5b6de84e8ec564838e624e81b792f66c350 host
+tests/interp/progs/alignof_assign_literal_effects.c a9f4d977ad4b0942c4fb1ff2d29372417460529d25cff49c8976b2e970f76785 host
+tests/interp/progs/alignof_assign_literal_effects.c@-std=gnu17,--erase-enums a9f4d977ad4b0942c4fb1ff2d29372417460529d25cff49c8976b2e970f76785 host
 tests/interp/progs/alignof_cast_offset.c 3235cb1ef26f1c304f17acd97964c5e0b912431567c9bbe8b3a54e8886068881 host
 tests/interp/progs/alignof_cast_offset.c@-std=gnu17,--erase-enums 3235cb1ef26f1c304f17acd97964c5e0b912431567c9bbe8b3a54e8886068881 host
 tests/interp/progs/alignof_comma.c c65037a18ca7fbac42933256cfc326de6ae4c63ede4d383e7e3797090422ca6d host
@@ -2476,6 +2501,8 @@ tests/interp/progs/atomic_variants.c cd954ec55d42374ec4956fa8f91ff04f8be1bf98bc3
 tests/interp/progs/atomic_variants.c@-std=gnu17,--erase-enums cd954ec55d42374ec4956fa8f91ff04f8be1bf98bc3f4c3146c81643675558a5 host
 tests/interp/progs/atomic_vla_ptr_negative.c 8729590c3c813abbb0d4438c5503850767a18e8edf6aacaa9149fd56a367e8bc host
 tests/interp/progs/atomic_vla_ptr_negative.c@-std=gnu17,--erase-enums 8729590c3c813abbb0d4438c5503850767a18e8edf6aacaa9149fd56a367e8bc host
+tests/interp/progs/attr_aligned_paren_declarator.c 1f80b1200f2044611e5e4f8c85c039c69d66a735241c24992ea2a27a8676bc71 host
+tests/interp/progs/attr_aligned_paren_declarator.c@-std=gnu17,--erase-enums 1f80b1200f2044611e5e4f8c85c039c69d66a735241c24992ea2a27a8676bc71 host
 tests/interp/progs/bitfield_enum_wide.c 7220578beea3e60ebd9427851cd0f97c7ef8ad4a4c15c5371cc9b636ca1daec8 host
 tests/interp/progs/bitfield_enum_wide.c@-std=gnu23,--erase-enums f9125b14883181ac10cfde0cd1be56beadebd7a348d59e7b4b10d359081839b7 host
 tests/interp/progs/bitfield_partial.c 599ff5fc00218a8af58570c91e417a30dec23d391af3d62f248d15a29e422596 host
@@ -2504,6 +2531,8 @@ tests/interp/progs/builtin_dynamic_object_size.c 55d8b8cae04710f638ebb9f6bd370ff
 tests/interp/progs/builtin_dynamic_object_size.c@-std=gnu17,--erase-enums 55d8b8cae04710f638ebb9f6bd370ffe778bddabe1ee38b76ce76db048be4727 host
 tests/interp/progs/builtin_expect_hint.c e1e2f31bce828a044165e0e93b81b5cc4eacedf96df92e5132253d929d450397 host
 tests/interp/progs/builtin_expect_hint.c@-std=gnu17,--erase-enums e1e2f31bce828a044165e0e93b81b5cc4eacedf96df92e5132253d929d450397 host
+tests/interp/progs/builtin_expect_hint_locals.c 96ffe24c725da8c3d3ea8ecc030903e63cf2c176c5dd0fef1f404520cca0f1b5 host
+tests/interp/progs/builtin_expect_hint_locals.c@-std=gnu17,--erase-enums 96ffe24c725da8c3d3ea8ecc030903e63cf2c176c5dd0fef1f404520cca0f1b5 host
 tests/interp/progs/builtin_libc_asm_label_other.c bcc9583afebdcc136b75f9a73575ea0a4a28446686df6f985517ce77983996b2 host
 tests/interp/progs/builtin_libc_asm_label_other.c@-std=gnu17,--erase-enums bcc9583afebdcc136b75f9a73575ea0a4a28446686df6f985517ce77983996b2 host
 tests/interp/progs/builtin_libc_defined_after.c c37dc51e5557b736c63edf003def69fbc8b763ef5ca037efeea0e237c82d592a host
@@ -3513,6 +3542,18 @@ tests/layout/bitfields.c@-std=gnu11,--target=x86_64-linux-ldbl64 ad3e70cd1b45637
 tests/layout/bitfields.c@-std=gnu17,--target=x86_64-linux-ldbl64 ad3e70cd1b456374ea1c24d850f8e11cb8d97bff72d658493e22b2d6e772dd56
 tests/layout/bitfields.c@-std=gnu23 12213a3622c0d1150ebd8e134ad0ebccca0ca224dff4e09b7960d3909be45790
 tests/layout/bitfields.c@-std=gnu23,--target=x86_64-linux-ldbl64 ad3e70cd1b456374ea1c24d850f8e11cb8d97bff72d658493e22b2d6e772dd56
+tests/layout/builtin_shadowing.c 466f7df821345f0d471e467a5c7d15a384d659343b6a2e1a2b596eeed2c102e1
+tests/layout/builtin_shadowing.c@-std=c11 466f7df821345f0d471e467a5c7d15a384d659343b6a2e1a2b596eeed2c102e1
+tests/layout/builtin_shadowing.c@-std=c11,--target=x86_64-linux-ldbl64 aa510a0c338271e085db8886798839b65a9d1122a561129a7e2e63ee77c1af99
+tests/layout/builtin_shadowing.c@-std=c17 466f7df821345f0d471e467a5c7d15a384d659343b6a2e1a2b596eeed2c102e1
+tests/layout/builtin_shadowing.c@-std=c17,--target=x86_64-linux-ldbl64 aa510a0c338271e085db8886798839b65a9d1122a561129a7e2e63ee77c1af99
+tests/layout/builtin_shadowing.c@-std=c23 466f7df821345f0d471e467a5c7d15a384d659343b6a2e1a2b596eeed2c102e1
+tests/layout/builtin_shadowing.c@-std=c23,--target=x86_64-linux-ldbl64 aa510a0c338271e085db8886798839b65a9d1122a561129a7e2e63ee77c1af99
+tests/layout/builtin_shadowing.c@-std=gnu11 466f7df821345f0d471e467a5c7d15a384d659343b6a2e1a2b596eeed2c102e1
+tests/layout/builtin_shadowing.c@-std=gnu11,--target=x86_64-linux-ldbl64 aa510a0c338271e085db8886798839b65a9d1122a561129a7e2e63ee77c1af99
+tests/layout/builtin_shadowing.c@-std=gnu17,--target=x86_64-linux-ldbl64 aa510a0c338271e085db8886798839b65a9d1122a561129a7e2e63ee77c1af99
+tests/layout/builtin_shadowing.c@-std=gnu23 466f7df821345f0d471e467a5c7d15a384d659343b6a2e1a2b596eeed2c102e1
+tests/layout/builtin_shadowing.c@-std=gnu23,--target=x86_64-linux-ldbl64 aa510a0c338271e085db8886798839b65a9d1122a561129a7e2e63ee77c1af99
 tests/layout/complex.c dd7c0e5f76682ec792e1fc5fd2014c595e9b0965cf4347402c66cc74fda3f458
 tests/layout/complex.c@-std=c11 dd7c0e5f76682ec792e1fc5fd2014c595e9b0965cf4347402c66cc74fda3f458
 tests/layout/complex.c@-std=c11,--target=x86_64-linux-ldbl64 102241a3563f35080cfff7b931a97d4de8c443a4dafe37ed4430a2e8586288b5

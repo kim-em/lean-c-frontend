@@ -934,6 +934,61 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **GNU `__alignof__` through a compound assignment or a compound literal
+  with side effects, `aligned` at the start of a parenthesised
+  declarator, and the arguments of GNU `fallthrough`** (#541, #542, #543,
+  #544, from lvcc's reviews; values and acceptance change, no format
+  change; docs/AST.md, *Operators* (`alignofType`), *Attributes*, *The
+  typed source tree*, *The coverage check*). Found by black-box tests of
+  GCC 14, 13, 11 and 15 (which agree), at `-O0` and `-O2`:
+  - `__alignof__ (*(char *)(p += (i = 0)))` for `long *p` was 8; GCC
+    gives 1, as for every compound assignment of a pointer whose offset
+    has side effects (an assignment, an increment, a call not of a
+    `const` function, a volatile read, a compound literal, ...), also under
+    conversions, an addition, a comma and a subscript whose address is
+    taken (#541). `__alignof__ (*(char *)((int){0}, p))` was 8; GCC gives
+    1: a compound literal, and `sizeof` of a variable length array, have
+    side effects for GCC's folding wherever they are evaluated, at file
+    scope too, also in an offset's conditional (`p + ((int){0} ? 0 : 0)`;
+    #542). The address of a subscript of a conditional with an arm that is
+    a comma expression with side effects or such a compound assignment
+    (`*(char *)&(c ? (i++, p) : q)[0]`, 1 in GCC, was 8) is now refused
+    (`unsupported.alignof-expr`).
+  - `aligned` at the start of a parenthesised declarator (#543) no longer
+    aligns a function (`void (__attribute__((aligned(32))) g)(void);`:
+    `__alignof__ (g)` is 1, was 32; with an `aligned (4)` elsewhere 4), and
+    before a pointer, array or function declarator it now aligns the type
+    the declarator derives from, as GCC does, rather than the declared
+    entity (`int (__attribute__((aligned(32))) *p)`: `__alignof__ (p)` is
+    8, was 32, and `*p` has an aligned `int` type, `Quals.align` 32, so the
+    AST's type of `p` changes; `int (__attribute__((aligned(32))) a[2])` is
+    now rejected, `decl.array-alignment`, as GCC rejects it). The
+    declaration attributes there before a pointer declarator (`section`,
+    `weak`, `alias`, `visibility`, `used`, the inline ones, `tls_model`,
+    `common`) are now ignored with a warning, as GCC ignores them (they
+    were applied to the declared object). Newly refused
+    (`unsupported.attribute`): such an `aligned` on `void` or another
+    incomplete type, on a variably modified type, or lowering an
+    alignment; newly accepted: a typedef of a function type with one at
+    the start of the parentheses (`typedef void (__attribute__((aligned(32)))
+    F)(void);`, refused before).
+  - The arguments of GNU `fallthrough` (`__attribute__((fallthrough
+    (e)))`) are now typed as GCC 14 types them, not evaluated: an
+    undeclared name (`fallthrough (missing)`), an implicit declaration of
+    a function, the address of a `register` object or of an undefined
+    label are errors (they were accepted with the `attr.ignored` warning,
+    which stays). Each is kept in the typed source tree as a
+    `writtenParts` entry of the existing kind `attrExpr` with `attribute`
+    `"fallthrough"`, and `--emit=typed-coverage` checks it; lowering
+    drops it, so the AST is unchanged. The `assume` cases of #544
+    (`assume (missing)`, also after a statement expression's value under
+    `sizeof`, `assume ((void)0)`, `assume` of a structure object) were
+    fixed by #522 and are now tests.
+  Not changed (found while probing, left as they were): `__attribute__
+  ((hot (missing)));` and other known GNU attributes with an undeclared
+  argument on a null statement are accepted (GCC rejects them), and
+  `int (__attribute__((aligned(32))))`, a function type for GCC, is taken
+  as `int`.
 - **The typed JSON reads back the empty braces of a compound literal
   taken as its object's initialiser, `T t = (T){};`, and every typed
   tree the corpus, both targets and the real code give round-trips and

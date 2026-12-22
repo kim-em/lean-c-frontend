@@ -77,72 +77,86 @@ end ITree
 
 /-! ## Side effects -/
 
+/-- Whether `e` is a compound literal outside a function, under the nodes
+`Expr.node` looks through (`TypedSource.ExprNode.staticCompoundLit`). -/
+partial def staticLit (e : AExpr) : Bool :=
+  match e.ownNode with
+  | .staticCompoundLit _ => true
+  | .alignofExpr _ v | .unevaluatedBounds _ v | .folded _ v | .foldedArgs _ v | .extension v | .plus v
+  | .calleeWrappers _ v | .realImag _ v => staticLit v
+  | _ => false
+
 mutual
 /-- Whether evaluating an expression may have a side effect: an
 assignment, increment, call, `va_arg`, volatile access or statement
-expression. -/
-partial def hasSideEffects (e : AExpr) : Bool :=
-  e.ty.quals.volatile ||
+expression. With `gcc`, as GCC 14 and 11 count them for `__alignof__`'s
+folding (`Elab.gccEffects`, black-box tests, #541, #542): also a compound
+literal, at file scope too (`*(char *)((int){0}, p)` is 1 for `long *p`),
+and `sizeof` of a variable length array (`(sizeof (vla), p)`). -/
+partial def hasSideEffects (e : AExpr) (gcc : Bool := false) : Bool :=
+  e.ty.quals.volatile || (gcc && staticLit e) ||
   match e.node with
   | .paren x _ | .sizeofExpr _ x | .offsetof _ _ _ x | .typesCompatible _ _ _ _ x | .generic _ x _ _ _
   | .alignofExpr _ x | .unevaluatedBounds _ x | .folded _ x | .foldedArgs _ x
   | .extension x | .plus x | .calleeWrappers _ x | .staticCompoundLit x | .realImag _ x =>
-    hasSideEffects x
+    hasSideEffects x gcc
   -- (An atomic operation, whose expansion lowering makes: a call, a
   -- compare-exchange loop or an atomic node, each with a side effect.)
   | .builtinCall _ _ _ (.atomic _) | .atomicCompound .. | .atomicOp _ => true
   -- (Not reached: `node` looks through a builtin call.)
-  | .builtinCall _ as _ _ => as.any hasSideEffects
-  | .vlaSizeofExpr x sz ev => (ev && hasSideEffects x) || hasSideEffects sz
+  | .builtinCall _ as _ _ => as.any (hasSideEffects · gcc)
+  | .vlaSizeofExpr x sz ev => gcc || (ev && hasSideEffects x gcc) || hasSideEffects sz gcc
   | .var _ | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .stringLit _ | .sizeofType ..
   | .alignofType .. | .labelAddr .. => false
   -- Taking the address of a volatile object (or its decay) does not
   -- access it.
-  | .addrOf x | .conv .arrayDecay x _ _ _ | .conv .functionDecay x _ _ _ => designatorEffects x
+  | .addrOf x | .conv .arrayDecay x _ _ _ | .conv .functionDecay x _ _ _ => designatorEffects x gcc
+  | .vlaSizeof _ x => gcc || hasSideEffects x gcc
   | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .member x _ _
-  | .bitField x _ _ | .complexPart _ x | .vlaSizeof _ x => hasSideEffects x
+  | .bitField x _ _ | .complexPart _ x => hasSideEffects x gcc
   -- `va_arg` advances its `va_list`.
   | .vaArg _ => true
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
-  | .logOr a b | .comma a b => hasSideEffects a || hasSideEffects b
+  | .logOr a b | .comma a b => hasSideEffects a gcc || hasSideEffects b gcc
   | .cond c a b | .vmPtrAdd c a b _ | .vmPtrDiff c a b =>
-    hasSideEffects c || hasSideEffects a || hasSideEffects b
+    hasSideEffects c gcc || hasSideEffects a gcc || hasSideEffects b gcc
   -- The operand of an object size builtin is not evaluated, and the bit
   -- builtins, `complex`, the overflow predicates and `va_arg_pack_len`
   -- have no side effect of their own (`Ast.Expr.effectFree`).
   | .builtin (.objectSize ..) _ _ _ => false
   | .builtin (.bswap _) args _ _ | .builtin (.clz _) args _ _ | .builtin (.ctz _) args _ _
   | .builtin (.popcount _) args _ _ | .builtin .complex args _ _ | .builtin (.overflowP ..) args _ _
-  | .builtin .vaArgPackLen args _ _ => args.any hasSideEffects
+  | .builtin .vaArgPackLen args _ _ => args.any (hasSideEffects · gcc)
   | .assign .. | .compoundAssign .. | .ptrCompoundAssign .. | .intPtrAddAssign .. | .incDec .. | .ptrIncDec ..
   | .vmPtrCompoundAssign .. | .vmPtrIncDec .. | .vlaBoundExpr .. | .vmTypeName .. | .call .. | .builtin .. | .stmtExpr .. => true
   | .atomicLoad .. | .atomicStore .. | .atomicExchange .. | .atomicRMW .. | .atomicCompareExchange ..
   | .atomicFence _ | .atomicSignalFence _ => true
-  | .compoundLit _ init _ => initSideEffects init
+  | .compoundLit _ init _ => gcc || initSideEffects init gcc
   -- (As the literal lowering makes of it.)
-  | .vaListCopy x _ => hasSideEffects x
+  | .vaListCopy x _ => hasSideEffects x gcc
   -- (In a statement expression, which has them.)
-  | .stmtExprValue x _ _ => hasSideEffects x
+  | .stmtExprValue x _ _ => hasSideEffects x gcc
 
 /-- Whether initialising from `i` may have a side effect: a value that
 has one, or the assignment of a range temporary (not one of an item later
 ones override, which lowering drops). -/
-partial def initSideEffects : TypedSource.Init → Bool
-  | .expr e _ | .scalar e _ _ _ => hasSideEffects e
+partial def initSideEffects (i : TypedSource.Init) (gcc : Bool := false) : Bool :=
+  match i with
+  | .expr e _ | .scalar e _ _ _ => hasSideEffects e gcc
   | .rangeValue .. => true
-  | .steps ss => ss.any fun | .store _ v => hasSideEffects v | _ => false
-  | .list items _ _ => items.any fun it => !it.leftOut && initSideEffects it.init
-  | .compound _ _ _ i => initSideEffects i
+  | .steps ss => ss.any fun | .store _ v => hasSideEffects v gcc | _ => false
+  | .list items _ _ => items.any fun it => !it.leftOut && initSideEffects it.init gcc
+  | .compound _ _ _ i => initSideEffects i gcc
   | .none | .empty .. | .string .. => false
 
 /-- The side effects of designating the lvalue `x` without accessing it:
 those of its subexpressions, not a volatile access of `x` itself. -/
-partial def designatorEffects (x : AExpr) : Bool :=
+partial def designatorEffects (x : AExpr) (gcc : Bool := false) : Bool :=
   match x.node with
   | .var _ | .stringLit _ => false
-  | .member y _ _ => designatorEffects y
-  | .deref y _ => hasSideEffects y
-  | _ => hasSideEffects x
+  | .member y _ _ => designatorEffects y gcc
+  | .deref y _ => hasSideEffects y gcc
+  | _ => hasSideEffects x gcc
 end
 
 /-! ## Arithmetic constants -/

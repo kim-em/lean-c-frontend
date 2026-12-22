@@ -697,8 +697,11 @@ Unlike in GCC, a tag, an enumerator or an implicit declaration of a
 function in it is not in scope after it (as in C23 `va_start`'s second
 argument). An error in it does not end the declaration or statement
 it is on (as in GCC: `__attribute__((assume (u))) int y = 0;` declares
-`y`). -/
-def keepAssumeArg (index : Nat) (x : ElabM AExpr) : ElabM Unit := do
+`y`). The arguments of a GNU `fallthrough` attribute are typed and kept
+the same way, as the arguments `index` of `fallthrough` (`attr`; GCC 14
+types them as it types `assume`'s, then warns that the attribute has
+them, #544). -/
+def keepAssumeArg (index : Nat) (x : ElabM AExpr) (attr : String := "assume") : ElabM Unit := do
   let keep : ElabM Unit := do
     let s0 ← get
     -- (The declarations in it are kept as written, `State.declaredTypesAll`.)
@@ -724,7 +727,7 @@ def keepAssumeArg (index : Nat) (x : ElabM AExpr) : ElabM Unit := do
       match (evalIntConstExpr (← get) r.toAstConst).run false with
       | .ok (v, _) => pure (some v)
       | .error _ => pure none
-    keepWritten (.attrExpr "assume" index r v?)
+    keepWritten (.attrExpr attr index r v?)
   recovering keep (pure ())
 
 /-- Each argument of a GNU `assume` attribute (`args`), typed by `H.raw`
@@ -1568,6 +1571,48 @@ def prototypeBindings (s : State) : Array (String × QualType) := Id.run do
       if let some (.local u t) := s.ordinary.findAt? d n then out := out.push (u, t)
     d := d - 1
   return out
+
+/-- The type `t` with the alignment `al` of an `aligned` attribute at the
+start of a parenthesised declarator that does not hold just a name (#543):
+GCC 14 and 11 give it to the type the declarator derives from, as a
+typedef's `aligned` does (`Quals.align`; the last one there wins, and it
+may lower the alignment of an aligned typedef's type to the type's own):
+`int (__attribute__((aligned(32))) *p)` is a pointer to an `int` aligned
+to 32 (`__alignof__ (*p)` 32, `__alignof__ (p)` 8), `int
+(__attribute__((aligned(32))) a[2])` an array of such `int`s (rejected:
+"alignment of array elements is greater than element size"), and `int
+(__attribute__((aligned(32))) f(void))` a function returning one
+(`__alignof__ (f())` 32, `__alignof__ (f)` 1). On a function type its
+alignment shows nowhere GCC's black-box tests reach (`void
+(__attribute__((aligned(32))) *fp)(void)`: `__alignof__ (*fp)` and
+`sizeof (*fp)` are 1, `fp` is compatible with `void (*)(void)` and may be
+redeclared without it), and it is dropped. Not supported: lowering the
+alignment below the type's own, `void` or another incomplete type (a later
+`void g(void) {}` then has "conflicting types" in GCC), and a variably
+modified type. -/
+def parenAlignedType (t : QualType) (al : Nat) (pos : SrcPos) : ElabM QualType := do
+  if t.ty matches .function _ then return t
+  let some natural := (← layoutOf? t.ty).map (·.align)
+    | fail pos "unsupported.attribute"
+        "attribute 'aligned' at the start of a parenthesised declarator, on an incomplete or variably modified type, is not supported"
+  if al < natural then
+    fail pos "unsupported.attribute"
+      s!"attribute 'aligned' at the start of a parenthesised declarator, lowering the alignment of '{← showType t}' to {al}, is not supported"
+  return t.withAlign (if al == natural then 0 else al)
+
+/-- The attributes of a declaration among `ai`, at the start of a
+parenthesised declarator that derives a pointer first, where they
+appertain to a type (`startsWithPointer`): GCC 14 ignores them there, with
+a warning (#543). -/
+def warnDeclAttrsOnType (ai : AttrInfo) (pos : SrcPos) : ElabM Unit := do
+  let names : List (Bool × String) :=
+    [(ai.sectionName.isSome, "section"), (ai.aliasOf.isSome, "alias"), (ai.weak, "weak"),
+     (ai.visibility.isSome, "visibility"), (ai.used, "used"), (ai.alwaysInline, "always_inline"),
+     (ai.noinline, "noinline"), (ai.gnuInline, "gnu_inline"), (ai.tlsModel.isSome, "tls_model"),
+     (ai.common.isSome, if ai.common == some false then "nocommon" else "common"),
+     (ai.transparentUnion.isSome, "transparent_union")]
+  for (present, n) in names do
+    if present then warn pos "attr.ignored" s!"'{n}' attribute does not apply to types"
 
 mutual
 
@@ -2596,9 +2641,34 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
     -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
     let t ← applyMayAlias t ai.mayAlias
+    -- An `aligned` there (#543; GCC 14 and 11, black-box tests) applies to
+    -- the declared entity when the parentheses hold just its name
+    -- (`int (__attribute__((aligned(32))) x);`, also in more parentheses),
+    -- but not to a function, which GCC leaves as it was (`void
+    -- (__attribute__((aligned(32))) g)(void);` gives `__alignof__ (g)` 1, and
+    -- an `aligned (4)` elsewhere on it 4); otherwise it applies to the type
+    -- the declarator derives from, as a typedef's does (`parenAlignedType`:
+    -- `int (__attribute__((aligned(32))) *p)` is a pointer to an `int`
+    -- aligned to 32, `__alignof__ (p)` 8).
+    let named := match d with | .mk ptrs dd' => ptrs.isEmpty && isDirectName dd'
+    let (t, ai) ← if named then
+        if t.ty matches .function _ then pure (t, { ai with aligned := none, lastAligned := none })
+        else pure (t, ai)
+      else match ai.lastAligned with
+        | some al => pure (← parenAlignedType t al l.pos, { ai with aligned := none, lastAligned := none })
+        | none => pure (t, ai)
     let r ← declaratorWith H t d site (pas, dp) ownDef
+    if startsWithPointer d then
+      -- The attributes there appertain to a type: GCC ignores those of a
+      -- declaration, with a warning (`int (__attribute__((weak)) *p);`
+      -- declares a `p` that is not weak; #543). Before a function or an
+      -- array declarator they apply to the declaration (`void
+      -- (__attribute__((weak)) g(void));` declares a weak `g`).
+      warnDeclAttrsOnType ai l.pos
+      warnTypeNoreturns ai.noreturns
+      return r
     let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
-    if startsWithPointer d || (match d with | .mk _ dd' => hasSuffixAttrs dd') then
+    if (match d with | .mk _ dd' => hasSuffixAttrs dd') then
       warnTypeNoreturns ai.noreturns
       return r
     return r.addNoreturns ai.noreturns
