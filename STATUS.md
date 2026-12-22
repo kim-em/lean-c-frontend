@@ -864,6 +864,36 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps every designator with its span, a written
+  `else ;`, a sole `void` parameter and `return` of a `void` expression;
+  the coverage check checks initialisers' items and statements** (#527,
+  milestone 18; in place in typed source tree version 1, from the commit
+  that makes it; docs/AST.md, *The typed source tree*, *The coverage
+  check*). Each designator of an initialiser list's item (`member`,
+  `index`, `range`) and of `__builtin_offsetof` (`member`, `index`) has a
+  new `span` field, its tokens as written (from its `.` or `[` to its
+  name or `]`; for offsetof's first designator, its identifier): `[2]`
+  in `{ [2] = 7 }` had none of its own, nor had `.b` in `{ .b = 1 }`. The
+  statement `ite` has `e` `null` when no `else` is written; a written
+  `else ;` is a `null` statement, as both were before. A `voidParam` part
+  is now kept for every sole `void` parameter, `(void)` as well as `(V)`,
+  so that C23's `()`, the same function type, is told from `(void)`.
+  `return e;` of an expression of type `void` in a function returning
+  `void` (GNU) is a `ret` with that expression, not a `seq` of `e;` and
+  `return;` (lowering still makes those two statements, in a block
+  without objects). `--emit=typed-coverage` now requires, of each braced
+  list, the tree's list at its span to have as many items, each item its
+  designators (span, kind, member name, the spans of their expressions)
+  and its initialiser at its span; offsetof's designators in its node; a
+  sole `void` parameter's `voidParam`; and each statement with an
+  expression to be a statement of its kind with that expression (an `if`
+  with or without its `else`, `while`, `do`, `switch`, `for` by its
+  condition or step, `return e;`, an expression statement, a computed
+  `goto`). Statements without an expression are counted as left out:
+  the tree's statements have no spans. The typed-tree JSON codec,
+  `tests/json/typed_schema.py` and docs/typed-source.schema.json have the
+  new fields. The AST, its JSON and every other output are unchanged;
+  WellTyped and the proofs are not touched.
 - **The typed source tree keeps each declaration's typedef names, a
   redeclaration's too, the parentheses of declarators and the parameter
   declarations as written; the coverage check checks the declarators**

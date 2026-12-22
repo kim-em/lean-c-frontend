@@ -120,11 +120,11 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .offsetof t ds xs v => do
     key "operand"; typeRef t
     key "designators"; wArr ds fun d => match d with
-      | .member n p => do
+      | .member n p sp => do
         kindObj "member"; key "name"; wStr n
         key "path"; wArr p fun (c, i) => do openObj "composite"; wNat c; key "index"; wNat i; close
-        close
-      | .index i => do kindObj "index"; key "value"; wInt i; close
+        key "span"; wSpan sp; close
+      | .index i sp => do kindObj "index"; key "value"; wInt i; key "span"; wSpan sp; close
     key "indices"; wArr xs wExpr; e "value" v
   | .typesCompatible a b ab bb v => do
     let bounds (k : String) (bs : Array (String × Expr)) : EncM Unit := do
@@ -305,11 +305,12 @@ partial def wInit : Init → EncM Unit
     wArr items fun (.mk ds p x o) => do
       openObj "designators"
       wArr ds fun
-        | .member n l => do kindObj "member"; key "name"; wStr n; key "loc"; wPos l; close
-        | .index e v => do kindObj "index"; key "e"; wExpr e; key "value"; wNat v; close
-        | .range lo hi a b => do
+        | .member n l sp => do
+          kindObj "member"; key "name"; wStr n; key "loc"; wPos l; key "span"; wSpan sp; close
+        | .index e v sp => do kindObj "index"; key "e"; wExpr e; key "value"; wNat v; key "span"; wSpan sp; close
+        | .range lo hi a b sp => do
           kindObj "range"; key "lo"; wExpr lo; key "hi"; wExpr hi; key "loValue"; wNat a
-          key "hiValue"; wNat b; close
+          key "hiValue"; wNat b; key "span"; wSpan sp; close
       key "path"; wArr p fun (lo, hi) => do openObj "lo"; wNat lo; key "hi"; wNat hi; close
       key "init"; wInit x
       match o with
@@ -333,7 +334,9 @@ partial def wStmt : Stmt → EncM Unit
   | .block sc body => do kindObj "block"; key "scope"; wNat sc; key "body"; wArr body wStmt; close
   | .seq body => do kindObj "seq"; key "body"; wArr body wStmt; close
   | .declare d => do kindObj "declare"; key "decl"; wDecl d; close
-  | .ite c t e => do kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wStmt e; close
+  | .ite c t e => do
+    -- (`null` when no `else` is written, #527.)
+    kindObj "ite"; key "c"; wExpr c; key "t"; wStmt t; key "e"; wOpt wStmt e; close
   | .while c b => do kindObj "while"; key "c"; wExpr c; key "body"; wStmt b; close
   | .doWhile b c => do kindObj "doWhile"; key "body"; wStmt b; key "c"; wExpr c; close
   | .for c s b i => do
@@ -716,16 +719,16 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
     let desig (j : Json) : DecM OffsetofDesignator := do
       match ← kindOf j "an offsetof designator" with
       | "member" =>
-        let fs ← fields j "an offsetof designator" #["kind", "name", "path"]
-        return .member (← fld fs "name" decStr) (← fld fs "path" (decArrayOf step))
+        let fs ← fields j "an offsetof designator" #["kind", "name", "path", "span"]
+        return .member (← fld fs "name" decStr) (← fld fs "path" (decArrayOf step)) (← fld fs "span" decSpan)
       | "index" =>
-        let fs ← fields j "an offsetof designator" #["kind", "value"]
-        return .index (← fld fs "value" decInt)
+        let fs ← fields j "an offsetof designator" #["kind", "value", "span"]
+        return .index (← fld fs "value" decInt) (← fld fs "span" decSpan)
       | k => fail s!"unknown offsetof designator kind \"{k}\""
     let ds ← fld fs "designators" (decArrayOf desig)
     let xs ← fld fs "indices" (decArrayOf decExpr)
-    if xs.size != (ds.filter (· matches .index _)).size then
-      within ".indices" (fail s!"{xs.size} index expressions for {(ds.filter (· matches .index _)).size} index designators")
+    if xs.size != (ds.filter (· matches .index ..)).size then
+      within ".indices" (fail s!"{xs.size} index expressions for {(ds.filter (· matches .index ..)).size} index designators")
     return .offsetof (← fld fs "operand" decTypeRef) ds xs (← e "value")
   | "typesCompatible" =>
     let bound (j : Json) : DecM (String × Expr) := do
@@ -1047,17 +1050,17 @@ partial def decInit (j : Json) : DecM Init := do
       let w := "a designator"
       match ← kindOf j w with
       | "member" =>
-        let fs ← fields j w #["kind", "name", "loc"]
-        return .member (← fld fs "name" decStr) (← fld fs "loc" decPos)
+        let fs ← fields j w #["kind", "name", "loc", "span"]
+        return .member (← fld fs "name" decStr) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
       | "index" =>
-        let fs ← fields j w #["kind", "e", "value"]
-        return .index (← fld fs "e" decExpr) (← fld fs "value" decNat)
+        let fs ← fields j w #["kind", "e", "value", "span"]
+        return .index (← fld fs "e" decExpr) (← fld fs "value" decNat) (← fld fs "span" decSpan)
       | "range" =>
-        let fs ← fields j w #["kind", "lo", "hi", "loValue", "hiValue"]
+        let fs ← fields j w #["kind", "lo", "hi", "loValue", "hiValue", "span"]
         let a ← fld fs "loValue" decNat
         let b ← fld fs "hiValue" decNat
         if b < a then fail "an empty range designator"
-        return .range (← fld fs "lo" decExpr) (← fld fs "hi" decExpr) a b
+        return .range (← fld fs "lo" decExpr) (← fld fs "hi" decExpr) a b (← fld fs "span" decSpan)
       | k => within ".kind" (fail s!"unknown designator kind \"{k}\"")
     let step (j : Json) : DecM (Nat × Nat) := do
       let fs ← fields j "a step of an item's path" #["lo", "hi"]
@@ -1122,7 +1125,9 @@ partial def decStmt (j : Json) : DecM Stmt := do
   | "declare" =>
     let fs ← fields j w #["kind", "decl"]
     return .declare (← fld fs "decl" decDecl)
-  | "ite" => let fs ← fields j w #["kind", "c", "t", "e"]; return .ite (← e fs "c") (← s fs "t") (← s fs "e")
+  | "ite" =>
+    let fs ← fields j w #["kind", "c", "t", "e"]
+    return .ite (← e fs "c") (← s fs "t") (← fld fs "e" (decOpt decStmt))
   | "while" => let fs ← fields j w #["kind", "c", "body"]; return .while (← e fs "c") (← s fs "body")
   | "doWhile" => let fs ← fields j w #["kind", "body", "c"]; return .doWhile (← s fs "body") (← e fs "c")
   | "for" =>

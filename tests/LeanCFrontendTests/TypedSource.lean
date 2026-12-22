@@ -2277,10 +2277,10 @@ def attrArgs : TestCase := keptLowered "#508: attribute arguments are kept"
   -- (`Q`'s `typeName`, the type its typedef gives it as written, spans
   -- its init-declarator; the `modeBase`, the `int` the mode replaces,
   -- the attribute, #518; and each parameter declaration, `int` and
-  -- `void *`, #524.)
+  -- `void *`, #524; `k`'s sole `void` parameter, #527.)
   let want := #["param ? ?: null (some (4, 4))", "attrExpr alloc_size 0: intConst (some (11, 11)) 1",
     "typeName ? ?: Q (some (18, 27))", "modeBase ? ?: ? (some (22, 25))", "attrName mode 0: QI (some (24, 24))",
-    "param ? ?: null (some (32, 33))", "attrName malloc 0: fr (some (47, 47))",
+    "param ? ?: null (some (32, 33))", "voidParam ? ?: ? (some (40, 40))", "attrName malloc 0: fr (some (47, 47))",
     "attrExpr malloc 1: intConst (some (49, 49)) 1"]
   let got := writtenPartsOf j
   if got != want then some s!"kept {got}" else none
@@ -2880,6 +2880,228 @@ def declaratorsKept : TestCase :=
         | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
       return none }
 
+/-- `j` with `f` applied to each of its objects, inner ones first. -/
+partial def mapObjects (f : Array (String × Json) → Array (String × Json)) : Json → Json
+  | .obj fs => .obj (f (fs.map fun (k, v) => (k, mapObjects f v)))
+  | .arr xs => .arr (xs.map (mapObjects f))
+  | j => j
+
+/-- The object `fs` with its member `k` set to `v`. -/
+def setField (fs : Array (String × Json)) (k : String) (v : Json) : Array (String × Json) :=
+  fs.map fun (k', v') => if k' == k then (k, v) else (k', v')
+
+/-- `j` with `f` applied to the designators of each item and each
+`__builtin_offsetof` node. -/
+def mapDesignators (f : Array Json → Array Json) : Json → Json :=
+  mapObjects fun fs => match field fs "designators" with
+    | some (.arr ds) => setField fs "designators" (.arr (f ds))
+    | _ => fs
+
+/-- What the check finds on the tree of `src` (in the environment `e`)
+whose JSON `f` changes: a tree deliberately broken, which decodes. -/
+def brokenJsonGaps (src : String) (f : Json → Json) (e : Env := env) : Except String (Array String) := do
+  let (toks, _) := Syntax.lex e.dialect "<input>" src
+  let (tu, ds) := Syntax.parse e.dialect toks true
+  if ds.any (·.severity == .error) then throw "does not parse"
+  let t ← match typeSource e src with
+    | .error ds => throw s!"diagnostics: {ds.toList.map (·.render)}"
+    | .ok t => pure t
+  let j ← match Json.parse (TypedSource.JsonCodec.encodeString t.program) with
+    | .ok j => pure j
+    | .error e => throw s!"the encoding is not JSON: {e}"
+  match TypedSource.JsonCodec.decodeString (f j).render with
+  | .error e => throw s!"the broken tree does not decode: {e.msg}"
+  | .ok p => return (TypedSource.Coverage.check toks tu p).gaps.map (·.kind)
+
+/-- The AST of `src`'s program in the environment `e`, as `astOf`. -/
+def astOfIn (e : Env) (src : String) : Except String String :=
+  match elaborate e src with
+  | .error _ => .error s!"{src}: does not elaborate"
+  | .ok p =>
+    let parts := (Ast.JsonCodec.encodeString p.program).splitOn "\"sha256\":\""
+    .ok (parts.head! ++ String.join (parts.tail!.map fun x => (x.drop 64).toString))
+
+/-- #527: every designator of an initialiser (static, automatic, nested,
+of a compound literal, of a compound literal as an initialiser) and of
+`__builtin_offsetof` is kept with its own span, its kind and its member's
+name; a written `else ;` is told from an omitted `else`; C23's `(void)`
+from `()` (`WrittenPart.voidParam`); and `return g();` of a `void` `g`
+from `g(); return;`. Lowering drops them: the AST is that of the program
+without them. The check passes on the frontend's own trees, and finds
+what a deliberately broken tree lacks (designators without their spans,
+dropped, renamed or moved to another item; an item's initialiser moved
+to another; an `else` dropped or added; the `voidParam` dropped; a
+statement of another kind), and what the tree of a source of the same
+tokens' shape without the construct lacks. -/
+def designatorsKept : TestCase :=
+  { name := "#527: designators with their spans, a written empty else and (void) are kept",
+    run := pure <| Id.run do
+      let decls := "struct S { int a, b; int c[3]; struct { int x, y; } in; };\n" ++
+        "struct T { struct S s; int n; };\n"
+      let statics := decls ++ "int x[4] = { [2] = 7 };\nstruct S s = { .b = 1, .c[1] = 2, .in.y = 3 };\n" ++
+        "int r[10] = { [1 ... 3] = 4, [5] = 1, 9 };\n" ++
+        "struct S arr[2] = { [1].c = { [0 ... 1] = 5 }, [0] = { .in = { .x = 1 } } };\n" ++
+        "struct T t = { .s = { .c = { [2] = 1 }, .in.x = 2 }, .n = 3 };\n" ++
+        "struct S *ps = &(struct S){ .b = 2, .c[0 ... 1] = 1 };\n" ++
+        "unsigned long o = __builtin_offsetof(struct S, c[2]) + __builtin_offsetof(struct S, in.y);\n"
+      let autos := decls ++ "int g;\nvoid f(int k) {\n  struct S l = { .a = k, .c = { [2] = k } };\n" ++
+        "  struct S *p = &(struct S){ .b = 2, .in = { .y = k } };\n" ++
+        "  struct S m = (struct S){ .c[1] = k, .a = 1 };\n" ++
+        "  int q[6] = { [0 ... 2] = g++, [4] = k };\n" ++
+        "  (void)l; (void)p; (void)m; (void)q;\n" ++
+        "  if (k) g = 1; else ;\n  if (k) g = 2;\n  if (k) ; else if (g) ; else { }\n}\n"
+      let voids := "void a(void); int (*fp)(void); int n = sizeof(int (*)(void)); void d(void) { }\n" ++
+        "typedef void V; void v(V);\n"
+      for (own, e) in #[(statics, env), (autos, env), (voids, env), (voids, c23),
+                        ("void b(); void b(void); void c() { }\n", c23)] do
+        match coverageGaps own own e with
+        | .error err => return some s!"{own}: {err}"
+        | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
+      -- Each designator with its span (the tokens from its `.` or `[`).
+      match typedJson statics with
+      | .error err => return some err
+      | .ok j =>
+        let got := (objects j).filterMap fun fs =>
+          match field fs "designators" with
+          | some (.arr ds) => if ds.isEmpty then none else
+            some (ds.map fun d => match d with
+              | .obj o => ((field o "kind").getD .null, spanOf o)
+              | _ => (.null, none))
+          | _ => none
+        let firstOf := got.filterMap (·[0]?)
+        -- (`int x[4] = { [2] = 7 };`: `[2]` is tokens 45-47 of the file.)
+        if !firstOf.any (· == (.str "index", some (45, 47))) then return some s!"designators: {repr got}"
+        if got.any (·.any (·.2.isNone)) then return some s!"a designator without a span: {repr got}"
+      -- `else ;` and no `else`; `(void)` and C23's `()`.
+      match typedJson "int g; void f(int k) { if (k) g = 1; else ; if (k) g = 2; }\n" with
+      | .error err => return some err
+      | .ok j =>
+        let elses := (ofKind' j "ite").map (field · "e")
+        if elses != #[some (.obj #[("kind", .str "null")]), some .null] then return some s!"else: {repr elses}"
+      match typedJson "void g(void); void f(void) { return g(); }\n" with
+      | .error err => return some err
+      | .ok j =>
+        let rets := (ofKind' j "ret").map fun fs => (field fs "e").map (· != .null)
+        if rets != #[some true] then return some s!"return g(): {repr rets}"
+      for (src, n) in #[("void f(void);\n", 1), ("void f();\n", 0)] do
+        match typeSource c23 src with
+        | .error _ => return some s!"{src}: does not type"
+        | .ok t =>
+          let k := (t.program.writtenParts.filter (· matches .voidParam ..)).size
+          if k != n then return some s!"{src}: {k} voidParam parts"
+      -- Lowering drops them.
+      for (e, a, b) in #[(env, "int g; void f(int k) { if (k) g = 1; else ; }\n",
+                                "int g; void f(int k) { if (k) g = 1;        }\n"),
+                         (c23, "void f(void); void h(void) { }\n", "void f(    ); void h(    ) { }\n"),
+                         -- (`return g();`, which lowering makes `{ g(); return; }`.)
+                         (env, "void g(void); void f(void) { return g(); }\n",
+                               "void g(void); void f(void) {       {g();return;} }\n")] do
+        match astOfIn e a, astOfIn e b with
+        | .ok x, .ok y => if x != y then return some s!"{a}: the AST is not that of {b}"
+        | .error err, _ | _, .error err => return some err
+      -- Broken trees.
+      let zeroSpan : Json → Json := mapDesignators (·.map fun
+        | .obj o => .obj (setField o "span" (.arr #[.num 0, .num 0]))
+        | d => d)
+      -- (Of an item: an offsetof node's index designators must have their
+      -- expressions, which the decoder checks.)
+      let dropLast : Json → Json := mapObjects fun fs => match field fs "designators", field fs "path" with
+        | some (.arr ds), some _ => setField fs "designators" (.arr ds.pop)
+        | _, _ => fs
+      let renamed : Json → Json := mapDesignators (·.map fun
+        | .obj o => if field o "kind" == some (.str "member") then .obj (setField o "name" (.str "b")) else .obj o
+        | d => d)
+      -- (The first item's designators moved to the second.)
+      let moved : Json → Json := mapObjects fun fs => match field fs "items" with
+        | some (.arr items) =>
+          match (items[0]? : Option Json), (items[1]? : Option Json) with
+          | some (Json.obj i0), some (Json.obj i1) =>
+            match field i0 "designators", field i1 "designators" with
+            | some d0, some d1 => setField fs "items"
+                (.arr ((items.set! 0 (.obj (setField i0 "designators" d1))).set! 1 (.obj (setField i1 "designators" d0))))
+            | _, _ => fs
+          | _, _ => fs
+        | _ => fs
+      let noElse : Json → Json := mapObjects fun fs =>
+        if field fs "kind" == some (.str "ite") then setField fs "e" .null else fs
+      let anElse : Json → Json := mapObjects fun fs =>
+        if field fs "kind" == some (.str "ite") && field fs "e" == some .null then
+          setField fs "e" (.obj #[("kind", .str "null")]) else fs
+      let ifs := "int g; void f(int k) { if (k) g = 1; else ; if (k) g = 2; }\n"
+      -- (The first item's initialiser moved to the second; a statement's
+      -- kind changed.)
+      let movedInit : Json → Json := mapObjects fun fs => match field fs "items" with
+        | some (.arr items) =>
+          match (items[0]? : Option Json), (items[1]? : Option Json) with
+          | some (Json.obj i0), some (Json.obj i1) =>
+            match field i0 "init", field i1 "init" with
+            | some x0, some x1 => setField fs "items"
+                (.arr ((items.set! 0 (.obj (setField i0 "init" x1))).set! 1 (.obj (setField i1 "init" x0))))
+            | _, _ => fs
+          | _, _ => fs
+        | _ => fs
+      let rekind (a b : String) : Json → Json := mapObjects fun fs =>
+        if field fs "kind" == some (.str a) && (field fs "span").isNone then setField fs "kind" (.str b) else fs
+      let loops := "void g(void); void f(int k) { while (k) k--; g(); return g(); }\n"
+      let broken : Array (String × (Json → Json) × String × Env) := #[
+        (statics, zeroSpan, "index designator", env), (statics, zeroSpan, "member designator", env),
+        (statics, zeroSpan, "range designator", env),
+        (autos, zeroSpan, "index designator", env), (autos, zeroSpan, "member designator", env),
+        (autos, zeroSpan, "range designator", env),
+        (statics, dropLast, "index designator", env), (statics, dropLast, "member designator", env),
+        (decls ++ "struct S s = { .a = 1 };\n", renamed, "member designator", env),
+        (decls ++ "unsigned long o = __builtin_offsetof(struct S, a);\n", renamed, "member designator", env),
+        (decls ++ "unsigned long o = __builtin_offsetof(struct S, c[1]);\n", zeroSpan, "index designator", env),
+        ("int x[4] = { [1] = 1, 2 };\n", moved, "index designator", env),
+        ("void f(void) { int x[4] = { [1] = 1, 2 }; (void)x; }\n", moved, "index designator", env),
+        (ifs, noElse, "if statement with else", env), (ifs, anElse, "if statement without else", env),
+        ("int x[2] = { 1, 2 };\n", movedInit, "initialiser of an item", env),
+        (decls ++ "void f(int k) { struct S l = { .a = k, .b = 2 }; (void)l; }\n", movedInit,
+         "initialiser of an item", env),
+        (loops, rekind "while" "doWhile", "while statement", env),
+        (loops, rekind "ret" "expr", "return statement", env),
+        (loops, rekind "expr" "ret", "expression statement", env)]
+      for (src, f, k, e) in broken do
+        match brokenJsonGaps src f e with
+        | .error err => return some s!"{src}: {err}"
+        | .ok gs => if !gs.contains k then return some s!"{src}: found {gs}, not {k}"
+      let noVoid := mapParts fun | .voidParam .. => none | p => some p
+      -- (Without its part, `(V)` is taken as a parameter of a typedef name:
+      -- one the function type does not have.)
+      for (src, k) in #[("void f(void);\n", "sole void parameter"),
+                        ("int n = sizeof(int (*)(void));\n", "sole void parameter"),
+                        ("void d(void) { }\n", "sole void parameter"), ("typedef void V; void v(V);\n", "parameter")] do
+        match brokenGaps src noVoid with
+        | .error err => return some s!"{src}: {err}"
+        | .ok gs => if !gs.contains k then return some s!"{src}: found {gs}, not {k}"
+      -- Trees of sources of the same tokens' shape without the construct.
+      let cases : Array (String × String × String × Env) := #[
+        ("int a[3] = { [1] = 2 };\n", "int a[3] = { 1 , 1 , 2 };\n", "items of a braced initialiser", env),
+        (decls ++ "struct S s = { .a = 1 };\n", decls ++ "struct S s = { .b = 1 };\n", "member designator", env),
+        ("int a[4] = { [1 ... 2] = 3 };\n", "int a[4] = { [1] = 2 , 3 };\n", "items of a braced initialiser", env),
+        ("int a[4] = { [1 ... 2] = 3 };\n", "int a[4] = { [1] = (3) };\n", "range designator", env),
+        ("int a[4] = { [1] = (3) };\n", "int a[4] = { [1 ... 1] = 3 };\n", "index designator", env),
+        (decls ++ "struct T t = { .s = { .a = 1 } };\n", decls ++ "struct T t = { .s = { .b = 1 } };\n",
+         "member designator", env),
+        (decls ++ "void f(void) { struct S *p = &(struct S){ .a = 1 }; (void)p; }\n",
+         decls ++ "void f(void) { struct S *p = &(struct S){ .b = 1 }; (void)p; }\n", "member designator", env),
+        (decls ++ "void f(void) { struct S m = (struct S){ .a = 1 }; (void)m; }\n",
+         decls ++ "void f(void) { struct S m = (struct S){ .b = 1 }; (void)m; }\n", "member designator", env),
+        (decls ++ "unsigned long o = __builtin_offsetof(struct S, in.x);\n",
+         decls ++ "unsigned long o = __builtin_offsetof(struct S, in.y);\n", "member designator", env),
+        ("void f(int x) { if (x) ; else ; }\n", "void f(int x) { if (x) ; ;    ; }\n", "if statement with else", env),
+        ("void f(int x) { if (x) ; ;    ; }\n", "void f(int x) { if (x) ; else ; }\n", "if statement without else", env),
+        ("void f(int x) { while (x) ; }\n", "void f(int x) { if    (x) ; }\n", "while statement", env),
+        ("void f(int x) { switch (x) ; }\n", "void f(int x) { while  (x) ; }\n", "switch statement", env),
+        ("void f(int x) { for (; x; ) ; }\n", "void f(int x) { for (x; ; ) ; }\n", "for statement", env),
+        ("void f(void);\n", "void f(    );\n", "sole void parameter", c23),
+        ("int (*f)(void);\n", "int (*f)(    );\n", "sole void parameter", c23)]
+      for (a, b, k, e) in cases do
+        match coverageGaps a b e with
+        | .error err => return some s!"{a}: {err}"
+        | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
+      return none }
+
 /-- The argument of GCC's `assume` attribute is kept, typed (#520), and
 lowering drops it: the AST of each program is the AST of the program with
 the argument replaced by `1` (padded, so that the positions after it are
@@ -3002,6 +3224,6 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

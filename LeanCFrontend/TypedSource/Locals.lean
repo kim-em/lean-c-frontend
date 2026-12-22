@@ -234,7 +234,8 @@ def Stmt.collect (cur : Nat) (c : Collected) : Stmt → Collected
     let depth := c.depth
     (body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect s c x) (c.enter s)).leave depth
   | .seq body => body.attach.foldl (fun c ⟨x, _⟩ => Stmt.collect cur c x) c
-  | .ite e a b => Stmt.collect cur (Stmt.collect cur (Expr.collect cur c e) a) b
+  | .ite e a (some b) => Stmt.collect cur (Stmt.collect cur (Expr.collect cur c e) a) b
+  | .ite e a none => Stmt.collect cur (Expr.collect cur c e) a
   | .while e s | .switch e s => Stmt.collect cur (Expr.collect cur c e) s
   | .doWhile s e => Expr.collect cur (Stmt.collect cur c s) e
   | .for e st s _ =>

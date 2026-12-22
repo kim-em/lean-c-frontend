@@ -235,7 +235,7 @@ partial def stmt (f : Renaming) : TypedSource.Stmt → TypedSource.Stmt
   | .initObject n t i => .initObject n t (initT f i)
   | .block sc body => .block sc (body.map (stmt f))
   | .seq body => .seq (body.map (stmt f))
-  | .ite c t e => .ite (expr f c) (stmt f t) (stmt f e)
+  | .ite c t e => .ite (expr f c) (stmt f t) (e.map (stmt f))
   | .while c b => .while (expr f c) (stmt f b)
   | .doWhile b c => .doWhile (stmt f b) (expr f c)
   | .for c s b i => .for (c.map (expr f)) (s.map (expr f)) (stmt f b) i

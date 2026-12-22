@@ -80,12 +80,29 @@ must have its `WrittenPart.param`, with its identifier, a type of its
 declarator's derivation, the type the adjustment gives, and the
 qualifiers the function type drops (`paramDecl`).
 
+The initialisers and statements are checked too (#527): each braced list
+must have, in the tree's list with its span (`Index.lists`), as many items,
+each with its designators (`DesigKey`: each designator's span, its kind,
+a member's name, the spans of its expressions) and its initialiser at its
+span (`ItemKey`); so must `__builtin_offsetof`'s designators in its node.
+The tree's statements have no spans, so each statement with an expression
+is found by that expression's span (`stmtKind`): an `if` by its
+condition's, with its `else` if one is written (`Stmt.ite`'s `none`, or a
+`null` statement for `else ;`), `while`, `do`, `switch`, `for` (its
+condition, or else its step), `return e;`, an expression statement and a
+computed `goto`; each must be a statement of that kind with that
+expression. A sole `void` parameter, `(void)` or `(V)`, must have its
+`WrittenPart.voidParam` (C23's `()` has none). A statement without an
+expression is counted as left out (`noSpan`).
+
 What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not
 expressions of the program (`format (printf, 1, 2)`, `nonnull (1)`,
 `access (read_only, 1)`, `cleanup`'s, which typing refuses), and of
 statement attributes but `assume`, whose arguments typing types and keeps
-(`WrittenPart.attrExpr`, #520), and the
+(`WrittenPart.attrExpr`, #520), the statements without an expression (a
+label, `case`, `default`, a compound or null statement, `goto`, `break`,
+`continue`, `return;`, a `for` without a condition or a step), and the
 keywords and punctuation of statements, declarators and specifiers,
 which have no spans of their own: they are implied by the node (a
 `Stmt`, a type) they give, but for those checked above.
@@ -358,6 +375,68 @@ instance : Coe Span Key := ⟨Key.mk⟩
 an assembler name), which a construct may need beside `text`. -/
 def textTag (owner : String) (index : Nat) : String := s!"text {owner} {index}"
 
+/-- A designator as written, the tree's (`Designator`,
+`OffsetofDesignator`) or the syntax tree's, as the check compares them
+(#527): its span, its kind (`.name` with the member's name, `[]` or
+`[...]`), and the spans of its expressions (an offsetof index
+designator's is its node's `indices`'). -/
+structure DesigKey where
+  span : Span
+  kind : String
+  exprs : Array Span := #[]
+  deriving BEq
+
+def DesigKey.ofDesignator : Designator → DesigKey
+  | .member n _ sp => { span := sp, kind := "." ++ n }
+  | .index e _ sp => { span := sp, kind := "[]", exprs := #[e.span] }
+  | .range lo hi _ _ sp => { span := sp, kind := "[...]", exprs := #[lo.span, hi.span] }
+
+def DesigKey.ofSyntax : Syntax.Designator → DesigKey
+  | .field l n => { span := .ofPair l.first l.last, kind := "." ++ n }
+  | .index l x => { span := .ofPair l.first l.last, kind := "[]", exprs := #[spanOfLoc x.loc] }
+  | .range l a b =>
+    { span := .ofPair l.first l.last, kind := "[...]", exprs := #[spanOfLoc a.loc, spanOfLoc b.loc] }
+where spanOfLoc (l : Loc) : Span := .ofPair l.first l.last
+
+/-- An item of a braced list as written, as the check compares them
+(#527): its designators, and the span of its initialiser (an expression's,
+or the braces' of a list, or the compound literal's that GCC takes as
+one), none for one without (`Init.none`, `Init.steps`). -/
+structure ItemKey where
+  designators : Array DesigKey
+  init : Array Span
+  deriving BEq
+
+/-- The span of an item's initialiser (`ItemKey.init`): for the split read
+of a compound literal that a later designator overrides in part
+(`Elab.splitWrittenForm`, a list without a span of its own), that of the
+literal its reads read. -/
+def initSpans : Init → Array Span
+  | .expr e _ | .scalar e _ _ _ | .rangeValue _ e _ | .string e _ _ => #[e.span]
+  | i@(.list _ _ sp) =>
+    if sp != {} then #[sp] else
+    foldSrcInit (fun acc e => if e.ownNode matches .compoundLit .. then acc.push e.span else acc)
+      (fun acc _ => acc) #[] i
+  | .empty _ _ sp | .compound _ _ sp _ => #[sp]
+  | .none | .steps _ => #[]
+
+def ItemKey.ofItem (it : InitItem) : ItemKey :=
+  { designators := it.designators.map DesigKey.ofDesignator, init := initSpans it.init }
+
+/-- The designators of `__builtin_offsetof` as written (`ExprNode.offsetof`),
+each index designator with the span of its expression, the next of
+`indices`. -/
+def DesigKey.ofOffsetof (ds : Array OffsetofDesignator) (indices : Array Expr) : Array DesigKey := Id.run do
+  let mut out := Array.mkEmpty ds.size
+  let mut k := 0
+  for d in ds do
+    match d with
+    | .member n _ sp => out := out.push { span := sp, kind := "." ++ n }
+    | .index _ sp =>
+      out := out.push { span := sp, kind := "[]", exprs := (indices[k]?.map (·.span)).toArray }
+      k := k + 1
+  return out
+
 /-- A parameter declaration as written (`WrittenPart.param`). -/
 structure ParamPart where
   name : Option String
@@ -405,6 +484,12 @@ structure Index where
   object's, a function's, a parameter's, a typedef name's, by the
   position of its identifier in each of its declarations). -/
   declNames : Std.HashMap SrcPos (Array String) := {}
+  /-- The items of each braced list (`Init.list`, and empty braces), by the
+  span of its braces: each one's designators and its initialiser's span
+  (#527); and the designators of each `__builtin_offsetof` node, by its
+  span. -/
+  lists : Std.HashMap Key (Array (Array ItemKey)) := {}
+  offsetofs : Std.HashMap Key (Array (Array DesigKey)) := {}
   names : Std.HashSet String := {}
 
 namespace Index
@@ -451,14 +536,22 @@ def addTypes (ix : Index) (sp : Span) (qs : Array QualType) (always : Bool := fa
   let ix := { ix with types := {} }
   { ix with types := appendAt m (Key.mk sp) qs }
 
+/-- The designators of the items `items` of the braced list at `sp`
+(`lists`). -/
+def addList (ix : Index) (sp : Span) (items : Array InitItem) : Index :=
+  let m := ix.lists
+  let ix := { ix with lists := {} }
+  { ix with lists := appendAt m (Key.mk sp) #[items.map ItemKey.ofItem] }
+
 def typesAt (ix : Index) (l : Syntax.Loc) : Array QualType :=
   (ix.types[Key.mk (Span.ofPair l.first l.last)]?).getD #[]
 
 /-- The spans of an initialiser's braced lists, empty braces and compound
 literals (the expressions in it are the source traversal's). -/
 partial def addInit (ix : Index) : Init → Index
-  | .list items _ sp => items.foldl (fun ix it => ix.addInit it.init) (ix.addTag sp "initList")
-  | .empty _ _ sp => ix.addTag sp "initList"
+  | .list items _ sp =>
+    items.foldl (fun ix it => ix.addInit it.init) ((ix.addTag sp "initList").addList sp items)
+  | .empty _ _ sp => (ix.addTag sp "initList").addList sp #[]
   | .compound q _ sp i => (ix.addTypes sp #[q] (always := true)).addTag sp "compoundLit" |>.addInit i
   | _ => ix
 
@@ -480,6 +573,16 @@ def addExpr (ix : Index) (e : Expr) : Index :=
     (List.range inner).foldl (fun ix i =>
       ix.addTag (.ofPair (sp.first + i + 1) (sp.last - (i + 1))) "paren") ix
   | .compoundLit _ init _ => ix.addInit init
+  -- (A statement expression's value is its last expression statement.)
+  | .stmtExpr _ _ (some v) =>
+    let ix := ix.addTag v.span "exprStmt"
+    match v.ownNode with
+    | .stmtExprValue x _ _ => ix.addTag x.span "exprStmt"
+    | _ => ix
+  | .offsetof _ ds xs _ =>
+    let m := ix.offsetofs
+    let ix := { ix with offsetofs := {} }
+    { ix with offsetofs := appendAt m (Key.mk sp) #[DesigKey.ofOffsetof ds xs] }
   | .calleeWrappers ws _ => ws.foldl (fun ix (op, s) => ix.addTag s op) ix
   | .typesCompatible a b .. =>
     let ix := (ix.addType a).addType b
@@ -503,6 +606,20 @@ def addStmt (ix : Index) (s : Stmt) : Index :=
     { ix with vmStatics := appendAt m sym #[q] }
   | .typedef _ q | .vlaObject _ q _ _ _ => ix.addType q
   | .declare d => ix.addEntity d.var.loc d.var.type d.var.source
+  -- (A statement by the span of its expression, its condition or the
+  -- first of a `for` statement's condition and step: an `if` with or
+  -- without its `else`, #527.)
+  | .ite c _ e => ix.addTag c.span (if e.isSome then "if-else" else "if")
+  | .while c _ => ix.addTag c.span "while"
+  | .doWhile _ c => ix.addTag c.span "do"
+  | .switch e _ => ix.addTag e.span "switch"
+  | .for c st _ _ => match c, st with
+    | some c, _ => ix.addTag c.span "for"
+    | none, some x => ix.addTag x.span "for"
+    | none, none => ix
+  | .ret (some e) => ix.addTag e.span "return"
+  | .expr e => ix.addTag e.span "exprStmt"
+  | .computedGoto e => ix.addTag e.span "computedGoto"
   | _ => ix
 
 def expr (ix : Index) (e : Expr) : Index := foldSrcE addExpr addStmt ix e
@@ -526,7 +643,8 @@ def part (ix : Index) : WrittenPart → Index
   | .text owner i _ _ sp =>
     -- (And by its owner and index: `textTag`.)
     (ix.addTag sp "text").addTag sp (textTag owner i)
-  | .boundAssign _ ws _ _ => ws.foldl (fun ix (k, s) => ix.addTag s k) ix
+  -- (An expression statement, `Stmt.vlaBound`.)
+  | .boundAssign _ ws _ sp => ws.foldl (fun ix (k, s) => ix.addTag s k) (ix.addTag sp "exprStmt")
   | .typeName n q pos sp =>
     -- (A typedef's is at its identifier's position.)
     let ix := (ix.addTypes sp #[q] (always := true)).addAt pos #[.ofType q]
@@ -688,6 +806,14 @@ partial def typedefNamesOfSpecs (specs : Array Syntax.DeclSpec) : Array (String 
   specs.foldl (init := #[]) fun acc s => match s with
     | .type (.typedefName l n) => acc.push (n, l)
     | _ => acc
+
+/-- The spans of `e` and of the expressions inside the parentheses around
+it, outermost first. -/
+partial def parenSpans (e : Syntax.Expr) : Array Span :=
+  let sp := Span.ofPair e.loc.first e.loc.last
+  match e with
+  | .paren _ x => #[sp] ++ parenSpans x
+  | _ => #[sp]
 
 /-- Whether a callee is an identifier, inside parentheses, `&` and `*`. -/
 partial def calleeIdent : Syntax.Expr → Bool
@@ -952,6 +1078,8 @@ partial def expr (e : Syntax.Expr) : M Unit := do
   | .vaArg _ x t => expr x; typeName t
   | .offsetof _ t ds =>
     typeName t
+    -- (Each designator as written, against the node's, #527.)
+    designators ds ((ix.offsetofs[span]?).getD #[])
     for d in ds do designator d
   | .typesCompatible _ a b =>
     -- (Each against its own type of the node.)
@@ -1034,11 +1162,16 @@ partial def directViews (dd : Syntax.DirectDecl) (vs : Option (Array View)) : M 
 types are `w`: each against the type of that parameter in them, and the
 type of the parameter's own entity, if it has one (a parameter of a
 definition); a sole `void` parameter written with a typedef name, `(V)`,
-against its `WrittenPart.voidParam` (#518). Each declaration but a sole
+against its `WrittenPart.voidParam` (#518), which every sole `void`
+parameter must have (#527). Each declaration but a sole
 `void` one must have its `WrittenPart.param` (`paramDecl`). -/
 partial def params (ps : Array Syntax.ParamDecl) (variadic : Bool) (w : Option (Array View)) : M Unit := do
   let ix := (← read).ix
   let void := soleVoid ix ps variadic
+  -- (A sole `void` parameter, `(void)` or `(V)`, has its `voidParam`,
+  -- which tells it from C23's `()`, #527.)
+  if void then
+    if let some (Syntax.ParamDecl.mk pl _ _ _) := ps[0]? then checkSpan "sole void parameter" pl (· == "voidParam")
   for h : i in [0:ps.size] do
     let .mk pl specs decl pas := ps[i]
     -- (The declaration as written, `WrittenPart.param`: its type before
@@ -1312,18 +1445,56 @@ partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
     | .identList _ | .empty => pure ()
     for a in as do attr a
 
+/-- The expressions of a designator. -/
 partial def designator (d : Syntax.Designator) : M Unit := do
   match d with
   | .field .. => pure ()
   | .index _ x => expr x
   | .range _ a b => expr a; expr b
 
+/-- The designators `ds` as written, each against the tree's at its
+place in `cands` (those of the nodes or lists with the construct's span):
+one of them with as many designators must have it, with its span, its
+kind (a member's with its name) and the spans of its expressions (#527). -/
+partial def designators (ds : Array Syntax.Designator) (cands : Array (Array DesigKey)) : M Unit := do
+  let cands := cands.filter (·.size == ds.size)
+  for h : j in [0:ds.size] do
+    count
+    let k := DesigKey.ofSyntax ds[j]
+    if !cands.any (·[j]? == some k) then gap (designatorKind ds[j]) ds[j].loc
+where
+  designatorKind : Syntax.Designator → String
+    | .field .. => "member designator"
+    | .index .. => "index designator"
+    | .range .. => "range designator"
+
+/-- A braced list: its span, its items' designators (against the tree's
+lists with its span that have as many items, `Index.lists`) and
+initialisers. -/
 partial def initList (l : Loc) (items : Array Syntax.InitItem) : M Unit := do
   checkSpan "braced initialiser" l (· == "initList")
-  for it in items do
-    let .mk ds i := it
+  let ix := (← read).ix
+  let lists := ((ix.lists[Key.mk (Span.ofPair l.first l.last)]?).getD #[]).filter (·.size == items.size)
+  -- (A list with no items has no designators; one with items, but none
+  -- with its number of items in the tree, is not kept as written.)
+  if !items.isEmpty then
+    count
+    if lists.isEmpty then gap "items of a braced initialiser" l
+  for h : i in [0:items.size] do
+    let .mk ds init := items[i]
+    if !lists.isEmpty then
+      let its := lists.filterMap (·[i]?)
+      designators ds (its.map (·.designators))
+      -- (Its initialiser, by its span: an expression's, inside the
+      -- parentheses around it for a compound literal or a string that
+      -- the tree keeps as a list or a string; a list's braces.)
+      count
+      let (il, spans) := match init with
+        | .expr x => (x.loc, parenSpans x)
+        | .list bl _ => (bl, #[Span.ofPair bl.first bl.last])
+      if !its.any (fun k => k.init.any spans.contains) then gap "initialiser of an item" il
     for d in ds do designator d
-    initializer i
+    initializer init
 
 partial def initializer (i : Syntax.Initializer) : M Unit := do
   match i with
@@ -1367,41 +1538,79 @@ partial def declaration (d : Syntax.Declaration) (vss : Option (Array (Option (A
       if let some init := init then initializer init
   | .staticAssert _ c msg => staticAssert c msg
 
+/-- A statement: its kind, by the span of its expression (`stmtKind`),
+and what is in it. -/
 partial def stmt (s : Syntax.Stmt) : M Unit := do
   match s with
   | .labeled _ _ as s => for a in as do stmtAttr a
+                         noSpan "labelled statement"
                          stmt s
   | .attributed _ as s => for a in as do stmtAttr a
                           stmt s
-  | .case _ e s => expr e; stmt s
-  | .caseRange _ a b s => expr a; expr b; stmt s
-  | .default _ s | .withPragma _ _ s => stmt s
+  | .case _ e s => expr e; noSpan "case label"; stmt s
+  | .caseRange _ a b s => expr a; expr b; noSpan "case label"; stmt s
+  | .default _ s => noSpan "default label"; stmt s
+  | .withPragma _ _ s => stmt s
   | .compound _ items =>
+    noSpan "compound statement"
     for it in items do
       match it with
       | .decl d => declaration d
       | .stmt s => stmt s
   | .expr _ as e =>
     for a in as do stmtAttr a
-    if let some e := e then expr e
-  | .if _ c t e => expr c; stmt t; if let some e := e then stmt e
-  | .switch _ e b | .while _ e b => expr e; stmt b
-  | .doWhile _ b c => stmt b; expr c
+    match e with
+    | some e =>
+      expr e
+      stmtKind "expression statement" e "exprStmt"
+    | none => noSpan "null statement"
+  | .if _ c t e =>
+    expr c
+    -- (With its `else` if one is written, `else ;` too, #527.)
+    let want := if e.isSome then "if-else" else "if"
+    checkSpan (if e.isSome then "if statement with else" else "if statement without else") c.loc (· == want)
+    stmt t
+    if let some e := e then stmt e
+  | .switch _ e b => expr e; stmtKind "switch statement" e "switch"; stmt b
+  | .while _ e b => expr e; stmtKind "while statement" e "while"; stmt b
+  | .doWhile _ b c => stmt b; expr c; stmtKind "do statement" c "do"
   | .for _ i c st b =>
     match i with
-    | .expr x => expr x
+    | .expr x =>
+      expr x
+      -- (Kept as an expression statement before the loop, in its block.)
+      stmtKind "expression of a for statement's first clause" x "exprStmt"
     | .decl d => declaration d
     | .none => pure ()
     if let some c := c then expr c
     if let some x := st then expr x
+    match c, st with
+    | some x, _ | none, some x => stmtKind "for statement" x "for"
+    | none, none => noSpan "for statement without a condition or a step"
     stmt b
-  | .computedGoto _ x => expr x
-  | .return _ e => if let some e := e then expr e
+  | .computedGoto _ x => expr x; stmtKind "computed goto" x "computedGoto"
+  | .return _ e =>
+    match e with
+    | some e => expr e; stmtKind "return statement" e "return"
+    | none => noSpan "return statement without an expression"
   | .asm (.mk _ _ _ _ outs ins _ _) =>
     for o in outs ++ ins do
       let .mk _ _ _ x := o
       expr x
-  | .goto .. | .continue _ | .break _ | .pragma .. => pure ()
+  | .goto .. => noSpan "goto statement"
+  | .continue _ => noSpan "continue statement"
+  | .break _ => noSpan "break statement"
+  | .pragma .. => pure ()
+
+/-- A statement of the kind `want` (`Index.addStmt`), found by the span of
+its expression `e` (#527). -/
+partial def stmtKind (kind : String) (e : Syntax.Expr) (want : String) : M Unit :=
+  checkSpan kind e.loc (· == want)
+
+/-- A statement that has no expression to find it by: the tree's
+statements have no spans (counted, as left out). -/
+partial def noSpan (kind : String) : M Unit :=
+  exclude s!"{kind} (no expression; the tree's statements have no spans)"
 
 end
 

@@ -79,8 +79,8 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .sizeofExpr o v => .sizeofExpr (m.expr o) (m.expr v)
   | .offsetof t ds xs v =>
     .offsetof (m.qt t) (ds.map fun d => match d with
-      | .member n p => .member n (p.map fun (c, i) => (m.comp c, i))
-      | .index i => .index i) (xs.map m.expr) (m.expr v)
+      | .member n p sp => .member n (p.map fun (c, i) => (m.comp c, i)) sp
+      | .index i sp => .index i sp) (xs.map m.expr) (m.expr v)
   | .typesCompatible a b ab bb v =>
     .typesCompatible (m.qt a) (m.qt b) (ab.map fun (n, x) => (n, m.expr x)) (bb.map fun (n, x) => (n, m.expr x)) (m.expr v)
   | .alignofExpr o v => .alignofExpr (m.expr o) (m.expr v)
@@ -174,7 +174,7 @@ partial def stmt (m : IdMap) : Stmt → Stmt
   | .block sc body => .block sc (body.map m.stmt)
   | .seq body => .seq (body.map m.stmt)
   | .declare d => .declare (m.localDecl d)
-  | .ite c t e => .ite (m.expr c) (m.stmt t) (m.stmt e)
+  | .ite c t e => .ite (m.expr c) (m.stmt t) (e.map m.stmt)
   | .while c b => .while (m.expr c) (m.stmt b)
   | .doWhile b c => .doWhile (m.stmt b) (m.expr c)
   | .for c s b i => .for (c.map m.expr) (s.map m.expr) (m.stmt b) i
