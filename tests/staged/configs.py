@@ -254,7 +254,8 @@ def configs(key, text, target):
     if under("tests/elab/fail", "tests/elab/warn"):
         add(last, *perm1)
     if not (key.startswith("tests/embed/fixture/") or key in
-            ("tests/parse/ok/c23.c", "tests/elementwise/progs/lean_h.c")):
+            ("tests/parse/ok/c23.c", "tests/elementwise/progs/lean_h.c",
+             "tests/aarch64/guest_preload.c")):
         fl = list(perm1)
         if "/permissive/" in "/" + key:
             fl.append("-fpermissive")

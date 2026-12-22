@@ -640,9 +640,9 @@ inductive Init where
   /-- A compound literal of the object's type as its initialiser
   (`T s = (T){ .x = 1 };`), which GCC takes as the literal's braced list,
   an extension: the literal's type name (`type`, the typedef names in it
-  kept, `QualType.written`), its position and span, and the list as an
-  initialiser of the object (`init`), which lowering lowers as if it were
-  written alone. -/
+  kept, `QualType.written`), its position and span, and the list (or the
+  empty braces of `(T){}`, C23 6.7.10, #533) as an initialiser of the
+  object (`init`), which lowering lowers as if it were written alone. -/
   | compound (type : QualType) (loc : SrcPos) (span : Span) (init : Init)
   /-- Steps already made, which lowering keeps, in order: the initialiser
   of a compound literal of an AST expression that typing reads back

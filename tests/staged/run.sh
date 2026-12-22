@@ -4,8 +4,10 @@
 # `--emit=json --diagnostics=json`, with the built-in preprocessor (and the
 # dialect and flags each file's suite gives it: STAGED_FLAG_TABLE, `one`),
 # must hash to what the elaborator before the split gave:
-#  - on every C file of the corpus (tests/**/*.c but tests/aarch64 and
-#    tests/realcode), for the default target, in its base configuration
+#  - on every C file of the corpus (tests/**/*.c but tests/realcode;
+#    tests/aarch64/guest_preload.c, which only GCC builds for its suites,
+#    is in it since #533, as tests/cpp/agree.sh elaborates it), for the
+#    default target, in its base configuration
 #    (the entry `PATH`) and in each other configuration some suite runs it
 #    in (the entry `PATH@OPTS`, #501: tests/staged/configs.py, `one`), as
 #    recorded in
@@ -260,7 +262,7 @@ unnote() {
 }
 # The corpus files the oracle records (by absolute path).
 files() {
-  find "$CROOT/tests" -name '*.c' -not -path '*/aarch64/*' -not -path '*/realcode/*' | sort
+  find "$CROOT/tests" -name '*.c' -not -path '*/realcode/*' | sort
 }
 # The files of the second target: the corpus but tests/ldbl64, whose
 # fixtures are for x86-64's -mlong-double-64, which aarch64-linux refuses

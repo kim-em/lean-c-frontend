@@ -1425,6 +1425,36 @@ def treeGlobalInitNull : TestCase :=
         if (TypedSource.lower p).toOption.isSome then return some "lowering drops the object's init"
       return none }
 
+/-- The kinds of the typed tree that typing does not make (#533,
+tests/json/typed_kinds.py, `NOT_MADE`): `Init.steps` with its steps
+(`store`, `zero`, `string`) and `vlaAlloc`, which only a compound
+literal or block read back from the AST has (`Expr.ofAst`, `Stmt.ofAst`),
+round-trip through the typed JSON. -/
+def unmadeKindsRoundTrip : TestCase :=
+  { name := "the typed kinds typing does not make round-trip",
+    run := pure <| Id.run do
+      let int : Ast.QualType := .ofType (.int .int)
+      let v : TypedSource.Expr := .mk (.intConst 1) int .rvalue default {}
+      let steps : TypedSource.Init :=
+        .steps #[.store #[.element 0] v, .zero #[.element 1], .string #[] #[97, 0] 2]
+      let alloc (b : TypedSource.FunctionBody) : TypedSource.FunctionBody :=
+        match b.body with
+        | .block sc ss => { b with body := .block sc (#[.vlaAlloc "v" v 4] ++ ss) }
+        | s => { b with body := .block 0 #[.vlaAlloc "v" v 4, s] }
+      let change (p : TypedSource.Program) : TypedSource.Program :=
+        let p := changeFirstInit (fun _ => steps) p
+        { p with functions := p.functions.modify 0 fun f => { f with body := f.body.map alloc } }
+      match crafted "int a[2] = { 1, 2 };\nint f(void) { return a[0]; }\n" change with
+      | .error e => return some e
+      | .ok (_, .error e) => return some s!"the decoder refuses it: {e}"
+      | .ok (p, .ok q) =>
+        let s := TypedSource.JsonCodec.encodeString p
+        if TypedSource.JsonCodec.encodeString q != s then return some "decoding gives another tree"
+        for k in ["\"kind\":\"steps\"", "\"kind\":\"store\"", "\"kind\":\"zero\"", "\"kind\":\"string\"",
+            "\"kind\":\"vlaAlloc\""] do
+          unless (s.splitOn k).length > 1 do return some s!"no {k} in the encoding"
+        return none }
+
 /-- An `initObject` with the `temps` it had before decision 56 is refused
 by the decoder, not decoded without them. -/
 def initObjectTempsRefused : TestCase :=
@@ -3601,7 +3631,7 @@ def suites : List (String × List TestCase) :=
       lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
       traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
-      localsChecked, staticRangeBounds, treeGlobalInitNull, staticPointerRequired, initObjectTempsRefused,
+      localsChecked, staticRangeBounds, treeGlobalInitNull, unmadeKindsRoundTrip, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,

@@ -237,11 +237,11 @@ def derive(ast):
             dict(obj("list", loc=pos, span=span, items={"type": "array", "items": item, "minItems": 1}),
                  description="A braced list: its position and span (its braces'), and its items."),
             dict(obj("compound", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span,
-                     init={"$ref": "#/$defs/init", "properties": {"kind": {"const": "list"}}}),
+                     init={"$ref": "#/$defs/init", "properties": {"kind": {"enum": ["list", "empty"]}}}),
                  description=("Init.compound: a compound literal of the object's type as its "
                               "initialiser (GNU, T s = (T){ ... }): the literal's type name as written, "
-                              "its position and span, and its list (a list), which lowering lowers "
-                              "as if written alone.")),
+                              "its position and span, and its braces (a list, or empty, (T){}), which "
+                              "lowering lowers as if written alone.")),
             dict(obj("steps", steps={"type": "array", "items": {"$ref": "#/$defs/initStep"}}),
                  description=("Init.steps: steps already made, kept in order (a compound literal "
                               "of an AST expression typing reads back)."))]}
