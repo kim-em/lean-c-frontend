@@ -2274,9 +2274,10 @@ def attrArgs : TestCase := keptLowered "#508: attribute arguments are kept"
   -- int17 Q18 __attribute__19 (20 (21 mode22 (23 QI24 )25 )26 )27 ;28 void29 fr30 (31 void32 *33 )34
   -- ;35 void36 *37 k38 (39 void40 )41 __attribute__42 (43 (44 malloc45 (46 fr47 ,48 1 49 )50 )51 )52 ;53
   -- (`Q`'s `typeName`, the type its typedef gives it as written, spans
-  -- its init-declarator.)
+  -- its init-declarator; the `modeBase`, the `int` the mode replaces,
+  -- the attribute, #518.)
   let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "typeName ? ?: ? (some (18, 27))",
-    "attrName mode 0: QI (some (24, 24))",
+    "modeBase ? ?: ? (some (22, 25))", "attrName mode 0: QI (some (24, 24))",
     "attrName malloc 0: fr (some (47, 47))", "attrExpr malloc 1: intConst (some (49, 49)) 1"]
   let got := writtenPartsOf j
   if got != want then some s!"kept {got}" else none
@@ -2589,7 +2590,8 @@ declaration, a K&R parameter's declaration, an enumeration's underlying
 type or a type name that the tree's types do not record, and one under
 `_Atomic` (the specifier or the qualifier, in a declaration, a member, a
 type name, or below a pointer made atomic) or an `_Atomic` without the
-type it makes atomic (#518). -/
+type it makes atomic, a typedef name of a type that a `mode` attribute
+replaces or gives, and one of a sole `void` parameter (#518). -/
 def coverageSound : TestCase :=
   { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
       -- (The second: a parameter's prototype, checked against the
@@ -2600,10 +2602,17 @@ def coverageSound : TestCase :=
                    "typedef int T; _Atomic(T) a; _Atomic T b; T _Atomic const c, *_Atomic d;\n" ++
                    "struct s { _Atomic(T *) m; T _Atomic n; }; typedef _Atomic(T) AT; AT e;\n" ++
                    "int f(_Atomic T p) { _Atomic T x = p; return sizeof(_Atomic(T)) + x; }\n",
-                   -- (A mode attribute outside the declarator replaces the
-                   -- type, which then has no `T`.)
+                   -- (Mode attributes that replace the type, wherever written,
+                   -- or give it: their `modeBase` parts, or the type.)
                    "typedef int T; T x __attribute__((mode(QI))); struct s { T m __attribute__((mode(QI))); };\n" ++
-                   "void f(T p __attribute__((mode(QI))));\n"] do
+                   "void f(T p __attribute__((mode(QI)))); T a __attribute__((mode(QI))), b;\n" ++
+                   "T __attribute__((mode(HI))) y, z; T c __attribute__((mode(SI))); T (__attribute__((mode(QI))) *pp);\n" ++
+                   "_Atomic T w __attribute__((mode(QI))); _Atomic(T __attribute__((mode(QI)))) w2;\n" ++
+                   "int g(T q __attribute__((mode(QI)))) { return (T __attribute__((mode(HI))))q; }\n",
+                   -- (A sole `void` parameter through a typedef name, and a
+                   -- declaration of no declarator with `_Atomic`.)
+                   "typedef void V; V *vp; _Atomic(int (*)(V)) ax; int (*fp)(V); int h(V) { return 0; }\n" ++
+                   "struct t { int (*m)(V); }; int n = sizeof(int (*)(V)); _Atomic struct S { int i; };\n"] do
         match coverageGaps own own with
         | .error e => return some e
         | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
@@ -2632,7 +2641,17 @@ def coverageSound : TestCase :=
                      ("typedef int T; int n = sizeof(_Atomic(T));\n",
                       "typedef int T; int n = sizeof(_Atomic(int));\n", "typedef name 'T' in a type name"),
                      ("_Atomic int x;\n", "const   int x;\n", "_Atomic"),
-                     ("_Atomic(int) x;\n", "typeof (int) x;\n", "_Atomic (type name)")]
+                     ("_Atomic(int) x;\n", "typeof (int) x;\n", "_Atomic (type name)"),
+                     ("_Atomic struct S { int i; };\n", "const   struct S { int i; };\n", "_Atomic"),
+                     ("typedef int T; T   _Atomic;\n", "typedef int T; int _Atomic;\n", "typedef name 'T' under _Atomic"),
+                     -- (A mode replaces `a`'s type, not `b`'s; `SI` gives `c`'s.)
+                     ("typedef int T; T   a __attribute__((mode(QI))), b;\n",
+                      "typedef int T; int a __attribute__((mode(QI))), b;\n", "typedef name 'T'"),
+                     ("typedef int T; T   c __attribute__((mode(SI)));\n",
+                      "typedef int T; int c __attribute__((mode(SI)));\n", "typedef name 'T'"),
+                     ("typedef int T; _Atomic(T   __attribute__((mode(QI)))) x;\n",
+                      "typedef int T; _Atomic(int __attribute__((mode(QI)))) x;\n", "typedef name 'T' in a type name"),
+                     ("typedef void V; int (*f)(V   );\n", "typedef void V; int (*f)(void);\n", "typedef name 'V'")]
       for (a, b, k) in cases do
         match coverageGaps a b (if (a.splitOn "enum E :").length > 1 then c23 else env) with
         | .error e => return some e

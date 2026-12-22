@@ -409,8 +409,8 @@ each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
 with `owner`, `index`, `value`, `loc` and `span`, `boundSize`
 with `bound` and `size`, `boundAssign` with `bound`, `written`, each
 with `kind` and `span`, `loc` and `span`, `typeName` with `type`, `loc`
-and `span`, `parens` with `spans`, or `atomicBase` with `type`, `loc` and
-`span`). -/
+and `span`, `parens` with `spans`, or `atomicBase`, `modeBase` or
+`voidParam` with `type`, `loc` and `span`). -/
 def wWrittenPart : WrittenPart → EncM Unit
   | .prototypeBound b x ps => do
     kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
@@ -434,6 +434,10 @@ def wWrittenPart : WrittenPart → EncM Unit
     kindObj "typeName"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
   | .atomicBase t l sp => do
     kindObj "atomicBase"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .modeBase t l sp => do
+    kindObj "modeBase"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .voidParam t l sp => do
+    kindObj "voidParam"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
   | .parens sps => do
     kindObj "parens"; key "spans"; wArr sps wSpan; close
   | .boundAssign b ws l sp => do
@@ -1256,6 +1260,12 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   | "atomicBase" =>
     let fs ← fields j w #["kind", "type", "loc", "span"]
     return .atomicBase (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "modeBase" =>
+    let fs ← fields j w #["kind", "type", "loc", "span"]
+    return .modeBase (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "voidParam" =>
+    let fs ← fields j w #["kind", "type", "loc", "span"]
+    return .voidParam (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | "parens" =>
     let fs ← fields j w #["kind", "spans"]
     let sps ← fld fs "spans" (decArrayOf decSpan)

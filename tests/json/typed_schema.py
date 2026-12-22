@@ -593,7 +593,9 @@ def derive(ast):
                       loc=pos, span=span),
                   obj("typeName", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
                   obj("parens", spans={"type": "array", "items": span, "minItems": 1}),
-                  obj("atomicBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span)]}
+                  obj("atomicBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                  obj("modeBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                  obj("voidParam", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span)]}
     s["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
         "The parts of declarations and type names written outside function bodies that the AST does not "
         "hold, as written, in source order. Omitted when empty."))

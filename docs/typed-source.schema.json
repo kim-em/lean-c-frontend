@@ -11245,6 +11245,54 @@
             "span"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "modeBase"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "voidParam"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
         }
       ]
     }
