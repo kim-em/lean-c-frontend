@@ -194,7 +194,8 @@ inductive StructSpec where
 
 inductive StructMember where
   | field (loc : Loc) (specs : Array DeclSpec) (decls : Array StructDeclarator)
-  | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+  /-- `_Static_assert (cond, msg)`; `msg` with its location. -/
+  | staticAssert (loc : Loc) (cond : Expr) (msg : Option (Loc × StrLit))
   /-- A `#pragma` line between member declarations, as GCC accepts (for
   example `#pragma GCC diagnostic push`, or `#pragma pack`, which the
   elaborator must not ignore). -/
@@ -234,8 +235,8 @@ inductive DirectDecl where
 
 inductive ArraySize where
   | none
-  /-- `[*]` -/
-  | star
+  /-- `[*]`; `loc` is the `*`. -/
+  | star (loc : Loc)
   | expr (e : Expr)
 
 inductive Params where
@@ -264,7 +265,8 @@ inductive InitDeclarator where
 
 inductive Declaration where
   | mk (loc : Loc) (specs : Array DeclSpec) (inits : Array InitDeclarator)
-  | staticAssert (loc : Loc) (cond : Expr) (msg : Option StrLit)
+  /-- `_Static_assert (cond, msg)`; `msg` with its location. -/
+  | staticAssert (loc : Loc) (cond : Expr) (msg : Option (Loc × StrLit))
 
 /-- A GNU `asm` operand: `[name] "constraint" (expr)`. -/
 inductive AsmOperand where
@@ -385,10 +387,10 @@ structure TranslationUnit where
 Every node's first and last tokens: from its `Loc`, or, for a node
 without one, from its parts. Parameter lists, array sizes, attribute
 arguments and structure and enumeration bodies are parts of the declarator
-or specifier they are in, and have no `Loc` of their own; the brackets of
-an array size or parameter list, the `*` of `[*]` and a parameter list's
-`...` are found from the tokens (`DirectDecl.suffix?`,
-`DirectDecl.arrayStar?`, `DirectDecl.ellipsis?`). -/
+or specifier they are in, and have no `Loc` of their own (but the `*` of
+`[*]`, `DirectDecl.arrayStar?`); the brackets of an array size or
+parameter list and a parameter list's `...` are found from the tokens
+(`DirectDecl.suffix?`, `DirectDecl.ellipsis?`). -/
 
 /-- The location from the first token of `a` to the last of `b`, at `a`'s
 position. -/
@@ -566,10 +568,9 @@ def DirectDecl.suffix? (toks : Array Token) : DirectDecl → Option Loc
   | _ => none
 
 /-- The `*` of an array declarator `[*]`. -/
-def DirectDecl.arrayStar? (toks : Array Token) (d : DirectDecl) : Option Loc :=
+def DirectDecl.arrayStar? (_toks : Array Token) (d : DirectDecl) : Option Loc :=
   match d with
-  | .array _ _ _ _ .star _ => (d.suffix? toks).bind fun l =>
-    toks[l.last - 1]?.map fun t => { pos := t.pos, first := l.last - 1, last := l.last - 1 }
+  | .array _ _ _ _ (.star l) _ => some l
   | _ => none
 
 /-- The `...` of a variadic function declarator (C23 `(...)`, or after the

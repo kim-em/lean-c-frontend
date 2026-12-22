@@ -12,7 +12,9 @@ evaluated `typeof` operands (`typeofOperand`), the generic selections
 (`generic`), builtin calls (`builtinCall`), `__builtin_offsetof` and
 `__builtin_types_compatible_p` (`offsetof`, `typesCompatible`), GNU `__alignof__` of an expression
 (`alignofExpr`), the type names' bounds that are not evaluated (`unevaluatedBounds`), what typing
-folds as written (`folded`, `foldedArgs`), GNU `__extension__` and unary `+` (`extension`, `plus`), the compound assignments of atomic
+folds as written (`folded`, `foldedArgs`), GNU `__extension__` and unary `+` (`extension`, `plus`), the
+operators around a builtin's name, compound literals outside a function and `__real__` and `__imag__`
+of a real operand (`calleeWrappers`, `staticCompoundLit`, `realImag`), the compound assignments of atomic
 objects (`atomicCompound`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
@@ -376,13 +378,29 @@ def derive(ast):
                          description="ExprNode.extension: GNU __extension__ as written, and its operand, which lowering gives."))
     alts.insert(11, dict(expr_alt("plus", e=ex),
                          description="ExprNode.plus: unary + as written, and its promoted operand, which lowering gives."))
+    wrappers = {"type": "array", "minItems": 1, "items": {
+        "type": "object",
+        "properties": {"kind": {"enum": ["paren", "addrOf", "deref"]}, "span": {"$ref": "#/$defs/span"}},
+        "required": ["kind", "span"], "additionalProperties": False}}
+    alts.insert(12, dict(expr_alt("calleeWrappers", wrappers=wrappers, e=ex),
+                         description=("ExprNode.calleeWrappers: the parentheses, & and * written around the "
+                                      "name of a builtin (or of alloca) that is called, outermost first, each "
+                                      "with its span, and the call, which lowering gives.")))
+    alts.insert(13, dict(expr_alt("staticCompoundLit", e=ex),
+                         description=("ExprNode.staticCompoundLit: a compound literal outside a function as "
+                                      "written, and the reference to the object of static storage typing "
+                                      "made for it, which lowering gives.")))
+    alts.insert(14, dict(expr_alt("realImag", imag={"type": "boolean"}, e=ex),
+                         description=("ExprNode.realImag: GNU __real__ or __imag__ (imag) of an operand of "
+                                      "real type as written, and what typing made of it, which lowering "
+                                      "gives.")))
     # A compound assignment, increment or decrement of an atomic object.
-    alts.insert(13, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
+    alts.insert(16, dict(expr_alt("atomicCompound", op={"type": "string"}, lhs=ex,
                                  rhs={"oneOf": [{"type": "null"}, ex]}, value=at),
                         description=("ExprNode.atomicCompound: a compound assignment, increment or "
                                      "decrement of an atomic object as written, with the atomic "
                                      "read-modify-write typing resolved, which lowering expands.")))
-    alts.insert(14, dict(expr_alt("atomicOp", value=at),
+    alts.insert(17, dict(expr_alt("atomicOp", value=at),
                         description=("ExprNode.atomicOp: the read or the assignment of an atomic object "
                                      "that is not lock-free, as typing resolved it, which lowering "
                                      "expands.")))
@@ -536,7 +554,18 @@ def derive(ast):
                         "parameters in scope there, innermost prototype first, by name and type), or an "
                         "argument of an attribute (its name and the argument's index), an expression, with "
                         "its value when it is an integer constant (null otherwise), or an identifier, with "
-                        "the operators around it (outermost first), its position and span."),
+                        "the operators around it (outermost first), its position and span; the * of a [*] "
+                        "declarator, its position and span; a typeof (type-name) or typeof_unqual "
+                        "(type-name) specifier, its operand's type as written, position and span; or a "
+                        "string literal typing reads as text (an attribute's argument, or the message of "
+                        "_Static_assert, owner _Static_assert and index 1), its text, position and span; or "
+                        "a size expression the tree holds nowhere else, with its bound's name (in the type name of "
+                        "a compound literal taken as its object's initialiser list, which nothing evaluates, or "
+                        "one that reads a bound); or the assignment "
+                        "as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type "
+                        "name as written of an expression whose node does not hold it (va_arg's); or the parentheses "
+                        "around a compound literal taken as its object's initialiser list or an attribute's string "
+                        "argument."),
         "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex, params={
                       "type": "array", "items": {
                           "type": "object", "properties": {"name": {"type": "string"},
@@ -549,10 +578,28 @@ def derive(ast):
                           "type": "object",
                           "properties": {"kind": {"enum": ["paren", "addrOf", "deref"]}, "span": span},
                           "required": ["kind", "span"], "additionalProperties": False}},
-                      loc=pos, span=span)]}
+                      loc=pos, span=span),
+                  obj("star", loc=pos, span=span),
+                  obj("typeofType", unqual={"type": "boolean"}, type={"$ref": "#/$defs/typeRef"},
+                      loc=pos, span=span),
+                  obj("text", owner={"type": "string"}, index=nat, value={"type": "string"},
+                      loc=pos, span=span),
+                  obj("boundSize", bound={"type": "string"}, size=ex),
+                  obj("boundAssign", bound={"type": "string"},
+                      written={"type": "array", "items": {
+                          "type": "object",
+                          "properties": {"kind": {"enum": ["paren", "assign", "var"]}, "span": span},
+                          "required": ["kind", "span"], "additionalProperties": False}},
+                      loc=pos, span=span),
+                  obj("typeName", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                  obj("parens", spans={"type": "array", "items": span, "minItems": 1})]}
     s["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
         "The parts of declarations and type names written outside function bodies that the AST does not "
         "hold, as written, in source order. Omitted when empty."))
+    s["properties"]["replacedFunctions"] = dict(arr("function"), description=(
+        "The definitions with gnu_inline that a later definition of the same function replaced (GCC uses "
+        "one only for inlining), with their bodies as written, in source order; not part of the program. "
+        "Omitted when empty."))
     defs["body"]["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
         "The parts of declarations and type names written in the body that the AST does not hold, as "
         "written, in source order. Omitted when empty."))

@@ -1337,13 +1337,15 @@ partial def enumSpec (kw : Loc) : P EnumSpec := nest do
   let trailing ← if enumerators.isSome then attributes else pure #[]
   return .mk attrs tag underlying enumerators trailing close
 
-partial def staticAssertBody : P (Expr × Option StrLit) := do
+partial def staticAssertBody : P (Expr × Option (Loc × StrLit)) := do
   advance  -- `_Static_assert`
   expectPunct .lparen "after '_Static_assert'"
   let c ← constExpr
   let msg ← do
     if (← tryPunct .comma) then
-      some <$> stringLiteral "as the static assertion message"
+      let ml ← loc
+      let m ← stringLiteral "as the static assertion message"
+      pure (some (← fin ml, m))
     else
       if (← dialect).std != .c23 then
         report (← loc) "parse.static-assert-message"
@@ -1591,7 +1593,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
       let isStatic ← if isStatic1 then pure true else tryKw .static
       let (size, hs) ← measured do
         if (← isPunct .star) && (← peekAt 1) == .punct .rbracket then
-          advance; pure ArraySize.star
+          let l ← loc; advance; pure (ArraySize.star l)
         else if (← isPunct .rbracket) then pure .none
         else pure (.expr (← assignExpr))
       -- Both productions with `static` require a size (C11 6.7.6.2p1).

@@ -17,7 +17,10 @@
 #       validates against docs/typed-source.schema.json, which
 #       tests/json/typed_schema.py derives from docs/ast.schema.json (and
 #       the check that it is up to date, and that it rejects an expression
-#       without a span).
+#       without a span), and keeps every construct of the program as
+#       written, with its span (`--emit=typed-coverage`,
+#       LeanCFrontend/TypedSource/Coverage.lean; scripts/typed-coverage.sh
+#       runs it on the whole corpus and the real code).
 #  3. The decoder refuses other versions and formats, malformed JSON and
 #     corrupted encodings, each with its diagnostic identifier.
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
@@ -73,6 +76,10 @@ for f in "${corpus[@]}"; do
     fi
     "$BIN" -std="$std" -w --emit=typed-json -o "$WORK/$name.typed.json" "$f" \
       || { bad "$name: --emit=typed-json"; continue; }
+    if ! out=$("$BIN" -std="$std" -w --emit=typed-coverage "$f" 2>&1); then
+      bad "$name: the typed source tree does not keep every construct as written:"
+      echo "$out" | grep -v '^left out' | head -5; continue
+    fi
     tjsons+=("$WORK/$name.typed.json")
     if ! "$BIN" --decode-json --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
         || ! cmp -s "$j" "$WORK/re.json"; then
@@ -101,6 +108,10 @@ for f in "$ROOT"/tests/json/permissive/*.c; do
   fi
   "$BIN" -fpermissive -w --emit=json -o "$j" "$f" || { bad "$name: --emit=json"; continue; }
   jsons+=("$j")
+  if ! out=$("$BIN" -fpermissive -w --emit=typed-coverage "$f" 2>&1); then
+    bad "$name: the typed source tree does not keep every construct as written:"
+    echo "$out" | grep -v '^left out' | head -5; continue
+  fi
   if ! "$BIN" --decode-json --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
       || ! cmp -s "$j" "$WORK/re.json"; then
     bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue

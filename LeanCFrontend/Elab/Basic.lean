@@ -808,6 +808,14 @@ structure State where
   does not hold (`TypedSource.WrittenPart`), in the order typing made
   them, as `constExprs`. -/
   writtenParts : Array TypedSource.WrittenPart := #[]
+  /-- The `gnu_inline` definitions a later definition replaced
+  (`TypedSource.Program.replacedFunctions`), each as it was before the
+  later one was declared, with the index of the first token of its body,
+  by which they are put in source order at the end. -/
+  replacedFunctions : Array (Nat × TypedSource.FunctionDecl) := #[]
+  /-- The index of the first token of the body of each function defined
+  so far (by its index in `functions`), for `replacedFunctions`. -/
+  definedAt : Std.HashMap Nat Nat := {}
   /-- The arguments as written of the builtin call being typed that typing
   folded into it (`TypedSource.ExprNode.foldedArgs`), in order: each call
   takes those it pushed (`withFoldedArgs`). -/

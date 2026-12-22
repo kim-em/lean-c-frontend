@@ -2271,7 +2271,10 @@ def attrArgs : TestCase := keptLowered "#508: attribute arguments are kept"
   -- void0 *1 m2 (3 int4 )5 __attribute__6 (7 (8 alloc_size9 (10 1 11 )12 )13 )14 ;15 typedef16
   -- int17 Q18 __attribute__19 (20 (21 mode22 (23 QI24 )25 )26 )27 ;28 void29 fr30 (31 void32 *33 )34
   -- ;35 void36 *37 k38 (39 void40 )41 __attribute__42 (43 (44 malloc45 (46 fr47 ,48 1 49 )50 )51 )52 ;53
-  let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "attrName mode 0: QI (some (24, 24))",
+  -- (`Q`'s `typeName`, the type its typedef gives it as written, spans
+  -- its init-declarator.)
+  let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "typeName ? ?: ? (some (18, 27))",
+    "attrName mode 0: QI (some (24, 24))",
     "attrName malloc 0: fr (some (47, 47))", "attrExpr malloc 1: intConst (some (49, 49)) 1"]
   let got := writtenPartsOf j
   if got != want then some s!"kept {got}" else none
@@ -2406,6 +2409,182 @@ def foldedArgsNonEmpty : TestCase :=
           some "a foldedArgs without arguments decodes"
         else none }
 
+/-! ### The rest of the source as written, and the coverage check (#514) -/
+
+def c23 : Env := { env with dialect := ⟨.c23, false⟩ }
+
+/-- `keptLowered` in the environment `e`. -/
+def keptLoweredIn (e : Env) (name src : String) (test : Json → Option String) : TestCase :=
+  { name, run := pure <| match typeSource e src with
+      | .error ds => some s!"diagnostics: {ds.toList.map (·.render)}"
+      | .ok t => match Json.parse (TypedSource.JsonCodec.encodeString t.program) with
+        | .error err => some s!"the encoding is not JSON: {err}"
+        | .ok j => match test j with
+          | some err => some err
+          | none => match TypedSource.JsonCodec.roundTrip t.program, TypedSource.lower t.program, elaborate e src with
+            | .error err, _, _ => some s!"round trip: {err}"
+            | _, .error err, _ => some s!"lowering failed: {err.msg}"
+            | _, _, .error _ => some "does not elaborate"
+            | .ok _, .ok p, .ok el =>
+              if Ast.JsonCodec.encodeString p != Ast.JsonCodec.encodeString el.program then
+                some "lowering is not the elaborated program"
+              else none }
+
+/-- The issue's three items (#514): the parentheses around an atomic
+builtin's name, the type name of `typeof_unqual` with its typedef name, and
+the `*` of `[*]`, each with its span. -/
+def issue514Items : TestCase := keptLoweredIn c23 "#514: callee parentheses, typeof_unqual and [*] are kept"
+    ("typedef const int I;\ntypeof_unqual(I) x;\nvoid f(int a[*]);\n" ++
+     "int y; int g(void) { return (__atomic_load_n)(&y, 0); }\n") fun j =>
+  -- typedef0 const1 int2 I3 ;4 typeof_unqual5 (6 I7 )8 x9 ;10 void11 f12 (13 int14 a15 [16 *17 ]18
+  -- )19 ;20 int21 y22 ;23 int24 g25 (26 void27 )28 {29 return30 (31 __atomic_load_n32 )33 (34 &35
+  -- y36 ,37 0 38 )39 ;40 }41
+  let cw := (ofKind j "calleeWrappers").map fun fs => (spanOf fs, match field fs "wrappers" with
+    | some (.arr ws) => ws.filterMap fun w => match w with
+      | .obj o => some (match field o "kind" with | some (.str k) => k | _ => "?", spanOf o)
+      | _ => none
+    | _ => #[])
+  let typeofs := (ofKind' j "typeofType").map fun fs =>
+    (field fs "unqual" == some (.bool true), spanOf fs, (field fs "type").bind Json.int?)
+  let stars := (ofKind' j "star").map spanOf
+  -- The type of the `typeof_unqual` is `const int` written `I`.
+  let typeI := match j, typeofs[0]? with
+    | .obj top, some (_, _, some n) => match field top "types" with
+      | some (.arr ts) => match ts[n.toNat]? with
+        | some (.obj t) => field t "written" == some (.str "I")
+        | _ => false
+      | _ => false
+    | _, _ => false
+  if cw != #[(some (31, 39), #[("paren", some (31, 33))])] then some s!"callee wrappers {cw}"
+  else if typeofs.map (fun (u, sp, _) => (u, sp)) != #[(true, some (5, 8))] then
+    some s!"typeof_unqual {typeofs.map (fun (u, sp, _) => (u, sp))}"
+  else if !typeI then some "the typeof_unqual type is not written I"
+  else if stars != #[some (17, 17)] then some s!"stars {stars}"
+  else none
+
+/-- The texts typing reads from string literals are kept with their spans
+(#514): a `_Static_assert` message, a `section` name. -/
+def textsKept : TestCase := keptLowered "#514: static assertion messages and attribute strings are kept"
+    "_Static_assert(1, \"m\");\nint v __attribute__((section(\"s\")));\n" fun j =>
+  -- _Static_assert0 (1 1 2 ,3 "m"4 )5 ;6 int7 v8 __attribute__9 (10 (11 section12 (13 "s"14 )15 )16 )17 ;18
+  let str (v : Option Json) := match v with | some (.str k) => k | _ => "?"
+  let got := (ofKind' j "text").map fun fs =>
+    (str (field fs "owner"), (field fs "index").bind Json.int?, str (field fs "value"), spanOf fs)
+  let want := #[("_Static_assert", some 1, "m", some (4, 4)), ("section", some 0, "s", some (14, 14))]
+  if got != want then some s!"texts {got}" else none
+
+/-- The bound of a variably modified compound literal that GCC takes as
+its object's initialiser list, the assignment of a `__vla_bound` object
+of the `--emit=c` output, a gnu_inline body a later definition replaces,
+an asm immediate folded from a condition, and a `__sync` compare-and-swap
+at file scope keep what typing does not otherwise (#514). -/
+def foldedKept : TestCase := keptLowered "#514: what typing folds or replaces is kept"
+    ("int n0; extern inline __attribute__((gnu_inline)) int h(void) { return 1; }\n" ++
+     "int h(void) { return 2; }\n" ++
+     "__extension__ __int128 i; unsigned long s = sizeof(__sync_val_compare_and_swap(&i, 7, 2));\n" ++
+     "int ga[2], gb[2]; int *q(void) { int *p; __asm__(\"\" : \"=r\"(p) : \"i\"(1.0 ? ga : gb)); return p; }\n" ++
+     "int f(int n) { unsigned long __vla_bound0; __vla_bound0 = n;\n" ++
+     "  int (*a)[n] = 0; int (*b)[n] = (int (*)[n0 + 1]){ a }; return b != 0; }\n") fun j =>
+  let top := match j with | .obj fs => fs | _ => #[]
+  let replaced := match field top "replacedFunctions" with
+    | some (.arr fs) => fs.filterMap fun f => match f with
+      | .obj o => some (field o "name" == some (.str "h"), match field o "body" with | some (.obj _) => true | _ => false)
+      | _ => none
+    | _ => #[]
+  let sizes := (ofKind' j "boundSize").size
+  let assigns := (ofKind' j "boundAssign").map fun fs => match field fs "written" with
+    | some (.arr ws) => ws.filterMap fun w => match w with
+      | .obj o => match field o "kind" with | some (.str k) => some k | _ => none
+      | _ => none
+    | _ => #[]
+  -- The `7` of the compare-and-swap, which file scope drops, is a kept
+  -- argument; the asm operand's condition is the folded node's.
+  let kept := (ofKind j "foldedArgs").size
+  let folded := (ofKind j "folded").filter fun fs => match field fs "written" with
+    | some (.obj o) => field o "kind" == some (.str "cond")
+    | _ => false
+  if replaced != #[(true, true)] then some s!"replaced {replaced}"
+  else if sizes != 1 then some s!"{sizes} bound sizes"
+  else if assigns != #[#["assign", "var"]] then some s!"bound assignments {assigns}"
+  else if kept == 0 then some "no kept argument"
+  else if folded.size != 1 then some s!"{folded.size} folded conditions"
+  else none
+
+/-- `va_arg`'s type name keeps its typedef name, and the parentheses
+around a compound literal taken as its object's list are kept (#514). -/
+def typeNameParens : TestCase := keptLowered "#514: va_arg's type name and a list literal's parentheses are kept"
+    ("typedef long L; struct P { int a; } gp = ((struct P){ 1 });\n" ++
+     "long v(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n);\n" ++
+     "  long r = __builtin_va_arg(ap, L); __builtin_va_end(ap); return r; }\n") fun j =>
+  -- typedef0 long1 L2 ;3 struct4 P5 {6 int7 a8 ;9 }10 gp11 =12 (13 (14 struct15 P16 )17 {18 1 19 }20 )21 ;22
+  let parens := (ofKind' j "parens").map fun fs => match field fs "spans" with
+    | some (.arr ss) => ss.filterMap fun sp => match sp with
+      | .arr #[a, b] => do return (← a.int?, ← b.int?)
+      | _ => none
+    | _ => #[]
+  let written := match j with
+    | .obj top => match field top "types" with
+      | some (.arr ts) => (ofKind' j "typeName").any fun fs => match (field fs "type").bind Json.int? with
+        | some n => match ts[n.toNat]? with
+          | some (.obj t) => field t "written" == some (.str "L")
+          | _ => false
+        | none => false
+      | _ => false
+    | _ => false
+  if parens != #[#[(13, 21)]] then some s!"parentheses {parens}"
+  -- (And `L`'s typedef's.)
+  else if (ofKind' j "typeName").size != 2 || !written then some "va_arg's type name is not kept as L"
+  else none
+
+/-- The coverage check (`TypedSource.Coverage.check`) of the tree of
+`treeSrc` against the syntax tree of `cstSrc` (both without directives):
+the kinds of construct it finds not kept. -/
+def coverageGaps (cstSrc treeSrc : String) (env : Env := env) : Except String (Array String) := do
+  let d := env.dialect
+  let (toks, _) := Syntax.lex d "<input>" cstSrc
+  let (tu, ds) := Syntax.parse d toks true
+  if ds.any (·.severity == .error) then throw "does not parse"
+  match typeSource env treeSrc with
+  | .error ds => throw s!"diagnostics: {ds.toList.map (·.render)}"
+  | .ok t => return (TypedSource.Coverage.check toks tu t.program).gaps.map (·.kind)
+
+/-- The check passes on a tree of its own source, and finds what a tree of
+another source of the same tokens' shape does not keep (#514): a
+parenthesis typed as a call, a unary `+` as a `-`, a cast as a call, and
+a typedef name written in a declaration, a member declaration, a typedef
+declaration, a K&R parameter's declaration, an enumeration's underlying
+type or a type name that the tree's types do not record. -/
+def coverageSound : TestCase :=
+  { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
+      -- (The second: a parameter's prototype, checked against the
+      -- parameter's type, not the function's composite, from sqlite3.c.)
+      let replaced := "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(B)) { }\n"
+      for own in #["int f(int x) { return (x) + +x + (int)x; }\n", replaced,
+                   "typedef int A; typedef A B, *C; typedef A B; void f(void) { typedef B L; }\n"] do
+        match coverageGaps own own with
+        | .error e => return some e
+        | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
+      let cases := #[("int f(int x) { return (x); }\n", "int f(int x) { return f(x); }\n", "parentheses"),
+                     ("int f(int x) { return +x; }\n", "int f(int x) { return -x; }\n", "unary +"),
+                     ("int f(int x) { return (int)x; }\n", "int f(int x) { return f  (x); }\n", "cast"),
+                     ("typedef int T; T   x;\n", "typedef int T; int x;\n", "typedef name 'T'"),
+                     ("typedef int T; int n = sizeof(int (*)(T));\n",
+                      "typedef int T; int n = sizeof(int (*)(int));\n", "typedef name 'T'"),
+                     (replaced, "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(A)) { }\n",
+                      "typedef name 'B'"),
+                     ("typedef int A; typedef A B; struct s { B m; };\n",
+                      "typedef int A; typedef A B; struct s { A m; };\n", "typedef name 'B'"),
+                     ("typedef int A; typedef A   B;\n", "typedef int A; typedef int B;\n", "typedef name 'A'"),
+                     ("typedef int T; int f(a) T   a; { return a; }\n",
+                      "typedef int T; int f(a) int a; { return a; }\n", "typedef name 'T'"),
+                     ("typedef unsigned char U; enum E : U { X };\n",
+                      "typedef unsigned char U; enum E : unsigned char { X };\n", "typedef name 'U' in a type name")]
+      for (a, b, k) in cases do
+        match coverageGaps a b (if (a.splitOn "enum E :").length > 1 then c23 else env) with
+        | .error e => return some e
+        | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -2421,6 +2600,7 @@ def suites : List (String × List TestCase) :=
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
-      compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept] ++ bitsBuiltins)]
+      compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
+      typeNameParens, coverageSound] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

@@ -108,6 +108,9 @@
 # #509 (#510 item 1): tests/json/sizeof_erased_vm.c re-recorded with the branch's binary (on b93fd1e9): the compound literal of variably modified type in the operand of literal_m1's sizeof, (int (*)[++n]){0}, which typing drops, is now in the function's locals only (inBlock false), no longer in its block's list; the output equals main's otherwise, in the lcf-aarch64 container
 # #508: tests/json/as_written_more.c and as_written_c23.c, new in #508, added with main's binary at 5dc9320b (the branch's gives the same output)
 # #501: each file's other configurations (PATH@OPTS, tests/staged/configs.py) added with the branch's binary (b506aece with #501's fix, as in oracle.txt), in the lcf-aarch64 container. Against a7f1831 under the same options: 1021 use a flag or class it lacks (--erase-enums, -fcommon, the classes alloca, alignof-expr, nested-tag-body and array-self-init; tests/profile/fail's 103 --reject=OTHERS entries, run again without those classes, which changes none of their outputs: 95 equal a7f1831's, 8 are of files newer than it); 484 equal its output (376 byte for byte, 97 up to #402's positions and header names and #419's nocommon, 11 up to decision 77d's renaming); 49 differ: as their base entries do (#367's kept conditions, oracle.txt's notes), or are of files newer than a7f1831 (each its introducing change's output), and tests/elab/ok/stdatomic.c@-std=c11,--reject=atomics by #330, as in oracle.txt
+# #514: tests/json/as_written_all.c, new in #514, added with main's binary at b506aece (the branch's gives the same output; #515's change is to __builtin_va_start before C23, which it does not use), in the lcf-aarch64 container
+# #514: tests/elab/fail/va-start-c23-argument.c, new in #514, added with the #514 branch's binary (main's accepts it: C23 va_start's second argument was not typed, which #514 fixes), in the lcf-aarch64 container
+# #514: tests/elab/fail/attr-mode-parenthesized.c, new in #514, added with the #514 branch's binary (main's accepts mode((QI)), which GCC rejects), in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -407,6 +410,7 @@ tests/elab/fail/attr-mode-overridden-kr-parameter.c de0ae41932919dd2b2613369f542
 tests/elab/fail/attr-mode-overridden-member.c b7c0e7356d8695cbe2e7800caa449a76dc23906f0c28fa15a2aa30917026e23b
 tests/elab/fail/attr-mode-overridden-parameter.c b64b71e85c3e09f68261de8fa27a949a7fff9f40c1e14f4acc6b8139910ecc66
 tests/elab/fail/attr-mode-overridden-specifiers.c 948303d45bdca6cd82142d475e958a8495dbb649d3940342b72db1f7d0fb2374
+tests/elab/fail/attr-mode-parenthesized.c 6a931736a3bc63c8ce53ad379ed0a4d6ddd3230b9087fde6d29dc7f697713746
 tests/elab/fail/attr-mode-type-name-float.c 4f4f535bfac974a51639f60bb95270b440f5be3416d40d039584f06aaa18bbf0
 tests/elab/fail/attr-mode-type-name-vector.c a699ca32b2d4ecb0818311292b729b1f6cc01f5156860c55cd44779afe0eaf66
 tests/elab/fail/attr-no-callee-saved.c a7c66c7b25bbeb48bfae8745ba0c3f129f62bbda4a56486f9117d0890cfda582
@@ -1004,6 +1008,7 @@ tests/elab/fail/va-arg-pack-fixed-args.c 1a435ce34bc45af9d75b77e69cfb66d45e3d307
 tests/elab/fail/va-arg-pack-not-inline.c 683b720b2384d1a112706c435575d8440f0f1a2ac0871fb93e58e5ebea63d3cd
 tests/elab/fail/va-arg-pack-not-last.c ba4f332989d778df5482a6c52dc8f62dd29afa1250a9769e581e3d5141d7d915
 tests/elab/fail/va-arg-pack-static-inline.c 99b0a2ccaa3c19031908c7b06561d41d72fe9414a5a39d952289994283aff52c
+tests/elab/fail/va-start-c23-argument.c a6b738ad9a92a19b942161033daa4d38b37d008fcc77371c70ce0bf9e1c06924
 tests/elab/fail/va-start-fixed.c 5ca6c8090a76a56271babae844f31843e736d07e0f2027c8ac01613a12cc22eb host
 tests/elab/fail/vla-case-into.c 64f346cb61e8967afd60b229584820329ff0902c69c40072ee1e5e23ceef185c
 tests/elab/fail/vla-case-range-empty-into.c 14d362bd39eae9b13670c03f270781d3c379da3a77fef849c2854d25ecab85aa
@@ -3185,6 +3190,7 @@ tests/interp/unsupported/vla_large.c 61f92dffe9a493437b574d13975907af8eed778c1a9
 tests/interp/unsupported/vla_large.c@-std=gnu17,--erase-enums 61f92dffe9a493437b574d13975907af8eed778c1a900b1e6596b0be023fdb2b host
 tests/json/align.c 834bbb09863812086b5b9ff6f3fa10c3b2423d1f719c6c5866778fe5888f3606
 tests/json/as_written.c 98bf06f9d685e1dd47bc77350ec632c016ca94a49dc7f02261e677da7802df75
+tests/json/as_written_all.c 4e2d7b5efe7c073167282ddecbf05842f00d2c19f492f46ec8af9f047e8a90a7
 tests/json/as_written_c23.c d0c87a4cc66ad4121f2391bc8b3aaf030cf4e772fd767d5d45b40d9cee3de414
 tests/json/as_written_more.c f7d7937bf680695bc879eed1e1b73b6ad4f1905098d7bebed10feeec7e7421c2
 tests/json/atomics.c 51d0efc87b1e52ebdd404a94d1da478d7a9d2b108940bb3b9ae55a84f2b4564e host

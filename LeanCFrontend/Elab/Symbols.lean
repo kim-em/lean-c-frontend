@@ -156,6 +156,9 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .foldedArgs as x => .foldedArgs (as.map (expr f)) (expr f x)
   | .extension x => .extension (expr f x)
   | .plus x => .plus (expr f x)
+  | .calleeWrappers ws x => .calleeWrappers ws (expr f x)
+  | .staticCompoundLit x => .staticCompoundLit (expr f x)
+  | .realImag i x => .realImag i (expr f x)
   | .generic c x ts os i => .generic (expr f c) (expr f x) ts (os.map (expr f)) i
   | .builtinCall n as un l => .builtinCall n (as.map (expr f)) (un.map (expr f))
     (match l with
@@ -555,12 +558,15 @@ def resolveSymbols : ElabM Unit := do
   let inits0 := (← get).typedInits
   globals := globals.mapIdx fun i g =>
     { g with labelOwner := ((inits0[i]?).bind (labelOwnerOf i)).orElse fun _ => g.labelOwner }
-  functions := functions.map fun fd =>
+  let resolveBody (fd : TypedSource.FunctionDecl) : TypedSource.FunctionDecl :=
     { fd with body := fd.body.map fun b =>
         { b with body := Symbols.Typed.stmt f b.body,
                  typeofOperands := b.typeofOperands.map (Symbols.Typed.expr f),
                  constExprs := b.constExprs.map fun c => { c with expr := Symbols.Typed.expr f c.expr },
                  writtenParts := b.writtenParts.map (·.mapExpr (Symbols.Typed.expr f)) } }
+  functions := functions.map resolveBody
+  -- So do the `gnu_inline` definitions replaced (#514).
+  modify fun st => { st with replacedFunctions := st.replacedFunctions.map fun (k, fd) => (k, resolveBody fd) }
   -- What `elaborateFull` reports (`FoldRecord`) refers to the final
   -- symbols too.
   let folds := folds.map fun (e, v) => (Symbols.expr f e, v)

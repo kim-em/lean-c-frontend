@@ -89,6 +89,9 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .foldedArgs as x => .foldedArgs (as.map m.expr) (m.expr x)
   | .extension x => .extension (m.expr x)
   | .plus x => .plus (m.expr x)
+  | .calleeWrappers ws x => .calleeWrappers ws (m.expr x)
+  | .staticCompoundLit x => .staticCompoundLit (m.expr x)
+  | .realImag i x => .realImag i (m.expr x)
   | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
   | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)

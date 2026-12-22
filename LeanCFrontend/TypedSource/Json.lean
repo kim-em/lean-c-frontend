@@ -55,7 +55,7 @@ def decSpan (j : Json) : DecM Span := do
 /-- The constructor name of a node. -/
 def nodeKind : ExprNode → String
   | .paren .. => "paren" | .sizeofExpr .. => "sizeofExpr" | .offsetof .. => "offsetof"
-  | .typesCompatible .. => "typesCompatible" | .alignofExpr .. => "alignofExpr" | .unevaluatedBounds .. => "unevaluatedBounds" | .folded .. => "folded" | .foldedArgs .. => "foldedArgs" | .extension .. => "extension" | .plus .. => "plus" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .enumConst .. => "enumConst" | .floatConst .. => "floatConst"
+  | .typesCompatible .. => "typesCompatible" | .alignofExpr .. => "alignofExpr" | .unevaluatedBounds .. => "unevaluatedBounds" | .folded .. => "folded" | .foldedArgs .. => "foldedArgs" | .extension .. => "extension" | .plus .. => "plus" | .calleeWrappers .. => "calleeWrappers" | .staticCompoundLit .. => "staticCompoundLit" | .realImag .. => "realImag" | .generic .. => "generic" | .builtinCall .. => "builtinCall" | .atomicCompound .. => "atomicCompound" | .atomicOp .. => "atomicOp" | .vlaSizeofExpr .. => "vlaSizeofExpr" | .var .. => "var" | .intConst .. => "intConst" | .enumConst .. => "enumConst" | .floatConst .. => "floatConst"
   | .complexConst .. => "complexConst" | .complexPart .. => "complexPart"
   | .stringLit .. => "stringLit" | .sizeofType .. => "sizeofType"
   | .alignofType .. => "alignofType" | .vlaSizeof .. => "vlaSizeof" | .conv .. => "conv" | .unary .. => "unary"
@@ -136,7 +136,11 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     e "e" x
   | .folded w v => do e "written" w; e "value" v
   | .foldedArgs as x => do key "args"; wArr as wExpr; e "e" x
-  | .extension x | .plus x => e "e" x
+  | .extension x | .plus x | .staticCompoundLit x => e "e" x
+  | .calleeWrappers ws x => do
+    key "wrappers"; wArr ws fun (k, s) => do kindObj k; key "span"; wSpan s; close
+    e "e" x
+  | .realImag i x => do key "imag"; wBool i; e "e" x
   | .generic c x ts os i => do
     e "control" c
     -- Each association in order, the selected one at `i`.
@@ -399,8 +403,13 @@ def wConstExpr (c : ConstExpr) : EncM Unit := do
 /-- A written part (`WrittenPart`): `kind` (`prototypeBound` with `bound`,
 `size` and `params`, each with `name` and `type`, `attrExpr` with
 `attribute`, `index`, `e` and `value`, `null` when it is not an integer
-constant, or `attrName` with `attribute`, `index`, `name`, `wrappers`,
-each with `kind` and `span`, `loc` and `span`). -/
+constant, `attrName` with `attribute`, `index`, `name`, `wrappers`,
+each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
+`span`, `typeofType` with `unqual`, `type`, `loc` and `span`, `text`
+with `owner`, `index`, `value`, `loc` and `span`, `boundSize`
+with `bound` and `size`, `boundAssign` with `bound`, `written`, each
+with `kind` and `span`, `loc` and `span`, `typeName` with `type`, `loc`
+and `span`, or `parens` with `spans`). -/
 def wWrittenPart : WrittenPart → EncM Unit
   | .prototypeBound b x ps => do
     kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
@@ -412,6 +421,24 @@ def wWrittenPart : WrittenPart → EncM Unit
   | .attrName a i n ws l sp => do
     kindObj "attrName"; key "attribute"; wStr a; key "index"; wNat i; key "name"; wStr n
     key "wrappers"; wArr ws fun (k, s) => do kindObj k; key "span"; wSpan s; close
+    key "loc"; wPos l; key "span"; wSpan sp; close
+  | .star l sp => do
+    kindObj "star"; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .typeofType u t l sp => do
+    kindObj "typeofType"; key "unqual"; wBool u; key "type"; typeRef t
+    key "loc"; wPos l; key "span"; wSpan sp; close
+  | .boundSize b x => do
+    kindObj "boundSize"; key "bound"; wStr b; key "size"; wExpr x; close
+  | .typeName t l sp => do
+    kindObj "typeName"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .parens sps => do
+    kindObj "parens"; key "spans"; wArr sps wSpan; close
+  | .boundAssign b ws l sp => do
+    kindObj "boundAssign"; key "bound"; wStr b
+    key "written"; wArr ws fun (k, s) => do kindObj k; key "span"; wSpan s; close
+    key "loc"; wPos l; key "span"; wSpan sp; close
+  | .text o i v l sp => do
+    kindObj "text"; key "owner"; wStr o; key "index"; wNat i; key "value"; wStr v
     key "loc"; wPos l; key "span"; wSpan sp; close
 
 def wBody (b : FunctionBody) : EncM Unit := do
@@ -504,6 +531,9 @@ def encodeStringAux (p : Program) (caps : Array String := capabilities) : String
     if !p.usedExternals.isEmpty then key "usedExternals"; wArr p.usedExternals wStr
     -- Optional too, omitted when empty: the order of the positions of
     -- different files (`Ast.Program.sections`).
+    -- Optional too, omitted when empty: the `gnu_inline` definitions a
+    -- later definition replaced.
+    if !p.replacedFunctions.isEmpty then key "replacedFunctions"; wArr p.replacedFunctions wFunction
     if !p.sections.isEmpty then
       key "sections"; wArr p.sections fun (f, o) => do
         let i ← fileId f
@@ -575,7 +605,9 @@ partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
     | "unevaluatedBounds" => fields j "an expression" (ks #["bounds", "e"])
     | "folded" => fields j "an expression" (ks #["written", "value"])
     | "foldedArgs" => fields j "an expression" (ks #["args", "e"])
-    | "extension" | "plus" => fields j "an expression" (ks #["e"])
+    | "extension" | "plus" | "staticCompoundLit" => fields j "an expression" (ks #["e"])
+    | "calleeWrappers" => fields j "an expression" (ks #["wrappers", "e"])
+    | "realImag" => fields j "an expression" (ks #["imag", "e"])
     | "vlaSizeofExpr" => fields j "an expression" (ks #["operand", "size", "evaluate"])
     | "var" => fields j "an expression" (ks #["v"])
     | "intConst" => fields j "an expression" (ks #["value"])
@@ -700,6 +732,19 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
     return .foldedArgs as (← e "e")
   | "extension" => return .extension (← e "e")
   | "plus" => return .plus (← e "e")
+  | "staticCompoundLit" => return .staticCompoundLit (← e "e")
+  | "realImag" => return .realImag (← bool "imag") (← e "e")
+  | "calleeWrappers" =>
+    let wrapper (j : Json) : DecM (String × Span) := do
+      let k ← kindOf j "a wrapper"
+      unless k == "paren" || k == "addrOf" || k == "deref" do
+        within ".kind" (fail s!"unknown wrapper kind \"{k}\"")
+      let fs ← fields j "a wrapper" #["kind", "span"]
+      return (k, ← fld fs "span" decSpan)
+    let ws ← fld fs "wrappers" (decArrayOf wrapper)
+    -- (Typing makes none without a wrapper.)
+    if ws.isEmpty then within ".wrappers" (fail "a calleeWrappers node without wrappers")
+    return .calleeWrappers ws (← e "e")
   | "vlaSizeofExpr" => return .vlaSizeofExpr (← e "operand") (← e "size") (← bool "evaluate")
   | "var" => return .var (← fld fs "v" decVarRef)
   | "intConst" => return .intConst (← fld fs "value" decInt)
@@ -1192,6 +1237,38 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
     return .attrName (← fld fs "attribute" decStr) (← fld fs "index" decNat) (← fld fs "name" decStr)
       (← fld fs "wrappers" (decArrayOf wrapper))
       (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "star" =>
+    let fs ← fields j w #["kind", "loc", "span"]
+    return .star (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "typeofType" =>
+    let fs ← fields j w #["kind", "unqual", "type", "loc", "span"]
+    return .typeofType (← fld fs "unqual" decBool) (← fld fs "type" decTypeRef)
+      (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "boundSize" =>
+    let fs ← fields j w #["kind", "bound", "size"]
+    return .boundSize (← fld fs "bound" decStr) (← fld fs "size" decExpr)
+  | "typeName" =>
+    let fs ← fields j w #["kind", "type", "loc", "span"]
+    return .typeName (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "parens" =>
+    let fs ← fields j w #["kind", "spans"]
+    let sps ← fld fs "spans" (decArrayOf decSpan)
+    if sps.isEmpty then within ".spans" (fail "an parens part without parentheses")
+    return .parens sps
+  | "boundAssign" =>
+    let fs ← fields j w #["kind", "bound", "written", "loc", "span"]
+    let part (j : Json) : DecM (String × Span) := do
+      let k ← kindOf j "a written construct"
+      unless k == "paren" || k == "assign" || k == "var" do
+        within ".kind" (fail s!"unknown written construct kind \"{k}\"")
+      let fs ← fields j "a written construct" #["kind", "span"]
+      return (k, ← fld fs "span" decSpan)
+    return .boundAssign (← fld fs "bound" decStr) (← fld fs "written" (decArrayOf part))
+      (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "text" =>
+    let fs ← fields j w #["kind", "owner", "index", "value", "loc", "span"]
+    return .text (← fld fs "owner" decStr) (← fld fs "index" decNat) (← fld fs "value" decStr)
+      (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | k => within ".kind" (fail s!"unknown written part kind \"{k}\"")
 
 def decBody (j : Json) : DecM FunctionBody := do
@@ -1248,7 +1325,8 @@ def decode (j : Json) : Except DecError Program := do
     let fs ← fieldsOpt j "a program" #["format", "version", "target", "files", "types", "composites",
       "enums", "globals", "functions", "strings", "typedefs"] #["capabilities", "fileAsms", "builtins",
       "pragmas", "sharedGlobals", "sharedFunctions", "globalInits", "sharedGlobalInits", "earlyAtomics",
-      "sourceOnly", "typeofOperands", "constExprs", "writtenParts", "usedExternals", "sections"]
+      "sourceOnly", "typeofOperands", "constExprs", "writtenParts", "usedExternals", "replacedFunctions",
+      "sections"]
     fldD fs "capabilities" () decCapabilities
     let targetName ← fld fs "target" decStr
     let some target := Target.byName? targetName
@@ -1306,6 +1384,7 @@ def decode (j : Json) : Except DecError Program := do
         return is
       let functions ← fld fs "functions" (decArrayOf decFunction)
       let sharedFunctions ← fldD fs "sharedFunctions" #[] (decArrayOf decFunction)
+      let replacedFunctions ← fldD fs "replacedFunctions" #[] (decArrayOf decFunction)
       let constExprs ← fldD fs "constExprs" #[] (decArrayOf decConstExpr)
       -- Every enumeration an enumerator's kept value names exists too.
       let enumsOK (cs : Array ConstExpr) : Bool := cs.all fun c => match c.site with
@@ -1313,7 +1392,7 @@ def decode (j : Json) : Except DecError Program := do
         | _ => true
       let bodyOK (f : FunctionDecl) : Bool := (f.body.map (enumsOK ·.constExprs)).getD true
       unless enumsOK constExprs && functions.all bodyOK && sharedFunctions.all bodyOK
-          && sourceOnly.functions.all bodyOK do
+          && sourceOnly.functions.all bodyOK && replacedFunctions.all bodyOK do
         fail "a kept enumerator value names an enum index out of range"
       return { target, composites, enums, globals, functions,
                strings := ← fld fs "strings" (decArrayOf decStringData),
@@ -1330,7 +1409,7 @@ def decode (j : Json) : Except DecError Program := do
                typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr),
                constExprs,
                writtenParts := ← fldD fs "writtenParts" #[] (decArrayOf decWrittenPart),
-               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals, sections }
+               usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals, replacedFunctions, sections }
   m { types := #[], files := #[] }
 
 

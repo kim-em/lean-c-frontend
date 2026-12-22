@@ -104,6 +104,9 @@ partial def markN : ExprNode → ExprNode
   | .foldedArgs as x => .foldedArgs as (markE x)
   | .extension x => .extension (markE x)
   | .plus x => .plus (markE x)
+  | .calleeWrappers ws x => .calleeWrappers ws (markE x)
+  | .staticCompoundLit x => .staticCompoundLit (markE x)
+  | .realImag i x => .realImag i (markE x)
   | .generic c x ts os i => .generic c (markE x) ts os i
   | .builtinCall n as un l => .builtinCall n (as.map markE) un
     (match l with
@@ -230,6 +233,9 @@ where
     | .foldedArgs as x => return .foldedArgs as (← exprM g ob x)
     | .extension x => return .extension (← exprM g ob x)
     | .plus x => return .plus (← exprM g ob x)
+    | .calleeWrappers ws x => return .calleeWrappers ws (← exprM g ob x)
+    | .staticCompoundLit x => return .staticCompoundLit (← exprM g ob x)
+    | .realImag i x => return .realImag i (← exprM g ob x)
     | .generic c x ts os i => return .generic c (← exprM g ob x) ts os i
     | .builtinCall n as un l => do
       let l : TypedSource.BuiltinLowering ← match l with
