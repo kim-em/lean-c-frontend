@@ -711,6 +711,13 @@ structure StateInits where
   named constant (C23 `constexpr`) declared with one, which is its value
   (`Elab/Alignof.lean`). -/
   valueAligns : Std.HashMap SrcPos Nat := {}
+  /-- The alignment of the value of each call of a function named in it
+  whose visible declarations give it (`Scope.resultAligns`, 0 for the
+  result type's own), by the position of the call's node: recorded where
+  the call is typed, in its scope (a block-scope declaration in a
+  statement expression is no longer visible after it: `__alignof__ (({ L
+  f (void); f (); }))`, Codex review of #548). -/
+  callResultAligns : Std.HashMap SrcPos Nat := {}
   /-- The positions of the statement expressions that GCC folds to an
   lvalue past a `sizeof` or `_Alignof` marked as having dropped a size
   expression (`erasedVM`), which the frontend keeps as values, so that the

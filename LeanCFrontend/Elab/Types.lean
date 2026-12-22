@@ -770,15 +770,37 @@ enumeration specifier without a body (`struct __attribute__ ((assume (1,
 which GCC 14 ignores there, silently, whatever they are, even when the
 definition follows (`struct __attribute__((packed)) T; struct T { char c;
 int i; };` is not packed, `struct __attribute__((hot (1))) T *p;` is
-accepted), typing their arguments (`keepIgnoredAttrArgs`: an undeclared
-name in `assume`'s or `fallthrough`'s is an error; black-box tests,
-#520, #548). -/
+accepted), typing their arguments (`Syntax.ignoredAttrArgs`: an
+undeclared name in `fallthrough`'s is an error; black-box tests, #520,
+#548). Those of `assume` are typed as elsewhere (`keepAssumeArgs`); the
+others in place, as an unevaluated operand is (their uses exempted, the
+objects they declare dropped), as the frontend typed `aligned`'s there
+before #548, so that a tag or an enumerator they declare is in scope
+after them, as in GCC (`struct __attribute__((aligned (sizeof (enum { K
+= 1 })))) T *p; int x = K;`, Codex review of #548). An argument in error
+does not end the declaration. -/
 def ignoredOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) :
     ElabM (Array Syntax.Attribute) := do
+  let gnuNs (ns : Option String) : Bool := ns == some "gnu" || ns == some "__gnu__"
   let ignored (a : Syntax.Attribute) : Bool :=
     let .mk _ ns name _ std := a
-    !std || (normAttrName name == "assume" && (ns == some "gnu" || ns == some "__gnu__"))
-  keepIgnoredAttrArgs H.raw (attrs.filter ignored)
+    !std || (normAttrName name == "assume" && gnuNs ns)
+  let x86 ← targetX86
+  for a in attrs.filter ignored do
+    let .mk _ ns name args std := a
+    let n := normAttrName name
+    if n == "assume" && (!std || gnuNs ns) then
+      keepAssumeArgs H args
+      continue
+    for (i, e) in ignoredAttrArgs a x86 do
+      recovering (do
+        let x ← exemptUses (H.raw e) (fun _ => pure true)
+        dropped x
+        let v? ← if !x.ty.ty.isInteger || x.cat != .rvalue then pure none else
+          match (evalIntConstExpr (← get) x.toAstConst).run false with
+          | .ok (v, _) => pure (some v)
+          | .error _ => pure none
+        keepWritten (.attrExpr n i x v?)) (pure ())
   return attrs.filter (!ignored ·)
 
 /-- Keep the identifier argument `name` (at `l`, the identifier's place)

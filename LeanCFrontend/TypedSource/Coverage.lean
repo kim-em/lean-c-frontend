@@ -1839,7 +1839,11 @@ partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
       count
       let r ← read
       if let some sl := dd.suffix? r.toks then
-        if (List.range (sl.last + 1 - sl.first)).any fun k => r.ix.voidParams.contains (sl.first + k) then
+        -- (After the attributes there, whose arguments may hold parameter
+        -- lists of their own, `sizeof (int (*)(void))`, Codex review of
+        -- #548.)
+        let first := pas.foldl (fun m (.mk l _ _ _ _) => max m (l.last + 1)) sl.first
+        if (List.range (sl.last + 1 - first)).any fun k => r.ix.voidParams.contains (first + k) then
           gap "parameter list () (no void parameter)" sl
     for a in as do attr a
 

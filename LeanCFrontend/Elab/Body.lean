@@ -959,7 +959,11 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
       fail l.pos "expr.subscript" "subscripted value is a pointer to function"
     let sum ← ptrAddE p n false l.pos
     return mkE (.deref sum true) pt .lvalue l.pos
-  | .call l fn args => return calleeWrappersOf fn (← call l.pos fn args)
+  | .call l fn args =>
+    let r := calleeWrappersOf fn (← call l.pos fn args)
+    -- (The alignment of its value, in its scope, #548.)
+    noteCallResultAlign r
+    return r
   | .member l obj field =>
     let o ← elabRaw obj
     if o.ty.ty.isAtomic then atomicMember l.pos

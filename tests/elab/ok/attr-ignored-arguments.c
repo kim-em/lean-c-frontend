@@ -2,8 +2,10 @@
    structure, union or enumeration specifier without a body, whatever
    they are (`fallthrough (k)`, `hot (1)`, `mode (DI)`, `aligned (3)`),
    even when the definition follows (`P` is not packed), typing the
-   arguments of those it knows; it takes GNU attributes alone in a
-   parameter list as `()`, and ignores them the same way (#548). */
+   arguments of those it knows, in place: an enumerator one declares is in
+   scope after it (Codex review); it takes GNU attributes alone in a
+   parameter list as `()`, and ignores them the same way (#548), and
+   those may hold a parameter list of their own. */
 int k;
 struct T { int a; };
 struct __attribute__((fallthrough(k))) T *p;
@@ -20,3 +22,6 @@ int (*fp)(__attribute__((aligned(32), hot(k), mode(DI))));
 int (*fq)(int) = 0;
 void g(void) { fp = fq; }
 _Static_assert(_Generic((int (*)(__attribute__((unused))))0, int (*)(int): 1, default: 2) == 1, "");
+struct __attribute__((aligned(sizeof(enum { K = 1 })), hot(K))) T *r;
+int kv = K;
+int f2(__attribute__((hot(sizeof(int (*)(void))))));

@@ -975,7 +975,10 @@ requirement `hardwarefloat`).
     __attribute__((aligned(missing)));` are. Each is kept in the typed
     source tree as a `writtenParts` entry of the existing kind `attrExpr`,
     with the attribute's name; `--emit=typed-coverage` checks those GCC
-    types on every target; lowering drops them, so the AST is unchanged.
+    types on every target; lowering drops them, so the AST is unchanged
+    (but for a compound literal at file scope in one before such a tag,
+    typed in place there, as `aligned`'s was, so that what the arguments
+    declare stays in scope: an unused object of the program).
 
 - **GNU `__alignof__` through a compound assignment or a compound literal
   with side effects, `aligned` at the start of a parenthesised

@@ -130,6 +130,7 @@
 # #548: tests/elab/fail/transparent-union-reference.c moved to tests/elab/ok/ (GCC 14 ignores every GNU attribute before the tag of a specifier without a body, transparent_union included, and the frontend now does), its entry under the old name removed
 # #548: 15 entries added (newer than the oracle) with the #548 branch binary: the new tests of #548 (ignored attributes' arguments typed, () with GNU attributes alone, a call's result alignment)
 # #548: tests/elab/fail/alignof-call-paren-aligned-result.c and alignof-expr-call.c re-recorded with the #548 branch binary: their programs changed (the calls they refused are now accepted, so they refuse a call through a pointer and one of a function declared through a typedef name)
+# #548: tests/elab/ok/attr-ignored-arguments.c and tests/interp/progs/alignof_call_result_redecl.c re-recorded with the #548 branch binary after the Codex review: the tests gained the review's cases
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1247,9 +1248,9 @@ tests/elab/ok/attr-common.c@-std=gnu17,--target=x86_64-linux-ldbl64 bf728cd05246
 tests/elab/ok/attr-gnu-block-statements.c 30bbcfe2f77bc74247a926f4b8b105954cd57794c96394d493b403ea52ffae88
 tests/elab/ok/attr-gnu-block-statements.c@-std=gnu17,--erase-enums 30bbcfe2f77bc74247a926f4b8b105954cd57794c96394d493b403ea52ffae88
 tests/elab/ok/attr-gnu-block-statements.c@-std=gnu17,--target=x86_64-linux-ldbl64 de2f0133c1f00bdd8c02b47b030176cf8ffa29d37bbd10b703130b8733322ed2
-tests/elab/ok/attr-ignored-arguments.c 2f22d692bf1a904047f4be7048b9ca9ba5eb966382125802b54d368a4ec2330a
-tests/elab/ok/attr-ignored-arguments.c@-std=gnu17,--erase-enums 731a68feaf7c0aabfda549d1261c8a40c473fe2254b248ec60514e035708c62b
-tests/elab/ok/attr-ignored-arguments.c@-std=gnu17,--target=x86_64-linux-ldbl64 ad26cf72cd05b1e07149c9631f62d689d6da7bce19726f942cd61ebccb31ca85
+tests/elab/ok/attr-ignored-arguments.c 5c9102d9cf8f5fc66d1ad0804161b9ace66c88d46724fe8d1e842d51b04bb26b
+tests/elab/ok/attr-ignored-arguments.c@-std=gnu17,--erase-enums bbb53d1a6065920c14cf9d0e6b68c7a3ea68cbcdae8a9a7a075cf74951af5c8d
+tests/elab/ok/attr-ignored-arguments.c@-std=gnu17,--target=x86_64-linux-ldbl64 08c411cdc7273a66975358e489329560a116e8f3126ffdd0083863741ec50123
 tests/elab/ok/attr-mode-float.c 974ab4a942aa0231c41d5e3c022d0f5e0023b1067d0ebeeef8fb51c272a561c0
 tests/elab/ok/attr-mode-float.c@-std=gnu17,--erase-enums 974ab4a942aa0231c41d5e3c022d0f5e0023b1067d0ebeeef8fb51c272a561c0
 tests/elab/ok/attr-mode-float.c@-std=gnu17,--target=x86_64-linux-ldbl64 4159419dc64ca6a031a22e8b83bb977074b097d8a7c56d891ff1ab65a2dde990
@@ -2457,8 +2458,8 @@ tests/interp/progs/alignof_array_decay.c 79c3e77278ae1e7478becc51e970a5b6de84e8e
 tests/interp/progs/alignof_array_decay.c@-std=gnu17,--erase-enums 79c3e77278ae1e7478becc51e970a5b6de84e8ec564838e624e81b792f66c350 host
 tests/interp/progs/alignof_assign_literal_effects.c cec7d4b08a7e72709c949c9cf80688f072f58c6b273c20cbec37230f4b45a0ad host
 tests/interp/progs/alignof_assign_literal_effects.c@-std=gnu17,--erase-enums cec7d4b08a7e72709c949c9cf80688f072f58c6b273c20cbec37230f4b45a0ad host
-tests/interp/progs/alignof_call_result_redecl.c 2a43f6cc905007d7d161c2bb8e10ebb483b31cbab40d223fc3bde1227566839d host
-tests/interp/progs/alignof_call_result_redecl.c@-std=gnu17,--erase-enums 2a43f6cc905007d7d161c2bb8e10ebb483b31cbab40d223fc3bde1227566839d host
+tests/interp/progs/alignof_call_result_redecl.c 04b07e5d7d28262ede2e6b8c503bd0b91488f3df0f5bb5a0bc465334385080a8 host
+tests/interp/progs/alignof_call_result_redecl.c@-std=gnu17,--erase-enums 04b07e5d7d28262ede2e6b8c503bd0b91488f3df0f5bb5a0bc465334385080a8 host
 tests/interp/progs/alignof_cast_offset.c 3235cb1ef26f1c304f17acd97964c5e0b912431567c9bbe8b3a54e8886068881 host
 tests/interp/progs/alignof_cast_offset.c@-std=gnu17,--erase-enums 3235cb1ef26f1c304f17acd97964c5e0b912431567c9bbe8b3a54e8886068881 host
 tests/interp/progs/alignof_comma.c c65037a18ca7fbac42933256cfc326de6ae4c63ede4d383e7e3797090422ca6d host

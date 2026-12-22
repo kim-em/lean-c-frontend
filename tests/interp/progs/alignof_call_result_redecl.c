@@ -7,7 +7,9 @@
    that is no longer visible gives a later one nothing, and one that hides
    the earlier declarations behind an object starts a chain of its own.
    For a function with internal linkage GCC keeps the latest declaration's
-   result type instead (`static L f5(void); static long f5(void)` is 8). A
+   result type instead (`static L f5(void); static long f5(void)` is 8).
+   The declarations are those visible at the call, also in a statement
+   expression whose block ends before `__alignof__` does (Codex review). A
    definition without the alignment returns the first declaration's
    result type (`int (__attribute__((aligned(32))) *f(void)); int *f(void)
    { ... }` returns a pointer to an `int` aligned to 32, which was an
@@ -30,6 +32,7 @@ static L f5(void);
 static long f5(void) { return 5; }
 static long f12(void);
 static L f12(void) { return 12; }
+static long f13(void) { return 13; }
 int (__attribute__((aligned(32))) *f6(void));
 int *f6(void) { static int x = 6; return &x; }
 I *f7(void);
@@ -75,6 +78,7 @@ int main(void) {
   printf("f7: %zu %d\n", __alignof__(*f7()), *f7());
   printf("f8: %zu %d\n", __alignof__(*f8()), *f8());
   printf("f12: %zu %ld\n", __alignof__(f12()), f12());
+  printf("f13: %zu %zu %ld\n", __alignof__(({ L f13(void); f13(); })), __alignof__(f13()), f13());
   g();
   printf("f9: %zu %ld\n", __alignof__(f9()), f9());
   h();

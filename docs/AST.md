@@ -5028,7 +5028,13 @@ arguments, even when the definition follows (`struct
 __attribute__((packed)) T; struct T { char c; int i; };` is not packed):
 so does the frontend (`struct __attribute__((hot (1))) T *p;`,
 `transparent_union` and `mode (DI)` there were rejected, `may_alias` and
-`hot` warned about). GNU attributes alone in a parameter list are an
+`hot` warned about). There the arguments but `assume`'s are typed in
+place, as an unevaluated operand is (their uses exempted, the objects
+they declare in a function dropped), as `aligned`'s were before: a tag or
+an enumerator they declare is in scope after them, as in GCC (`struct
+__attribute__((aligned (sizeof (enum { K = 1 })))) T *p; int x = K;`),
+and a compound literal among them at file scope is an object of the
+program, unused (GCC makes none). GNU attributes alone in a parameter list are an
 empty one, `()` (`Syntax.Params.empty` keeps them): `int f
 (__attribute__((unused)));` declares `int f ()`, and in an abstract
 declarator `int (__attribute__((unused)))` is the function type `int

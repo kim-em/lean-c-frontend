@@ -6,6 +6,8 @@ composite #3 struct P: size 8, align 4
   i: int at byte 4
 enum #0 E: compatible type unsigned int
   A = 0
+enum #1 <anonymous>: compatible type unsigned int
+  K = 1
 object k: int, external linkage, tentative definition, align 4
 object p: struct T *, external linkage, tentative definition, align 8
 object q: struct T *, external linkage, tentative definition, align 8
@@ -14,5 +16,9 @@ object e: enum E *, external linkage, tentative definition, align 8
 object fp: int (*)(), external linkage, tentative definition, align 8
 object fq: int (*)(int), external linkage, definition, align 8
   data: zeros 8
+object r: struct T *, external linkage, tentative definition, align 8
+object kv: int, external linkage, definition, align 4
+  data: int4 1
 function f: int (int), external linkage, no definition
 function g: void (void), external linkage, external definition
+function f2: int (), external linkage, no definition

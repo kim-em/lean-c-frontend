@@ -995,6 +995,30 @@ partial def addressConstant? (st : State) (y : AExpr) : Option Bool :=
 
 end
 
+/-- The function a call's callee `f` names (`f`, `(f)`, decayed), with its
+index if found: its name. -/
+def namedCallee? (st : State) (f : AExpr) : Option (Option Nat × String) :=
+  match (stripParens f).unparen.rawNode with
+  | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
+    | .var (.global sym n?) =>
+      let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+      let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
+      (n? <|> i?.bind fun i => st.functions[i]?.map (·.name)).map (i?, ·)
+    | _ => none
+  | _ => none
+
+/-- Record, for the call `r` just typed, the alignment of its value that
+the visible declarations of the function it names give
+(`State.callResultAligns`, `Scope.resultAligns`; #548), while they are
+visible. -/
+def noteCallResultAlign (r : AExpr) : ElabM Unit := do
+  let e := r.unparen
+  let .call f .. := e.rawNode | return
+  let st ← get
+  let some (some i, n) := namedCallee? st f | return
+  if let some a ← visibleResultAlign? n i then
+    modify fun s => { s with callResultAligns := s.callResultAligns.insert e.loc a }
+
 mutual
 
 /-- The values GCC may give `__alignof__ x` (the rule of the module
@@ -1418,21 +1442,13 @@ partial def valueCandidates (e : AExpr) (pos : SrcPos) : ElabM (Array Nat) := do
   | .call f _ ft _ =>
     -- A function named in the call has its own declarations; one called
     -- through a pointer may be any of a compatible type.
-    let callee? : Option (Option Nat × String) := match (stripParens f).unparen.rawNode with
-      | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
-        | .var (.global sym n?) =>
-          let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
-          let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
-          (n? <|> i?.bind fun i => st.functions[i]?.map (·.name)).map (i?, ·)
-        | _ => none
-      | _ => none
-    let name? := callee?.map (·.2)
+    let name? := (namedCallee? st f).map (·.2)
     -- Where the visible declarations of the function named tell the
     -- alignment (`Scope.resultAligns`: the first of them that composes
-    -- with the others, as in GCC), it is that (#548).
-    if let some (some i, n) := callee? then
-      if let some a ← visibleResultAlign? n i then
-        return #[if a == 0 then natural else a]
+    -- with the others, as in GCC), as the call recorded it, it is that
+    -- (#548).
+    if let some a := st.callResultAligns[e.loc]? then
+      return #[if a == 0 then natural else a]
     let mut out : Array Nat := #[natural]
     for (g, a, n?) in st.alignedResults do
       -- (A declaration that declares no function of its name, a
