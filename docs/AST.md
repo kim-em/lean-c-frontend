@@ -7157,11 +7157,12 @@ constructors, with the same fields and meaning, and in addition:
   bound); and `boundAssign bound written loc span`, the assignment of a
   `__vla_bound` object of `--emit=c` output that typing takes as the
   `vlaBound` statement, with the constructs written for it (`paren`,
-  `assign`, `var`, each with its span); `typeName type loc span`, the
+  `assign`, `var`, each with its span); `typeName name type loc span`, the
   type name as written of an expression whose node does not hold it
   (`va_arg`'s, whose node has the type unqualified, as the AST has it),
   or the type a typedef declaration gives a name, as written, at the
-  identifier's position, with the init-declarator's span (the name's
+  identifier's position, with the init-declarator's span and, from #524,
+  the name declared (`name`; none for the others: the name's
   type in `typedefs` has the name itself as its spelling, so `typedef A
   B;` has no `A` there, and a redefinition keeps the first's), or an
   enumeration's underlying type as written (the enumeration keeps only
@@ -7204,10 +7205,11 @@ constructors, with the same fields and meaning, and in addition:
   through a typedef name of function type (`F f;`), whose names the
   typedef's declaration wrote; and for every declaration in the argument
   of an `assume` attribute, whose `DeclLoc` the entity does not get
-  (#520), whatever its names. And `param name type static loc span`, a
+  (#520), whatever its names. And `param name type adjusted static loc span`, a
   parameter declaration of a parameter type list (of a declaration, a
   definition, a nested declarator, a type name), with the declaration's
-  span, when it has an identifier or a type the adjustment changes: its
+  span, for every declaration but a sole `void` one (`(void)`, and `(V)`,
+  its `voidParam`), so that the list as written is there: its
   identifier (none for an abstract declarator; only a definition's
   parameter is an object), the type its declarator gives, before `mode`
   attributes and the adjustment (C11 6.7.6.3p7–8: `int a[]` and `int
@@ -7216,8 +7218,10 @@ constructors, with the same fields and meaning, and in addition:
   `static` in its brackets, and its type after them, `adjusted`, with
   its qualifiers (the declaration's, and those in the brackets of an
   array declarator, `int a[const 2]`), which the function type drops
-  (C11 6.7.6.3p15: `void f (const int);` is `void f (int);`); also kept
-  for a parameter declaration with such qualifiers. Lowering drops them, as every written part;
+  (C11 6.7.6.3p15: `void f (const int);` is `void f (int);`). Its type
+  is the declaration's own, with its typedef names, so that a
+  parameter's names are kept where the type of a function declared more
+  than once has another declaration's. Lowering drops them, as every written part;
   the AST is unchanged. They are in the
   `writtenParts` of the function body they are written in, or of the
   program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
@@ -7796,7 +7800,9 @@ a `conv` from a cast, not an implicit conversion; and so on), so that a
 node's span does not cover the constructs inside it. Each braced
 initialiser must have an `Init` list with its span, each `[*]` a `star`,
 each `typeof (type-name)` a `typeofType`, each `_Static_assert` message,
-string argument and assembler name of a declarator (#524) a `text`. Each typedef name must be the written name
+string argument a `text`, and the assembler name of a declarator (#524)
+a `text` of owner `asm` and index 0, a `_Static_assert` message one of
+owner `_Static_assert` and index 1. Each typedef name must be the written name
 of the tree's type at its place (#521): the type a declaration's
 specifiers give is found by following its declarator through the type it
 declares (a pointer's pointee, an array's element, a function's result
@@ -7837,26 +7843,37 @@ its `spelling` records it, stops it and is matched, at the top, the
 result and each parameter: `void f (T); void f (T);` does not pass for a
 tree of `void f (T); void f (int);`); below the top of such a type,
 the spelling records no name, and a typedef name must be one of the
-declaration's own type, its `declaredType` (#524). A declarator with no
+declaration's own type, its `declaredType` at its identifier's span, or a
+parameter's `param` (#524). A declarator with no
 entity at its position is
 checked against all the tree's typedef names, and counted as left out.
 The declarators themselves are checked too (#524): the identifier a
-declarator declares must have what it declares in the tree, at its
-position (an object, a function, a parameter, a typedef's `typeName`; a
-member of the declaration, by its name; a K&R parameter, by its name in
-the list); each pointer, array and function declarator must be one in
-the tree's type at its place, the type of the entity, or one the node
-of a type name holds (the index has those of every node a type name
-types to, with typedef names or not); the parentheses of a declarator
-must be a `parens` with their span; and a parameter declaration with an
-identifier, whose declarator ends in an array or a function (which
-the adjustment makes a pointer), or with qualifiers the function type
-drops (the specifiers', or those of the pointer or in the brackets of
-the array declarator nearest the identifier), must have a `param` with
-its span, of its identifier, of a type of the derivation its declarator
-ends in (a pointer, an array, with `static` as written, or a function),
-whose type is also a type at the parameter's place, and with those
-qualifiers after the adjustment.
+declarator declares must be that of an entity the tree has declared at
+its position (an object, a function, a parameter, a typedef's `typeName`,
+by its name; a member of the declaration, by its name; a K&R parameter,
+by its name in the list and at its position there; in an argument of
+`assume`, whose declarations the entities do not get, its `declaredType`
+at the identifier's span); each pointer, array and function declarator
+must be one in the tree's type at its place, the type of the entity, or
+one the node of a type name holds (the index has those of every node a
+type name types to, with typedef names or not, and a type name without
+them is not kept): a pointer, inside a type (not the whole type, whose
+qualifiers a cast's result and a parameter in the function type drop),
+with exactly the qualifiers after its `*`; a function, with a prototype,
+with as many parameters as its list (none for a sole `void` one) and
+variadic if the list is; and the qualifiers of the specifiers must be
+those of the type they give, inside the type the declarator declares
+(`const int *p` is not `int *const p`; a typedef name may add more). The
+parentheses of a declarator must be a `parens` with their span; and every
+parameter declaration but a sole `void` one must have a `param` with its
+span, of its identifier, of a type of the derivation its declarator ends
+in (a pointer, an array, with `static` as written, or a function), whose
+type is also a type at the parameter's place, with an `adjusted` type of
+the adjustment's kind (a pointer for an array, an atomic one with
+`_Atomic` in the brackets, a pointer to a function for a function, of the
+same kind otherwise), and with the qualifiers the function type drops
+(the specifiers', or those of the pointer or in the brackets of the array
+declarator nearest the identifier) after the adjustment.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing
 keeps them (a standard `deprecated` or `nodiscard` message, a GNU

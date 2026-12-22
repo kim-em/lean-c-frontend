@@ -304,14 +304,27 @@ def declaredAt (t : DeclTokens) (dl : Ast.DeclLoc) : ElabM Ast.DeclLoc := do
   modify fun st => { st with declScopes.digests := digests }
   return { dl with provenance := some pv }
 
+/-- The types a type `t` is derived from: its pointee, element type,
+result and parameters, through `_Atomic` (an atomic pointer's pointee). -/
+def derivedFrom : CType → List QualType
+  | .pointer p | .array p _ => [p]
+  | .function (.mk r ps _ _) => r :: ps
+  | .atomic b _ _ => derivedFrom b
+  | _ => []
+
 /-- Whether the type `q`, below its outermost typedef name (none: it has
 none), was written with a typedef name: the walk stops at a typedef name,
-whose type's names its own declaration wrote. -/
-partial def writtenBelow (q : QualType) : Bool :=
-  q.written.isNone && match q.ty with
-    | .pointer p | .array p _ => p.written.isSome || writtenBelow p
-    | .function (.mk r ps _ _) => (r :: ps).any fun p => p.written.isSome || writtenBelow p
-    | _ => false
+whose type's names its own declaration wrote. A type shares its parts
+(`__typeof__` of a function pointer as its result and its parameter), so
+the walk is bounded: past `budget` types, it answers yes, and the type is
+kept all the same (`keepDeclaredType`). -/
+def writtenBelow (q : QualType) (budget : Nat := 256) : Bool :=
+  q.written.isNone && go (derivedFrom q.ty) budget
+where
+  go : List QualType → Nat → Bool
+    | [], _ => false
+    | _, 0 => true
+    | p :: ps, n + 1 => p.written.isSome || go (derivedFrom p.ty ++ ps) n
 
 /-- Keep the type a declaration of an object or a function declares, as
 written, when it has a typedef name its `Ast.DeclLoc.spelling` does not
@@ -321,7 +334,7 @@ function, which the spelling records the result's and each parameter's
 outermost names of. -/
 def keepDeclaredType (q : QualType) (function : Bool) (pos : SrcPos) (dt : DeclTokens) : ElabM Unit := do
   let below := match function, q.ty with
-    | true, .function (.mk r ps _ _) => (r :: ps).any writtenBelow
+    | true, .function (.mk r ps _ _) => (r :: ps).any (writtenBelow ·)
     | _, _ => writtenBelow q
   -- (In an argument of `assume`, the entity does not get the declaration:
   -- its type is kept whatever its names, `State.declaredTypesAll`.)

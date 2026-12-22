@@ -432,8 +432,9 @@ def wWrittenPart : WrittenPart → EncM Unit
     key "loc"; wPos l; key "span"; wSpan sp; close
   | .boundSize b x => do
     kindObj "boundSize"; key "bound"; wStr b; key "size"; wExpr x; close
-  | .typeName t l sp => do
-    kindObj "typeName"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .typeName n t l sp => do
+    kindObj "typeName"; key "name"; wStrOpt n; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp
+    close
   | .atomicBase t l sp => do
     kindObj "atomicBase"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
   | .modeBase t l sp => do
@@ -1262,8 +1263,9 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
     let fs ← fields j w #["kind", "bound", "size"]
     return .boundSize (← fld fs "bound" decStr) (← fld fs "size" decExpr)
   | "typeName" =>
-    let fs ← fields j w #["kind", "type", "loc", "span"]
-    return .typeName (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+    let fs ← fields j w #["kind", "name", "type", "loc", "span"]
+    return .typeName (← fld fs "name" (decOpt decStr)) (← fld fs "type" decTypeRef) (← fld fs "loc" decPos)
+      (← fld fs "span" decSpan)
   | "atomicBase" =>
     let fs ← fields j w #["kind", "type", "loc", "span"]
     return .atomicBase (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)

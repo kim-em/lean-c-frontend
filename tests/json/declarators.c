@@ -46,3 +46,17 @@ void quals(const int, int *const, int [const 2], volatile int v, int *restrict);
 int n = sizeof(void (*)(const int, int [restrict]));
 int asmx asm("asm_y" "z");
 int asmf(void) __asm__("asm_g");
+/* (#524 review: a K&R definition's parenthesised name; atomic pointers,
+   whose pointees' typedef names are kept; unnamed parameters through
+   typedef names and typeof, which the adjustment changes or whose
+   qualifiers the function type drops; a variadic list; qualifiers at
+   each level; an alignment's type name.) */
+int (kr)(x) int x; { return x; }
+int ((kr2))(y, w) int y; long w; { return y + (int)w; }
+extern T * _Atomic ap;
+extern U * _Atomic ap;
+typedef int A3[3];
+typedef const int CI;
+void hidden(A3, CI, __typeof__(int[2]), int, ...);
+int lv = sizeof(int const *) + sizeof(int *const *) + sizeof(const int *volatile *);
+_Alignas(int *) int al;

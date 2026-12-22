@@ -2276,10 +2276,12 @@ def attrArgs : TestCase := keptLowered "#508: attribute arguments are kept"
   -- ;35 void36 *37 k38 (39 void40 )41 __attribute__42 (43 (44 malloc45 (46 fr47 ,48 1 49 )50 )51 )52 ;53
   -- (`Q`'s `typeName`, the type its typedef gives it as written, spans
   -- its init-declarator; the `modeBase`, the `int` the mode replaces,
-  -- the attribute, #518.)
-  let want := #["attrExpr alloc_size 0: intConst (some (11, 11)) 1", "typeName ? ?: ? (some (18, 27))",
-    "modeBase ? ?: ? (some (22, 25))", "attrName mode 0: QI (some (24, 24))",
-    "attrName malloc 0: fr (some (47, 47))", "attrExpr malloc 1: intConst (some (49, 49)) 1"]
+  -- the attribute, #518; and each parameter declaration, `int` and
+  -- `void *`, #524.)
+  let want := #["param ? ?: null (some (4, 4))", "attrExpr alloc_size 0: intConst (some (11, 11)) 1",
+    "typeName ? ?: Q (some (18, 27))", "modeBase ? ?: ? (some (22, 25))", "attrName mode 0: QI (some (24, 24))",
+    "param ? ?: null (some (32, 33))", "attrName malloc 0: fr (some (47, 47))",
+    "attrExpr malloc 1: intConst (some (49, 49)) 1"]
   let got := writtenPartsOf j
   if got != want then some s!"kept {got}" else none
 
@@ -2704,10 +2706,13 @@ program without them (spaces in their place, where the declarator's last
 token is the same, the scope's start, `Ast.DeclLoc.scopeStart`). The check passes on the
 frontend's own trees, and finds what a deliberately broken tree lacks: one
 without those parts, with a parameter's part changed, or of a source of
-the same tokens' shape without the construct; and a declarator's pointer,
-array or function, or a declared identifier, that the tree's type or
+the same tokens' shape without the construct; and a declarator's pointer
+(with its qualifiers), array or function (with its parameter list's
+length and `...`), or a declared identifier, that the tree's type or
 entities do not have. The qualifiers of a parameter that the function type
-drops, and a declarator's assembler name (`text`), are kept too. -/
+drops, its adjusted type, and a declarator's assembler name (`text`), are
+kept too. (#524 review: parenthesised K&R names, atomic pointers, the
+`_Alignas` type name, a chain of `typeof`.) -/
 def declaratorsKept : TestCase :=
   { name := "#524: typedef names of redeclarations, declarator parentheses and parameters are kept",
     run := pure <| Id.run do
@@ -2736,7 +2741,14 @@ def declaratorsKept : TestCase :=
         -- have.)
         "typedef int FT(void); typedef int A[2]; void g(const FT q, const A a, const __typeof__(int[3]) b);\n"
       -- The frontend's own trees.
-      for own in #[issue, objects, parens, params, quals, asm] ++ contexts.map (·.1) do
+      -- (A parenthesised K&R definition's name; atomic pointers, whose
+      -- pointees' names are kept, #524 review.)
+      let more := #["int (f)(x) int x; { return x; }\nint ((g))(y, z) int y; long z; { return y; }\n",
+        "typedef int T, U; extern T * _Atomic p; extern U * _Atomic p;\n",
+        "typedef int A[3]; typedef const int C; void f(A, C); void g(int, ...); void h(void);\n",
+        "int n = sizeof(int const *) + sizeof(int *const *) + sizeof(void (*)(int, int));\n",
+        "_Alignas(int *) int x;\n", "typedef void V; void v(V); void w(__typeof__(void));\n"]
+      for own in #[issue, objects, parens, params, quals, asm] ++ more ++ contexts.map (·.1) do
         match coverageGaps own own with
         | .error e => return some s!"{own}: {e}"
         | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
@@ -2757,7 +2769,7 @@ def declaratorsKept : TestCase :=
           | _ => none
         let want := #[("x", "other", false), ("a", "array", false), ("b", "array", true), ("fn", "function", false),
           ("ptr", "pointer", false), ("t", "array", false), ("y", "other", false), ("-", "array", true),
-          ("z", "other", false), ("a", "array", false), ("g", "function", false)]
+          ("-", "pointer", false), ("z", "other", false), ("a", "array", false), ("g", "function", false)]
         if got != want then return some s!"parameters: {got}"
       -- Lowering drops them: the AST is the program's without them.
       for (a, b) in #[("int (c)[2]; int ((e))[1], (*f)[2];\n", "int  c [2]; int   e  [1], (*f)[2];\n"),
@@ -2767,11 +2779,18 @@ def declaratorsKept : TestCase :=
         match astOf a, astOf b with
         | .ok x, .ok y => if x != y then return some s!"{a}: the AST is not that of {b}"
         | .error e, _ | _, .error e => return some e
+      -- A chain of types that share their parts (`__typeof__` of a function
+      -- pointer as its result and its parameter) is typed in linear time
+      -- (`Elab.writtenBelow`, #524 review).
+      let chain := (List.range 40).foldl (init := "int (*f0)(int);\n") fun acc i =>
+        acc ++ s!"__typeof__(f{i}) (*f{i + 1})(__typeof__(f{i}));\n"
+      if let .error e := partsOf chain then return some s!"the chain of typeof: {e}"
       -- Broken trees.
       let drop (keep : TypedSource.WrittenPart → Bool) := mapParts fun p => if keep p then some p else none
       let noParens := drop fun | .parens _ => false | _ => true
       let noDeclared := drop fun | .declaredType .. => false | _ => true
       let noParams := drop fun | .param .. => false | _ => true
+      let noDeclaredParams := drop fun | .declaredType .. | .param .. => false | _ => true
       let adjusted := mapParts fun
         | .param n (.mk (.array e _) _ w) a st l sp => some (.param n (.mk (.pointer e) {} w) a st l sp)
         | .param n (.mk (.function f) _ w) a st l sp => some (.param n (.mk (.pointer (.mk (.function f) {} none)) {} w) a st l sp)
@@ -2779,10 +2798,20 @@ def declaratorsKept : TestCase :=
       let notStatic := mapParts fun | .param n q a _ l sp => some (.param n q a false l sp) | p => some p
       let renamed := mapParts fun | .param (some _) q a st l sp => some (.param (some "zz") q a st l sp) | p => some p
       let unqualified := mapParts fun | .param n q a st l sp => some (.param n q a.unqual st l sp) | p => some p
+      let unadjusted := mapParts fun | .param n q _ st l sp => some (.param n q q st l sp) | p => some p
+      let nonAtomic := mapParts fun
+        | .param n q (.mk (.atomic p _ _) qs w) st l sp => some (.param n q (.mk p qs w) st l sp)
+        | p => some p
+      let atZero := mapParts fun | .declaredType q l _ => some (.declaredType q l (.ofPair 0 0)) | p => some p
+      let otherText := mapParts fun | .text "asm" _ v l sp => some (.text "alias" 7 v l sp) | p => some p
+      let noConsts (t : TypedSource.Program) : TypedSource.Program := { t with constExprs := #[] }
+      let noGlobal (t : TypedSource.Program) : TypedSource.Program :=
+        { t with globals := t.globals.filter (·.name != "p") }
       let mut broken : Array (String × (TypedSource.Program → TypedSource.Program) × String) :=
         contexts.map fun (src, _) => (src, noParens, "declarator parentheses")
       broken := broken ++ #[
-        (issue, noDeclared, "typedef name 'U'"), (issue, noDeclared, "typedef name 'T'"),
+        -- (A parameter's names are its `param` part's too.)
+        (issue, noDeclaredParams, "typedef name 'U'"), (issue, noDeclaredParams, "typedef name 'T'"),
         (objects, noDeclared, "typedef name 'U'"), (objects, noDeclared, "typedef name 'T'"),
         ("void f(int x);\n", noParams, "parameter 'x'"),
         ("void f(int []);\n", noParams, "parameter declared as an array"),
@@ -2796,7 +2825,25 @@ def declaratorsKept : TestCase :=
         ("void f(int *const);\n", unqualified, "parameter declared as a pointer, with its qualifiers"),
         ("void f(int a[const 2]);\n", unqualified, "parameter 'a' declared as an array, with its qualifiers"),
         ("int n = sizeof(void (*)(volatile int));\n", noParams, "parameter, with its qualifiers"),
-        (asm, drop fun | .text "asm" .. => false | _ => true, "asm label")]
+        (asm, drop fun | .text "asm" .. => false | _ => true, "asm label"),
+        -- (#524 review: an atomic pointer's pointee; the type the
+        -- alignment's type name gives; the entity itself; a parameter
+        -- declaration without an identifier, its adjustment, its own
+        -- type's place; an assembler name's owner.)
+        ("typedef int T, U; extern T * _Atomic p; extern U * _Atomic p;\n", noDeclared, "typedef name 'T'"),
+        ("typedef int T, U; extern T * _Atomic p; extern U * _Atomic p;\n", noDeclared, "typedef name 'U'"),
+        ("_Alignas(int *) int x;\n", noConsts, "type of a type name"),
+        ("_Alignas(int *) int x;\n", noConsts, "_Alignas (type name)"),
+        ("typedef int T; extern T *p;\n", noGlobal, "declared identifier 'p'"),
+        ("typedef int A[3]; typedef const int C; void f(A, C);\n", noParams, "parameter"),
+        -- (Without its part, a sole `typeof` parameter is taken as a sole
+        -- `void` one: the function type has one parameter too many.)
+        ("void f(__typeof__(int[2]));\n", noParams, "function declarator"),
+        ("void f(int, __typeof__(int[2]));\n", noParams, "parameter"),
+        ("void f(int [2]);\n", unadjusted, "parameter declared as an array"),
+        ("void f(int a[_Atomic 2]);\n", nonAtomic, "parameter 'a' declared as an array"),
+        ("typedef int T; extern T *p; extern T *p;\n", atZero, "typedef name 'T'"),
+        ("int x asm(\"y\");\n", otherText, "asm label")]
       for (src, f, k) in broken do
         match brokenGaps src f with
         | .error e => return some s!"{src}: {e}"
@@ -2813,7 +2860,20 @@ def declaratorsKept : TestCase :=
         ("void f(int (*g)(void));\n", "void f(int (*g)      );\n", "function declarator"),
         ("int x;\n", "int  ;\n", "declared identifier 'x'"),
         ("struct s { int a; int m; };\n", "struct s { int a; int  ; };\n", "declared identifier 'm'"),
-        ("void f(void) { int x; }\n", "void f(void) { int  ; }\n", "declared identifier 'x'")]
+        ("void f(void) { int x; }\n", "void f(void) { int  ; }\n", "declared identifier 'x'"),
+        -- (#524 review: the identifier itself, the parameter list's
+        -- length and `...`, a pointer's qualifiers and the specifiers'.)
+        ("int x;\n", "int y;\n", "declared identifier 'x'"),
+        ("void f(void) { int x; }\n", "void f(void) { int y; }\n", "declared identifier 'x'"),
+        ("typedef int x;\n", "typedef int y;\n", "declared identifier 'x'"),
+        ("int f(x) int x; { return x; }\n", "int f(y) int y; { return y; }\n", "declared identifier 'x'"),
+        ("void f(int);\n", "void f(int, int);\n", "function declarator"),
+        ("void f(int);\n", "void f(int, ...);\n", "function declarator"),
+        ("void f(int, ...);\n", "void f(int     );\n", "function declarator"),
+        ("void f(void);\n", "void f(int );\n", "function declarator"),
+        ("int n = sizeof(int const *);\n", "int n = sizeof(int *const);\n", "qualifiers of the declaration specifiers"),
+        ("int n = sizeof(int *const *);\n", "int n = sizeof(int **const);\n", "pointer declarator"),
+        ("const int *p;\n", "int *const p;\n", "qualifiers of the declaration specifiers")]
       for (a, b, k) in cases do
         match coverageGaps a b with
         | .error e => return some s!"{a}: {e}"

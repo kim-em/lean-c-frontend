@@ -2323,7 +2323,7 @@ partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bo
       let ut ← elabTypeName H tn
       -- (As written, with its typedef names: the enum keeps the kind.)
       let .mk tl _ _ := tn
-      keepWritten (.typeName ut tl.pos (.ofPair tl.first tl.last))
+      keepWritten (.typeName none ut tl.pos (.ofPair tl.first tl.last))
       match ut.ty with
       | .int k => pure (some k)
       | _ => fail pos "decl.enum-underlying" "the underlying type of an enum must be an integer type"
@@ -2844,9 +2844,9 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- The declaration as written: its identifier, which only a
         -- definition's parameter is an object for, its type before the
         -- adjustment, and its qualifiers, which the function type does not
-        -- keep (`TypedSource.WrittenPart.param`, #524).
-        if d.name.isSome || (declared.ty matches .array .. | .function _) || adj.quals.cvr != ({} : Quals) then
-          keepWritten (.param (d.name.map (·.1)) declared adj d.arrayStatic l.pos (.ofPair l.first l.last))
+        -- keep (`TypedSource.WrittenPart.param`, #524). (For every
+        -- declaration, so that the list as written is there.)
+        keepWritten (.param (d.name.map (·.1)) declared adj d.arrayStatic l.pos (.ofPair l.first l.last))
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"

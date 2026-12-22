@@ -11184,6 +11184,16 @@
             "kind": {
               "const": "typeName"
             },
+            "name": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
             "type": {
               "$ref": "#/$defs/typeRef"
             },
@@ -11196,6 +11206,7 @@
           },
           "required": [
             "kind",
+            "name",
             "type",
             "loc",
             "span"

@@ -877,12 +877,14 @@ requirement `hardwarefloat`).
   (*)(U), int (*)(T));` kept the second declaration's names nowhere: the
   function's type is composed, and has the first's), and for every
   declaration in the argument of `assume`; and `param` (`name`, a string
-  or `null`, `type`, `adjusted`, `static`, `loc`, `span`), each parameter
-  declaration of a parameter list with an identifier, a type the
-  adjustment changes or qualifiers the function type drops, its type
-  before the adjustment and its qualified type after it (`int a[]`, `int
+  or `null`, `type`, `adjusted`, `static`, `loc`, `span`), every parameter
+  declaration of a parameter list but a sole `void` one, its type
+  before the adjustment, as written, and its qualified type after it (`int a[]`, `int
   a[static 4]`, `int g(void)`, `int a[const 2]`, `void f(const int);`
-  and the identifiers of a prototype's parameters were kept nowhere). The existing `parens` kind now also keeps the
+  and the identifiers of a prototype's parameters were kept nowhere).
+  The existing `typeName` kind gains a `name` field (a string or
+  `null`): the name a typedef declaration declares, `null` for the type
+  name of `va_arg` and an enumeration's underlying type. The existing `parens` kind now also keeps the
   parentheses of a parenthesised declarator (`int (c)[2];`, `int
   (*(d))(void);`, `sizeof (int (*)(void))`), in every declarator, each
   pair's span. `--emit=typed-coverage` now requires them (it walked
@@ -891,11 +893,15 @@ requirement `hardwarefloat`).
   the declaration's own `declaredType` (it matched the composed type's
   names: the case above was reported as not kept, and a tree that lost a
   name could pass), and checks the declarators: each declared
-  identifier must have its entity, typedef, member or `param`, and each
-  pointer, array and function declarator must be one in the tree's type
-  at its place. The assembler name of a declarator (`int x asm ("y");`)
+  identifier must be that of an entity declared at its position (an
+  object, function, parameter or typedef, by name), a member or a
+  `param`; each pointer (with its qualifiers, inside a type), array and
+  function declarator (with its parameter count and `...`) must be one
+  in the tree's type at its place, and the specifiers' qualifiers those
+  of the type they give inside it; each parameter declaration must have
+  its `param`, with its adjusted type. The assembler name of a declarator (`int x asm ("y");`)
   is kept as a `text` part (owner `asm`, index 0), which the check
-  requires; for it, the syntax tree's `InitDeclarator.mk` now has the
+  requires by owner and index; for it, the syntax tree's `InitDeclarator.mk` now has the
   place of the label's string literal (`Option (Loc × StrLit)`). The
   typed-tree JSON codec, `tests/json/typed_schema.py`
   and docs/typed-source.schema.json have the new kinds. The AST, its

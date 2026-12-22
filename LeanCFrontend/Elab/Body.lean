@@ -1071,7 +1071,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     if t.quals.mayAlias then
       modify fun s => { s with mayAliasRvals := s.mayAliasRvals.insert l.pos }
     -- (The type name as written, which the node's type is not, #514.)
-    keepWritten (.typeName t l.pos (spanOf l))
+    keepWritten (.typeName none t l.pos (spanOf l))
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -4905,7 +4905,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
     -- The type as written (the name's type has the name as its spelling,
     -- and a redefinition keeps the first's), with its typedef names (#514).
-    keepWritten (.typeName d.type pos (spanOf l))
+    keepWritten (.typeName (some name) d.type pos (spanOf l))
     modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
     if d.type.quals.mayAlias then
       -- (Also when a redefinition keeps the name's first type: the name

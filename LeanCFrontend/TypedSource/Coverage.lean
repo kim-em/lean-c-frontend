@@ -59,19 +59,26 @@ qualifier, which must be there; #518). One of a declarator whose type
 (`WrittenPart.modeBase`, at the last of them), and one of a sole `void`
 parameter, `(V)`, must be one of its `WrittenPart.voidParam` (#518).
 Inside the type of an entity declared more than once, composed from its
-declarations, a name must be one of the declaration's own type, its
-`WrittenPart.declaredType` at its identifier (`View.inside`, #524).
+declarations, a name must be one of the declaration's own type: its
+`WrittenPart.declaredType` at its identifier's span, or a parameter's
+`WrittenPart.param` (`View.inside`, #524).
 
 The declarators are checked too (#524): the identifier each declares
-must have what it declares at its position (`declaredName`: an object, a
-function, a parameter, a typedef's `typeName`, a member by its name, a
-K&R parameter by its name in the list); each pointer, array and function
-declarator must be one in the tree's type at its place (`derive`); the
-parentheses of a declarator must be a `WrittenPart.parens` with their
-span; and a parameter declaration with an identifier, or with an array
-or a function declarator that the adjustment makes a pointer, must have
-its `WrittenPart.param`, with its identifier and a type of that
-derivation (`paramDecl`).
+must be that of an entity declared at its position (`declaredName`: an
+object, a function, a parameter, a typedef's `typeName`, `Index.declNames`;
+a member by its name, a K&R parameter by its name in the list); each
+pointer (with the qualifiers after its `*`, inside a type), array and
+function declarator (with as many parameters as its list, and `...` if
+the list has it) must be one in the tree's type at its place (`derive`),
+and the qualifiers of the specifiers those of the type they give inside
+it (`const int *p` is not `int *const p`; those of a whole type are not
+checked, which a cast's result and a parameter in the function type drop);
+a type name's types must be there; the parentheses of a declarator must
+be a `WrittenPart.parens` with their span; an assembler name, the `text`
+of owner `asm`; and every parameter declaration but a sole `void` one
+must have its `WrittenPart.param`, with its identifier, a type of its
+declarator's derivation, the type the adjustment gives, and the
+qualifiers the function type drops (`paramDecl`).
 
 What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not
@@ -243,6 +250,12 @@ structure View where
   tells which name this one was written with (`void f (T); void f
   (int);`). -/
   spelt : Bool := false
+  /-- Whether `q` is a whole type of the tree (an entity's, a node's, a
+  function's result or parameter), whose own qualifiers some places drop
+  (a cast's result, a parameter in the function type, a function's
+  result), rather than a type inside one, which has those its declarator
+  wrote (`int *const *p`). -/
+  outer : Bool := true
   deriving Inhabited
 
 namespace View
@@ -276,7 +289,7 @@ type composed from several declarations, the declaration's spelling
 records no name (`Ast.Spelling` has the outermost ones only), so none
 passes there (`spelt` without `alt`): the declaration's own type, as
 written, is its `WrittenPart.declaredType` (#524). -/
-def inside (v : View) (q : QualType) : View := { q, exact := v.exact, spelt := !v.exact }
+def inside (v : View) (q : QualType) : View := { q, exact := v.exact, spelt := !v.exact, outer := false }
 
 /-- The type a pointer declarator points to. -/
 def ptr (v : View) : Option View :=
@@ -341,11 +354,15 @@ instance : Coe Span Key := ⟨Key.mk⟩
     | some ys => some (ys ++ xs)
     | none => some xs
 
+/-- The kind of a `WrittenPart.text` by its owner and index (`text asm 0`,
+an assembler name), which a construct may need beside `text`. -/
+def textTag (owner : String) (index : Nat) : String := s!"text {owner} {index}"
+
 /-- A parameter declaration as written (`WrittenPart.param`). -/
 structure ParamPart where
   name : Option String
   type : QualType
-  quals : Ast.Quals
+  adjusted : QualType
   isStatic : Bool
 
 /-- What the tree has: the kinds of node at each span, the
@@ -378,10 +395,16 @@ structure Index where
   position of the last of them (`WrittenPart.modeBase`). -/
   modes : Std.HashMap SrcPos (Array String) := {}
   /-- The parameter declarations as written, by span
-  (`WrittenPart.param`): the identifier, the type before the adjustment,
-  the qualifiers of the type after it, and whether its outermost array
-  declarator has `static`. -/
+  (`WrittenPart.param`): the identifier, the type before the adjustment
+  and after it, and whether its outermost array declarator has `static`. -/
   params : Std.HashMap Key (Array ParamPart) := {}
+  /-- The type each declaration of an object or a function declares, as
+  written, by its identifier's span (`WrittenPart.declaredType`). -/
+  declTypes : Std.HashMap Key (Array View) := {}
+  /-- The identifiers of the entities declared at each position (an
+  object's, a function's, a parameter's, a typedef name's, by the
+  position of its identifier in each of its declarations). -/
+  declNames : Std.HashMap SrcPos (Array String) := {}
   names : Std.HashSet String := {}
 
 namespace Index
@@ -405,10 +428,16 @@ def addAt (ix : Index) (pos : SrcPos) (vs : Array View) : Index :=
   let ix := { ix with atPos := {} }
   { ix with atPos := appendAt m pos vs }
 
+/-- The identifier `n` of an entity declared at `pos` (`declNames`). -/
+def addName (ix : Index) (pos : SrcPos) (n : String) : Index :=
+  let m := ix.declNames
+  let ix := { ix with declNames := {} }
+  { ix with declNames := appendAt m pos #[n] }
+
 /-- An entity of type `q` declared at `pos` (a parameter's type adjusted,
-`adjusted`). -/
-def addEntity (ix : Index) (pos : SrcPos) (q : QualType) (adjusted : Bool := false) : Index :=
-  (ix.addType q).addAt pos #[{ q, adjusted }]
+`adjusted`), with its identifier `n`. -/
+def addEntity (ix : Index) (pos : SrcPos) (q : QualType) (n : String) (adjusted : Bool := false) : Index :=
+  ((ix.addType q).addAt pos #[{ q, adjusted }]).addName pos n
 
 /-- The types `qs`, held as written by the node or part at `sp`: if they
 have typedef names, or `always`, for a node or a part that a type name
@@ -473,7 +502,7 @@ def addStmt (ix : Index) (s : Stmt) : Index :=
     let ix := { ix with vmStatics := {} }
     { ix with vmStatics := appendAt m sym #[q] }
   | .typedef _ q | .vlaObject _ q _ _ _ => ix.addType q
-  | .declare d => ix.addEntity d.var.loc d.var.type
+  | .declare d => ix.addEntity d.var.loc d.var.type d.var.source
   | _ => ix
 
 def expr (ix : Index) (e : Expr) : Index := foldSrcE addExpr addStmt ix e
@@ -494,28 +523,38 @@ def part (ix : Index) : WrittenPart → Index
     let m := ix.modes
     let ix := { ix with modes := {} }
     { ix with modes := appendAt m pos (writtenNames #[] q) }
-  | .text _ _ _ _ sp => ix.addTag sp "text"
+  | .text owner i _ _ sp =>
+    -- (And by its owner and index: `textTag`.)
+    (ix.addTag sp "text").addTag sp (textTag owner i)
   | .boundAssign _ ws _ _ => ws.foldl (fun ix (k, s) => ix.addTag s k) ix
-  | .typeName q pos sp =>
+  | .typeName n q pos sp =>
     -- (A typedef's is at its identifier's position.)
-    (ix.addTypes sp #[q] (always := true)).addAt pos #[.ofType q]
+    let ix := (ix.addTypes sp #[q] (always := true)).addAt pos #[.ofType q]
+    match n with
+    | some n => ix.addName pos n
+    | none => ix
   | .parens sps => sps.foldl (fun ix s => ix.addTag s "paren") ix
-  | .declaredType q pos sp =>
+  | .declaredType q _ sp =>
     -- (The declaration's own type, at its identifier: `View.inside`.)
-    ((ix.addType q).addAt pos #[.ofType q]).addTag sp "declaredType"
+    let ix := (ix.addType q).addTag sp "declaredType"
+    let m := ix.declTypes
+    let ix := { ix with declTypes := {} }
+    { ix with declTypes := appendAt m (Key.mk sp) #[.ofType q] }
   | .param n q a st _ sp =>
     let ix := ((ix.addType q).addType a).addTag sp "param"
     let m := ix.params
     let ix := { ix with params := {} }
-    { ix with params := appendAt m (Key.mk sp) #[{ name := n, type := q, quals := a.quals, isStatic := st }] }
+    { ix with params := appendAt m (Key.mk sp) #[{ name := n, type := q, adjusted := a, isStatic := st }] }
 
 /-- The entity of type `q` declared at each of `ls`, with the typedef
 names each declaration was spelt with (`Ast.DeclLoc.spelling`: a
 function's type has none of its own, `F f;` with `typedef int F (void)`),
 and the types `more` (a block-scope static object's declared type). -/
-def declared (ix : Index) (q : QualType) (ls : Array Ast.DeclLoc) (more : Array QualType := #[]) : Index :=
+def declared (ix : Index) (n : String) (q : QualType) (ls : Array Ast.DeclLoc) (more : Array QualType := #[]) :
+    Index :=
   let ix := more.foldl addType (ix.addType q)
   ls.foldl (init := ix) fun ix l =>
+    let ix := ix.addName l.loc n
     let sp := l.spelling
     let ix := ix.addNames (sp.type.toArray ++ sp.ret.toArray ++ sp.params.filterMap id)
     -- (The type of an entity declared more than once is composed from
@@ -523,12 +562,13 @@ def declared (ix : Index) (q : QualType) (ls : Array Ast.DeclLoc) (more : Array 
     ix.addAt l.loc (#[{ q, alt := sp.type, spelling := some sp, exact := ls.size ≤ 1, spelt := true }] ++ more.map .ofType)
 
 def function (ix : Index) (d : FunctionDecl) : Index :=
-  let ix := ix.declared (.ofType (.function d.type)) d.declLocs
+  let ix := ix.declared d.name (.ofType (.function d.type)) d.declLocs
   match d.body with
   | none => ix
   | some b =>
     let ix := b.params.foldl (fun ix p =>
-      (ix.addEntity p.var.loc p.var.type (adjusted := true)).addEntity p.var.loc p.incoming (adjusted := true)) ix
+      (ix.addEntity p.var.loc p.var.type p.var.source (adjusted := true)).addEntity p.var.loc p.incoming
+        p.var.source (adjusted := true)) ix
     let ix := ix.addType b.ret
     let ix := ix.stmt b.body
     let ix := b.typeofOperands.foldl expr ix
@@ -556,8 +596,8 @@ def ofProgram (t : Program) : Index := Id.run do
   -- (After the functions, whose `vmStatic` statements give the declared
   -- types of their objects.)
   for g in t.globals ++ t.sharedGlobals ++ t.sourceOnly.globals do
-    ix := ix.declared g.type g.declLocs ((ix.vmStatics[g.symbol]?).getD #[])
-  for v in t.sourceOnly.locals do ix := ix.addEntity v.loc v.type
+    ix := ix.declared g.name g.type g.declLocs ((ix.vmStatics[g.symbol]?).getD #[])
+  for v in t.sourceOnly.locals do ix := ix.addEntity v.loc v.type v.source
   ix := t.typeofOperands.foldl expr ix
   ix := t.constExprs.foldl (fun ix c => ix.expr c.expr) ix
   ix := t.writtenParts.foldl part ix
@@ -694,12 +734,21 @@ where
     | .array _ inner _ _ _ _ | .func _ inner _ _ => go inner
     | .abstract => none
 
-/-- The identifier list of a function definition's declarator (K&R). -/
+/-- Whether a direct declarator is an identifier, inside parentheses
+(`f`, `(f)`, `((f))`). -/
+partial def isName : Syntax.DirectDecl → Bool
+  | .name .. => true
+  | .paren _ _ (.mk ptrs dd) => ptrs.isEmpty && isName dd
+  | _ => false
+
+/-- The identifier list of a function definition's declarator (K&R): that
+of the function declarator applied to its identifier, which parentheses
+may enclose (`int (f) (x) int x; { ... }`). -/
 partial def identListOf : Syntax.Declarator → Array (Loc × String)
   | .mk _ dd => go dd
 where
   go : Syntax.DirectDecl → Array (Loc × String)
-    | .func _ (.name ..) (.identList ns) _ => ns
+    | .func _ inner (.identList ns) _ => if isName inner then ns else go inner
     | .func _ inner _ _ | .array _ inner _ _ _ _ => go inner
     | .paren _ _ d => identListOf d
     | .name .. | .abstract => #[]
@@ -773,17 +822,83 @@ def modeNames (ix : Index) (as : Array Syntax.Attribute) : Array String :=
     else acc
 
 /-- The types of the entity a declarator declares, found at its
-identifier's position. -/
+identifier's position, and the type its declaration declares, as written,
+at its identifier's span (`WrittenPart.declaredType`). -/
 def entityViews (ix : Index) (d : Syntax.Declarator) : Option (Array View) :=
-  (declName? d).bind fun l => ix.atPos[l.pos]?
+  (declName? d).bind fun l =>
+    match ix.atPos[l.pos]?, ix.declTypes[Key.mk (Span.ofPair l.first l.last)]? with
+    | some a, some b => some (a ++ b)
+    | a, b => a.orElse fun _ => b
 
 /-- The identifier a declarator declares, if it has one: the tree must
-have what it declares at its position (`found`: an object, a function, a
-parameter, a typedef's `typeName`, a member, #524). -/
-def declaredName (d : Syntax.Declarator) (found : Bool) : M Unit := do
+have an entity with that identifier declared at its position (an object,
+a function, a parameter, a typedef's `typeName`, `Index.declNames`), or
+`found`, for one the caller finds otherwise (a member by its name, #524).
+In an argument of `assume`, whose declarations the entities do not get
+(`WrittenPart.declaredType`), its `declaredType` part at the identifier's
+span. -/
+def declaredName (d : Syntax.Declarator) (found : Option Bool := none) : M Unit := do
   if let some l := declName? d then
     count
-    if !found then gap s!"declared identifier '{(declIdent? d).getD ""}'" l
+    let ix := (← read).ix
+    let n := (declIdent? d).getD ""
+    let assume := (← read).context == "attribute 'assume'"
+    let ok := match found with
+      | some b => b
+      | none => ((ix.declNames[l.pos]?).getD #[]).contains n ||
+        (assume && ix.has l.first l.last (· == "declaredType"))
+    if !ok then gap s!"declared identifier '{n}'" l
+
+/-- The innermost element type of an array type `q`, whose qualifiers are
+the array's (C11 6.7.3p9); `q` itself for another. -/
+partial def innermost (q : QualType) : QualType :=
+  match q.ty with
+  | .array e _ => innermost e
+  | _ => q
+
+/-- Whether the qualifiers `qs` written for a derivation are those of the
+type `q` there (an `_Atomic` one making it atomic): `exact`, all of them
+and no others, for a pointer, or else at least those, for the type the
+specifiers give, which a typedef name may qualify too (of an array type
+written as a typedef name or `typeof`, its elements'). -/
+def qualsAre (q : QualType) (qs : Array Syntax.TypeQual) (exact : Bool) : Bool :=
+  let w : Syntax.TypeQual → Bool := (qs.contains ·)
+  if exact then
+    w .const == q.quals.const && w .volatile == q.quals.volatile && w .restrict == q.quals.restrict &&
+      w .atomic == (q.ty matches .atomic ..)
+  else
+    let q := innermost q
+    (!w .const || q.quals.const) && (!w .volatile || q.quals.volatile) &&
+      (!w .restrict || q.quals.restrict) && (!w .atomic || (q.ty matches .atomic ..))
+
+/-- Whether a parameter type list is a sole `void` parameter, which gives
+no parameters (C11 6.7.6.3p10): `(void)`; `(V)`, with `typedef void V;`,
+which has its `voidParam` part; or one of `typeof` without a declarator and
+without its `param` part (`(__typeof__ (void))`), which typing keeps for
+every other (`WrittenPart.param`). -/
+def soleVoid (ix : Index) (ps : Array Syntax.ParamDecl) (variadic : Bool) : Bool :=
+  match ps, variadic with
+  | #[.mk pl specs (.mk #[] .abstract) _], false =>
+    specs.all (fun s => s matches .type (.base _ .void) | .attr _) ||
+      ix.has pl.first pl.last (· == "voidParam") ||
+      (specs.any (fun s => s matches .type (.typeofType ..) | .type (.typeofExpr ..)) &&
+        !ix.has pl.first pl.last (· == "param"))
+  | _, _ => false
+
+/-- Whether `a` is what the adjustment makes of a parameter's type `q`
+(C11 6.7.6.3p7–8): a pointer for an array (an atomic one with `_Atomic`
+in the brackets, `atomic`) or a function, and of `q`'s kind otherwise
+(but for `mode`, which may change an integer or a floating type). -/
+def adjustedOk (q a : QualType) (atomic : Bool) : Bool :=
+  match q.ty, a.ty with
+  | .array _ _, .pointer _ => !atomic
+  | .array _ _, .atomic (.pointer _) _ _ => atomic
+  | .function _, .pointer p => (p.ty matches .function _)
+  | .array _ _, _ | .function _, _ => false
+  | .pointer _, t => (t matches .pointer _)
+  | .atomic (.pointer _) _ _, t => (t matches .atomic (.pointer _) _ _)
+  | .composite c, t => t == .composite c
+  | _, t => !(t matches .pointer _ | .array .. | .function _ | .composite _)
 
 /-- The kind of a typedef name not kept in a declaration. -/
 def inDecl (n : String) : String := s!"typedef name '{n}'"
@@ -868,14 +983,18 @@ partial def declViews (d : Syntax.Declarator) (vs : Option (Array View)) : M (Op
   let .mk ptrs dd := d
   let mut h ← directViews dd vs
   for p in ptrs.reverse do
-    let .mk l _ _ := p
-    h ← derive "pointer declarator" l h View.ptr
+    let .mk l qs _ := p
+    -- (With its qualifiers, but for those of a whole type of the tree,
+    -- which some places drop, `View.outer`: a cast's, a parameter's.)
+    h ← derive "pointer declarator" l h fun v => if v.outer || qualsAre v.q qs true then v.ptr else none
   return h
 
 /-- The types at the place inside the types `vs` (`f`) that the derivation
 at `l` of a declarator gives (a pointer, an array or a function
 declarator), each of which must be of that kind, so that one of `vs`, if
-there are any, has it (#524): the declarator is not kept otherwise. -/
+there are any, has it (#524): the declarator is not kept otherwise. (A
+type name without its types, which has none, is a gap of its own,
+`typeNameIn`; so is a derivation inside one not kept.) -/
 partial def derive (kind : String) (l : Loc) (vs : Option (Array View)) (f : View → Option View) :
     M (Option (Array View)) := do
   match vs with
@@ -894,24 +1013,38 @@ partial def directViews (dd : Syntax.DirectDecl) (vs : Option (Array View)) : M 
   | .array l inner _ _ _ _ => derive "array declarator" l (← directViews inner vs) View.arr
   | .func l inner ps _ =>
     let w ← directViews inner vs
-    -- (The function types: the result's view is what `View.ret` gives.)
-    let fns ← derive "function declarator" l w fun v => v.fn?.map fun _ => v
-    if let .prototype pds _ := ps then params pds fns
+    -- (The function types, with as many parameters as the list as
+    -- written, and variadic if it is: the result's view is what
+    -- `View.ret` gives.)
+    let ix := (← read).ix
+    let arity : Option (Nat × Bool) := match ps with
+      | .prototype pds variadic => some (if soleVoid ix pds variadic then 0 else pds.size, variadic)
+      | _ => none
+    -- (A type composed from several declarations may have none, when an
+    -- old-style definition made GCC forget the parameters, #389.)
+    let fns ← derive "function declarator" l w fun v => v.fn?.bind fun (f, _) =>
+      match arity, f with
+      | some (n, va), .mk _ fps fva true => if fps.length == n && fva == va then some v else none
+      | some _, .mk _ _ _ false => if v.exact then none else some v
+      | none, _ => some v
+    if let .prototype pds va := ps then params pds va fns
     return fns.map (·.filterMap View.ret)
 
 /-- The typedef names of the parameters `ps` of a prototype whose function
 types are `w`: each against the type of that parameter in them, and the
 type of the parameter's own entity, if it has one (a parameter of a
 definition); a sole `void` parameter written with a typedef name, `(V)`,
-against its `WrittenPart.voidParam` (#518). -/
-partial def params (ps : Array Syntax.ParamDecl) (w : Option (Array View)) : M Unit := do
+against its `WrittenPart.voidParam` (#518). Each declaration but a sole
+`void` one must have its `WrittenPart.param` (`paramDecl`). -/
+partial def params (ps : Array Syntax.ParamDecl) (variadic : Bool) (w : Option (Array View)) : M Unit := do
   let ix := (← read).ix
+  let void := soleVoid ix ps variadic
   for h : i in [0:ps.size] do
     let .mk pl specs decl pas := ps[i]
     -- (The declaration as written, `WrittenPart.param`: its type before
     -- the adjustment is the type at its place too.)
     let own := (ix.params[Key.mk (Span.ofPair pl.first pl.last)]?).getD #[]
-    paramDecl pl specs decl own
+    if !void then paramDecl pl specs decl own
     let vs : Option (Array View) :=
       if ps.size == 1 && ix.has pl.first pl.last (· == "voidParam") then
         some ((ix.typesAt pl).map View.ofType)
@@ -922,33 +1055,34 @@ partial def params (ps : Array Syntax.ParamDecl) (w : Option (Array View)) : M U
     let vs := if own.isEmpty then vs else some ((vs.getD #[]) ++ own.map fun p => View.ofType p.type)
     typedefs specs #[decl] #[vs] inDecl #[pas]
 
-/-- A parameter declaration with an identifier, whose declarator is an
-array or a function, which the adjustment makes a pointer, or with
-qualifiers that the function type drops (those of the specifiers, of the
-pointer declarator nearest the identifier, in the brackets of the array
-declarator nearest it): its `WrittenPart.param`, `own` (those at its
-span), must have its identifier, for a declarator that ends in a pointer,
-an array (with or without `static` in the brackets) or a function, a type
-of that derivation before the adjustment, and those qualifiers after it
-(#524). -/
+/-- A parameter declaration: its `WrittenPart.param`, `own` (those at its
+span), must have its identifier (none for an abstract declarator), for a
+declarator that ends in a pointer, an array (with or without `static` in
+the brackets) or a function, a type of that derivation before the
+adjustment, a type after it that the adjustment gives (`adjustedOk`), and
+the qualifiers that the function type drops (those of the specifiers, of
+the pointer declarator nearest the identifier, in the brackets of the
+array declarator nearest it) after it (#524). -/
 partial def paramDecl (pl : Loc) (specs : Array Syntax.DeclSpec) (decl : Syntax.Declarator)
     (own : Array ParamPart) : M Unit := do
   let name := declIdent? decl
   let dv := outerDerivation decl
-  let adjusts := match dv with | some (.array _) | some .function => true | _ => false
   let qs := match outerQuals decl with
     | some qs => qs
     | none => specs.filterMap fun (s : Syntax.DeclSpec) => match s with | .qual _ q => some q | _ => none
   let has (q : Ast.Quals) : Syntax.TypeQual → Bool
     | .const => q.const | .volatile => q.volatile | .restrict => q.restrict | .atomic => true
   let qualified := qs.any (· != Syntax.TypeQual.atomic)
-  if name.isNone && !adjusts && !qualified then return
+  -- (`_Atomic` in the brackets of the array declarator nearest the
+  -- identifier makes the adjusted pointer atomic.)
+  let atomicArray := dv matches some (.array _) && qs.contains .atomic
   count
   -- (The specifiers' qualifiers of a parameter of array or function type
   -- written as a typedef name or `typeof`, `const A a`, are its
   -- elements' or the function type's, `declaredQuals`.)
   let ok := own.any fun p => p.name == name &&
-    qs.all (fun q => has p.quals q ||
+    adjustedOk p.type p.adjusted atomicArray &&
+    qs.all (fun q => has p.adjusted.quals q ||
       (dv.isNone && (p.type.ty matches .array .. | .function _) && has (declaredQuals p.type) q)) &&
     match dv with
     | some d => typeDerivation p.type p.isStatic == some d
@@ -984,6 +1118,21 @@ partial def typedefs (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarat
   let mut bases : Array (Option (Array View)) := #[]
   for h : i in [0:ds.size] do
     bases := bases.push (← declViews ds[i] ((vss[i]?).join))
+  -- The qualifiers of the specifiers, at the place of the type they
+  -- give inside the type each declarator declares (`const int *p` is not
+  -- `int *const p`), not of a whole type, which some places drop
+  -- (`View.outer`).
+  let quals := specs.filterMap fun (s : Syntax.DeclSpec) => match s with
+    | .qual _ q => if q == .atomic then none else some q
+    | _ => none
+  if !quals.isEmpty then
+    for h : i in [0:ds.size] do
+      if let some vs := bases[i]?.join then
+        if !vs.isEmpty && vs.all (!·.outer) then
+          count
+          if !vs.any (qualsAre ·.q quals false) then
+            let ql := specs.findSome? fun | .qual l _ => some l | _ => none
+            gap "qualifiers of the declaration specifiers" ((declName? ds[i]).getD (ql.getD default))
   let names := typedefNamesOfSpecs specs
   if let some l := atomicQual? specs then
     checkSpan "_Atomic" l (· == "atomicBase")
@@ -1009,7 +1158,12 @@ partial def typedefs (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarat
 /-- A type name in an expression or a written part, whose types are `vs`:
 its typedef names at their places in them. -/
 partial def typeNameIn (tn : Syntax.TypeName) (vs : Array View) : M Unit := do
-  let .mk _ specs d := tn
+  let .mk tl specs d := tn
+  -- (Its declarator's derivations need its types: none is a gap, the node
+  -- or the part that holds them not being there.)
+  if vs.isEmpty && (outerDerivation d).isSome then
+    count
+    gap "type of a type name" tl
   typedefs specs #[d] #[some vs] inTypeName
   specsParts specs
   declarator d
@@ -1023,8 +1177,9 @@ partial def specsParts (specs : Array Syntax.DeclSpec) : M Unit := do
     | .type ts => typeSpec ts
     | .alignasType _ t =>
       -- (Against the type of its `alignofType` node, the `ConstExpr` at
-      -- the type name's span, #508.)
+      -- the type name's span, #508, which must be there.)
       let .mk tl _ _ := t
+      checkSpan "_Alignas (type name)" tl (· == "alignofType")
       typeNameIn t (((← read).ix.typesAt tl).map View.ofType)
     | .alignasExpr _ x => expr x
     | .attr a => attr a
@@ -1177,13 +1332,13 @@ partial def initializer (i : Syntax.Initializer) : M Unit := do
 
 partial def staticAssert (c : Syntax.Expr) (msg : Option (Loc × Syntax.StrLit)) : M Unit := do
   expr c
-  if let some (ml, _) := msg then checkSpan "_Static_assert message" ml (· == "text")
+  if let some (ml, _) := msg then checkSpan "_Static_assert message" ml (· == textTag "_Static_assert" 1)
 
 /-- A declaration, its typedef names against the types of the entities
 its declarators declare (`vss`: by default, those at each one's
 identifier). -/
-partial def declaration (d : Syntax.Declaration) (vss : Option (Array (Option (Array View))) := none) :
-    M Unit := do
+partial def declaration (d : Syntax.Declaration) (vss : Option (Array (Option (Array View))) := none)
+    (found : Option (Array Bool) := none) : M Unit := do
   match d with
   | .mk _ specs inits =>
     -- (A declaration that declares nothing, `F;` or `int;`, has no
@@ -1198,7 +1353,7 @@ partial def declaration (d : Syntax.Declaration) (vss : Option (Array (Option (A
       let ix := (← read).ix
       let ds := inits.map fun (.mk _ _ d _ _ _) => d
       let vss := vss.getD (ds.map (entityViews ix))
-      for h : i in [0:ds.size] do declaredName ds[i] (vss[i]?.join).isSome
+      for h : i in [0:ds.size] do declaredName ds[i] (found.bind (·[i]?))
       typedefs specs ds vss inDecl
         (inits.map fun (.mk _ lead _ _ as _) => lead ++ as)
       specsParts specs
@@ -1207,7 +1362,7 @@ partial def declaration (d : Syntax.Declaration) (vss : Option (Array (Option (A
       for a in lead do attr a
       declarator decl
       -- (The assembler name, `WrittenPart.text`, #524.)
-      if let some (ml, _) := lbl then checkSpan "asm label" ml (· == "text")
+      if let some (ml, _) := lbl then checkSpan "asm label" ml (· == textTag "asm" 0)
       for a in as do attr a
       if let some init := init then initializer init
   | .staticAssert _ c msg => staticAssert c msg
@@ -1260,7 +1415,7 @@ def check (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (t : Program
       | .decl d => within "file scope" (declaration d)
       | .func f =>
         within "function definition" do
-          declaredName f.decl (entityViews ix f.decl).isSome
+          declaredName f.decl
           typedefs f.specs #[f.decl] #[entityViews ix f.decl] inDecl
           specsParts f.specs
           declarator f.decl
@@ -1270,8 +1425,12 @@ def check (toks : Array Syntax.Token) (tu : Syntax.TranslationUnit) (t : Program
           for k in f.krDecls do
             match k with
             | .mk _ _ inits =>
-              declaration k (some (inits.map fun (.mk _ _ d _ _ _) =>
-                (declIdent? d).bind fun n => (krNames.find? (·.2 == n)).bind fun (l, _) => ix.atPos[l.pos]?))
+              -- (Its identifier is the parameter's in the list, by name.)
+              let inList (d : Syntax.Declarator) : Option Loc :=
+                (declIdent? d).bind fun n => (krNames.find? (·.2 == n)).map (·.1)
+              declaration k (some (inits.map fun (.mk _ _ d _ _ _) => (inList d).bind fun l => ix.atPos[l.pos]?))
+                (some (inits.map fun (.mk _ _ d _ _ _) => (inList d).any fun l =>
+                  ((ix.declNames[l.pos]?).getD #[]).contains ((declIdent? d).getD "")))
             | .staticAssert .. => declaration k
           stmt f.body
       | .asm .. | .pragma .. | .empty _ => pure ()

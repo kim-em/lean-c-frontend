@@ -1211,8 +1211,9 @@ inductive WrittenPart where
   at `loc` (its identifier's position; `span` is the init-declarator's),
   as written, which the name's type in `Program.typedefs` has with the
   name as its spelling (`typedef A B;` has `B`'s type spelled `B`, not
-  `A`), and which a redefinition does not change (#514). -/
-  | typeName (type : QualType) (loc : SrcPos) (span : Span)
+  `A`), and which a redefinition does not change (#514), with the name
+  declared (`name`: none for a type name, #524). -/
+  | typeName (name : Option String) (type : QualType) (loc : SrcPos) (span : Span)
   /-- The parentheses written around a construct the tree keeps without
   them, which only group it: a compound literal that GCC takes as its
   object's initialiser list (`Init.compound`, `T s = ((T){ 1 });`), and a
@@ -1276,9 +1277,9 @@ inductive WrittenPart where
   declaration, and those in an array declarator's brackets, `int a[const
   2]`), which the function type has without them (C11 6.7.6.3p15:
   `void f (const int);` is `void f (int);`). Kept for every parameter
-  declaration with an identifier, with a type that the adjustment
-  changes, or with qualifiers, in every parameter list: of a declaration,
-  a definition, a nested declarator, a type name (#524). -/
+  declaration of every parameter type list but a sole `void` parameter
+  (`(void)`, and `(V)`, `voidParam`): of a declaration, a definition, a
+  nested declarator, a type name (#524). -/
   | param (name : Option String) (type adjusted : QualType) (isStatic : Bool) (loc : SrcPos) (span : Span)
   deriving Repr, Inhabited, BEq
 
@@ -1287,7 +1288,7 @@ name's. -/
 def WrittenPart.span : WrittenPart → Span
   | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
   | .boundSize _ (.mk _ _ _ _ sp)
-  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ sp
+  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ _ sp
   | .atomicBase _ _ sp | .modeBase _ _ sp | .voidParam _ _ sp | .declaredType _ _ sp | .param _ _ _ _ _ sp => sp
   | .parens sps => sps[0]?.getD default
 
@@ -1298,7 +1299,7 @@ def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : 
   | .attrExpr a i e v => .attrExpr a i (f e) v
   | .boundSize b x => .boundSize b (f x)
   | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p
-  | .typeName q l sp => .typeName (t q) l sp
+  | .typeName n q l sp => .typeName n (t q) l sp
   | .typeofType u q l sp => .typeofType u (t q) l sp
   | .atomicBase q l sp => .atomicBase (t q) l sp
   | .modeBase q l sp => .modeBase (t q) l sp
