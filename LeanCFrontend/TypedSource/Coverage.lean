@@ -107,18 +107,22 @@ part of its own with exactly its written span, not only its parts (#530):
 an initialiser's item its `InitItem.span` and its designator list its
 `InitItem.designatorList` (`ItemKey`, in the list compared); a compound
 assignment one of its nodes with its operator (`opTag`, `compoundOp?`);
-the operand of `sizeof` and `__alignof__` the node's operand, and of
+the operand of `sizeof` and `__alignof__` the operand of the node with
+the whole expression's span (`Index.operandTag`), and of
 `typeof` an operand the tree keeps as one (`typeofOperands`, a
 `Stmt.typeofOperand`, a bound without a name, `typeofBounds`); the type
 name of `sizeof`, `_Alignof` and `typeof` its `WrittenPart.typeName` at
-its span; `sizeof (type-name)` and `_Alignof` their own nodes (`accepts`:
+its span, against whose type it is checked; `sizeof (type-name)` and `_Alignof` their own nodes (`accepts`:
 not a wrapper of their bounds); each array declarator whose size is not
 an array bound's `ConstExpr` (`ConstSite.arrayBound`), and each `[*]`,
 its `WrittenPart.vlaDeclarator` at its span, and one of fixed length
 none; a call of an atomic builtin its `builtinCall` of that name
 (`atomicCallee?`), unless a declaration hides the builtin
-(`Index.idents`) and the call is one of the variable it declares; a statement expression its `stmtExpr`; and parentheses
-their `paren` node or `WrittenPart.parens`. A declaration that declares
+(`Index.idents`) and the call is one of the variable it declares; a
+statement expression its `stmtExpr`; and parentheses their `paren` node
+or `WrittenPart.parens`. An identifier with an `enumConst` node must be
+that constant's name, so that an array bound of fixed length is not
+another constant's. A declaration that declares
 nothing (`T;`) is checked against its `WrittenPart.typeName` at the
 declaration's span.
 

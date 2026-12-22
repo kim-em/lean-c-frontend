@@ -898,9 +898,19 @@ requirement `hardwarefloat`).
   `ConstExpr`, and each `[*]`, its `vlaDeclarator` (and none on an array
   of fixed length); each call of an atomic builtin (`__atomic_*`,
   `__c11_atomic_*`, `__sync_*`, and so the `<stdatomic.h>` macros) the
-  `builtinCall` of that name, unless a declaration hides the builtin; a
-  statement expression its `stmtExpr` node (not a `folded` value); and
-  parentheses their `paren` node or `parens` part, as before. The
+  `builtinCall` of that name, unless a declaration hides the builtin and
+  the call is one of the variable it declares (its `var` at the callee's
+  span); a statement expression its `stmtExpr` node (not a `folded`
+  value); and parentheses their `paren` node or `parens` part, as before.
+  Each operand of `sizeof` and `__alignof__` must be that of the node with
+  the enclosing expression's span, the type name of `sizeof`, `_Alignof`
+  and `typeof` is checked against the type of its own `typeName` part, an
+  identifier the tree has as an `enumConst` must be that constant's name
+  (so an array bound of fixed length is not another constant's), and an
+  array declarator's length kind as written must be the tree's (a variable
+  one, or unspecified where a type name not evaluated has its bounds
+  erased, or incomplete as a pointer's target, as a cast's in a static
+  initialiser has). The
   typed-tree JSON codec, `tests/json/typed_schema.py` and
   docs/typed-source.schema.json have the new fields. The AST, its JSON and
   every other output are unchanged; WellTyped and the proofs are not

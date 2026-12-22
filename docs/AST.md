@@ -7847,9 +7847,19 @@ one whose size is an array bound's `ConstExpr` (an array of fixed length,
 which has none), and `[*]` one too; a call of an atomic builtin
 (`__atomic_*`, `__c11_atomic_*`, `__sync_*`, and so `<stdatomic.h>`'s
 generic functions, which are macros of them) the `builtinCall` of that
-name, unless a declaration of the name hides the builtin; a statement
-expression a `stmtExpr`; and parentheses a `paren` (expressions) or a
-`parens` (declarators, in type names too). Each typedef name must be the written name
+name, unless a declaration of the name hides the builtin and the call is
+one of the variable it declares (a `var` at the callee's span); a
+statement expression a `stmtExpr`; and parentheses a `paren` (expressions)
+or a `parens` (declarators, in type names too). The operand of `sizeof`
+and `__alignof__` must be that of the node with the whole expression's
+span (two swapped are not kept); the type name of `sizeof`, `_Alignof`
+and `typeof` is checked against the type of its own `typeName` part; an
+identifier with an `enumConst` node must be that constant's name; and an
+array declarator's length in the tree must be of the kind written (a
+variable or unspecified one for a variable length array declarator, or an
+incomplete one as a pointer's target, as in a cast in a static
+initialiser, whose bounds are not evaluated; an unspecified one for
+`[*]`; a fixed one otherwise). Each typedef name must be the written name
 of the tree's type at its place (#521): the type a declaration's
 specifiers give is found by following its declarator through the type it
 declares (a pointer's pointee, an array's element, a function's result
