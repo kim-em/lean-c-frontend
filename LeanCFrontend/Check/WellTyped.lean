@@ -1658,33 +1658,56 @@ theorem ptrValW_weakUndefined :
   · delta lvalAddrW lvalAddr; rw [h1, h2]
   · delta ptrValW ptrVal; rw [h1, h2]
 
-/-- The symbols for which `weakUndefined` holds (`weakUndefinedSymbols`). -/
+/-- The symbols for which `weakUndefined` holds (`weakUndefinedSymbols`),
+filtered from the arrays (which allocates only for those symbols). -/
 def weakUndefinedList : List String :=
-  (p.globals.toList.filter fun g => g.attrs.weak && g.status == .declaration && g.attrs.aliasOf.isNone).map
-    (·.symbol) ++
-  (p.functions.toList.filter fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
-    (f.definition == .none || f.definition == .inlineOnly)).map (·.symbol)
+  ((p.globals.filter fun g => g.attrs.weak && g.status == .declaration && g.attrs.aliasOf.isNone).map
+    (·.symbol)).toList ++
+  ((p.functions.filter fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
+    (f.definition == .none || f.definition == .inlineOnly)).map (·.symbol)).toList
 
 theorem weakUndefinedList_contains (s : String) :
     (weakUndefinedList p).contains s = weakUndefined p s := by
-  simp only [weakUndefinedList, weakUndefined, List.contains_eq_any_beq, ← Array.any_toList,
+  simp only [weakUndefinedList, weakUndefined, Array.toList_map, Array.toList_filter,
+    List.contains_eq_any_beq, ← Array.any_toList,
     List.any_append, List.any_map, List.any_filter, Function.comp_def]
   congr 1 <;> congr 1 <;> funext x
   all_goals
     rw [show (s == x.symbol) = (x.symbol == s) from Bool.eq_iff_iff.2 (by simp only [beq_iff_eq]; exact ⟨Eq.symm, Eq.symm⟩)]
     cases (x.symbol == s) <;> simp
 
+/-- Whether the program has a weak object or function: without one, no
+symbol is an undefined weak one (`weakUndefined_anyWeak`). -/
+def anyWeak : Bool :=
+  p.globals.any (·.attrs.weak) || p.functions.any (·.attrs.weak)
+
+theorem weakUndefined_anyWeak (s : String) : weakUndefined p s = true → anyWeak p = true := by
+  simp only [weakUndefined, anyWeak, Bool.or_eq_true, Array.any_eq_true, Bool.and_eq_true]
+  rintro (⟨i, hi, h⟩ | ⟨i, hi, h⟩)
+  · exact Or.inl ⟨i, hi, h.1.1.2⟩
+  · exact Or.inr ⟨i, hi, h.1.1.2⟩
+
 /-- `ptrVal`, asking `weakUndefined` of the undefined weak symbols, which
-are collected (`weakUndefinedList`) when first asked. -/
+are collected (`weakUndefinedList`) when first asked, and only if the
+program has a weak symbol at all (`anyWeak`, which allocates nothing): so
+an evaluation scans the program once at most, where `ptrVal` scanned it
+at each conditional of an address. (Not more than once per evaluation:
+each static initialiser's pointer constants are evaluated apart.) -/
 def ptrValT (ld : Bool) (n : Nat) (e : Expr) : Option PtrVal :=
+  let hasWeak : Thunk Bool := Thunk.mk fun _ => anyWeak p
   let weak : Thunk KSet := Thunk.mk fun _ => KSet.ofList (weakUndefinedList p)
-  ptrValW t p (fun s => weak.get.contains s) ld n e
+  ptrValW t p (fun s => hasWeak.get && weak.get.contains s) ld n e
 
 @[csimp] theorem ptrVal_eq_ptrValT : @ptrVal = @ptrValT := by
   funext t p ld n e
-  have : (fun s => (KSet.ofList (weakUndefinedList p)).contains s) = weakUndefined p := by
-    funext s; rw [KSet.contains_ofList, weakUndefinedList_contains]
-  show ptrVal t p ld n e = ptrValW t p (fun s => (KSet.ofList (weakUndefinedList p)).contains s) ld n e
+  have : (fun s => anyWeak p && (KSet.ofList (weakUndefinedList p)).contains s) = weakUndefined p := by
+    funext s
+    rw [KSet.contains_ofList, weakUndefinedList_contains]
+    cases h : weakUndefined p s
+    · simp
+    · simp [weakUndefined_anyWeak p s h]
+  show ptrVal t p ld n e =
+    ptrValW t p (fun s => anyWeak p && (KSet.ofList (weakUndefinedList p)).contains s) ld n e
   rw [this, (ptrValW_weakUndefined t p).2]
 
 /-! ## Local conditions of expression nodes -/
