@@ -2256,13 +2256,13 @@ partial def offsetof (pos : SrcPos) (tn : TypeName) (path : Array Designator) : 
         last := last && (c.isUnion || i + 1 == c.members.size)
       if !fitsIn (← target) (← target).sizeT off then
         fail l.pos "expr.offsetof-bounds" s!"offsetof member '{name}' gives an offset that does not fit in size_t"
-      ds := ds.push (.member name p.toArray)
+      ds := ds.push (.member name p.toArray (spanOf l))
     | .index l e =>
       let .array el len := cur.ty | fail l.pos "expr.offsetof" "offsetof index into a non-array type"
       let x ← (hooks ()).rvalue e
       let v ← constValue x "the offsetof index"
       xs := xs.push x
-      ds := ds.push (.index v)
+      ds := ds.push (.index v (spanOf l))
       let bound : Option Nat := match len with
         | .fixed 0 => if last then none else some 0
         | .fixed n => some n
@@ -4308,7 +4308,7 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
       let some steps ← findMember id name
         | fail l.pos "init.designator" s!"unknown field '{name}' specified in initializer"
       for (_, i) in steps do path := path.push (i, i)
-      written := written.push (.member name l.pos)
+      written := written.push (.member name l.pos (spanOf l))
     | .index l e =>
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index in a non-array initializer"
@@ -4316,7 +4316,7 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
       noteInitExpr x
       if k < 0 || k ≥ n then fail l.pos "init.designator" "array index in initializer exceeds array bounds"
       path := path.push (k.toNat, k.toNat)
-      written := written.push (.index x k.toNat)
+      written := written.push (.index x k.toNat (spanOf l))
     | .range l lo hi =>
       let some (_, n) := arrayElem ct
         | fail l.pos "init.designator" "array index range in a non-array initializer"
@@ -4327,7 +4327,7 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
       if a < 0 || b ≥ n then fail l.pos "init.designator" "array index range in initializer exceeds array bounds"
       if a > b then fail l.pos "init.designator" "empty index range in initializer"
       path := path.push (a.toNat, b.toNat)
-      written := written.push (.range xa xb a.toNat b.toNat)
+      written := written.push (.range xa xb a.toNat b.toNat (spanOf l))
   return (path.toList, written)
 
 /-- Whether evaluating `e` reads an object (an lvalue conversion), besides
@@ -4426,17 +4426,19 @@ where
       return some (.expr r r key)
 
 /-- A split read of a compound literal (`splitLiteralRead?`) as written:
-the list of the reads of its parts, at the literal's position. -/
-partial def splitWrittenForm (pos : SrcPos) : ITree → TypedSource.Init
+the list of the reads of its parts, at the literal's position, with the
+span of the read, `span` (the lists inside it have none: no braces are
+written for them), #527. -/
+partial def splitWrittenForm (pos : SrcPos) (span : TypedSource.Span := {}) : ITree → TypedSource.Init
   | .expr e _ k => .expr e k
-  | .struct ms => .list (items ms.toList.zipIdx) pos {}
-  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos x) .live) pos {}
+  | .struct ms => .list (items ms.toList.zipIdx) pos span
+  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos {} x) .live) pos span
   | _ => .none
 where
   items : List (ITree × Nat) → Array TypedSource.InitItem
     | [] => #[]
     | (.none, _) :: rest => items rest
-    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos x) .live] ++ items rest
+    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos {} x) .live] ++ items rest
 
 /-- The initialiser as written `w` with the read `e` of key `k` replaced by
 its split form `r` (`State.initSplits`). -/
@@ -4460,7 +4462,7 @@ partial def splitAlong (t : QualType) (tree : ITree) (p : List (Nat × Nat)) : E
     match ← splitLiteralRead? e key with
     | some tree' =>
       modify fun s => { s with
-        initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc tree')
+        initSplits := s.initSplits.push (e, key, splitWrittenForm e.loc e.span tree')
         initMultiReads := match literalRead? e with
           | some n => s.initMultiReads.insert n
           | none => s.initMultiReads }
@@ -5526,9 +5528,10 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     asBlock do
       let cnd ← condition cnd
       let t ← asBlock (elabStmt t)
+      -- (A written `else ;` is `some null`, an omitted one `none`, #527.)
       let e ← match e with
-        | some e => asBlock (elabStmt e)
-        | none => pure .null
+        | some e => some <$> asBlock (elabStmt e)
+        | none => pure none
       return .ite cnd t e
   | .switch l e body =>
     asBlock do
@@ -5626,15 +5629,16 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       if c.ret.ty.isVoid then
         -- An expression of type `void` (`return g();` with `void g(void)`)
         -- is a GNU extension (C11 6.8.6.4p1 makes it a constraint
-        -- violation; GCC accepts it, a pedantic error): the two statements
-        -- `e; return;`. A value of another type is an error, as GCC's
+        -- violation; GCC accepts it, a pedantic error), which lowering
+        -- gives as the two statements `e; return;` (the tree keeps the
+        -- `return` as written, #527). A value of another type is an error, as GCC's
         -- `-Wreturn-mismatch` makes it from GCC 14.
         if !v.ty.ty.isVoid then
           fail l.pos "stmt.return-value" "'return' with a value, in function returning void"
         if !(← gnuOk l.pos) then
           fail l.pos "stmt.return-value"
             "ISO C forbids 'return' with an expression, in a function returning void (a void expression requires a gnu* dialect)"
-        return .seq #[.expr v, .ret none]
+        return .ret (some v)
       return .ret (some (← convertAssign v c.ret.unqual "return" (charSign := true) (castWritten := c.ret.written)))
   | .asm a => asmStatement a
   | .pragma l text =>
@@ -6727,7 +6731,7 @@ where
         | some sw => { j with cases := j.cases.push (sw, rpath.reverse) }
         | none => j
       go s rpath j
-    | .ite _ t e => let (_, j) := go t rpath j; go e rpath j
+    | .ite _ t e => let (_, j) := go t rpath j; match e with | some e => go e rpath j | none => ((), j)
     | .while _ s | .doWhile s _ | .for _ _ s _ => go s rpath j
     | _ => ((), j)
 

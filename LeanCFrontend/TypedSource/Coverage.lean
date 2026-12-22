@@ -80,12 +80,36 @@ must have its `WrittenPart.param`, with its identifier, a type of its
 declarator's derivation, the type the adjustment gives, and the
 qualifiers the function type drops (`paramDecl`).
 
+The initialisers and statements are checked too (#527): each braced list
+(empty braces too) must have a list of the tree with its span
+(`Index.lists`) with as many items, the one that keeps the most being
+compared, each item with its designators, no more (`DesigKey`: each
+designator's span, its kind, a member's name, the spans of its
+expressions), and its initialiser at its span (`ItemKey`); so must
+`__builtin_offsetof`'s designators, in its node. The tree's statements
+have no spans, so each statement with an expression is found by that
+expression's span (`stmtKind`): an `if` by its condition's, with its
+`else` if one is written (`Stmt.ite`'s `none`, or a `null` statement for
+`else ;`), `while`, `do`, `switch`, `for` (its condition, or else its
+step, with its first clause's kind and its step's span), `return e;`, an
+expression statement (an assignment to a `__vla_bound` object, the
+`Stmt.vlaBound` of that bound) and a computed `goto`; each must be a
+statement of that kind with that expression, whose branches and body are
+null statements if and only if those written are (`nullBranch`). An
+`asm` statement must be one at its position, with its operand counts, and
+a `#pragma` one with its position and text. A sole `void` parameter,
+`(void)` or `(V)`, must have its `WrittenPart.voidParam` of type `void`,
+and C23's `()` none. A statement without an expression is counted as left
+out (`noSpan`).
+
 What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not
 expressions of the program (`format (printf, 1, 2)`, `nonnull (1)`,
 `access (read_only, 1)`, `cleanup`'s, which typing refuses), and of
 statement attributes but `assume`, whose arguments typing types and keeps
-(`WrittenPart.attrExpr`, #520), and the
+(`WrittenPart.attrExpr`, #520), the statements without an expression (a
+label, `case`, `default`, a compound or null statement, `goto`, `break`,
+`continue`, `return;`, a `for` without a condition or a step), and the
 keywords and punctuation of statements, declarators and specifiers,
 which have no spans of their own: they are implied by the node (a
 `Stmt`, a type) they give, but for those checked above.
@@ -358,6 +382,69 @@ instance : Coe Span Key := ⟨Key.mk⟩
 an assembler name), which a construct may need beside `text`. -/
 def textTag (owner : String) (index : Nat) : String := s!"text {owner} {index}"
 
+/-- A designator as written, the tree's (`Designator`,
+`OffsetofDesignator`) or the syntax tree's, as the check compares them
+(#527): its span, its kind (`.name` with the member's name, `[]` or
+`[...]`), and the spans of its expressions (an offsetof index
+designator's is its node's `indices`'). -/
+structure DesigKey where
+  span : Span
+  kind : String
+  exprs : Array Span := #[]
+  deriving BEq, Inhabited
+
+def DesigKey.ofDesignator : Designator → DesigKey
+  | .member n _ sp => { span := sp, kind := "." ++ n }
+  | .index e _ sp => { span := sp, kind := "[]", exprs := #[e.span] }
+  | .range lo hi _ _ sp => { span := sp, kind := "[...]", exprs := #[lo.span, hi.span] }
+
+def DesigKey.ofSyntax : Syntax.Designator → DesigKey
+  | .field l n => { span := .ofPair l.first l.last, kind := "." ++ n }
+  | .index l x => { span := .ofPair l.first l.last, kind := "[]", exprs := #[spanOfLoc x.loc] }
+  | .range l a b =>
+    { span := .ofPair l.first l.last, kind := "[...]", exprs := #[spanOfLoc a.loc, spanOfLoc b.loc] }
+where spanOfLoc (l : Loc) : Span := .ofPair l.first l.last
+
+/-- An item of a braced list as written, as the check compares them
+(#527): its designators, and the span of its initialiser (an expression's,
+or the braces' of a list, or the compound literal's that GCC takes as
+one), none for one without (`Init.none`, `Init.steps`). -/
+structure ItemKey where
+  designators : Array DesigKey
+  init : Array Span
+  deriving BEq, Inhabited
+
+/-- The span of an item's initialiser (`ItemKey.init`): an expression's,
+or a list's (that of the read of a compound literal that a later
+designator overrides in part, for its split form, `Elab.splitWrittenForm`),
+or the braces', or a compound literal's. -/
+def initSpans : Init → Array Span
+  | .expr e _ | .scalar e _ _ _ | .rangeValue _ e _ | .string e _ _ => #[e.span]
+  | .list _ _ sp | .empty _ _ sp | .compound _ _ sp _ => if sp == {} then #[] else #[sp]
+  | .none | .steps _ => #[]
+
+def ItemKey.ofItem (it : InitItem) : ItemKey :=
+  { designators := it.designators.map DesigKey.ofDesignator, init := initSpans it.init }
+
+/-- The designators of `__builtin_offsetof` as written (`ExprNode.offsetof`),
+each index designator with the span of its expression, the next of
+`indices`. -/
+def DesigKey.ofOffsetof (ds : Array OffsetofDesignator) (indices : Array Expr) : Array DesigKey := Id.run do
+  let mut out := Array.mkEmpty ds.size
+  let mut k := 0
+  for d in ds do
+    match d with
+    | .member n _ sp => out := out.push { span := sp, kind := "." ++ n }
+    | .index _ sp =>
+      out := out.push { span := sp, kind := "[]", exprs := (indices[k]?.map (·.span)).toArray }
+      k := k + 1
+  return out
+
+/-- The tag of a `for` statement (#527): the kind of its first clause,
+whether it has a condition, and its step's span. -/
+def forTag (init : String) (cond : Bool) (step : Option Span) : String :=
+  s!"for init={init} cond={cond} step={(step.map fun s => s!"{s.first}-{s.last}").getD "none"}"
+
 /-- A parameter declaration as written (`WrittenPart.param`). -/
 structure ParamPart where
   name : Option String
@@ -405,6 +492,22 @@ structure Index where
   object's, a function's, a parameter's, a typedef name's, by the
   position of its identifier in each of its declarations). -/
   declNames : Std.HashMap SrcPos (Array String) := {}
+  /-- The items of each braced list (`Init.list`, and empty braces), by the
+  span of its braces: each one's designators and its initialiser's span
+  (#527); and the designators of each `__builtin_offsetof` node, by its
+  span. -/
+  lists : Std.HashMap Key (Array (Array ItemKey)) := {}
+  offsetofs : Std.HashMap Key (Array (Array DesigKey)) := {}
+  /-- The spans of the sizes of the `Stmt.vlaBound` statements, by bound
+  (the statement a `WrittenPart.boundAssign` is, #527). -/
+  vlaBounds : Std.HashMap String (Array Span) := {}
+  /-- The texts of the `pragma` statements, and the operand counts (outputs
+  and inputs) and whether basic, of the `asm` statements, by position
+  (#527). -/
+  pragmas : Std.HashMap SrcPos (Array String) := {}
+  asms : Std.HashMap SrcPos (Array (Nat × Nat × Bool)) := {}
+  /-- The first token of each `voidParam` of type `void` (#527). -/
+  voidParams : Std.HashSet Nat := {}
   names : Std.HashSet String := {}
 
 namespace Index
@@ -451,14 +554,27 @@ def addTypes (ix : Index) (sp : Span) (qs : Array QualType) (always : Bool := fa
   let ix := { ix with types := {} }
   { ix with types := appendAt m (Key.mk sp) qs }
 
+/-- The designators of the items `items` of the braced list at `sp`
+(`lists`). -/
+def addList (ix : Index) (sp : Span) (items : Array InitItem) : Index :=
+  let m := ix.lists
+  let ix := { ix with lists := {} }
+  { ix with lists := appendAt m (Key.mk sp) #[items.map ItemKey.ofItem] }
+
+/-- `ix` with the tag `null WHAT` at `sp` if `s` is a null statement (the
+branch or body `what` of the statement at `sp`, #527). -/
+def nullTag (ix : Index) (sp : Span) (s : Stmt) (what : String) : Index :=
+  if s matches .null then ix.addTag sp s!"null {what}" else ix
+
 def typesAt (ix : Index) (l : Syntax.Loc) : Array QualType :=
   (ix.types[Key.mk (Span.ofPair l.first l.last)]?).getD #[]
 
 /-- The spans of an initialiser's braced lists, empty braces and compound
 literals (the expressions in it are the source traversal's). -/
 partial def addInit (ix : Index) : Init → Index
-  | .list items _ sp => items.foldl (fun ix it => ix.addInit it.init) (ix.addTag sp "initList")
-  | .empty _ _ sp => ix.addTag sp "initList"
+  | .list items _ sp =>
+    items.foldl (fun ix it => ix.addInit it.init) ((ix.addTag sp "initList").addList sp items)
+  | .empty _ _ sp => (ix.addTag sp "initList").addList sp #[]
   | .compound q _ sp i => (ix.addTypes sp #[q] (always := true)).addTag sp "compoundLit" |>.addInit i
   | _ => ix
 
@@ -480,6 +596,16 @@ def addExpr (ix : Index) (e : Expr) : Index :=
     (List.range inner).foldl (fun ix i =>
       ix.addTag (.ofPair (sp.first + i + 1) (sp.last - (i + 1))) "paren") ix
   | .compoundLit _ init _ => ix.addInit init
+  -- (A statement expression's value is its last expression statement.)
+  | .stmtExpr _ _ (some v) =>
+    let ix := ix.addTag v.span "exprStmt"
+    match v.ownNode with
+    | .stmtExprValue x _ _ => ix.addTag x.span "exprStmt"
+    | _ => ix
+  | .offsetof _ ds xs _ =>
+    let m := ix.offsetofs
+    let ix := { ix with offsetofs := {} }
+    { ix with offsetofs := appendAt m (Key.mk sp) #[DesigKey.ofOffsetof ds xs] }
   | .calleeWrappers ws _ => ws.foldl (fun ix (op, s) => ix.addTag s op) ix
   | .typesCompatible a b .. =>
     let ix := (ix.addType a).addType b
@@ -503,6 +629,40 @@ def addStmt (ix : Index) (s : Stmt) : Index :=
     { ix with vmStatics := appendAt m sym #[q] }
   | .typedef _ q | .vlaObject _ q _ _ _ => ix.addType q
   | .declare d => ix.addEntity d.var.loc d.var.type d.var.source
+  -- (A statement by the span of its expression, its condition or the
+  -- first of a `for` statement's condition and step: an `if` with or
+  -- without its `else`, and each branch or body that is a null
+  -- statement, #527.)
+  | .ite c t e =>
+    let ix := ix.addTag c.span (if e.isSome then "if-else" else "if")
+    let ix := ix.nullTag c.span t "then"
+    match e with
+    | some e => ix.nullTag c.span e "else"
+    | none => ix
+  | .while c b => (ix.addTag c.span "while").nullTag c.span b "body"
+  | .doWhile b c => (ix.addTag c.span "do").nullTag c.span b "body"
+  | .switch e b => (ix.addTag e.span "switch").nullTag e.span b "body"
+  | .for c st b i =>
+    let k := forTag (match i with | .none => "none" | .expr => "expr" | .decl _ => "decl") c.isSome
+      (st.map (·.span))
+    match c, st with
+    | some x, _ | none, some x => (ix.addTag x.span k).nullTag x.span b "body"
+    | none, none => ix
+  | .ret (some e) => ix.addTag e.span "return"
+  | .expr e => ix.addTag e.span "exprStmt"
+  | .computedGoto e => ix.addTag e.span "computedGoto"
+  | .vlaBound u size _ =>
+    let m := ix.vlaBounds
+    let ix := { ix with vlaBounds := {} }
+    { ix with vlaBounds := appendAt m u #[size.span] }
+  | .pragma p =>
+    let m := ix.pragmas
+    let ix := { ix with pragmas := {} }
+    { ix with pragmas := appendAt m p.loc #[p.text] }
+  | .asm info outs ins =>
+    let m := ix.asms
+    let ix := { ix with asms := {} }
+    { ix with asms := appendAt m info.loc #[(outs.size, ins.size, info.basic)] }
   | _ => ix
 
 def expr (ix : Index) (e : Expr) : Index := foldSrcE addExpr addStmt ix e
@@ -517,7 +677,14 @@ def part (ix : Index) : WrittenPart → Index
   | .star _ sp => ix.addTag sp "star"
   | .typeofType _ q _ sp => (ix.addTypes sp #[q] (always := true)).addTag sp "typeofType"
   | .atomicBase q _ sp => (ix.addTypes sp #[q] (always := true)).addTag sp "atomicBase"
-  | .voidParam q _ sp => (ix.addTypes sp #[q] (always := true)).addTag sp "voidParam"
+  | .voidParam q _ sp =>
+    -- (Of type `void`, #527.)
+    if q.ty matches .void then
+      let ix := (ix.addTypes sp #[q] (always := true)).addTag sp "voidParam"
+      let s := ix.voidParams
+      let ix := { ix with voidParams := {} }
+      { ix with voidParams := s.insert sp.first }
+    else (ix.addTypes sp #[q] (always := true)).addTag sp "voidParam (not void)"
   | .modeBase q pos sp =>
     let ix := (ix.addType q).addTag sp "modeBase"
     let m := ix.modes
@@ -526,7 +693,12 @@ def part (ix : Index) : WrittenPart → Index
   | .text owner i _ _ sp =>
     -- (And by its owner and index: `textTag`.)
     (ix.addTag sp "text").addTag sp (textTag owner i)
-  | .boundAssign _ ws _ _ => ws.foldl (fun ix (k, s) => ix.addTag s k) ix
+  -- (An expression statement, when a `Stmt.vlaBound` of its bound sets
+  -- it from a size inside it: not one of a comma expression,
+  -- `vlaBoundExpr`, #527.)
+  | .boundAssign b ws _ sp =>
+    let st := ((ix.vlaBounds[b]?).getD #[]).any fun s => sp.first ≤ s.first && s.last ≤ sp.last && s != {}
+    ws.foldl (fun ix (k, s) => ix.addTag s k) (if st then ix.addTag sp "exprStmt" else ix)
   | .typeName n q pos sp =>
     -- (A typedef's is at its identifier's position.)
     let ix := (ix.addTypes sp #[q] (always := true)).addAt pos #[.ofType q]
@@ -688,6 +860,20 @@ partial def typedefNamesOfSpecs (specs : Array Syntax.DeclSpec) : Array (String 
   specs.foldl (init := #[]) fun acc s => match s with
     | .type (.typedefName l n) => acc.push (n, l)
     | _ => acc
+
+/-- The kind of a designator, as the report names it. -/
+def designatorKind : Syntax.Designator → String
+  | .field .. => "member designator"
+  | .index .. => "index designator"
+  | .range .. => "range designator"
+
+/-- The spans of `e` and of the expressions inside the parentheses around
+it, outermost first. -/
+partial def parenSpans (e : Syntax.Expr) : Array Span :=
+  let sp := Span.ofPair e.loc.first e.loc.last
+  match e with
+  | .paren _ x => #[sp] ++ parenSpans x
+  | _ => #[sp]
 
 /-- Whether a callee is an identifier, inside parentheses, `&` and `*`. -/
 partial def calleeIdent : Syntax.Expr → Bool
@@ -952,6 +1138,8 @@ partial def expr (e : Syntax.Expr) : M Unit := do
   | .vaArg _ x t => expr x; typeName t
   | .offsetof _ t ds =>
     typeName t
+    -- (Each designator as written, against the node's, #527.)
+    designators ds ((ix.offsetofs[span]?).getD #[])
     for d in ds do designator d
   | .typesCompatible _ a b =>
     -- (Each against its own type of the node.)
@@ -1034,11 +1222,16 @@ partial def directViews (dd : Syntax.DirectDecl) (vs : Option (Array View)) : M 
 types are `w`: each against the type of that parameter in them, and the
 type of the parameter's own entity, if it has one (a parameter of a
 definition); a sole `void` parameter written with a typedef name, `(V)`,
-against its `WrittenPart.voidParam` (#518). Each declaration but a sole
+against its `WrittenPart.voidParam` (#518), which every sole `void`
+parameter must have (#527). Each declaration but a sole
 `void` one must have its `WrittenPart.param` (`paramDecl`). -/
 partial def params (ps : Array Syntax.ParamDecl) (variadic : Bool) (w : Option (Array View)) : M Unit := do
   let ix := (← read).ix
   let void := soleVoid ix ps variadic
+  -- (A sole `void` parameter, `(void)` or `(V)`, has its `voidParam`,
+  -- which tells it from C23's `()`, #527.)
+  if void then
+    if let some (Syntax.ParamDecl.mk pl _ _ _) := ps[0]? then checkSpan "sole void parameter" pl (· == "voidParam")
   for h : i in [0:ps.size] do
     let .mk pl specs decl pas := ps[i]
     -- (The declaration as written, `WrittenPart.param`: its type before
@@ -1309,21 +1502,84 @@ partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
         specsParts specs
         declarator decl
         for a in pas do attr a
-    | .identList _ | .empty => pure ()
+    | .identList _ => pure ()
+    | .empty =>
+      -- (No `voidParam` inside `()`: C23's `()` is not `(void)`, #527.)
+      count
+      let r ← read
+      if let some sl := dd.suffix? r.toks then
+        if (List.range (sl.last + 1 - sl.first)).any fun k => r.ix.voidParams.contains (sl.first + k) then
+          gap "parameter list () (no void parameter)" sl
     for a in as do attr a
 
+/-- The expressions of a designator. -/
 partial def designator (d : Syntax.Designator) : M Unit := do
   match d with
   | .field .. => pure ()
   | .index _ x => expr x
   | .range _ a b => expr a; expr b
 
+/-- The designators `ds` as written against those of one candidate of
+`cands` (the tree's, of the nodes with the construct's span), the one
+that has the most of them, with as many designators (#527): each must be
+its designator at its place, with its span, its kind (a member's with its
+name) and the spans of its expressions. -/
+partial def designators (ds : Array Syntax.Designator) (cands : Array (Array DesigKey)) : M Unit := do
+  let want := ds.map DesigKey.ofSyntax
+  let score (c : Array DesigKey) : Nat :=
+    if c.size != want.size then 0 else (want.zipIdx.filter fun (k, j) => c[j]? == some k).size
+  let best := cands.foldl (init := (none : Option (Array DesigKey))) fun b c =>
+    if c.size != want.size then b else match b with
+      | some b' => if score c > score b' then some c else b
+      | none => some c
+  for h : j in [0:ds.size] do
+    count
+    if !(best.any (·[j]? == some want[j]!)) then gap (designatorKind ds[j]) ds[j].loc
+
+/-- A braced list: its span, and its items against one list of the tree
+with its span (`Index.lists`), the one that keeps the most of them, with
+as many items (none too: empty braces are a list of no items): each
+item's designators (`designators`) and its initialiser at its span (an
+expression's, or inside the parentheses around it, for a compound literal
+or a string that the tree keeps as a list or a string; a list's braces),
+#527. -/
 partial def initList (l : Loc) (items : Array Syntax.InitItem) : M Unit := do
   checkSpan "braced initialiser" l (· == "initList")
-  for it in items do
-    let .mk ds i := it
+  let ix := (← read).ix
+  let lists := ((ix.lists[Key.mk (Span.ofPair l.first l.last)]?).getD #[]).filter (·.size == items.size)
+  let want : Array (Array DesigKey × Array Span) := items.map fun (.mk ds init) =>
+    (ds.map DesigKey.ofSyntax, match init with
+      | .expr x => parenSpans x
+      | .list bl _ => #[Span.ofPair bl.first bl.last])
+  let itemOk (k : ItemKey) (w : Array DesigKey × Array Span) : Nat :=
+    (if k.designators == w.1 then 1 else 0) + (if k.init.any w.2.contains then 1 else 0)
+  let score (c : Array ItemKey) : Nat := (c.zip want).foldl (fun n (k, w) => n + itemOk k w) 0
+  let best := lists.foldl (init := (none : Option (Array ItemKey))) fun b c => match b with
+    | some b' => if score c > score b' then some c else b
+    | none => some c
+  count
+  if best.isNone then gap "items of a braced initialiser" l
+  for h : i in [0:items.size] do
+    let .mk ds init := items[i]
+    if let some c := best then
+      let k := c[i]!
+      let il := match init with
+        | .expr x => x.loc
+        | .list bl _ => bl
+      let mut found := false
+      for h : j in [0:ds.size] do
+        count
+        if k.designators.size != ds.size || k.designators[j]? != some (DesigKey.ofSyntax ds[j]) then
+          gap (designatorKind ds[j]) ds[j].loc
+          found := true
+      -- (Designators the item does not have: `{ 1 }` is not `{ .a = 1 }`.)
+      if !found && k.designators != (want[i]!).1 then
+        count
+        gap "designators of an item" il
+      count
+      if !k.init.any (want[i]!).2.contains then gap "initialiser of an item" il
     for d in ds do designator d
-    initializer i
+    initializer init
 
 partial def initializer (i : Syntax.Initializer) : M Unit := do
   match i with
@@ -1367,41 +1623,111 @@ partial def declaration (d : Syntax.Declaration) (vss : Option (Array (Option (A
       if let some init := init then initializer init
   | .staticAssert _ c msg => staticAssert c msg
 
+/-- A statement: its kind, by the span of its expression (`stmtKind`),
+and what is in it. -/
 partial def stmt (s : Syntax.Stmt) : M Unit := do
   match s with
   | .labeled _ _ as s => for a in as do stmtAttr a
+                         noSpan "labelled statement"
                          stmt s
   | .attributed _ as s => for a in as do stmtAttr a
                           stmt s
-  | .case _ e s => expr e; stmt s
-  | .caseRange _ a b s => expr a; expr b; stmt s
-  | .default _ s | .withPragma _ _ s => stmt s
+  | .case _ e s => expr e; noSpan "case label"; stmt s
+  | .caseRange _ a b s => expr a; expr b; noSpan "case label"; stmt s
+  | .default _ s => noSpan "default label"; stmt s
+  | .withPragma l text s => pragmaStmt l text; stmt s
   | .compound _ items =>
+    noSpan "compound statement"
     for it in items do
       match it with
       | .decl d => declaration d
       | .stmt s => stmt s
   | .expr _ as e =>
     for a in as do stmtAttr a
-    if let some e := e then expr e
-  | .if _ c t e => expr c; stmt t; if let some e := e then stmt e
-  | .switch _ e b | .while _ e b => expr e; stmt b
-  | .doWhile _ b c => stmt b; expr c
+    match e with
+    | some e =>
+      expr e
+      stmtKind "expression statement" e "exprStmt"
+    | none => noSpan "null statement"
+  | .if _ c t e =>
+    expr c
+    -- (With its `else` if one is written, `else ;` too, #527.)
+    let want := if e.isSome then "if-else" else "if"
+    checkSpan (if e.isSome then "if statement with else" else "if statement without else") c.loc (· == want)
+    nullBranch "then" c.loc t "then branch of an if statement"
+    if let some e := e then nullBranch "else" c.loc e "else branch of an if statement"
+    stmt t
+    if let some e := e then stmt e
+  | .switch _ e b =>
+    expr e; stmtKind "switch statement" e "switch"; nullBranch "body" e.loc b "body of a switch statement"; stmt b
+  | .while _ e b =>
+    expr e; stmtKind "while statement" e "while"; nullBranch "body" e.loc b "body of a while statement"; stmt b
+  | .doWhile _ b c =>
+    stmt b; expr c; stmtKind "do statement" c "do"; nullBranch "body" c.loc b "body of a do statement"
   | .for _ i c st b =>
     match i with
-    | .expr x => expr x
+    | .expr x =>
+      expr x
+      -- (Kept as an expression statement before the loop, in its block.)
+      stmtKind "expression of a for statement's first clause" x "exprStmt"
     | .decl d => declaration d
     | .none => pure ()
     if let some c := c then expr c
     if let some x := st then expr x
+    -- (With the kind of its first clause, whether it has a condition, and
+    -- its step's span, by the first of its condition and step.)
+    let want := forTag (match i with | .none => "none" | .expr _ => "expr" | .decl _ => "decl") c.isSome
+      (st.map fun x => Span.ofPair x.loc.first x.loc.last)
+    match c, st with
+    | some x, _ | none, some x =>
+      stmtKind "for statement" x want
+      nullBranch "body" x.loc b "body of a for statement"
+    | none, none => noSpan "for statement without a condition or a step"
     stmt b
-  | .computedGoto _ x => expr x
-  | .return _ e => if let some e := e then expr e
-  | .asm (.mk _ _ _ _ outs ins _ _) =>
+  | .computedGoto _ x => expr x; stmtKind "computed goto" x "computedGoto"
+  | .return _ e =>
+    match e with
+    | some e => expr e; stmtKind "return statement" e "return"
+    | none => noSpan "return statement without an expression"
+  | .asm (.mk l _ _ extended outs ins _ _) =>
+    -- (By its position, with its operand counts, #527.)
+    count
+    if !(((← read).ix.asms[l.pos]?).getD #[]).contains (outs.size, ins.size, !extended) then gap "asm statement" l
     for o in outs ++ ins do
       let .mk _ _ _ x := o
       expr x
-  | .goto .. | .continue _ | .break _ | .pragma .. => pure ()
+  | .goto .. => noSpan "goto statement"
+  | .continue _ => noSpan "continue statement"
+  | .break _ => noSpan "break statement"
+  | .pragma l text => pragmaStmt l text
+
+/-- A `#pragma` statement: one of the tree with its position and text
+(#527). -/
+partial def pragmaStmt (l : Loc) (text : String) : M Unit := do
+  count
+  if !(((← read).ix.pragmas[l.pos]?).getD #[]).contains text then gap "pragma" l
+
+/-- The branch or body `s` (`what`) of the statement found at `key`: a
+null statement if and only if the tree's is (`Index.nullTag`, #527). -/
+partial def nullBranch (what : String) (key : Loc) (s : Syntax.Stmt) (kind : String) : M Unit := do
+  count
+  let tree := (← read).ix.has key.first key.last (· == s!"null {what}")
+  if isNull s != tree then gap kind s.loc
+where
+  isNull : Syntax.Stmt → Bool
+    | .expr _ _ none => true
+    | .attributed _ _ s => isNull s
+    | _ => false
+
+/-- A statement of the kind `want` (`Index.addStmt`), found by the span of
+its expression `e` (#527). -/
+partial def stmtKind (kind : String) (e : Syntax.Expr) (want : String) : M Unit :=
+  checkSpan kind e.loc (· == want)
+
+/-- A statement that has no expression to find it by: the tree's
+statements have no spans (counted, as left out). -/
+partial def noSpan (kind : String) : M Unit :=
+  exclude s!"{kind} (no expression; the tree's statements have no spans)"
 
 end
 

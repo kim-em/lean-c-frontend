@@ -51,15 +51,17 @@ def Span.first (s : Span) : Nat := s.packed / 2 ^ 32
 def Span.last (s : Span) : Nat := s.packed % 2 ^ 32
 
 /-- A designator of `__builtin_offsetof` as written, resolved
-(`ExprNode.offsetof`). -/
+(`ExprNode.offsetof`), with its span as written (`span`: the first
+designator's is its identifier's; another's from its `.` or `[` to its
+name or `]`, #527). -/
 inductive OffsetofDesignator where
   /-- `.name` (or the first, `name`): the member `name`, reached through
   the members `path`, each a composite and a member index, the anonymous
   members containing it first. -/
-  | member (name : String) (path : Array (Nat × Nat))
+  | member (name : String) (path : Array (Nat × Nat)) (span : Span)
   /-- `[e]`: an index of value `value`, whose expression is the next of
   the node's `indices`. -/
-  | index (value : Int)
+  | index (value : Int) (span : Span)
   deriving Repr, Inhabited, BEq
 
 /-- A generic `libatomic` function (`AtomicLowering`), as typing resolved
@@ -574,14 +576,16 @@ inductive ExprNode where
   | atomicSignalFence (order : MemOrder)
   deriving Repr, BEq
 /-- A designator as written (C11 6.7.9p6–7; a GNU range, GCC manual,
-*Designated Inits*), in an initialiser list's item (`InitItem`). -/
+*Designated Inits*), in an initialiser list's item (`InitItem`).
+Each has its span as written (`span`: from its `.` or `[` to its name or
+`]`, #527). -/
 inductive Designator where
   /-- `.name`, at `loc`. -/
-  | member (name : String) (loc : SrcPos)
+  | member (name : String) (loc : SrcPos) (span : Span)
   /-- `[e]`: the constant expression, typed, and its value. -/
-  | index (e : Expr) (value : Nat)
+  | index (e : Expr) (value : Nat) (span : Span)
   /-- `[lo ... hi]`: the constant expressions, typed, and their values. -/
-  | range (lo hi : Expr) (loValue hiValue : Nat)
+  | range (lo hi : Expr) (loValue hiValue : Nat) (span : Span)
   deriving Repr, BEq
 
 /-- An initialiser as written (C11 6.7.9), of an automatic object, a
@@ -628,7 +632,10 @@ inductive Init where
   | string (e : Expr) (units : Array Nat) (key : Nat)
   /-- A braced list (`{ ... }`, not empty) for an aggregate, or for a
   scalar or a character array from a string literal in braces: its items in
-  list order, and the position and span of the braces. -/
+  list order, and the position and span of the braces. (The reads of the
+  parts of a compound literal that a later designator overrides in part,
+  `Elab.splitWrittenForm`, are a list too, with the span of the read the
+  item has as written, and none for the lists inside it, #527.) -/
   | list (items : Array InitItem) (loc : SrcPos) (span : Span)
   /-- A compound literal of the object's type as its initialiser
   (`T s = (T){ .x = 1 };`), which GCC takes as the literal's braced list,
@@ -681,9 +688,8 @@ inductive Stmt where
   tree holds more than once has its number at each copy. -/
   | block (scope : Nat) (body : Array Stmt)
   /-- Statements in sequence where one statement is written, in the
-  enclosing scope (`e; return;` for a `return` of a `void` expression `e`
-  in a function returning `void`, a `#pragma` before a statement):
-  lowering gives a block without objects. -/
+  enclosing scope (a `#pragma` before a statement): lowering gives a block
+  without objects. -/
   | seq (body : Array Stmt)
   /-- The declaration of an automatic object (`LocalDecl`) that no node
   holds: an object declared by a declaration, a variable length array
@@ -695,7 +701,10 @@ inductive Stmt where
   the body when that scope is dropped too (`LocalDecl.inBlock`). Lowering
   removes it. -/
   | declare (d : LocalDecl)
-  | ite (c : Expr) (t e : Stmt)
+  /-- `if (c) t else e`: `e` is `none` when no `else` is written, and a
+  written `else ;` is `some null` (#527). Lowering gives the AST's `ite`
+  with a null statement for an omitted `else`. -/
+  | ite (c : Expr) (t : Stmt) (e : Option Stmt)
   | while (c : Expr) (body : Stmt)
   | doWhile (body : Stmt) (c : Expr)
   | «for» (cond : Option Expr) (step : Option Expr) (body : Stmt) (init : ForInit)
@@ -707,6 +716,10 @@ inductive Stmt where
   | computedGoto (target : Expr)
   | «break»
   | «continue»
+  /-- `return e;` or `return;`. In a function returning `void`, `e` may be
+  an expression of type `void` (a GNU extension), which lowering gives as
+  `e; return;`, in a block without objects (#527: the tree keeps the
+  `return` as written). -/
   | ret (e : Option Expr)
   | null
   /-- As `Ast.Stmt.vlaBound`, the bound by its id (`TempId`; by its name
@@ -753,6 +766,10 @@ instance : Inhabited InitStep := ⟨.zero #[]⟩
 instance : Inhabited Init := ⟨.none⟩
 instance : Inhabited AtomicLowering := ⟨.native default⟩
 
+/-- The span of a designator as written. -/
+def Designator.span : Designator → Span
+  | .member _ _ sp | .index _ _ sp | .range _ _ _ _ sp => sp
+
 def InitItem.designators : InitItem → Array Designator | .mk ds _ _ _ => ds
 def InitItem.path : InitItem → Array (Nat × Nat) | .mk _ p _ _ => p
 def InitItem.init : InitItem → Init | .mk _ _ i _ => i
@@ -790,9 +807,9 @@ partial def Init.mapM {m : Type → Type} [Monad m] (f : Expr → m Expr) (g : I
         if o != .live then return it
         return .mk ds p (← Init.mapM f g v d live q i) o
       let ds ← ds.mapM fun
-        | .member n l => pure (.member n l)
-        | .index e k => return .index (← f e) k
-        | .range lo hi a b => return .range (← f lo) (← f hi) a b
+        | .member n l sp => pure (.member n l sp)
+        | .index e k sp => return .index (← f e) k sp
+        | .range lo hi a b sp => return .range (← f lo) (← f hi) a b sp
       return .mk ds p (← Init.mapM f g v d live q i) o) l s
   | .compound t l s i => return .compound (q t) l s (← Init.mapM f g v d live q i)
 
@@ -1245,11 +1262,13 @@ inductive WrittenPart where
   last attribute's (its name's), in the order GCC applies them
   (`Elab.declModes`). -/
   | modeBase (type : QualType) (loc : SrcPos) (span : Span)
-  /-- The sole parameter of type `void` of a parameter list, written with
-  a typedef name of `void` (`(V)` with `typedef void V;`, C11
-  6.7.6.3p10), as written (`type`): the function type has no parameters,
-  as for `(void)`, and so does not keep the name (#518). At `loc` with the
-  span `span`: the parameter declaration's. -/
+  /-- The sole parameter of type `void` of a parameter list (`(void)`,
+  C11 6.7.6.3p10, or written with a typedef name of `void`, `(V)` with
+  `typedef void V;`), as written (`type`): the function type has no
+  parameters, and so does not keep the parameter, nor the name (#518),
+  nor what tells `(void)` from C23's `()` (C23 6.7.7.4p13: both declare
+  no parameters, #527). At `loc` with the span `span`: the parameter
+  declaration's. -/
   | voidParam (type : QualType) (loc : SrcPos) (span : Span)
   /-- The type one declaration of an object or a function declares, as
   written (`type`, with its typedef names at every depth,

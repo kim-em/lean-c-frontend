@@ -599,7 +599,8 @@ def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
   -- (In the enclosing scope: it allocates no variable length array.)
   | .seq body => #[.block #[] (Stmt.bodyToAsts C body).1]
   | .declare d => declareAst d
-  | .ite c t e => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
+  | .ite c t (some e) => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) (singleStmt (e.toAsts C))]
+  | .ite c t none => #[.ite (c.toAst C) (singleStmt (t.toAsts C)) .null]
   | .while c body => #[.while (c.toAst C) (singleStmt (body.toAsts C.loop))]
   | .doWhile body c => #[.doWhile (singleStmt (body.toAsts C.loop)) (c.toAst C)]
   | .«for» cond step body init => #[.«for» (cond.attach.map fun ⟨x, _⟩ => (x.toAst C)) (step.attach.map fun ⟨x, _⟩ => (x.toAst C)) (singleStmt (body.toAsts C.loop)) init]
@@ -611,7 +612,12 @@ def Stmt.toAsts (C : LowerCtx) : Stmt → Array Ast.Stmt
   | .computedGoto e => #[.computedGoto (e.toAst C)]
   | .«break» => #[C.exit C.breakDepth .«break»]
   | .«continue» => #[C.exit C.contDepth .«continue»]
-  | .ret e => #[C.exit 0 (.ret (e.attach.map fun ⟨x, _⟩ => (x.toAst C)))]
+  -- (A `void` expression in a function returning `void`: `e; return;`,
+  -- in a block without objects.)
+  | .ret (some e) =>
+    if e.ty.ty matches .void then #[.block #[] #[.expr (e.toAst C), C.exit 0 (.ret none)]]
+    else #[C.exit 0 (.ret (some (e.toAst C)))]
+  | .ret none => #[C.exit 0 (.ret none)]
   | .null => #[.null]
   | .vlaBound bound size _ => #[.vlaBound bound (size.toAst C)]
   | .typeofOperand _ value => #[.expr (value.toAst C)]
@@ -704,7 +710,7 @@ def Stmt.ofAst : Ast.Stmt → Stmt
   | .expr e => .expr (Expr.ofAst e)
   | .init name steps => .init name (steps.attach.map fun ⟨x, _⟩ => InitStep.ofAst x)
   | .block _ body => .block 0 (body.attach.map fun ⟨x, _⟩ => Stmt.ofAst x)
-  | .ite c t e => .ite (Expr.ofAst c) (Stmt.ofAst t) (Stmt.ofAst e)
+  | .ite c t e => .ite (Expr.ofAst c) (Stmt.ofAst t) (some (Stmt.ofAst e))
   | .while c body => .while (Expr.ofAst c) (Stmt.ofAst body)
   | .doWhile body c => .doWhile (Stmt.ofAst body) (Expr.ofAst c)
   | .«for» cond step body init => .«for» (cond.attach.map fun ⟨x, _⟩ => Expr.ofAst x) (step.attach.map fun ⟨x, _⟩ => Expr.ofAst x) (Stmt.ofAst body) init

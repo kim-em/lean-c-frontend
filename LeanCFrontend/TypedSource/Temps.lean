@@ -152,7 +152,8 @@ def Stmt.anyDecl (p : LocalDecl → Bool) : Stmt → Bool
   | .init _ steps => steps.attach.any fun ⟨x, _⟩ => InitStep.anyDecl p x
   | .initObject _ _ init => Init.anyDecl p init
   | .block _ body | .seq body => body.attach.any fun ⟨x, _⟩ => Stmt.anyDecl p x
-  | .ite e a b => Expr.anyDecl p e || Stmt.anyDecl p a || Stmt.anyDecl p b
+  | .ite e a (some b) => Expr.anyDecl p e || Stmt.anyDecl p a || Stmt.anyDecl p b
+  | .ite e a none => Expr.anyDecl p e || Stmt.anyDecl p a
   | .while e s | .switch e s | .doWhile s e => Expr.anyDecl p e || Stmt.anyDecl p s
   | .for e st s _ =>
     (match e with

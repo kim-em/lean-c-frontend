@@ -2813,12 +2813,12 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         warnSpecDeprecated s dpos
         warnIgnoredParamAttrs ta d.type dpos
         if d.type.ty.isVoid then
-          if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
-            return (.mk ret [] false true, #[], none, (#[], #[]))
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone then
-            -- (`(V)`, with `typedef void V;`: the typedef name as written,
-            -- which the function type, without parameters, does not keep,
-            -- `TypedSource.WrittenPart.voidParam`, #518.)
+            -- (`(void)`, and `(V)` with `typedef void V;`: the parameter
+            -- as written, with the typedef name, which the function type,
+            -- without parameters, does not keep, and which C23's `()`,
+            -- the same type, does not have,
+            -- `TypedSource.WrittenPart.voidParam`, #518, #527.)
             keepWritten (.voidParam d.type l.pos (.ofPair l.first l.last))
             return (.mk ret [] false true, #[], none, (#[], #[]))
           fail dpos "decl.void-param" "parameter has type void"

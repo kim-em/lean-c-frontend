@@ -117,7 +117,8 @@ def Stmt.namesLocal (P : String → Bool) : Stmt → Bool
   | .init _ ⟨steps⟩ => InitStep.namesLocalL P steps
   | .initObject _ _ init => Init.namesLocal P init
   | .block _ ⟨body⟩ | .seq ⟨body⟩ => Stmt.namesLocalL P body
-  | .ite c a b => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
+  | .ite c a (some b) => Expr.namesLocal P c || Stmt.namesLocal P a || Stmt.namesLocal P b
+  | .ite c a none => Expr.namesLocal P c || Stmt.namesLocal P a
   | .while c s | .switch c s => Expr.namesLocal P c || Stmt.namesLocal P s
   | .doWhile s c => Stmt.namesLocal P s || Expr.namesLocal P c
   | .for c st s _ => Expr.namesLocalO P c || Expr.namesLocalO P st || Stmt.namesLocal P s
@@ -237,7 +238,8 @@ def Stmt.namesGlobal (P : String → Bool) : Stmt → Bool
   | .init _ ⟨steps⟩ => InitStep.namesGlobalL P steps
   | .initObject _ _ init => Init.namesGlobal P init
   | .block _ ⟨body⟩ | .seq ⟨body⟩ => Stmt.namesGlobalL P body
-  | .ite c a b => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
+  | .ite c a (some b) => Expr.namesGlobal P c || Stmt.namesGlobal P a || Stmt.namesGlobal P b
+  | .ite c a none => Expr.namesGlobal P c || Stmt.namesGlobal P a
   | .while c s | .switch c s => Expr.namesGlobal P c || Stmt.namesGlobal P s
   | .doWhile s c => Stmt.namesGlobal P s || Expr.namesGlobal P c
   | .for c st s _ => Expr.namesGlobalO P c || Expr.namesGlobalO P st || Stmt.namesGlobal P s
@@ -329,7 +331,7 @@ override, nor its designators. -/
   | .init _ steps => steps.foldl (foldI f g) acc
   | .initObject _ _ init => foldInit f g acc init
   | .block _ body | .seq body => body.foldl st acc
-  | .ite c t el => st (st (e acc c) t) el
+  | .ite c t el => let acc := st (e acc c) t; match el with | some el => st acc el | none => acc
   | .while c b | .doWhile b c => st (e acc c) b
   | .for c step b _ =>
     let acc := match c with
@@ -444,8 +446,8 @@ partial def foldSrcInit {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt �
   | .list items _ _ => items.foldl (init := acc) fun acc it =>
     let acc := it.designators.foldl (init := acc) fun acc d => match d with
       | .member .. => acc
-      | .index e _ => foldSrcE f g acc e kept
-      | .range lo hi _ _ => foldSrcE f g (foldSrcE f g acc lo kept) hi kept
+      | .index e _ _ => foldSrcE f g acc e kept
+      | .range lo hi _ _ _ => foldSrcE f g (foldSrcE f g acc lo kept) hi kept
     foldSrcInit f g acc it.init kept
   -- (The literal as written, kept for the readers of the source, #503.)
   | .string e _ _ => if kept then foldSrcE f g acc e kept else acc
@@ -461,7 +463,7 @@ partial def foldSrcS {σ : Type} (f : σ → Expr → σ) (g : σ → Stmt → �
   | .init _ steps => steps.foldl (foldSrcI f g · · kept) acc
   | .initObject _ _ init => foldSrcInit f g acc init kept
   | .block _ body | .seq body => body.foldl st acc
-  | .ite c t el => st (st (e acc c) t) el
+  | .ite c t el => let acc := st (e acc c) t; match el with | some el => st acc el | none => acc
   | .while c b | .doWhile b c => st (e acc c) b
   | .for c step b _ =>
     let acc := match c with
@@ -607,7 +609,7 @@ partial def fillS (sp : Span) : Stmt → Stmt
   | .initObject n t init => .initObject n t (fillInit sp init)
   | .block sc body => .block sc (body.map (fillS sp))
   | .seq body => .seq (body.map (fillS sp))
-  | .ite c t e => .ite (fillE sp c) (fillS sp t) (fillS sp e)
+  | .ite c t e => .ite (fillE sp c) (fillS sp t) (e.map (fillS sp))
   | .while c b => .while (fillE sp c) (fillS sp b)
   | .doWhile b c => .doWhile (fillS sp b) (fillE sp c)
   | .for c s b i => .for (c.map (fillE sp)) (s.map (fillE sp)) (fillS sp b) i
@@ -716,7 +718,7 @@ partial def unfoldS : Stmt → Stmt
   | .initObject n t init => .initObject n t (unfoldInit init)
   | .block sc body => .block sc (body.map unfoldS)
   | .seq body => .seq (body.map unfoldS)
-  | .ite c t e => .ite (unfoldE c) (unfoldS t) (unfoldS e)
+  | .ite c t e => .ite (unfoldE c) (unfoldS t) (e.map unfoldS)
   | .while c b => .while (unfoldE c) (unfoldS b)
   | .doWhile b c => .doWhile (unfoldS b) (unfoldE c)
   | .for c s b i => .for (c.map unfoldE) (s.map unfoldE) (unfoldS b) i

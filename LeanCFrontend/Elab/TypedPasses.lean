@@ -187,7 +187,7 @@ partial def markS : Stmt → Stmt
     if b[0]?.any isOffSentinel then .block sc (b.extract 1 b.size) else .block sc (b.map markS)
   | .seq b =>
     if b[0]?.any isOffSentinel then .seq (b.extract 1 b.size) else .seq (b.map markS)
-  | .ite c t e => .ite (markE c) (markS t) (markS e)
+  | .ite c t e => .ite (markE c) (markS t) (e.map markS)
   | .while c b => .while (markE c) (markS b)
   | .doWhile b c => .doWhile (markS b) (markE c)
   | .for c st b i => .for (c.map markE) (st.map markE) (markS b) i

@@ -174,10 +174,13 @@ def derive(ast):
     # Initialisers as written (`TypedSource.Init`), in a compound literal and
     # an `initObject` statement.
     pos = {"$ref": "#/$defs/pos"}
+    # (Each designator with its span as written, from its . or [ to its
+    # name or ], #527.)
+    dspan = {"$ref": "#/$defs/span"}
     designator = {"oneOf": [
-        obj("member", name={"type": "string"}, loc=pos),
-        obj("index", e=ex, value=nat),
-        dict(obj("range", lo=ex, hi=ex, loValue=nat, hiValue=nat),
+        obj("member", name={"type": "string"}, loc=pos, span=dspan),
+        obj("index", e=ex, value=nat, span=dspan),
+        dict(obj("range", lo=ex, hi=ex, loValue=nat, hiValue=nat, span=dspan),
              description="A GNU range designator; hiValue is not below loValue.")]}
     item = {
         "description": ("TypedSource.InitItem: an item of a braced list, in list order: its designators "
@@ -331,17 +334,20 @@ def derive(ast):
                                 "path": {"type": "array", "items": {
                                     "type": "object",
                                     "properties": {"composite": nat, "index": nat},
-                                    "required": ["composite", "index"], "additionalProperties": False}}},
-                 "required": ["kind", "name", "path"], "additionalProperties": False}
+                                    "required": ["composite", "index"], "additionalProperties": False}},
+                                "span": {"$ref": "#/$defs/span"}},
+                 "required": ["kind", "name", "path", "span"], "additionalProperties": False}
     od_index = {"type": "object",
-                "properties": {"kind": {"const": "index"}, "value": {"$ref": "#/$defs/int"}},
-                "required": ["kind", "value"], "additionalProperties": False}
+                "properties": {"kind": {"const": "index"}, "value": {"$ref": "#/$defs/int"},
+                               "span": {"$ref": "#/$defs/span"}},
+                "required": ["kind", "value", "span"], "additionalProperties": False}
     alts.insert(4, dict(expr_alt("offsetof", operand=tref,
                                  designators={"type": "array", "items": {"oneOf": [od_member, od_index]}},
                                  indices={"type": "array", "items": ex}, value=ex),
                         description=("ExprNode.offsetof: __builtin_offsetof as written, its type, "
                                      "its designators resolved (a member with the composites and "
-                                     "member indices that reach it, an index with its value), the "
+                                     "member indices that reach it, an index with its value), each "
+                                     "with its span as written (the first's, its identifier's), the "
                                      "index expressions in order, and the offset, a size_t "
                                      "constant, which lowering gives.")))
     tc_bounds = {"type": "array", "items": {
@@ -478,6 +484,15 @@ def derive(ast):
             block = a
         elif kind == "vlaBound":
             a["properties"]["decl"] = decl
+        elif kind == "ite":
+            # (null when no else is written: a written `else ;` is a null
+            # statement, #527.)
+            a["properties"]["e"] = {"oneOf": [{"type": "null"}, a["properties"]["e"]],
+                                    "description": "The else branch; null when no else is written."}
+        elif kind == "ret":
+            a["description"] = ("Stmt.ret: return, with its expression if one is written; in a function "
+                                "returning void, an expression of type void (GNU), which lowering makes "
+                                "the statements e; return; in a block without objects.")
     bl_at = stmts.index(block)
     stmts.insert(bl_at + 1, dict(obj("declare", decl=decl),
                                  description=("Stmt.declare: the declaration of an automatic object "
@@ -601,7 +616,10 @@ def derive(ast):
                   obj("parens", spans={"type": "array", "items": span, "minItems": 1}),
                   obj("atomicBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
                   obj("modeBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
-                  obj("voidParam", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                  dict(obj("voidParam", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                       description=("The sole parameter of type void of a parameter list, (void) or (V) "
+                                    "with typedef void V, as written: the function type has no "
+                                    "parameters, as for C23's (), which has no voidParam.")),
                   obj("declaredType", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
                   obj("param", name={"oneOf": [{"type": "null"}, {"type": "string"}]},
                       type={"$ref": "#/$defs/typeRef"}, adjusted={"$ref": "#/$defs/typeRef"},

@@ -4412,7 +4412,8 @@ the `compoundLit`, which evaluates it, and the others read its object
 (`var` of the literal's name); the designator overrides only the member it
 names (6.7.9p19), so `s.b` is 2. (In the typed source tree the split read
 is written as the list of those reads, each with the literal, at its
-position: lowering keeps the first.) GCC (11 and 14) zeroes `s.b` instead,
+position, with the span of the read as written, #527: lowering keeps the
+first.) GCC (11 and 14) zeroes `s.b` instead,
 with or without `volatile`.
 
 ### Static and thread storage
@@ -6723,7 +6724,9 @@ constructors, with the same fields and meaning, and in addition:
   written: the type, each designator resolved (`OffsetofDesignator`: a
   member, `member name path`, with the composites and member indices
   that reach it, the anonymous members containing it first, or an index,
-  `index value`, with its value), the typed index expressions in order,
+  `index value`, with its value; each with its `span` as written, the
+  first one's its identifier's, another's from its `.` or `[` to its name
+  or `]`, #527), the typed index expressions in order,
   and `value`, the offset, a `size_t` constant, whose type, category and
   position the node has. Each index is within its array (C11 7.19p3:
   `&(t.designators)`, with `static type t;`, is an address constant): from
@@ -6984,10 +6987,13 @@ constructors, with the same fields and meaning, and in addition:
   One made in an expression that is checked but not evaluated, whose
   objects typing does not keep (`Elab.typedOnly`), is the source-only
   storage's (below), and its `index` means nothing. The statement `seq (body)` is statements in sequence
-  where one is written, in the enclosing scope (`e; return;` for a
-  `return` of a `void` expression in a function returning `void`, a
-  `#pragma` before a statement), which lowering makes a block without
-  objects;
+  where one is written, in the enclosing scope (a `#pragma` before a
+  statement), which lowering makes a block without objects; `ret (e)` of
+  an expression of type `void` in a function returning `void` (GNU) is
+  kept as written, and lowering gives `e; return;`, in a block without
+  objects (#527); and the `else` of `ite (c t e)` is `none` (JSON `null`)
+  when none is written, a written `else ;` being a `null` statement, which
+  lowering gives for both (#527);
 - `compoundLit (name init decl)` and the statement `initObject (name type
   init)`: a compound literal, and the declaration of an automatic object
   with an initialiser, with the initialiser as written (`Init`), from
@@ -7014,9 +7020,10 @@ constructors, with the same fields and meaning, and in addition:
   lowering lowers as if written alone) and `steps` (steps already made,
   which lowering keeps in order: the compound literal of an AST
   expression typing reads back, `Expr.ofAst`). Each item of a list (`InitItem`, in list order) has its
-  `designators` as written (`member name loc`; `index e value` and `range
-  lo hi loValue hiValue`, each index typed, with the value typing folded
-  it to), the subobject typing resolved it to (`path`, from the list's
+  `designators` as written (`member name loc span`; `index e value span`
+  and `range lo hi loValue hiValue span`, each index typed, with the value
+  typing folded it to), each with its own span, from its `.` or `[` to
+  its name or `]` (#527), the subobject typing resolved it to (`path`, from the list's
   own object: each step `(lo, hi)` the elements `lo..hi` of an array, or
   the member `lo` of a structure or union; brace elision makes it longer
   than the designators, and an item without designators has the path of
@@ -7191,9 +7198,10 @@ constructors, with the same fields and meaning, and in addition:
   has the type `signed char`; none for `mode (SI)` there, which gives `T`
   and keeps it), with the span of the last attribute applied (its name and
   arguments); and `voidParam type loc span`, the sole parameter of type
-  `void` written with a typedef name (`(V)` with `typedef void V;`), with
-  the parameter declaration's span, which the function type, without
-  parameters, does not keep. From #524: `declaredType type loc span`,
+  `void` (`(void)`, and one written with a typedef name, `(V)` with
+  `typedef void V;`), with the parameter declaration's span, which the
+  function type, without parameters, does not keep; C23's `()`, the same
+  type, has none (#527). From #524: `declaredType type loc span`,
   the type one declaration of an object or a function declares, as
   written, at its identifier's position, with the identifier's span,
   when that type has a typedef name below the outermost ones its
@@ -7874,6 +7882,40 @@ the adjustment's kind (a pointer for an array, an atomic one with
 same kind otherwise), and with the qualifiers the function type drops
 (the specifiers', or those of the pointer or in the brackets of the array
 declarator nearest the identifier) after the adjustment.
+The initialisers and statements are checked too (#527): each braced list
+(empty braces too) must have one list of the tree with its span with as
+many items (of several, the one that keeps the most is compared), each
+item with its designators, no more, each with its span, its kind
+(`.name` with the member's name, `[e]`, `[lo ... hi]`) and the spans of
+its expressions, and with its initialiser at its span (an expression's,
+or, for a compound literal or a string the tree keeps as a list or a
+string, that inside the parentheses around it; a list's braces; the
+split read of a literal, `{ .s = ((struct W){ ... }).i, .s.a = 3 }`, has
+the read's); so must the designators of `__builtin_offsetof`, in its
+node. Statements have no spans in the tree, so each is found by the span
+of its expression: an `if` by its condition's, with an `else` if one is
+written (`else ;` too: the tree's `ite` has `none` for an omitted `else`,
+and a null statement for `else ;`), a `while`, `do` and `switch` by their
+controlling expression's, a `for` by its condition's or else its step's
+(with the kind of its first clause, whether it has a condition, and its
+step's span), a `return` with an expression, an expression statement (a
+`for` statement's first clause too, the last of a statement expression,
+its value, and an assignment to a `__vla_bound` object of the `--emit=c`
+output, which must be the `vlaBound` statement of that bound) and a
+computed `goto` by their expression's, each of which must be a statement
+of that kind (`Stmt.ite`, `while`, `doWhile`, `switch`, `for`, `ret`,
+`expr` or `vlaBound`, `computedGoto`) with that expression, whose
+branches and body are null statements if and only if those written are;
+`return e;` of a `void` expression in a function returning `void` is kept
+as a `ret`, which lowering makes `e; return;`. An `asm` statement must be
+one of the tree at its position, with as many outputs and inputs, and
+basic if it is; a `#pragma` statement one with its position and text. A
+sole `void` parameter, `(void)` or `(V)`, must have its `voidParam` of
+type `void`, and C23's `()` none, which tells them apart. The statements
+without an expression (a label, `case` and `default`, a compound or null
+statement, `goto`, `break`, `continue`, `return;`, a `for` with neither a
+condition nor a step) are counted as left out: their kinds are implied by
+the tree's statements, which have no spans to find them by.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing
 keeps them (a standard `deprecated` or `nodiscard` message, a GNU
