@@ -289,7 +289,9 @@ def noEmptySpans (name src : String) : TestCase := onJson name src fun j =>
   if empty.isEmpty then none else some s!"{empty.size} expressions without a span"
 
 def atomicLoadSpans : TestCase := noEmptySpans "atomic loads have their operand's span"
-  ("_Atomic int x; struct S { int a[8]; }; _Atomic struct S s;\n" ++
+  -- (Not starting with `_Atomic`, whose `atomicBase` part has the span of
+  -- the first token, `(0, 0)`.)
+  ("int y; _Atomic int x; struct S { int a[8]; }; _Atomic struct S s;\n" ++
    "struct S f(void) { for (x; x; x) ; return s; }\n")
 
 /-- `encodeChecked` writes the target by name, so it refuses a target that
@@ -2536,6 +2538,37 @@ def typeNameParens : TestCase := keptLowered "#514: va_arg's type name and a lis
   else if (ofKind' j "typeName").size != 2 || !written then some "va_arg's type name is not kept as L"
   else none
 
+/-- The typedef name under `_Atomic`, which the atomic type's base does not
+keep, is kept with the type `_Atomic` makes atomic, as written (#518):
+for the specifier `_Atomic (T)` (at file scope, in a typedef, in a
+`typeof`) and for the qualifier (`_Atomic T`, `T _Atomic`, in an
+expression's type name, with `__auto_type`), each at its span. -/
+def atomicBases : TestCase := keptLowered "#518: the typedef names under _Atomic are kept"
+    ("typedef int T; _Atomic(T) a; _Atomic T b, *c; T _Atomic d; typedef _Atomic(T) AT;
+" ++
+     "__typeof__(_Atomic(T)) e; int f(void) { _Atomic __auto_type g = b; return sizeof(_Atomic T) + g; }
+") fun j =>
+  -- typedef0 int1 T2 ;3 _Atomic4 (5 T6 )7 a8 ;9 _Atomic10 T11 b12 ,13 *14 c15 ;16 T17 _Atomic18 d19 ;20
+  -- typedef21 _Atomic22 (23 T24 )25 AT26 ;27 __typeof__28 (29 _Atomic30 (31 T32 )33 )34 e35 ;36 int37
+  -- f38 (39 void40 )41 {42 _Atomic43 __auto_type44 g45 =46 b47 ;48 return49 sizeof50 (51 _Atomic52 T53
+  -- )54 +55 g56 ;57 }58
+  let types : Array Json := match j with
+    | .obj top => match field top "types" with | some (.arr ts) => ts | _ => #[]
+    | _ => #[]
+  let written (fs : Array (String × Json)) : Option String :=
+    match (field fs "type").bind Json.int? with
+    | some n => match types[n.toNat]? with
+      | some (.obj t) => match field t "written" with | some (.str w) => some w | _ => none
+      | _ => none
+    | none => none
+  let got := ((ofKind' j "atomicBase").map fun fs => (spanOf fs, written fs)).qsort
+    fun a b => (a.1.map (·.1)).getD 0 < (b.1.map (·.1)).getD 0
+  -- (`g`'s is the inferred type, `b`'s without its `_Atomic`: `int`.)
+  let want := #[(some (4, 7), some "T"), (some (10, 10), some "T"), (some (18, 18), some "T"),
+                (some (22, 25), some "T"), (some (30, 33), some "T"), (some (43, 43), none),
+                (some (52, 52), some "T")]
+  if got != want then some s!"atomic bases {got}" else none
+
 /-- The coverage check (`TypedSource.Coverage.check`) of the tree of
 `treeSrc` against the syntax tree of `cstSrc` (both without directives):
 the kinds of construct it finds not kept. -/
@@ -2553,14 +2586,24 @@ another source of the same tokens' shape does not keep (#514): a
 parenthesis typed as a call, a unary `+` as a `-`, a cast as a call, and
 a typedef name written in a declaration, a member declaration, a typedef
 declaration, a K&R parameter's declaration, an enumeration's underlying
-type or a type name that the tree's types do not record. -/
+type or a type name that the tree's types do not record, and one under
+`_Atomic` (the specifier or the qualifier, in a declaration, a member, a
+type name, or below a pointer made atomic) or an `_Atomic` without the
+type it makes atomic (#518). -/
 def coverageSound : TestCase :=
   { name := "#514: the coverage check finds a construct the tree does not keep", run := pure <| Id.run do
       -- (The second: a parameter's prototype, checked against the
       -- parameter's type, not the function's composite, from sqlite3.c.)
       let replaced := "typedef int A; typedef A B; void f(void (*x)(A));\nvoid f(void (*x)(B)) { }\n"
       for own in #["int f(int x) { return (x) + +x + (int)x; }\n", replaced,
-                   "typedef int A; typedef A B, *C; typedef A B; void f(void) { typedef B L; }\n"] do
+                   "typedef int A; typedef A B, *C; typedef A B; void f(void) { typedef B L; }\n",
+                   "typedef int T; _Atomic(T) a; _Atomic T b; T _Atomic const c, *_Atomic d;\n" ++
+                   "struct s { _Atomic(T *) m; T _Atomic n; }; typedef _Atomic(T) AT; AT e;\n" ++
+                   "int f(_Atomic T p) { _Atomic T x = p; return sizeof(_Atomic(T)) + x; }\n",
+                   -- (A mode attribute outside the declarator replaces the
+                   -- type, which then has no `T`.)
+                   "typedef int T; T x __attribute__((mode(QI))); struct s { T m __attribute__((mode(QI))); };\n" ++
+                   "void f(T p __attribute__((mode(QI))));\n"] do
         match coverageGaps own own with
         | .error e => return some e
         | .ok gs => if !gs.isEmpty then return some s!"its own tree: {gs}"
@@ -2578,7 +2621,18 @@ def coverageSound : TestCase :=
                      ("typedef int T; int f(a) T   a; { return a; }\n",
                       "typedef int T; int f(a) int a; { return a; }\n", "typedef name 'T'"),
                      ("typedef unsigned char U; enum E : U { X };\n",
-                      "typedef unsigned char U; enum E : unsigned char { X };\n", "typedef name 'U' in a type name")]
+                      "typedef unsigned char U; enum E : unsigned char { X };\n", "typedef name 'U' in a type name"),
+                     ("typedef int T; _Atomic(T) x;\n", "typedef int T; _Atomic(int) x;\n",
+                      "typedef name 'T' in a type name"),
+                     ("typedef int T; _Atomic T   x;\n", "typedef int T; _Atomic int x;\n",
+                      "typedef name 'T' under _Atomic"),
+                     ("typedef int T; T   * _Atomic x;\n", "typedef int T; int * _Atomic x;\n", "typedef name 'T'"),
+                     ("typedef int T; struct s { T _Atomic m; };\n",
+                      "typedef int T; struct s { int _Atomic m; };\n", "typedef name 'T' under _Atomic"),
+                     ("typedef int T; int n = sizeof(_Atomic(T));\n",
+                      "typedef int T; int n = sizeof(_Atomic(int));\n", "typedef name 'T' in a type name"),
+                     ("_Atomic int x;\n", "const   int x;\n", "_Atomic"),
+                     ("_Atomic(int) x;\n", "typeof (int) x;\n", "_Atomic (type name)")]
       for (a, b, k) in cases do
         match coverageGaps a b (if (a.splitOn "enum E :").length > 1 then c23 else env) with
         | .error e => return some e
@@ -2601,6 +2655,6 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, coverageSound] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

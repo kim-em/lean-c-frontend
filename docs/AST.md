@@ -7110,10 +7110,23 @@ constructors, with the same fields and meaning, and in addition:
   B;` has no `A` there, and a redefinition keeps the first's), or an
   enumeration's underlying type as written (the enumeration keeps only
   its integer kind);
-  and `parens spans`, the parentheses around a compound literal that
+  `parens spans`, the parentheses around a compound literal that
   GCC takes as its object's initialiser list (`Init.compound`) or around
   a string argument of an attribute (a `text`), each pair's span,
-  outermost first. They are in the
+  outermost first; and, from #518, `atomicBase type loc span`, the type
+  `_Atomic` makes atomic, as written, with its typedef names and
+  qualifiers, which the atomic type does not keep (its base,
+  `CType.atomic`, is an unqualified type without a typedef name: with
+  `typedef int T;`, `_Atomic (T)` and `_Atomic T` are `_Atomic(int)`):
+  the operand of an `_Atomic ( type-name )` specifier, with the
+  specifier's span, or the type the other declaration specifiers give
+  (before their qualifiers; with `__auto_type`, the type inferred from
+  the initialiser) for an `_Atomic` qualifier among them, with the
+  qualifier's span (the last one's, if there are several); `_Atomic` in
+  a pointer declarator or in a parameter's array brackets has none (its
+  base is the pointer type the declarator forms, whose pointee keeps its
+  typedef names). Lowering drops it, as every written part; the AST is
+  unchanged. They are in the
   `writtenParts` of the function body they are written in, or of the
   program, in source order (`WrittenPart.sourceOrder`), as `constExprs`.
   An attribute typing ignores or refuses keeps nothing.
@@ -7651,8 +7664,9 @@ which `tests/json/run.sh` checks is up to date):
   `text` (with `owner`, `index`, `value`, `loc` and `span`), `boundSize`
   (with `bound` and `size`), `boundAssign` (with `bound`, `written`,
   each with `kind`, `paren`, `assign` or `var`, and `span`, `loc` and
-  `span`), `typeName` (with `type`, `loc` and `span`) or `parens`
-  (with `spans`, not empty);
+  `span`), `typeName` (with `type`, `loc` and `span`), `parens`
+  (with `spans`, not empty) or `atomicBase` (with `type`, `loc` and
+  `span`);
 - `sourceOnly`, after them, when the source-only storage is not
   empty: an object of `composites`, `enums`, `strings`, `globals`,
   `globalInits` (aligned with `globals`), `functions` and `locals`, in the
@@ -7698,7 +7712,12 @@ written in a member declaration a written name of the types of the
 members it declares (found by `Member.declRange`), one in a typedef
 declaration a written name of its `typeName`, one in a K&R parameter's
 declaration one of the parameter's type (at its identifier in the
-list), one in an enumeration's underlying type one of its `typeName`; a
+list), one in an enumeration's underlying type one of its `typeName`;
+one under `_Atomic` (in `_Atomic (T)`, or in declaration specifiers with
+the `_Atomic` qualifier, wherever they are written) a written name of the
+`atomicBase` with the span of the specifier or of the (last) qualifier,
+which each of those must have (#518); the written names of a type
+include those below an atomic type's base (`T * _Atomic`); a
 declarator with no
 entity at its position is checked against all the tree's typedef names,
 and counted as left out.
@@ -7713,9 +7732,10 @@ builtin call, which the call's node implies; the arguments of `format`,
 `nonnull` and other attributes that are not expressions of the program,
 and of attributes where typing ignores them;
 the arguments of statement attributes, which typing does not type; the
-typedef name of an `_Atomic` type, whose base `Ast.CType.atomic` holds
-without typedef names; the typedef name of a type a `mode` attribute
-replaces; the typedef names of declarators with no entity at their
+typedef name of a type a `mode` attribute replaces, wherever the
+attribute is written (in the specifiers, in the declarator, or before
+or after it: `T x __attribute__ ((mode (QI)));`), but not under
+`_Atomic`, whose `atomicBase` has the type before the mode applies; the typedef names of declarators with no entity at their
 position), then a count, and exits 1 when some construct is not kept.
 `tests/json/run.sh` runs it on each corpus file it types;
 `scripts/typed-coverage.sh` runs it with each file's own flags over the

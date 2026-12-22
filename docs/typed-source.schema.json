@@ -11221,6 +11221,30 @@
             "spans"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "atomicBase"
+            },
+            "type": {
+              "$ref": "#/$defs/typeRef"
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "type",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false
         }
       ]
     }

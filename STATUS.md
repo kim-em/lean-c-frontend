@@ -864,6 +864,28 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps the typedef names under `_Atomic`** (#518,
+  milestone 18; in place in typed source tree version 1, from the commit
+  that makes it; docs/AST.md, *The typed source tree*, *The coverage
+  check*). A new `writtenParts` kind, `atomicBase` (`type`, `loc`,
+  `span`), keeps the type `_Atomic` makes atomic as written, with its
+  typedef names and qualifiers, which the atomic type's base
+  (`CType.atomic`, unqualified and without a typedef name) does not:
+  `_Atomic (T)` and `_Atomic T` with `typedef int T;` kept no `T`. There
+  is one for each `_Atomic ( type-name )` specifier, with the specifier's
+  span, and for each `_Atomic` qualifier among declaration specifiers,
+  with the qualifier's span (the last one's), holding the type the other
+  specifiers give before their qualifiers (with `__auto_type`, the type
+  inferred from the initialiser); none for `_Atomic` in a pointer
+  declarator or a parameter's array brackets, whose pointee keeps its
+  names. `--emit=typed-coverage` now checks those typedef names against
+  it (they were left out), and also finds the typedef names below an
+  atomic type's base (`T * _Atomic p;` was reported as not kept). It
+  leaves out the typedef name of a type that a `mode` attribute after the
+  declarator (or of a parameter or member) replaces, as it did for one in
+  the specifiers or the declarator (`T x __attribute__ ((mode (QI)));` was
+  reported as not kept). The AST, its JSON and every other output are
+  unchanged.
 - **The typed source tree keeps every construct as written, and a check
   says so** (#514, milestone 18; in place in typed source tree version 1,
   from the commit that makes it; docs/AST.md, *The typed source tree*,

@@ -5147,7 +5147,11 @@ partial def autoTypeOf (s : Specs) (decl : Declarator) (d : Declared) (init : Op
   -- GCC keeps `may_alias` (`__auto_type v = d;` for `D d`; `operandMayAlias`).
   let base := if ← operandMayAlias x pos "__auto_type" then base.withQuals { mayAlias := true } else base
   let base ← match s.autoAtomic with
-    | some p => makeAtomic base p
+    | some l =>
+      -- (The inferred type, which the qualifier makes atomic, as
+      -- `elabSpecs` keeps it: `TypedSource.WrittenPart.atomicBase`, #518.)
+      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
+      makeAtomic base l.pos
     | none => pure base
   let ty ← qualifyShared base s.autoQuals
   let ty ← if s.autoAtomic.isSome || !s.autoQuals.isNone then atomicVariant ty true pos else pure ty

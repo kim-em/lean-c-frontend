@@ -1260,10 +1260,10 @@ structure Specs where
   type : QualType
   /-- GCC's `__auto_type`: `type` is a placeholder (an unqualified `int`);
   the declarator's initialiser gives the type, to which `autoQuals` and
-  (if `autoAtomic` gives its position) `_Atomic` are applied. -/
+  (if `autoAtomic` gives its place) `_Atomic` are applied. -/
   autoType : Bool := false
   autoQuals : Quals := {}
-  autoAtomic : Option SrcPos := none
+  autoAtomic : Option Loc := none
   /-- The largest `_Alignas` alignment, if any (0 means none was given). -/
   alignas : Option Nat := none
   attrs : AttrInfo := {}
@@ -1496,7 +1496,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut isInline := false
   let mut noreturn := false
   let mut q : Quals := {}
-  let mut atomicQual : Option SrcPos := none
+  -- (The last `_Atomic` qualifier.)
+  let mut atomicQual : Option Loc := none
   let mut bases : Array (BaseTypeSpec × SrcPos) := #[]
   -- Type specifiers other than the keywords, elaborated in source order, so
   -- that a later specifier (`_Alignas(struct S)`) sees the tags and
@@ -1563,7 +1564,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | .qual l tq =>
       let (q', a) := quals #[tq]
       q := q.union q'
-      if a then atomicQual := some l.pos
+      if a then atomicQual := some l
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
     | .alignasType l tn =>
@@ -1691,7 +1692,11 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
              autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
   let base ← baseType bases other pos
   let base ← match atomicQual with
-    | some p => makeAtomic base p
+    | some l =>
+      -- The type the qualifier makes atomic, as written, with its typedef
+      -- name (`TypedSource.WrittenPart.atomicBase`, #518).
+      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
+      makeAtomic base l.pos
     | none => pure base
   let ty ← qualifyShared base q
   -- An atomic structure or union formed here (not a typedef name or
@@ -1871,6 +1876,9 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     return if std then dropFnQuals t else t
   | .atomic l tn =>
     let t ← elabTypeName H tn
+    -- The operand as written, with its typedef name, which the atomic
+    -- type's base does not keep (`TypedSource.WrittenPart.atomicBase`, #518).
+    keepWritten (.atomicBase t l.pos (.ofPair l.first l.last))
     if !t.quals.isNone || t.ty.isAtomic then
       fail l.pos "decl.atomic-qualified" "'_Atomic(T)' applied to a qualified type"
     -- `may_alias` stays (GCC 14: `_Atomic(D) *` points to a `may_alias` type).
