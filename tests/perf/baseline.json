@@ -14,6 +14,14 @@
     "array-lengths [json]": {
       "serialise": 0.7971946921493956
     },
+    "array-typedefs": {
+      "check": 12.214788980207853,
+      "elaborate": 39.32839025492724,
+      "lex": 10.697573487437342,
+      "parse": 12.670313343082132,
+      "preprocess": 10.53700764003472,
+      "serialise": 4.800764785461256
+    },
     "block-chain-params": {
       "check": 2.6899113254511513,
       "elaborate": 21.529426457273093,
@@ -350,6 +358,14 @@
     },
     "jumps [json]": {
       "serialise": 0.589375527263126
+    },
+    "late-definition": {
+      "check": 6.6588197303624765,
+      "elaborate": 37.7462887488539,
+      "lex": 4.859554371518527,
+      "parse": 6.752837652377493,
+      "preprocess": 5.694809074029225,
+      "serialise": 1.4066763542423508
     },
     "macro-argument": {
       "check": 0.08070935934228395,
@@ -1970,6 +1986,14 @@
       "array-lengths [json]": {
         "serialise": 0.7971946921493956
       },
+      "array-typedefs": {
+        "check": 12.214788980207853,
+        "elaborate": 33.763276222053655,
+        "lex": 10.697573487437342,
+        "parse": 12.670313343082132,
+        "preprocess": 10.53700764003472,
+        "serialise": 4.800764785461256
+      },
       "block-chain-params": {
         "check": 2.6899113254511513,
         "elaborate": 21.529426457273093,
@@ -2306,6 +2330,14 @@
       },
       "jumps [json]": {
         "serialise": 0.5654102681021091
+      },
+      "late-definition": {
+        "check": 6.6588197303624765,
+        "elaborate": 37.38319205618794,
+        "lex": 4.859554371518527,
+        "parse": 6.752837652377493,
+        "preprocess": 5.694809074029225,
+        "serialise": 1.4066763542423508
       },
       "macro-argument": {
         "check": 0.07869235350074634,
@@ -4170,6 +4202,24 @@
       },
       "wide-prototypes [json]": {
         "serialise": 9.10166570488326
+      }
+    },
+    "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz": {
+      "array-typedefs": {
+        "check": 7.708962775383573,
+        "elaborate": 39.32839025492724,
+        "lex": 8.350569900813117,
+        "parse": 9.07831192245856,
+        "preprocess": 9.26932500526497,
+        "serialise": 2.9681636301063783
+      },
+      "late-definition": {
+        "check": 4.803914502101408,
+        "elaborate": 37.7462887488539,
+        "lex": 3.574190573607585,
+        "parse": 5.343115172008077,
+        "preprocess": 4.795371072115665,
+        "serialise": 0.6969679303381863
       }
     }
   }

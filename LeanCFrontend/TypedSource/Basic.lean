@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Program
 import LeanCFrontend.Target
+import LeanCFrontend.Util.Sort
 
 /-!
 # The typed source tree
@@ -1152,14 +1153,15 @@ structure ConstExpr where
 
 /-- The constant expressions `cs` in source order: by the first token of
 their spans, an expression before those inside it, and otherwise in the
-order typing made them. -/
+order typing made them (a stable sort, `ArraySort.mergeSortBy`: typing
+makes them almost in source order, on which `Array.qsort` is quadratic,
+#539). -/
 def ConstExpr.sourceOrder (cs : Array ConstExpr) : Array ConstExpr :=
   let key (c : ConstExpr) : Span := match c.expr with | .mk _ _ _ _ sp => sp
-  let lt (a b : ConstExpr × Nat) : Bool :=
-    let (sa, sb) := (key a.1, key b.1)
-    sa.first < sb.first || (sa.first == sb.first &&
-      (sa.last > sb.last || (sa.last == sb.last && a.2 < b.2)))
-  (cs.zipIdx.qsort lt).map (·.1)
+  let lt (a b : ConstExpr) : Bool :=
+    let (sa, sb) := (key a, key b)
+    sa.first < sb.first || (sa.first == sb.first && sa.last > sb.last)
+  ArraySort.mergeSortBy lt cs
 
 /-- A part of a declaration or type name as written that typing reads but
 the AST does not hold, not even folded (as `ConstExpr`'s): the expression
@@ -1353,11 +1355,10 @@ def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : 
 
 /-- The written parts `ps` in source order, as `ConstExpr.sourceOrder`. -/
 def WrittenPart.sourceOrder (ps : Array WrittenPart) : Array WrittenPart :=
-  let lt (a b : WrittenPart × Nat) : Bool :=
-    let (sa, sb) := (a.1.span, b.1.span)
-    sa.first < sb.first || (sa.first == sb.first &&
-      (sa.last > sb.last || (sa.last == sb.last && a.2 < b.2)))
-  (ps.zipIdx.qsort lt).map (·.1)
+  let lt (a b : WrittenPart) : Bool :=
+    let (sa, sb) := (a.span, b.span)
+    sa.first < sb.first || (sa.first == sb.first && sa.last > sb.last)
+  ArraySort.mergeSortBy lt ps
 
 /-- As `Ast.FunctionBody`, with a typed body, whose declarations
 (`LocalDecl`) give the automatic objects (`Ast.FunctionBody.locals`). -/

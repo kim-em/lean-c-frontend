@@ -135,3 +135,18 @@ out = ['int f%d(void) { return __builtin_constant_p(({ static int s; s; })); }' 
 open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/discarded-statics.c"
 echo -n "statics in discarded operands: "
 python3 -I "$ROOT/tests/perf/budget.py" 3 512 "$BIN" "$work/discarded-statics.c"
+# A chain of 32000 `__typeof__(*x)` declarations, each one pointer level
+# shallower than the one before (scaling.py's typeof-derefs, a JSON-only
+# shape, whose elaboration the scaling check does not measure): the check
+# for hidden bounds of a `typeof` operand walked the whole type at each
+# declaration, quadratic; it asks `isVMM`, which decides each type node
+# once, first. About 1.1 s and 227 MB on an AMD EPYC 9R14 host, against
+# 7.7 s before (issues #485, #539).
+python3 -I -c "
+import sys
+n = 32000
+out = ['typedef int %sT;' % ('*' * n), 'T x0;']
+out += ['__typeof__(*x%d) x%d;' % (i - 1, i) for i in range(1, n)]
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/typeof-derefs.c"
+echo -n "typeof-derefs chain: "
+python3 -I "$ROOT/tests/perf/budget.py" 4 384 "$BIN" --emit=json -o /dev/null "$work/typeof-derefs.c"

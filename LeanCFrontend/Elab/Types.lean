@@ -1384,10 +1384,6 @@ structure ParamInfo where
   parameter, with their size expressions, which a definition evaluates
   on entry (6.9.1p10). -/
   bounds : Array (String × AExpr × SrcPos) := #[]
-  /-- The index in `State.writtenParts` from which `bounds` are kept as a
-  prototype's (`TypedSource.WrittenPart.prototypeBound`), which a
-  definition takes back for its own parameters (#508). -/
-  keptAt : Nat := 0
   /-- The `[*]` declarators in the parameter's declaration, also in type
   names in its sizes (`sizeof (int[*])`), not in those of a nested
   parameter list. -/
@@ -2534,14 +2530,17 @@ partial def directPre (H : Hooks) (site : AttrSite) : DirectDecl → ElabM Direc
     return .func ip { ai with deprecated := none, mayAlias := none }
 
 /-- Apply a declarator to a type, its parts typed first in source order
-(`declaratorPre`). -/
-partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite) :
-    ElabM Declared := do
-  declaratorWith H t d site (← declaratorPre H site d)
+(`declaratorPre`). `ownDef` is set for a function definition's declarator:
+the parameter list that applies to its name is the definition's own, whose
+bounds are evaluated on entry and not kept as a prototype's
+(`funParams`). -/
+partial def declarator (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite)
+    (ownDef : Bool := false) : ElabM Declared := do
+  declaratorWith H t d site (← declaratorPre H site d) ownDef
 
 /-- `declarator`, with what its parts give (`declaratorPre`). -/
 partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : AttrSite)
-    (pre : DeclaratorPre) : ElabM Declared := do
+    (pre : DeclaratorPre) (ownDef : Bool := false) : ElabM Declared := do
   let .mk ptrs dd := d
   let mut t := t
   for h : i in [0:ptrs.size] do
@@ -2576,11 +2575,11 @@ partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : A
       warnTypeNoreturns onType
       onDecl := gnu
     else warnTypeNoreturns xs
-  let r ← directDecl H t dd site pre.2
+  let r ← directDecl H t dd site pre.2 ownDef
   return r.addNoreturns onDecl
 
 partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite)
-    (pre : DirectPre) : ElabM Declared := do
+    (pre : DirectPre) (ownDef : Bool := false) : ElabM Declared := do
   match dd, pre with
   | .name l n _, .name ai =>
     return { name := some (n, l.pos), type := t, attrs := ai, nameNoreturns := ai.noreturns.size }
@@ -2597,7 +2596,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
     -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
     let t ← applyMayAlias t ai.mayAlias
-    let r ← declaratorWith H t d site (pas, dp)
+    let r ← declaratorWith H t d site (pas, dp) ownDef
     let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
     if startsWithPointer d || (match d with | .mk _ dd' => hasSuffixAttrs dd') then
       warnTypeNoreturns ai.noreturns
@@ -2701,7 +2700,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
       error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
     let a := CType.array t len
     recordArray t len a rfl
-    let r ← directDecl H (.ofType a) inner site innerPre
+    let r ← directDecl H (.ofType a) inner site innerPre ownDef
     return if outer then
       { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
     else r
@@ -2715,7 +2714,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     if t.quals.mayAlias then
       modify fun s => if s.mayAliasResults.any (·.same t.ty) then s
         else { s with mayAliasResults := s.mayAliasResults.push t.ty }
-    let (ft, infos, kr, scope) ← funParams H ret ps pos
+    let (ft, infos, kr, scope) ← funParams H ret ps pos (own := ownDef && isDirectName inner)
     if t.quals.align > 0 then
       let n? := if site == .decl then directName? inner else none
       modify fun s => { s with alignedResults := s.alignedResults.push (ft, t.quals.align, n?) }
@@ -2724,7 +2723,7 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     if let some ns := kr then
       if !ns.isEmpty && !isDirectName inner then
         error pos "decl.identifier-list" "parameter names (without types) in a function declaration"
-    let r ← directDecl H (.ofType (.function ft)) inner site innerPre
+    let r ← directDecl H (.ofType (.function ft)) inner site innerPre ownDef
     -- C23 attributes after the parameter list appertain to the function
     -- type, which GCC ignores `noreturn` and the attributes conflicting
     -- with it on (`int f(void) [[gnu::noreturn]]`).
@@ -2759,8 +2758,9 @@ partial def variableBound (x : AExpr) (pos : SrcPos) : ElabM ArrayLen := do
                            vmSizeExprs := s.vmSizeExprs + 1 }
   return .variable b
 
-/-- Elaborate a parameter list into a function type. -/
-partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) :
+/-- Elaborate a parameter list into a function type. `own` is set for a
+function definition's own parameter list (`declarator`'s `ownDef`). -/
+partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) (own : Bool := false) :
     ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos)) ×
       (Array (String × OrdBinding) × Array (String × TagBinding))) := do
   match ps with
@@ -2812,9 +2812,11 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           for (_, x, _) in bounds do dropped x
         -- The bounds as written, which only a definition evaluates, of its
         -- own parameters: kept (`TypedSource.WrittenPart.prototypeBound`,
-        -- #508), and taken back by the definition (`ParamInfo.keptAt`).
-        let keptAt := (← get).writtenParts.size
-        if !bounds.isEmpty then
+        -- #508), except a definition's own (`own`), which it evaluates on
+        -- entry (6.9.1p10). (Each lists the parameters in scope, so
+        -- keeping and then dropping them would be quadratic in the number
+        -- of parameters, #539.)
+        if !bounds.isEmpty && !own then
           let params := prototypeBindings (← get)
           for (b, x, _) in bounds do keepWritten (.prototypeBound b x params)
         -- The GNU attributes after the declarator, with the parameter's
@@ -2876,16 +2878,32 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
                                      else pp.registers.erase nm } :: rest
             | [] => [] }
         infos := infos.push { name := d.name.map (·.1), declared := d.type, adjusted := adj, pos := dpos,
-                              register := s.storage == some .register, bounds, keptAt, stars,
+                              register := s.storage == some .register, bounds, stars,
                               outerStatic := d.arrayStatic, deprecated := ta.deprecated.map (·.1) }
       -- A variably modified parameter's type in the function type has
       -- unspecified bounds (6.7.6.3p12): callers do not see the bounds.
       -- Any other parameter's type is kept as it is, shared with the
       -- type it was written with (`eraseBounds` would copy it along its
       -- pointers and return types; issue #19).
-      let ps ← infos.toList.mapM fun i => do
+      -- (Parameters of one variably modified type, as through one
+      -- typedef, share its erased type: erased once, not once for each,
+      -- #539.)
+      let mut psA : Array QualType := #[]
+      let mut prev : Option (QualType × QualType) := none
+      for i in infos do
         let q := i.adjusted.unqual.withWritten i.adjusted.written
-        return if (← isVMM q.ty) then eraseBounds q else q
+        if (← isVMM q.ty) then
+          let e := match prev with
+            | some (pq, pe) =>
+              if q.quals == pq.quals && q.written == pq.written &&
+                  withPtrEq q.ty pq.ty (fun _ => CType.beqS q.ty pq.ty)
+                    (fun h => h ▸ (Ast.CType.beqS_iff _ _).2 rfl) then pe
+              else eraseBounds q
+            | none => eraseBounds q
+          prev := some (q, e)
+          psA := psA.push e
+        else psA := psA.push q
+      let ps := psA.toList
       let ft : FunType := .mk ret ps variadic true
       let (ords, tags) ← innermostBindings
       let ords := ords.filter fun | (_, .local ..) => false | _ => true

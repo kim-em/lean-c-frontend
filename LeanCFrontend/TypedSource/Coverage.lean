@@ -286,22 +286,123 @@ def kindName : Syntax.Expr → String
   | .typesCompatible .. => "__builtin_types_compatible_p" | .extension .. => "__extension__"
   | .realImag .. => "__real__/__imag__" | .labelAddr .. => "&&label" | .paren .. => "parentheses"
 
-/-- The typedef names a type was written with, at any depth (through
-pointers, arrays, functions' return and parameter types, and the base of
-an atomic type, `T * _Atomic`), into `acc`: not
-below a typedef name, whose type's own names were written in the typedef's
-declaration (which keeps them), so that the walk is as long as the type as
-written, not as its tree (a chain of typedefs can make that exponentially
-larger, tests/emitc/progs/typedef_chains.c). -/
-partial def writtenNames (acc : Array String) : QualType → Array String
-  | .mk _ _ (some n) => acc.push n
-  | .mk t _ none =>
-    match t with
-    | .pointer q => writtenNames acc q
-    | .array q _ => writtenNames acc q
-    | .function (.mk r ps _ _) => ps.foldl writtenNames (writtenNames acc r)
-    | .atomic b _ _ => writtenNames acc (.mk b {} none)
-    | _ => acc
+/-! ## The typedef names a type was written with
+
+At any depth (through pointers, arrays, functions' return and parameter
+types, and the base of an atomic type, `T * _Atomic`): not below a typedef
+name, whose type's own names were written in the typedef's declaration
+(which keeps them), so that the walk is as long as the type as written, not
+as its tree (a chain of typedefs can make that exponentially larger,
+tests/emitc/progs/typedef_chains.c). A type without typedef names can
+share its parts all the same (`__typeof__` of a function pointer as its
+result and its parameter, #526): each function type is walked once, its
+names then found in a memo of the function types met, by their address in
+memory (`withPtrAddr`, as `Ast.TypeMemo`), each entry proved to be the
+names of its type (`typedefNamesF`). The names are each kept once, in the
+order of their first occurrence; only which names occur is read. -/
+
+/-- `acc` (with its set `seen`), then the names of `ns` it does not have. -/
+def addNewNames (acc : Array String × Std.HashSet String) (ns : Array String) :
+    Array String × Std.HashSet String :=
+  ns.foldl (init := acc) fun (a, s) n => if s.contains n then (a, s) else (a.push n, s.insert n)
+
+mutual
+/-- The typedef names of a type (the section's doc). -/
+def typedefNamesQ : QualType → Array String
+  | .mk _ _ (some n) => #[n]
+  | .mk t _ none => typedefNamesT t
+def typedefNamesT : CType → Array String
+  | .pointer q | .array q _ => typedefNamesQ q
+  | .function f => typedefNamesF f
+  | .atomic b _ _ => typedefNamesT b
+  | _ => #[]
+def typedefNamesF : Ast.FunType → Array String
+  | .mk r ps _ _ => let ns := typedefNamesQ r; typedefNamesL (ns, Std.HashSet.ofArray ns) ps
+def typedefNamesL (acc : Array String × Std.HashSet String) : List QualType → Array String
+  | [] => acc.1
+  | p :: ps => typedefNamesL (addNewNames acc (typedefNamesQ p)) ps
+end
+
+/-- The memo of the function types met (`typedefNames`), by their address. -/
+abbrev NamesMemo := Std.HashMap UInt64 (Σ f : Ast.FunType, { ns : Array String // ns = typedefNamesF f })
+
+instance : Inhabited (Squash NamesMemo) := ⟨Squash.mk {}⟩
+instance (ns : Array String) : Inhabited { x : Array String // x = ns } := ⟨⟨ns, rfl⟩⟩
+instance (ns : Array String) : Subsingleton { x : Array String // x = ns } :=
+  ⟨fun ⟨_, hx⟩ ⟨_, hy⟩ => Subtype.ext (hx.trans hy.symm)⟩
+
+/-- Whether two function types are the same value in memory, with the
+structural comparison the proof needs as the fallback (not taken: an entry
+is found under the key of its own address, and the memo keeps it alive). -/
+def sameF (a b : Ast.FunType) : Bool :=
+  withPtrEq a b (fun _ => Ast.FunType.beqS a b) (fun h => h ▸ (Ast.FunType.beqS_iff a a).2 rfl)
+
+theorem sameF_eq {a b : Ast.FunType} (h : sameF a b = true) : a = b := by
+  simp only [sameF, withPtrEq] at h
+  exact (Ast.FunType.beqS_iff a b).1 h
+
+mutual
+/-- `typedefNamesQ q`, through the memo `M`, and the memo with the function
+types below `q`. -/
+partial def namesQM (M : NamesMemo) : (q : QualType) →
+    Squash NamesMemo × { ns : Array String // ns = typedefNamesQ q }
+  | .mk _ _ (some n) => (Squash.mk M, ⟨#[n], by simp [typedefNamesQ]⟩)
+  | .mk t _ none => let (M', r) := namesTM M t; (M', ⟨r.1, by simp [typedefNamesQ, r.2]⟩)
+
+partial def namesTM (M : NamesMemo) : (t : CType) →
+    Squash NamesMemo × { ns : Array String // ns = typedefNamesT t }
+  | .pointer q => let (M', r) := namesQM M q; (M', ⟨r.1, by simp [typedefNamesT, r.2]⟩)
+  | .array q _ => let (M', r) := namesQM M q; (M', ⟨r.1, by simp [typedefNamesT, r.2]⟩)
+  | .atomic b _ _ => let (M', r) := namesTM M b; (M', ⟨r.1, by simp [typedefNamesT, r.2]⟩)
+  | .function f => let (M', r) := namesFM M f; (M', ⟨r.1, by simp [typedefNamesT, r.2]⟩)
+  | .void => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+  | .int _ => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+  | .enum _ => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+  | .float _ => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+  | .complex _ => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+  | .composite _ => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+  | .nullptr => (Squash.mk M, ⟨#[], by simp [typedefNamesT]⟩)
+
+/-- `typedefNamesF f`, looked up in the memo `M` by `f`'s address, or found
+and recorded. -/
+partial def namesFM (M : NamesMemo) (f : Ast.FunType) :
+    Squash NamesMemo × { ns : Array String // ns = typedefNamesF f } :=
+  withPtrAddr f (fun u =>
+    -- (The address without its alignment bits, as `Ast.TypeMemo.key`.)
+    let k := u.toUInt64 >>> 3
+    match M[k]? with
+    | some ⟨e, r⟩ =>
+      if hs : sameF e f then (Squash.mk M, ⟨r.1, by rw [r.2, sameF_eq hs]⟩) else namesFNew M f
+    | none =>
+      let (M', r) := namesFNew M f
+      (Squash.lift M' fun M'' => Squash.mk (M''.insert k ⟨f, r⟩), r))
+    (fun _ _ => Subsingleton.elim _ _)
+
+/-- `typedefNamesF f`, from its result's and parameters' names. -/
+partial def namesFNew (M : NamesMemo) : (f : Ast.FunType) →
+    Squash NamesMemo × { ns : Array String // ns = typedefNamesF f }
+  | .mk r ps _ _ =>
+    let (M', rr) := namesQM M r
+    let (M'', l) := namesLM M' (rr.1, Std.HashSet.ofArray rr.1) ps
+    (M'', ⟨l.1, by simp [typedefNamesF, l.2, rr.2]⟩)
+
+partial def namesLM (M : Squash NamesMemo) (acc : Array String × Std.HashSet String) :
+    (ps : List QualType) → Squash NamesMemo × { ns : Array String // ns = typedefNamesL acc ps }
+  | [] => (M, ⟨acc.1, by simp [typedefNamesL]⟩)
+  | p :: ps =>
+    Squash.lift M (fun M0 =>
+      let (M1, rp) := namesQM M0 p
+      let (M2, l) := namesLM M1 (addNewNames acc rp.1) ps
+      ((M2, ⟨l.1, by simp [typedefNamesL, l.2, rp.2]⟩) :
+        Squash NamesMemo × { ns : Array String // ns = typedefNamesL acc (p :: ps) }))
+end
+
+/-- `typedefNamesQ q`, through the memo `M` (`namesQM`): one memo for every
+type of the program (`Index.namesOf`), so that a function type shared by
+several declarations' types is walked once, not once for each (#539). -/
+def namesQS (M : Squash NamesMemo) (q : QualType) :
+    Squash NamesMemo × { ns : Array String // ns = typedefNamesQ q } :=
+  Squash.lift M fun M0 => namesQM M0 q
 
 /-! ## The types at the places of the types the source writes
 
@@ -575,6 +676,9 @@ structure Index where
   /-- The spans of the sizes of the `Stmt.vlaBound` statements, by bound
   (the statement a `WrittenPart.boundAssign` is, #527). -/
   vlaBounds : Std.HashMap String (Array Span) := {}
+  /-- The memo of the typedef names of the function types met so far
+  (`namesQS`). -/
+  namesMemo : Squash NamesMemo := Squash.mk {}
   /-- The texts of the `pragma` statements, and the operand counts (outputs
   and inputs) and whether basic, of the `asm` statements, by position
   (#527). -/
@@ -597,7 +701,17 @@ def addNames (ix : Index) (ns : Array String) : Index :=
   let ix := { ix with names := {} }
   { ix with names := ns.foldl (·.insert ·) s }
 
-def addType (ix : Index) (q : QualType) : Index := ix.addNames (writtenNames #[] q)
+/-- The typedef names a type was written with (`typedefNamesQ`, through
+the index's memo, `namesQS`), each once. -/
+def namesOf (ix : Index) (q : QualType) : Index × Array String :=
+  let M := ix.namesMemo
+  let ix := { ix with namesMemo := Squash.mk {} }
+  let (M', r) := namesQS M q
+  ({ ix with namesMemo := M' }, r.1)
+
+def addType (ix : Index) (q : QualType) : Index :=
+  let (ix, ns) := ix.namesOf q
+  ix.addNames ns
 
 /-- The types `vs` of the entity declared at `pos` (`atPos`). -/
 def addAt (ix : Index) (pos : SrcPos) (vs : Array View) : Index :=
@@ -622,7 +736,9 @@ have typedef names, or `always`, for a node or a part that a type name
 types to, whose declarator's derivations are checked against them
 (`derive`, #524). -/
 def addTypes (ix : Index) (sp : Span) (qs : Array QualType) (always : Bool := false) : Index :=
-  let ns := qs.foldl writtenNames #[]
+  let (ix, ns) := qs.foldl (init := (ix, #[])) fun (ix, acc) q =>
+    let (ix, ns) := ix.namesOf q
+    (ix, acc ++ ns)
   if ns.isEmpty && !always then ix else
   let ix := ix.addNames ns
   let m := ix.types
@@ -806,10 +922,11 @@ def part (ix : Index) : WrittenPart → Index
       { ix with voidParams := s.insert sp.first }
     else (ix.addTypes sp #[q] (always := true)).addTag sp "voidParam (not void)"
   | .modeBase q pos sp =>
-    let ix := (ix.addType q).addTag sp "modeBase"
+    let (ix, ns) := ix.namesOf q
+    let ix := (ix.addNames ns).addTag sp "modeBase"
     let m := ix.modes
     let ix := { ix with modes := {} }
-    { ix with modes := appendAt m pos (writtenNames #[] q) }
+    { ix with modes := appendAt m pos ns }
   | .text owner i _ _ sp =>
     -- (And by its owner and index: `textTag`.)
     (ix.addTag sp "text").addTag sp (textTag owner i)

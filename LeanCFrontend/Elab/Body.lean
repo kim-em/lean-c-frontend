@@ -6340,21 +6340,9 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
   let s ← elabSpecs H f.specs f.loc.pos false .decl
   if s.autoType then fail f.loc.pos "decl.auto-type" "'__auto_type' in a function definition"
   modify fun st => { st with protoLocals := #[], paramScopeDeps := #[] }
-  let d ← declarator H s.type f.decl .decl
   -- The bounds of the definition's own parameters are evaluated on entry
-  -- (6.9.1p10), not kept as a prototype's are (`ParamInfo.keptAt`, #508).
-  -- (Only the entries from the first of them on are looked at: the
-  -- declarator kept them, after those of the declarations before.)
-  if let some ps := d.params then
-    let own : Std.HashSet Nat := ps.foldl (init := {}) fun acc p =>
-      (List.range p.bounds.size).foldl (fun acc i => acc.insert (p.keptAt + i)) acc
-    if let some k0 := ps.foldl (init := none) fun m p =>
-        if p.bounds.isEmpty then m else some (min p.keptAt (m.getD p.keptAt)) then
-      modify fun st =>
-        let ws := st.writtenParts
-        let st := { st with writtenParts := #[] }
-        { st with writtenParts := ws.extract 0 k0 ++
-            ((ws.extract k0 ws.size).zipIdx.filter fun (_, i) => !own.contains (k0 + i)).map (·.1) }
+  -- (6.9.1p10), not kept as a prototype's are (`ownDef`, #508, #539).
+  let d ← declarator H s.type f.decl .decl (ownDef := true)
   let deps0 := (← get).paramScopeDeps
   let some (name, pos) := d.name | fail f.loc.pos "decl.no-name" "function definition without a name"
   let .function ft := d.type.ty
@@ -6450,8 +6438,11 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
     for (n, b) in ords do bindOrdinary n b
     -- With the deprecations of the enumeration constants among them.
     let depth := (← get).scopes.size - 1
+    -- (The names bound, as a set, only when there are deprecations:
+    -- not a scan of `ords` for each, #539.)
+    let bound : Std.HashSet String := if deps0.isEmpty then {} else ords.foldl (fun s (n, _) => s.insert n) {}
     for (n, info) in deps0 do
-      if ords.any (·.1 == n) then
+      if bound.contains n then
         modify fun st => { st with deprecations := { st.deprecations with
           byScope := st.deprecations.byScope.insert (n, depth) info } }
     for (n, b) in tags do bindTag n b
@@ -6491,8 +6482,6 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let mut knr := false
   -- The bounds of the parameters' declarations, evaluated on entry.
   let mut pbounds : Array (Array (String × AExpr × SrcPos) × List String) := #[]
-  -- The bounds of the outermost array derivations the adjustment drops.
-  let mut outer : List String := []
   -- With the alignment of an aligned typedef (`Quals.align`).
   let layoutAlign (q : QualType) : ElabM Nat := do
     return ((← qualLayoutOf? q).map (·.align)).getD 1
@@ -6621,18 +6610,17 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     pbounds ← (d.params.getD #[]).mapM fun p => do
       return (p.bounds, if (← isVMM p.adjusted.ty) then vmBounds p.adjusted.ty else [])
   -- A bound is the outermost one of one parameter only (`typeof (int[n])
-  -- a, b;` in a K&R declaration sets one bound for both): the first.
+  -- a, b;` in a K&R declaration sets one bound for both): the first. The
+  -- bounds of the outermost array derivations the adjustment drops are
+  -- those `claimed` (a set, not a list scanned at each bound, #539).
   let mut claimed : Std.HashSet String := {}
   for k in [0:ps.size] do
     if let some { len := .variable b, .. } := ps[k]?.bind (·.outerBound) then
       if claimed.contains b then ps := ps.modify k ({ · with outerBound := none })
       else claimed := claimed.insert b
-  outer := ps.toList.filterMap fun p => match p.outerBound with
-    | some { len := .variable b, .. } => some b
-    | _ => none
   for (bs, used) in pbounds do
     for (b, e, bp) in bs do
-      if used.contains b || b.isEmpty || outer.contains b then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
+      if used.contains b || b.isEmpty || claimed.contains b then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
       else if hasSideEffects e then
         entry := entry.push (.expr (mkE (.conv .toVoid e false false []) (.ofType .void) .rvalue bp))
   -- The bounds of type names in the parameters' size expressions that the
