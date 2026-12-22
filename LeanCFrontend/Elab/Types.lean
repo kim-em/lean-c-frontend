@@ -490,12 +490,13 @@ structure AttrInfo where
   gnuInline : Bool := false
   tlsModel : Option TlsModel := none
   /-- The `mode` attributes: each machine mode, as written (`TI`, `SF`,
-  ...), and where, in the order they were processed. Where one declaration
-  has several, `declModes` gives the order GCC applies them in. -/
-  modes : Array (MachineMode × String × SrcPos) := #[]
+  ...), and where (the attribute's place), in the order they were
+  processed. Where one declaration has several, `declModes` gives the order
+  GCC applies them in. -/
+  modes : Array (MachineMode × String × Loc) := #[]
   /-- The `mode` attributes among C23 attributes after a declaration's
   type specifiers, which appertain to the type (C23 6.7.2p5). -/
-  typeModes : Array (MachineMode × String × SrcPos) := #[]
+  typeModes : Array (MachineMode × String × Loc) := #[]
   /-- `common` (`some true`) or `nocommon` (`some false`), whichever came
   first: GCC ignores the other, with a warning. -/
   common : Option Bool := none
@@ -887,7 +888,7 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
         if ← inSystemHeader pos then fail pos "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
         failUnsupported pos .modeAttr "unsupported.attribute" s!"attribute 'mode({m})' is not supported"
     keep
-    return { info with modes := info.modes.push (mm, m, pos) }
+    return { info with modes := info.modes.push (mm, m, loc) }
   | "common" | "nocommon" =>
     -- On objects (GCC manual, *Common Variable Attributes*); see
     -- `declareObject`.
@@ -979,8 +980,9 @@ the integer type of that width with the same signedness, as GCC chooses it
 plain `char` has the target's signedness); `SF` and `DF` give `float` and
 `double`, from any real floating type. GCC rejects a floating mode on any
 other type, and an integer mode on a floating type (`attr.mode-type`). -/
-partial def modeType (t : QualType) (mode : MachineMode × String × SrcPos) : ElabM QualType := do
-  let (mm, name, pos) := mode
+partial def modeType (t : QualType) (mode : MachineMode × String × Loc) : ElabM QualType := do
+  let (mm, name, l) := mode
+  let pos := l.pos
   let tg ← target
   let inappropriate : ElabM QualType :=
     fail pos "attr.mode-type" s!"mode '{name}' applied to inappropriate type"
@@ -1022,16 +1024,20 @@ one gives the type, and each must suit its type
 (`int __attribute__((mode(QI))) x __attribute__((mode(HI)))` is a
 `signed char`). -/
 def declModes (specs decl : AttrInfo) (after : AttrInfo := {}) (lead : AttrInfo := {}) :
-    Array (MachineMode × String × SrcPos) :=
+    Array (MachineMode × String × Loc) :=
   specs.typeModes ++ decl.modes ++ after.modes ++ lead.modes ++ specs.modes
 
 /-- Apply `mode` attributes in turn (`modeType`), rejecting them with
 `--reject=mode` when together they change the type (#114): not when they
 give the type they apply to, as `mode(SI)` does on `int`, nor in a system
 header (glibc's `register_t` is `int` with `mode(word)`), whose
-declarations the AST records with the types they get. -/
-def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) : ElabM QualType := do
-  let some (_, name, pos) := modes.back? | return t
+declarations the AST records with the types they get. When they change
+the type, the type they apply to is kept as written, with its typedef
+names, at the place of the last of them
+(`TypedSource.WrittenPart.modeBase`, #518). -/
+def applyMode (t : QualType) (modes : Array (MachineMode × String × Loc)) : ElabM QualType := do
+  let some (_, name, l) := modes.back? | return t
+  let pos := l.pos
   let mut r := t
   for m in modes do r ← modeType r m
   if r.ty == t.ty then
@@ -1040,6 +1046,7 @@ def applyMode (t : QualType) (modes : Array (MachineMode × String × SrcPos)) :
     -- `I`; `docs/AST.md`, *Typedef names*).
     return t
   if !(← inSystemHeader pos) then profileCheck pos .modeAttr s!"attribute 'mode({name})'"
+  keepWritten (.modeBase t pos (.ofPair l.first l.last))
   return r
 
 /-- The first `may_alias` among the attributes of a declaration (or a type
@@ -1260,10 +1267,10 @@ structure Specs where
   type : QualType
   /-- GCC's `__auto_type`: `type` is a placeholder (an unqualified `int`);
   the declarator's initialiser gives the type, to which `autoQuals` and
-  (if `autoAtomic` gives its position) `_Atomic` are applied. -/
+  (if `autoAtomic` gives its place) `_Atomic` are applied. -/
   autoType : Bool := false
   autoQuals : Quals := {}
-  autoAtomic : Option SrcPos := none
+  autoAtomic : Option Loc := none
   /-- The largest `_Alignas` alignment, if any (0 means none was given). -/
   alignas : Option Nat := none
   attrs : AttrInfo := {}
@@ -1496,7 +1503,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   let mut isInline := false
   let mut noreturn := false
   let mut q : Quals := {}
-  let mut atomicQual : Option SrcPos := none
+  -- (The last `_Atomic` qualifier.)
+  let mut atomicQual : Option Loc := none
   let mut bases : Array (BaseTypeSpec × SrcPos) := #[]
   -- Type specifiers other than the keywords, elaborated in source order, so
   -- that a later specifier (`_Alignas(struct S)`) sees the tags and
@@ -1563,7 +1571,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     | .qual l tq =>
       let (q', a) := quals #[tq]
       q := q.union q'
-      if a then atomicQual := some l.pos
+      if a then atomicQual := some l
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
     | .alignasType l tn =>
@@ -1680,8 +1688,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     warnTypeNoreturns onType
     c23Nr := c23Nr ++ onDecl
   let attrs := { attrs0 with lastAligned := firstAligned,
-                             modes := modes.filter (!typeAttrs.contains ·.2.2),
-                             typeModes := modes.filter (typeAttrs.contains ·.2.2),
+                             modes := modes.filter (!typeAttrs.contains ·.2.2.pos),
+                             typeModes := modes.filter (typeAttrs.contains ·.2.2.pos),
                              noreturns := gnuNr ++ c23Nr }
   if autoType then
     if let some p := typeMayAlias then
@@ -1691,7 +1699,11 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
              autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
   let base ← baseType bases other pos
   let base ← match atomicQual with
-    | some p => makeAtomic base p
+    | some l =>
+      -- The type the qualifier makes atomic, as written, with its typedef
+      -- name (`TypedSource.WrittenPart.atomicBase`, #518).
+      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
+      makeAtomic base l.pos
     | none => pure base
   let ty ← qualifyShared base q
   -- An atomic structure or union formed here (not a typedef name or
@@ -1871,6 +1883,9 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     return if std then dropFnQuals t else t
   | .atomic l tn =>
     let t ← elabTypeName H tn
+    -- The operand as written, with its typedef name, which the atomic
+    -- type's base does not keep (`TypedSource.WrittenPart.atomicBase`, #518).
+    keepWritten (.atomicBase t l.pos (.ofPair l.first l.last))
     if !t.quals.isNone || t.ty.isAtomic then
       fail l.pos "decl.atomic-qualified" "'_Atomic(T)' applied to a qualified type"
     -- `may_alias` stays (GCC 14: `_Atomic(D) *` points to a `may_alias` type).
@@ -2710,6 +2725,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone && d.type.written.isNone then
             return (.mk ret [] false true, #[], none, (#[], #[]))
           if n == 1 && d.name.isNone && !variadic && d.type.quals.isNone then
+            -- (`(V)`, with `typedef void V;`: the typedef name as written,
+            -- which the function type, without parameters, does not keep,
+            -- `TypedSource.WrittenPart.voidParam`, #518.)
+            keepWritten (.voidParam d.type l.pos (.ofPair l.first l.last))
             return (.mk ret [] false true, #[], none, (#[], #[]))
           fail dpos "decl.void-param" "parameter has type void"
         if let some ns := d.krNames then

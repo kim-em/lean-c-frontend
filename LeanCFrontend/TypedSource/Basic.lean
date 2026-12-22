@@ -1216,6 +1216,35 @@ inductive WrittenPart where
   string argument of an attribute (`section ((".s"))`, `text`): the span
   of each pair, outermost first (#514). -/
   | parens (spans : Array Span)
+  /-- The type `_Atomic` makes atomic, as written (`type`, with its typedef
+  names and qualifiers, `QualType.written`), which the atomic type does not
+  keep: its base (`Ast.CType.atomic`) is an unqualified `CType`, without
+  the typedef name it was written with (`_Atomic (T)` and `_Atomic T`
+  with `typedef int T;` have the type `_Atomic int`, #518). At `loc` with
+  the span `span`: the operand of the specifier `_Atomic ( type-name )`
+  (the span the specifier's, from the keyword to the closing parenthesis),
+  or, for the qualifier `_Atomic` among declaration specifiers, the type
+  the other specifiers give, before their qualifiers (for `__auto_type`,
+  the type inferred from the initialiser), the span the qualifier's (the
+  last, when there are several). Not for `_Atomic` in a pointer
+  declarator or in the brackets of a parameter's array declarator, whose
+  base is a pointer type the declarator forms, without a typedef name. -/
+  | atomicBase (type : QualType) (loc : SrcPos) (span : Span)
+  /-- The type that `mode` attributes replace, as written (`type`, with its
+  typedef names and qualifiers), which the type they give does not keep
+  (`T x __attribute__ ((mode (QI)));` with `typedef int T;` has the type
+  `signed char`, #518): the type they apply to, before the first of them,
+  when together they change it (none when they give the type they apply
+  to, which keeps its typedef name). At `loc` with the span `span`: the
+  last attribute's (its name's), in the order GCC applies them
+  (`Elab.declModes`). -/
+  | modeBase (type : QualType) (loc : SrcPos) (span : Span)
+  /-- The sole parameter of type `void` of a parameter list, written with
+  a typedef name of `void` (`(V)` with `typedef void V;`, C11
+  6.7.6.3p10), as written (`type`): the function type has no parameters,
+  as for `(void)`, and so does not keep the name (#518). At `loc` with the
+  span `span`: the parameter declaration's. -/
+  | voidParam (type : QualType) (loc : SrcPos) (span : Span)
   deriving Repr, Inhabited, BEq
 
 /-- The span of a written part (`WrittenPart`): its expression's, or its
@@ -1223,7 +1252,8 @@ name's. -/
 def WrittenPart.span : WrittenPart → Span
   | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
   | .boundSize _ (.mk _ _ _ _ sp)
-  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ sp => sp
+  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ sp
+  | .atomicBase _ _ sp | .modeBase _ _ sp | .voidParam _ _ sp => sp
   | .parens sps => sps[0]?.getD default
 
 /-- `f` applied to the expression of a written part (`WrittenPart`), and
@@ -1235,6 +1265,9 @@ def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : 
   | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p
   | .typeName q l sp => .typeName (t q) l sp
   | .typeofType u q l sp => .typeofType u (t q) l sp
+  | .atomicBase q l sp => .atomicBase (t q) l sp
+  | .modeBase q l sp => .modeBase (t q) l sp
+  | .voidParam q l sp => .voidParam (t q) l sp
 
 /-- The written parts `ps` in source order, as `ConstExpr.sourceOrder`. -/
 def WrittenPart.sourceOrder (ps : Array WrittenPart) : Array WrittenPart :=

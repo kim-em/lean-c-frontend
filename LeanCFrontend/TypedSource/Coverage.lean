@@ -39,7 +39,14 @@ compound literal, `sizeof`, `_Alignof`, `va_arg`, `offsetof`, a generic
 association, `__builtin_types_compatible_p`) must be the `written` name of
 a type the node of that expression holds (its type, or the type operand),
 at any depth; one written in a declaration must be the written name of
-some type of the tree (types of declarations have no spans).
+some type of the tree (types of declarations have no spans). One written
+under `_Atomic` (`_Atomic (T)`, or `_Atomic T` with the qualifier) must be a
+written name of the type `_Atomic` makes atomic, which the atomic type's
+base does not keep (`WrittenPart.atomicBase`, at the span of the specifier
+or of the qualifier, which must be there; #518). One of a declarator whose
+type `mode` attributes replace may be a written name of the type they
+replace (`WrittenPart.modeBase`, at the last of them), and one of a sole
+`void` parameter, `(V)`, must be one of its `WrittenPart.voidParam` (#518).
 
 What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not
@@ -160,7 +167,8 @@ def kindName : Syntax.Expr → String
   | .realImag .. => "__real__/__imag__" | .labelAddr .. => "&&label" | .paren .. => "parentheses"
 
 /-- The typedef names a type was written with, at any depth (through
-pointers, arrays, functions' return and parameter types), into `acc`: not
+pointers, arrays, functions' return and parameter types, and the base of
+an atomic type, `T * _Atomic`), into `acc`: not
 below a typedef name, whose type's own names were written in the typedef's
 declaration (which keeps them), so that the walk is as long as the type as
 written, not as its tree (a chain of typedefs can make that exponentially
@@ -172,6 +180,7 @@ partial def writtenNames (acc : Array String) : QualType → Array String
     | .pointer q => writtenNames acc q
     | .array q _ => writtenNames acc q
     | .function (.mk r ps _ _) => ps.foldl writtenNames (writtenNames acc r)
+    | .atomic b _ _ => writtenNames acc (.mk b {} none)
     | _ => acc
 
 /-- The types a node holds as written: its type, and its type operand. -/
@@ -204,6 +213,9 @@ structure Index where
   object of variably modified type (`Stmt.vmStatic`), by its symbol: its
   global has the type lowered. -/
   vmStatics : Std.HashMap String (Array String) := {}
+  /-- The typedef names of the type that `mode` attributes replace, by the
+  position of the last of them (`WrittenPart.modeBase`). -/
+  modes : Std.HashMap SrcPos (Array String) := {}
   names : Std.HashSet String := {}
 
 namespace Index
@@ -276,6 +288,13 @@ def part (ix : Index) : WrittenPart → Index
     ws.foldl (fun ix (op, s) => ix.addTag s op) (ix.addTag sp "attrName")
   | .star _ sp => ix.addTag sp "star"
   | .typeofType _ q _ sp => (ix.addNodeTypes sp #[q]).addTag sp "typeofType"
+  | .atomicBase q _ sp => (ix.addNodeTypes sp #[q]).addTag sp "atomicBase"
+  | .voidParam q _ sp => (ix.addNodeTypes sp #[q]).addTag sp "voidParam"
+  | .modeBase q pos sp =>
+    let ns := writtenNames #[] q
+    { (ix.addType q).addTag sp "modeBase" with modes := ix.modes.alter pos fun
+        | some xs => some (xs ++ ns)
+        | none => some ns }
   | .text _ _ _ _ sp => ix.addTag sp "text"
   | .boundAssign _ ws _ _ => ws.foldl (fun ix (k, s) => ix.addTag s k) ix
   | .typeName q pos sp =>
@@ -429,11 +448,6 @@ partial def calleeIdent : Syntax.Expr → Bool
   | .paren _ x | .unary _ .addrOf x | .unary _ .deref x => calleeIdent x
   | _ => false
 
-/-- Why the typedef names of a type are not kept: the type of `_Atomic T`
-(the qualifier, or the specifier `_Atomic (T)`) has its base as an
-`Ast.CType`, which has no typedef names, and `mode` replaces the type. -/
-def atomicExempt : String := "typedef name of an _Atomic type (its base has no typedef names)"
-
 /-- Whether an attribute is `mode`. -/
 def isMode (a : Syntax.Attribute) : Bool := match a with
   | .mk _ _ n _ _ => normAttr n == "mode"
@@ -478,13 +492,22 @@ where
     | .paren _ _ d => identListOf d
     | .name .. | .abstract => #[]
 
-/-- `typedefs`' reason to leave out the typedef names of the specifiers
-`specs` of the declarators `ds`. -/
-def typedefExemption (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarator) : Option String :=
-  if specs.any (· matches .qual _ .atomic) then some atomicExempt
-  else if specs.any (fun | .attr a => isMode a | _ => false) || ds.any (fun d => (declAttrs d).any isMode) then
-    some "typedef name of a type that a mode attribute replaces"
-  else none
+/-- The place of the last `_Atomic` qualifier among declaration
+specifiers, if any: the span of the type it makes atomic, as written
+(`WrittenPart.atomicBase`). -/
+def atomicQual? (specs : Array Syntax.DeclSpec) : Option Loc :=
+  specs.foldl (init := none) fun acc s => match s with
+    | .qual l .atomic => some l
+    | _ => acc
+
+/-- The typedef names of the types that the `mode` attributes among `as`
+replace (`WrittenPart.modeBase`, at the last of those applied). -/
+def modeNames (ix : Index) (as : Array Syntax.Attribute) : Array String :=
+  as.foldl (init := #[]) fun acc a =>
+    if isMode a then
+      let .mk l _ _ _ _ := a
+      acc ++ (ix.modes[l.pos]?).getD #[]
+    else acc
 
 mutual
 
@@ -548,33 +571,47 @@ partial def calleeParens (fn : Syntax.Expr) : M Unit := do
   | _ => exclude "callee of a builtin call (implied by the call's node)"
 
 /-- The typedef names of the specifiers `specs` of the declarators `ds`:
-each among `names`, those of the types of the node of the expression they
-are in, or, outside an expression, among the written names of the tree's
-types; or left out, when the type does not keep them
-(`typedefExemption`). -/
+with an `_Atomic` qualifier among them, each among the typedef names of
+the type it makes atomic as written, its `atomicBase` part at the
+qualifier's span (which must be there); otherwise each among `names`,
+those of the types of the node of the expression they are in, or,
+outside an expression, among the written names of the declared entity's
+type, for each declarator; or, for a declarator whose `mode` attributes
+replace its type, among the names of the type they replace
+(`modeBase`, found by the attributes of the specifiers, of the
+declarator, and `extra`, those of each declarator outside it, before and
+after it: `T x __attribute__ ((mode (QI)));`). -/
 partial def typedefs (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarator)
-    (names : Option (Array String)) : M Unit := do
-  let exempt := typedefExemption specs ds
+    (names : Option (Array String)) (extra : Array (Array Syntax.Attribute) := #[]) : M Unit := do
   let ix := (← read).ix
+  if let some l := atomicQual? specs then
+    checkSpan "_Atomic" l (· == "atomicBase")
+    let base := (ix.written[(Span.ofPair l.first l.last).packed]?).getD #[]
+    for (n, nl) in typedefNamesOfSpecs specs do
+      modify fun r => { r with checked := r.checked + 1 }
+      if !base.contains n then gap s!"typedef name '{n}' under _Atomic" nl
+    return
+  let specAttrs := specs.filterMap fun | .attr a => some a | _ => none
+  -- (Those of each declarator's type, and of the specifiers' alone.)
+  let modes := ds.mapIdx fun i d => modeNames ix (specAttrs ++ declAttrs d ++ (extra[i]?).getD #[])
+  let allModes := modes.foldl (· ++ ·) (modeNames ix specAttrs)
   let inType := (← read).inType
   -- The typedef names of each declarator's entity, found at its
   -- identifier's position, or those of the enclosing declarator's (for a
   -- parameter of a prototype).
   let ents := ds.map fun d => ((declName? d).bind fun l => ix.atPos[l.pos]?) <|> inType
   for (n, l) in typedefNamesOfSpecs specs do
-    match exempt with
-    | some why => exclude why
+    modify fun r => { r with checked := r.checked + 1 }
+    match names <|> (if names.isNone && ds.isEmpty then inType else none) with
+    | some ns => if !ns.contains n && !allModes.contains n then gap s!"typedef name '{n}' in a type name" l
     | none =>
-      modify fun r => { r with checked := r.checked + 1 }
-      match names <|> (if names.isNone && ds.isEmpty then inType else none) with
-      | some ns => if !ns.contains n then gap s!"typedef name '{n}' in a type name" l
-      | none =>
-        if !ds.isEmpty && ents.all (·.isSome) then
-          if ents.any fun e => !(e.getD #[]).contains n then gap s!"typedef name '{n}'" l
-        else
-          -- (A typedef's, a member's: no entity at a position.)
-          exclude "typedef name of a declarator with no entity at its position (checked against all the tree's typedef names)"
-          if !ix.names.contains n then gap s!"typedef name '{n}'" l
+      if !ds.isEmpty && ents.all (·.isSome) then
+        if (ents.zip modes).any fun (e, m) => !(e.getD #[]).contains n && !m.contains n then
+          gap s!"typedef name '{n}'" l
+      else
+        -- (A typedef's, a member's: no entity at a position.)
+        exclude "typedef name of a declarator with no entity at its position (checked against all the tree's typedef names)"
+        if !ix.names.contains n then gap s!"typedef name '{n}'" l
 
 /-- A type name in an expression, whose typedef names must be among
 `names`, those of the node's types. -/
@@ -604,11 +641,11 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
     checkSpan "typeof (type name)" l (· == "typeofType")
     let names := ((← read).ix.written[(Span.ofPair l.first l.last).packed]?).getD #[]
     typeNameIn t names
-  | .atomic _ t =>
-    let .mk _ specs d := t
-    for _ in typedefNamesOfSpecs specs do exclude atomicExempt
-    specsParts specs
-    declarator d
+  | .atomic l t =>
+    -- (Against its `atomicBase` part, which has the operand as written.)
+    checkSpan "_Atomic (type name)" l (· == "atomicBase")
+    let names := ((← read).ix.written[(Span.ofPair l.first l.last).packed]?).getD #[]
+    typeNameIn t names
   | .struct _ (.mk _ attrs _ members trailing _) =>
     for a in attrs do attr a
     if let some ms := members then
@@ -620,7 +657,8 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
           -- tree's typedef names, not an enclosing entity's.)
           let ms := (← read).ix.members[l.pos]?
           withReader (fun c => { c with inType := ms }) do
-            specs' specs (ds.filterMap fun (.mk _ d _ _) => d)
+            let named := ds.filterMap fun (.mk _ d _ as) => d.map (·, as)
+            specs' specs (named.map (·.1)) (named.map (·.2))
             for d in ds do
               let .mk _ decl w as := d
               if let some decl := decl then declarator decl
@@ -645,12 +683,15 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
 
 /-- Declaration specifiers of a declaration: their parts, and their
 typedef names, which must be written names of the tree's types. -/
-partial def specs' (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarator) : M Unit := do
-  typedefs specs ds none
+partial def specs' (specs : Array Syntax.DeclSpec) (ds : Array Syntax.Declarator)
+    (extra : Array (Array Syntax.Attribute) := #[]) : M Unit := do
+  typedefs specs ds none extra
   specsParts specs
 
-/-- A type name outside an expression (in `_Alignas`, `_Atomic (T)`, an
-enumeration's underlying type): its typedef names are a declaration's. -/
+/-- A type name outside an expression (in `_Alignas`; those of `typeof`,
+`_Atomic (T)` and an enumeration's underlying type are checked against
+their written parts, `typeNameIn`): its typedef names are a
+declaration's. -/
 partial def typeName (tn : Syntax.TypeName) : M Unit := do
   let .mk _ specs d := tn
   specs' specs #[d]
@@ -714,8 +755,13 @@ partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
     match ps with
     | .prototype params _ =>
       for p in params do
-        let .mk _ specs decl pas := p
-        specs' specs #[decl]
+        let .mk pl specs decl pas := p
+        let ix := (← read).ix
+        if params.size == 1 && ix.has pl.first pl.last (· == "voidParam") then
+          -- (`(V)`, a sole `void` parameter: against its `voidParam`.)
+          typedefs specs #[decl] (some ((ix.written[(Span.ofPair pl.first pl.last).packed]?).getD #[])) #[pas]
+          specsParts specs
+        else specs' specs #[decl] #[pas]
         -- (A parameter of a definition is an entity: the prototypes in
         -- its declarator are checked against its own type's names.)
         entityDeclarator decl
@@ -751,9 +797,13 @@ partial def declaration (d : Syntax.Declaration) : M Unit := do
     -- (A declaration that declares nothing, `F;` or `int;`, has no
     -- entity whose type would keep its typedef names: GCC warns.)
     if inits.isEmpty then
-      for _ in typedefNamesOfSpecs specs do exclude "typedef name of a declaration that declares nothing"
+      -- (But for the type an `_Atomic` qualifier makes atomic, which its
+      -- `atomicBase` keeps.)
+      if (atomicQual? specs).isSome then typedefs specs #[] none
+      else for _ in typedefNamesOfSpecs specs do exclude "typedef name of a declaration that declares nothing"
       specsParts specs
-    else specs' specs (inits.map fun (.mk _ _ d _ _ _) => d)
+    else
+      specs' specs (inits.map fun (.mk _ _ d _ _ _) => d) (inits.map fun (.mk _ lead _ _ as _) => lead ++ as)
     for i in inits do
       let .mk _ lead decl _ as init := i
       for a in lead do attr a
