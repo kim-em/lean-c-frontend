@@ -956,14 +956,14 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The operand is not a use (C11 6.9p5) when the result is an integer
     -- constant, not of a variable length array.
     exemptUses (exempt := fun r => return r.node matches .sizeofType ..) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let x ← elabRaw x
     -- The operand is kept as written (`TypedSource.ExprNode.sizeofExpr`
     -- and `vlaSizeofExpr`), with what lowering makes of it.
     sizeofValue l x ((← get).vmSizeExprs != n0)
   | .sizeofType l tn =>
     exemptUses (exempt := fun r => return r.node matches .sizeofType ..) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
     -- evaluated (6.5.3.4p2); of another type, whether they are is
@@ -979,7 +979,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The result is an integer constant: nothing in the type name is a
     -- use (C11 6.9p5).
     exemptUses (exempt := fun _ => return true) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- Nothing in the type name is evaluated (6.5.3.4p3): the node is marked
     -- as `sizeof`'s is, and the size expressions are kept as written
@@ -989,7 +989,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
   | .alignofExpr l x =>
     -- GNU `__alignof__` of an expression: an integer constant too.
     exemptUses (exempt := fun _ => return true) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let x ← elabRaw x
     let erased := (← get).vmSizeExprs != n0
     -- The operand gives its alignment only (`dropped`).
@@ -4605,14 +4605,18 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
   -- then sees it with its `n` elements, in a copy of the state that is not
   -- kept. The composite cannot contain itself, so only this object's
   -- initialiser is affected.
-  let st0 ← get
-  let flex := if flexOK && pre.isNone && init matches .list .. then TypedSource.flexibleMember? st0.composites t else none
+  -- (Only the members of the composite are held, not the state: what the
+  -- initialiser keeps, `keepWritten`, is then not copied.)
+  let comps := (← get).composites
+  let flex := if flexOK && pre.isNone && init matches .list .. then
+      (TypedSource.flexibleMember? comps t).map fun (c, i, e) => (c, i, e, comps[c]!.members)
+    else none
   let declared := match flex with
-    | some (c, i, _) => st0.composites[c]!.members[i]!.type
+    | some (_, i, _, ms) => ms[i]!.type
     | none => default
   let sized (e : QualType) (n : Nat) : QualType := .mk (.array e (.fixed n)) declared.quals declared.written
-  let members (n : Nat) : Option (Nat × Array Member) := flex.map fun (c, i, e) =>
-    (c, st0.composites[c]!.members.modify i fun m => { m with type := sized e n })
+  let members (n : Nat) : Option (Nat × Array Member) := flex.map fun (c, i, e, ms) =>
+    (c, ms.modify i fun m => { m with type := sized e n })
   let saved := (← get).inStaticInit
   let savedFlex := (← get).initFlex
   modify fun s => { s with inStaticInit := true, initFlex := members maxInitElements }
@@ -4620,13 +4624,13 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
     finally modify fun s => { s with inStaticInit := saved, initFlex := savedFlex }
   -- The number of elements the member's initialiser gives.
   let n := match flex, tree with
-    | some (_, i, _), .struct ms =>
+    | some (_, i, _, _), .struct ms =>
       match ms[i]? with
       | some (.arr es) => (es.back?.map (·.2.1 + 1)).getD 0
       | some (.string us _) => us.size
       | _ => 0
     | _, _ => 0
-  let some (_, _, elemTy) := (if n == 0 then none else flex)
+  let some (_, _, elemTy, _) := (if n == 0 then none else flex)
     | -- Not a flexible array member's initialiser.
       let s ← get
       if denseTooLarge s t tree then

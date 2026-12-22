@@ -1668,7 +1668,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       -- `_Alignof` of it (C11 6.7.5p3), with its bounds
       -- (`ConstSite.alignasType`, #508).
       let pending0 := (← get).pendingBounds
-      let n0 := (← get).vmSizeExprs
+      let n0 ← vmSizeCount
       let t ← elabTypeName H tn
       let bs := (← get).pendingBounds.extract pending0.size (← get).pendingBounds.size
       let erased := (← get).vmSizeExprs != n0
