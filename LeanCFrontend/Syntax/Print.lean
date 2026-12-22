@@ -355,7 +355,7 @@ partial def directDecl : DirectDecl → String
   | .func _ d ps as => directDecl d ++ "(" ++ params ps ++ ")" ++ (if as.isEmpty then "" else attrs as)
 
 partial def params : Params → String
-  | .empty => ""
+  | .empty as => if as.isEmpty then "" else attrs as
   | .identList ns => joinSep ", " (ns.map (·.2))
   | .prototype ps v =>
     let s := ps.map fun

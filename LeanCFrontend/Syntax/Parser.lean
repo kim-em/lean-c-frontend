@@ -1512,10 +1512,11 @@ partial def qualifiers : P (Array TypeQual × Array Attribute) := do
   return (qs, as)
 
 /-- The offset, from the current token, of the first token after the
-attribute specifiers (GNU, and C23 in C23 mode) that start at offset `k`.
+attribute specifiers (GNU, and C23 in C23 mode, but with `gnuOnly`) that
+start at offset `k`.
 Unbalanced or unterminated groups stop the scan where they start. -/
-partial def skipAttrsAt (k : Nat) : P Nat := do
-  let c23 := (← dialect).std == .c23
+partial def skipAttrsAt (k : Nat) (gnuOnly : Bool := false) : P Nat := do
+  let c23 := (← dialect).std == .c23 && !gnuOnly
   let mut k := k
   repeat
     let t ← peekAt k
@@ -1543,11 +1544,15 @@ partial def skipAttrsAt (k : Nat) : P Nat := do
 
 /-- Whether `(` at the current position starts a parameter list of an
 abstract function declarator (rather than a parenthesised declarator).
-Attributes after the `(` are looked past: they can start either. -/
+Attributes after the `(` are looked past: they can start either. GNU
+attributes alone are an empty parameter list (`Params.empty`): GCC 14
+takes `int (__attribute__((unused)))` as `int ()`, a function type
+(#548). -/
 partial def parenStartsParams : P Bool := do
   let k ← skipAttrsAt 1
   let t ← peekAt k
   if k == 1 && (t == .punct .rparen || t == .punct .ellipsis) then return true
+  if t == .punct .rparen && (← skipAttrsAt 1 (gnuOnly := true)) == k then return true
   startsDeclSpec t
 
 /-- A declarator. With `abstractOk`, the name may be absent. -/
@@ -1637,7 +1642,12 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
 
 /-- A parameter list, after `(`. Runs inside the prototype scope. -/
 partial def params : P Params := do
-  if (← isPunct .rparen) then return .empty
+  if (← isPunct .rparen) then return .empty #[]
+  -- GNU attributes alone: `()` in GCC 14, which ignores them (#548;
+  -- `int f (__attribute__((unused)));` declares `int f ()`).
+  if (← isKw .attribute) then
+    if (← peekAt (← skipAttrsAt 0 (gnuOnly := true))) == .punct .rparen then
+      return .empty (← attributes (gnuOnly := true))
   if (← isPunct .ellipsis) then
     -- Before C23 a GNU extension, which GCC 14 accepts in every dialect
     -- (`-pedantic` warns): an error in the ISO dialects, as

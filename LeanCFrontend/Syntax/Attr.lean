@@ -125,4 +125,50 @@ def c23AttrSyntaxError? (ns : Option String) (name : String) (args : AttrArgs) (
     else none
   else none
 
+/-- The x86-64 attributes GCC 14 knows besides those of `gnuAttrArities`
+and `x86AttrArities`, which the frontend rejects wherever they apply
+(`Elab.rejectedAttrs`); on AArch64 GCC ignores them as unknown (black-box
+tests, #548). -/
+def x86OtherAttrs : List String :=
+  ["ms_abi", "sysv_abi", "regparm", "stdcall", "fastcall", "thiscall", "cdecl", "ms_struct",
+   "gcc_struct", "interrupt", "naked", "sseregparm", "force_align_arg_pointer",
+   "no_caller_saved_registers", "no_callee_saved_registers", "indirect_branch",
+   "function_return"]
+
+/-- Whether GCC 14 knows the GNU attribute `n` (normalised), on x86-64 when
+`x86`. -/
+def gnuAttrKnown (n : String) (x86 : Bool) : Bool :=
+  (gnuAttrArity? n x86).isSome || (x86 && x86OtherAttrs.contains n)
+
+/-- The GNU attributes whose first argument GCC 14 takes as an identifier
+when it is one, and does not type (`mode (DI)`, `format (printf, 1, 2)`,
+`cleanup (f)`, `access (read_only, 1)`; black-box tests, #548). -/
+def identFirstAttrs : List String := ["access", "cleanup", "format", "mode"]
+
+/-- The arguments, with their indices, that GCC 14 types of the attribute
+`a` where it ignores it (on x86-64 when `x86`): on a statement or a label
+(`__attribute__((hot (missing)));` is an error, "'missing' undeclared"),
+before the tag of a structure, union or enumeration specifier without a
+body, and alone in a parameter list (`Params.empty`). Those of a GNU
+attribute GCC knows (`gnuAttrKnown`; `__attribute__` or `[[gnu::...]]`,
+when its C23 syntax is right, `c23AttrSyntaxError?`), but for a first
+argument that is an identifier of one of `identFirstAttrs`; none of an
+attribute GCC does not know (`foo (missing)`) or a standard one. Their
+number is not checked there (#548). -/
+def ignoredAttrArgs (a : Attribute) (x86 : Bool) : Array (Nat × Expr) :=
+  let .mk _ ns name args std := a
+  let n := normAttrName name
+  if std && !(ns == some "gnu" || ns == some "__gnu__") then #[]
+  else if std && (c23AttrSyntaxError? ns name args x86).isSome then #[]
+  else if !gnuAttrKnown n x86 then #[]
+  else match args with
+    | .exprs es => Id.run do
+      let mut out := #[]
+      for h : i in [0:es.size] do
+        let e := es[i]
+        if i == 0 && identFirstAttrs.contains n && e matches .ident .. then continue
+        out := out.push (i, e)
+      return out
+    | _ => #[]
+
 end LeanCFrontend.Syntax

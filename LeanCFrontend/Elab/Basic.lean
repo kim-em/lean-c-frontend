@@ -95,6 +95,16 @@ structure Scope where
   block-scope `extern` declaration completes or prototypes the entity for
   its block only. -/
   linkedTypes : Std.HashMap String (OrdBinding × QualType) := {}
+  /-- For each function declaration this scope binds (`linkedTypes`), the
+  alignment GCC gives the value of a call of it (`__alignof__ (f ())`),
+  which the function type does not keep (its result type is
+  unqualified): that of the visible prior declaration with linkage, if
+  there is one, as GCC keeps the first declaration's result type, and
+  else of its own result type (0 for the type's own alignment). `none`
+  when it is not known, for a declaration through a typedef name of
+  function type or `typeof` (`F f;`), whose result's alignment
+  `State.alignedResults` gives (#548). -/
+  resultAligns : Std.HashMap String (Option Nat) := {}
   deriving Inhabited
 
 /-- For each name, its bindings from the innermost scope outwards, each with
@@ -701,6 +711,13 @@ structure StateInits where
   named constant (C23 `constexpr`) declared with one, which is its value
   (`Elab/Alignof.lean`). -/
   valueAligns : Std.HashMap SrcPos Nat := {}
+  /-- The alignment of the value of each call of a function named in it
+  whose visible declarations give it (`Scope.resultAligns`, 0 for the
+  result type's own), by the position of the call's node: recorded where
+  the call is typed, in its scope (a block-scope declaration in a
+  statement expression is no longer visible after it: `__alignof__ (({ L
+  f (void); f (); }))`, Codex review of #548). -/
+  callResultAligns : Std.HashMap SrcPos Nat := {}
   /-- The positions of the statement expressions that GCC folds to an
   lvalue past a `sizeof` or `_Alignof` marked as having dropped a size
   expression (`erasedVM`), which the frontend keeps as values, so that the
@@ -1617,6 +1634,23 @@ def setLinkedTypeIn (depth : Nat) (name : String) (b : OrdBinding) (t : QualType
 in the innermost scope (`Scope.linkedTypes`). -/
 def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit := do
   setLinkedTypeIn ((← get).scopes.size - 1) name b t
+
+/-- The alignment of the value of a call of the function `idx` that
+`name` denotes, as the scope that binds it visibly records it
+(`Scope.resultAligns`): `none` when it is not known or `name` does not
+denote that function there. -/
+def visibleResultAlign? (name : String) (idx : Nat) : ElabM (Option Nat) := do
+  let s ← get
+  let some (d, .function idx') := (s.ordinary[name]?.bind (·.head?)) | return none
+  if idx' != idx then return none
+  return (s.scopes[d]?.bind (·.resultAligns[name]?)).join
+
+/-- Record `a` as the alignment of the value of a call of the function
+that the declaration of `name` in the innermost scope declares
+(`Scope.resultAligns`). -/
+def setResultAlign (name : String) (a : Option Nat) : ElabM Unit :=
+  modify fun s => { s with scopes := s.scopes.modify (s.scopes.size - 1) fun sc =>
+    { sc with resultAligns := sc.resultAligns.insert name a } }
 
 /-- The depth of the scope an implicit declaration binds its identifier
 in (`State.implicitLast`): the innermost one that is not a function
