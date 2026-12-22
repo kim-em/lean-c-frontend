@@ -1182,7 +1182,10 @@ inductive WrittenPart where
   at `loc` with the span `span` (the literal's tokens): the argument
   `index` of the attribute `owner` (normalised: `section`, `alias`,
   `visibility`, `tls_model`, `deprecated`, `nodiscard`), or the message
-  of `_Static_assert` (owner `_Static_assert`, index 1) (#514). -/
+  of `_Static_assert` (owner `_Static_assert`, index 1) (#514), or the
+  assembler name of a declarator (owner `asm`, index 0: `int x asm
+  ("y");`, which the symbol or the explicit register variable's register
+  holds as its value only, #524). -/
   | text (owner : String) (index : Nat) (value : String) (loc : SrcPos) (span : Span)
   /-- A size expression of a variable length array declarator, typed, that
   the tree holds nowhere else, with the name of its bound (#514): one in
@@ -1208,12 +1211,15 @@ inductive WrittenPart where
   at `loc` (its identifier's position; `span` is the init-declarator's),
   as written, which the name's type in `Program.typedefs` has with the
   name as its spelling (`typedef A B;` has `B`'s type spelled `B`, not
-  `A`), and which a redefinition does not change (#514). -/
-  | typeName (type : QualType) (loc : SrcPos) (span : Span)
+  `A`), and which a redefinition does not change (#514), with the name
+  declared (`name`: none for a type name, #524). -/
+  | typeName (name : Option String) (type : QualType) (loc : SrcPos) (span : Span)
   /-- The parentheses written around a construct the tree keeps without
   them, which only group it: a compound literal that GCC takes as its
   object's initialiser list (`Init.compound`, `T s = ((T){ 1 });`), and a
-  string argument of an attribute (`section ((".s"))`, `text`): the span
+  string argument of an attribute (`section ((".s"))`, `text`), and a
+  parenthesised declarator (`int (c)[2];`, `int (*)(void)` in a type
+  name, in every declarator: the type does not keep them, #524): the span
   of each pair, outermost first (#514). -/
   | parens (spans : Array Span)
   /-- The type `_Atomic` makes atomic, as written (`type`, with its typedef
@@ -1245,6 +1251,36 @@ inductive WrittenPart where
   as for `(void)`, and so does not keep the name (#518). At `loc` with the
   span `span`: the parameter declaration's. -/
   | voidParam (type : QualType) (loc : SrcPos) (span : Span)
+  /-- The type one declaration of an object or a function declares, as
+  written (`type`, with its typedef names at every depth,
+  `QualType.written`), at `loc` with the span `span` (its identifier's):
+  kept when that type has a typedef name below the outermost ones its
+  `Ast.DeclLoc.spelling` records (a parameter's `int (*)(T)`, an object's
+  `T *`), for the type of an entity declared more than once is composed
+  from its declarations, and has the names of one of them only (`void f
+  (int (*)(T)); void f (int (*)(U));` has the type of the first, #524).
+  Not for a declaration through a typedef name of function type (`F f;`),
+  whose names are the typedef's. Kept whatever its typedef names (with
+  the typedef name of `F f;` as its `written`) for a declaration in the
+  argument of an `assume` attribute, which the entity does not get (its
+  `Ast.DeclLoc` is not kept, #520): the tree has it there only. -/
+  | declaredType (type : QualType) (loc : SrcPos) (span : Span)
+  /-- A parameter declaration of a parameter type list, as written, at
+  `loc` with the span `span` (the declaration's, from its specifiers to
+  its attributes): the identifier it declares (`name`, none for an
+  abstract declarator) and the type its declarator gives, before `mode`
+  attributes and the adjustment (`type`: C11 6.7.6.3p7–8 adjust an array
+  or a function to a pointer, so that the function type has `int *` for
+  both `int a[]` and `int *a`), with `static` in the brackets of its
+  outermost array declarator (`isStatic`, `int a[static 4]`); and its
+  type after them, with its qualifiers (`adjusted`: those of the
+  declaration, and those in an array declarator's brackets, `int a[const
+  2]`), which the function type has without them (C11 6.7.6.3p15:
+  `void f (const int);` is `void f (int);`). Kept for every parameter
+  declaration of every parameter type list but a sole `void` parameter
+  (`(void)`, and `(V)`, `voidParam`): of a declaration, a definition, a
+  nested declarator, a type name (#524). -/
+  | param (name : Option String) (type adjusted : QualType) (isStatic : Bool) (loc : SrcPos) (span : Span)
   deriving Repr, Inhabited, BEq
 
 /-- The span of a written part (`WrittenPart`): its expression's, or its
@@ -1252,8 +1288,8 @@ name's. -/
 def WrittenPart.span : WrittenPart → Span
   | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
   | .boundSize _ (.mk _ _ _ _ sp)
-  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ sp
-  | .atomicBase _ _ sp | .modeBase _ _ sp | .voidParam _ _ sp => sp
+  | .star _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ _ sp
+  | .atomicBase _ _ sp | .modeBase _ _ sp | .voidParam _ _ sp | .declaredType _ _ sp | .param _ _ _ _ _ sp => sp
   | .parens sps => sps[0]?.getD default
 
 /-- `f` applied to the expression of a written part (`WrittenPart`), and
@@ -1263,11 +1299,13 @@ def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : 
   | .attrExpr a i e v => .attrExpr a i (f e) v
   | .boundSize b x => .boundSize b (f x)
   | p@(.attrName ..) | p@(.star ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p
-  | .typeName q l sp => .typeName (t q) l sp
+  | .typeName n q l sp => .typeName n (t q) l sp
   | .typeofType u q l sp => .typeofType u (t q) l sp
   | .atomicBase q l sp => .atomicBase (t q) l sp
   | .modeBase q l sp => .modeBase (t q) l sp
   | .voidParam q l sp => .voidParam (t q) l sp
+  | .declaredType q l sp => .declaredType (t q) l sp
+  | .param n q a st l sp => .param n (t q) (t a) st l sp
 
 /-- The written parts `ps` in source order, as `ConstExpr.sourceOrder`. -/
 def WrittenPart.sourceOrder (ps : Array WrittenPart) : Array WrittenPart :=

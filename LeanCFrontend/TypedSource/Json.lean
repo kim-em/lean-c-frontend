@@ -409,8 +409,10 @@ each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
 with `owner`, `index`, `value`, `loc` and `span`, `boundSize`
 with `bound` and `size`, `boundAssign` with `bound`, `written`, each
 with `kind` and `span`, `loc` and `span`, `typeName` with `type`, `loc`
-and `span`, `parens` with `spans`, or `atomicBase`, `modeBase` or
-`voidParam` with `type`, `loc` and `span`). -/
+and `span`, `parens` with `spans`, `atomicBase`, `modeBase`,
+`voidParam` or `declaredType` with `type`, `loc` and `span`, or `param`
+with `name`, `null` for none, `type`, `adjusted`, `static`, `loc` and
+`span`). -/
 def wWrittenPart : WrittenPart → EncM Unit
   | .prototypeBound b x ps => do
     kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
@@ -430,14 +432,20 @@ def wWrittenPart : WrittenPart → EncM Unit
     key "loc"; wPos l; key "span"; wSpan sp; close
   | .boundSize b x => do
     kindObj "boundSize"; key "bound"; wStr b; key "size"; wExpr x; close
-  | .typeName t l sp => do
-    kindObj "typeName"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .typeName n t l sp => do
+    kindObj "typeName"; key "name"; wStrOpt n; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp
+    close
   | .atomicBase t l sp => do
     kindObj "atomicBase"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
   | .modeBase t l sp => do
     kindObj "modeBase"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
   | .voidParam t l sp => do
     kindObj "voidParam"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .declaredType t l sp => do
+    kindObj "declaredType"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .param n t a st l sp => do
+    kindObj "param"; key "name"; wStrOpt n; key "type"; typeRef t; key "adjusted"; typeRef a
+    key "static"; wBool st; key "loc"; wPos l; key "span"; wSpan sp; close
   | .parens sps => do
     kindObj "parens"; key "spans"; wArr sps wSpan; close
   | .boundAssign b ws l sp => do
@@ -1255,8 +1263,9 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
     let fs ← fields j w #["kind", "bound", "size"]
     return .boundSize (← fld fs "bound" decStr) (← fld fs "size" decExpr)
   | "typeName" =>
-    let fs ← fields j w #["kind", "type", "loc", "span"]
-    return .typeName (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+    let fs ← fields j w #["kind", "name", "type", "loc", "span"]
+    return .typeName (← fld fs "name" (decOpt decStr)) (← fld fs "type" decTypeRef) (← fld fs "loc" decPos)
+      (← fld fs "span" decSpan)
   | "atomicBase" =>
     let fs ← fields j w #["kind", "type", "loc", "span"]
     return .atomicBase (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
@@ -1266,6 +1275,13 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   | "voidParam" =>
     let fs ← fields j w #["kind", "type", "loc", "span"]
     return .voidParam (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "declaredType" =>
+    let fs ← fields j w #["kind", "type", "loc", "span"]
+    return .declaredType (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "param" =>
+    let fs ← fields j w #["kind", "name", "type", "adjusted", "static", "loc", "span"]
+    return .param (← fld fs "name" (decOpt decStr)) (← fld fs "type" decTypeRef) (← fld fs "adjusted" decTypeRef)
+      (← fld fs "static" decBool) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | "parens" =>
     let fs ← fields j w #["kind", "spans"]
     let sps ← fld fs "spans" (decArrayOf decSpan)

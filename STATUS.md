@@ -864,6 +864,49 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed source tree keeps each declaration's typedef names, a
+  redeclaration's too, the parentheses of declarators and the parameter
+  declarations as written; the coverage check checks the declarators**
+  (#524, milestone 18; in place in typed source tree version 1, from the
+  commit that makes it; docs/AST.md, *The typed source tree*, *The
+  coverage check*). Two new `writtenParts` kinds:
+  `declaredType` (`type`, `loc`, `span`), the type a declaration of an
+  object or function declares, as written, at its identifier, when that
+  type has a typedef name below the outermost ones `DeclLoc.spelling`
+  records (`typedef int T, U; void f(int (*)(T), int (*)(U)); void f(int
+  (*)(U), int (*)(T));` kept the second declaration's names nowhere: the
+  function's type is composed, and has the first's), and for every
+  declaration in the argument of `assume`; and `param` (`name`, a string
+  or `null`, `type`, `adjusted`, `static`, `loc`, `span`), every parameter
+  declaration of a parameter list but a sole `void` one, its type
+  before the adjustment, as written, and its qualified type after it (`int a[]`, `int
+  a[static 4]`, `int g(void)`, `int a[const 2]`, `void f(const int);`
+  and the identifiers of a prototype's parameters were kept nowhere).
+  The existing `typeName` kind gains a `name` field (a string or
+  `null`): the name a typedef declaration declares, `null` for the type
+  name of `va_arg` and an enumeration's underlying type. The existing `parens` kind now also keeps the
+  parentheses of a parenthesised declarator (`int (c)[2];`, `int
+  (*(d))(void);`, `sizeof (int (*)(void))`), in every declarator, each
+  pair's span. `--emit=typed-coverage` now requires them (it walked
+  through declarator parentheses without checking them), checks a
+  typedef name inside a type composed from several declarations against
+  the declaration's own `declaredType` (it matched the composed type's
+  names: the case above was reported as not kept, and a tree that lost a
+  name could pass), and checks the declarators: each declared
+  identifier must be that of an entity declared at its position (an
+  object, function, parameter or typedef, by name), a member or a
+  `param`; each pointer (with its qualifiers, inside a type), array and
+  function declarator (with its parameter count and `...`) must be one
+  in the tree's type at its place, and the specifiers' qualifiers those
+  of the type they give inside it; each parameter declaration must have
+  its `param`, with its adjusted type. The assembler name of a declarator (`int x asm ("y");`)
+  is kept as a `text` part (owner `asm`, index 0), which the check
+  requires by owner and index; for it, the syntax tree's `InitDeclarator.mk` now has the
+  place of the label's string literal (`Option (Loc × StrLit)`). The
+  typed-tree JSON codec, `tests/json/typed_schema.py`
+  and docs/typed-source.schema.json have the new kinds. The AST, its
+  JSON and every other output are unchanged; WellTyped and the proofs are
+  not touched.
 - **The argument of `assume` is typed and kept; the coverage check
   matches typedef names by position** (#520, #521, milestone 18; in place
   in typed source tree version 1, from the commit that makes it;

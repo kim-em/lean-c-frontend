@@ -808,6 +808,11 @@ structure State where
   does not hold (`TypedSource.WrittenPart`), in the order typing made
   them, as `constExprs`. -/
   writtenParts : Array TypedSource.WrittenPart := #[]
+  /-- Typing the argument of an `assume` attribute (`keepAssumeArg`), whose
+  declarations of objects and functions the entities do not get: the type
+  each declares is kept as written whatever its typedef names
+  (`TypedSource.WrittenPart.declaredType`, #524). -/
+  declaredTypesAll : Bool := false
   /-- The `gnu_inline` definitions a later definition replaced
   (`TypedSource.Program.replacedFunctions`), each as it was before the
   later one was declared, with the index of the first token of its body,
@@ -1264,14 +1269,16 @@ literals, objects with static storage and functions, and the automatic
 objects of the current function. With no `r`, what was typed is kept
 for the constant expressions and written parts typed since `s0` (those of
 a type name typing does not type again, `compoundAsList?`, #508). -/
-def State.keepSourceOnly (s0 s1 : State) (r : Option AExpr) :
+def State.keepSourceOnly (s0 s1 : State) (r : Option AExpr)
+    (t0 : Nat := s0.typeofOperands.size) (c0 : Nat := s0.constExprs.size)
+    (w0 : Nat := s0.writtenParts.size) :
     Option AExpr × TypedSource.SourceOnly × Array (Option AExpr) × Array TypedSource.ConstExpr ×
       Array TypedSource.WrittenPart :=
   -- The `typeof` operands, the constant expressions and the written parts
-  -- typed since `s0`, kept with `r`.
-  let typeofs := s1.typeofOperands.extract s0.typeofOperands.size s1.typeofOperands.size
-  let consts := s1.constExprs.extract s0.constExprs.size s1.constExprs.size
-  let parts := s1.writtenParts.extract s0.writtenParts.size s1.writtenParts.size
+  -- typed since `s0` (from `t0`, `c0` and `w0` on), kept with `r`.
+  let typeofs := s1.typeofOperands.extract t0 s1.typeofOperands.size
+  let consts := s1.constExprs.extract c0 s1.constExprs.size
+  let parts := s1.writtenParts.extract w0 s1.writtenParts.size
   let so := s1.sourceOnly
   let (nc0, nc1, ne0, ne1) := (s0.composites.size, s1.composites.size, s0.enums.size, s1.enums.size)
   let l0 := (s0.fn.map (·.locals.size)).getD 0
@@ -1331,21 +1338,34 @@ associations, the operand of `__builtin_constant_p` or `sizeof`) is typed
 in place, and lowering drops it (`dropped`; #344). -/
 def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   let s ← get
-  set { s with sourceDepth := s.sourceDepth + 1 }
+  let (t0, c0, w0) := (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
+  -- The state to go back to holds no `typeof` operands, constant
+  -- expressions or written parts, which `x` only adds to: adding one then
+  -- does not copy all those kept before (the ones from `t0`, `c0` and
+  -- `w0` on are those of `x`).
+  let s := { s with typeofOperands := #[], constExprs := #[], writtenParts := #[] }
+  modify fun st => { st with sourceDepth := st.sourceDepth + 1 }
+  -- The state `s1` that `x` left, taken out of the state (so that what is
+  -- kept is not copied), with `s` restored as `checkOnly` restores it.
+  let back (s1 : State) (typeofs : Array (Option AExpr)) (consts : Array TypedSource.ConstExpr)
+      (parts : Array TypedSource.WrittenPart) : State :=
+    let (ts, cs, ws) := (s1.typeofOperands, s1.constExprs, s1.writtenParts)
+    let s1 := { s1 with typeofOperands := #[], constExprs := #[], writtenParts := #[] }
+    { (s.withDiagnosticsOf s1).withNamesOf s1 with
+      typeofOperands := ts.shrink t0 ++ typeofs, constExprs := cs.shrink c0 ++ consts,
+      writtenParts := ws.shrink w0 ++ parts }
   try
     let (r, b) ← x
-    let s1 ← get
-    let (r', so, typeofs, consts, parts) := s.keepSourceOnly s1 (some r)
+    let s1 ← modifyGet fun st => (st, { st with typeofOperands := #[], constExprs := #[], writtenParts := #[] })
+    let (r', so, typeofs, consts, parts) := s.keepSourceOnly s1 (some r) t0 c0 w0
     let r := r'.getD r
     -- The `typeof` operands, constant expressions and written parts in
     -- `r` are kept, as `r` is.
-    let s2 := (s.withDiagnosticsOf s1).withNamesOf s1
-    set { s2 with sourceOnly := so, typeofOperands := s.typeofOperands ++ typeofs,
-                  constExprs := s.constExprs ++ consts, writtenParts := s.writtenParts ++ parts }
+    set { back s1 typeofs consts parts with sourceOnly := so }
     return (r, b)
   catch e =>
-    let s1 ← get
-    set ((s.withDiagnosticsOf s1).withNamesOf s1)
+    let s1 ← modifyGet fun st => (st, { st with typeofOperands := #[], constExprs := #[], writtenParts := #[] })
+    set (back s1 #[] #[] #[])
     throw e
 
 /-- `typedOnlyWith` of an expression alone. -/
@@ -1363,6 +1383,14 @@ def whileDefining (enter leave : State → State) (x : ElabM α) : ElabM α := d
   catch e =>
     modify leave
     throw e
+
+/-- The count `State.vmSizeExprs` now, read by a call that is not inlined:
+the compiler moves a projection `(← get).vmSizeExprs` to where it is used,
+after the action in between, keeping the whole state alive meanwhile, so
+that each change the action makes to an array the state holds copies it
+(`keepWritten`: quadratic time in the written parts of a translation
+unit with many `sizeof` type names, #524). -/
+@[noinline] def vmSizeCount : ElabM Nat := return (← get).vmSizeExprs
 
 def target : ElabM Target := return (← get).target
 def dialect : ElabM Dialect := return (← get).dialect
@@ -2025,6 +2053,8 @@ def discardedMoving (x : ElabM α) : ElabM (α × Option TypedSource.IdMap) := d
   let outer := s.symbolsBefore
   let outerLinked := s.linkedObjects
   let u0 := s.extUses
+  -- (Their sizes only, so that `s` is not held while `x` runs.)
+  let (t0, c0, w0) := (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
   set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {}, linkedObjects := some #[], extUses := {} }
   let r ← try x catch e =>
     modify fun s1 => { s1 with sourceDepth := s0.sourceDepth,
@@ -2039,7 +2069,6 @@ def discardedMoving (x : ElabM α) : ElabM (α × Option TypedSource.IdMap) := d
   -- What the operand kept refers to the objects it declared, which are
   -- moved to the source-only storage, by their symbols
   -- (`State.movedGlobals`).
-  let (t0, c0, w0) := (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
   let moved ← modifyGet fun s1 =>
     let moved := State.movedGlobals s0.globals s1
     let u := s1.keepUses s0.globals none s1.extUses u0

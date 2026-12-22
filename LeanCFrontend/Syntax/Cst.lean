@@ -260,7 +260,7 @@ inductive TypeName where
 declarator other than the first (GCC applies them to it); `attrs` those
 after the declarator and its `asm` label. -/
 inductive InitDeclarator where
-  | mk (loc : Loc) (lead : Array Attribute) (decl : Declarator) (asmLabel : Option StrLit)
+  | mk (loc : Loc) (lead : Array Attribute) (decl : Declarator) (asmLabel : Option (Loc × StrLit))
     (attrs : Array Attribute) (init : Option Initializer)
 
 inductive Declaration where

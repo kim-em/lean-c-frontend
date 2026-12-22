@@ -371,7 +371,7 @@ partial def typeName : TypeName → String
 partial def initDeclarator : InitDeclarator → String
   | .mk _ lead d lbl as init =>
     attrs lead ++ declarator d ++
-      (match lbl with | some s => " __asm__(" ++ strLit s ++ ")" | none => "") ++
+      (match lbl with | some (_, s) => " __asm__(" ++ strLit s ++ ")" | none => "") ++
       (if as.isEmpty then "" else " " ++ attrs as) ++
       (match init with | some i => " = " ++ initializer i | none => "")
 

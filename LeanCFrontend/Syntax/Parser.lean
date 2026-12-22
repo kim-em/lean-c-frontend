@@ -1721,14 +1721,17 @@ partial def stripParens : DirectDecl → DirectDecl
   | .paren _ _ (.mk #[] d) => stripParens d
   | d => d
 
-/-- An optional `asm("name")` label after a declarator. -/
-partial def asmLabel : P (Option StrLit) := do
+/-- An optional `asm("name")` label after a declarator, with the place of
+its string literal. -/
+partial def asmLabel : P (Option (Loc × StrLit)) := do
   if (← isKw .asm) then
     advance
     expectPunct .lparen "after 'asm'"
+    let ml ← loc
     let s ← stringLiteral "in an asm label"
+    let ml ← fin ml
     expectPunct .rparen
-    return some s
+    return some (ml, s)
   return none
 
 /-- Declare the names of a declaration in the current scope. -/

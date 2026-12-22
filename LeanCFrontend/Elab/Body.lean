@@ -956,14 +956,14 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The operand is not a use (C11 6.9p5) when the result is an integer
     -- constant, not of a variable length array.
     exemptUses (exempt := fun r => return r.node matches .sizeofType ..) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let x ← elabRaw x
     -- The operand is kept as written (`TypedSource.ExprNode.sizeofExpr`
     -- and `vlaSizeofExpr`), with what lowering makes of it.
     sizeofValue l x ((← get).vmSizeExprs != n0)
   | .sizeofType l tn =>
     exemptUses (exempt := fun r => return r.node matches .sizeofType ..) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- The size expressions of a variable length array type name are
     -- evaluated (6.5.3.4p2); of another type, whether they are is
@@ -979,7 +979,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     -- The result is an integer constant: nothing in the type name is a
     -- use (C11 6.9p5).
     exemptUses (exempt := fun _ => return true) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
     -- Nothing in the type name is evaluated (6.5.3.4p3): the node is marked
     -- as `sizeof`'s is, and the size expressions are kept as written
@@ -989,7 +989,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
   | .alignofExpr l x =>
     -- GNU `__alignof__` of an expression: an integer constant too.
     exemptUses (exempt := fun _ => return true) do
-    let n0 := (← get).vmSizeExprs
+    let n0 ← vmSizeCount
     let x ← elabRaw x
     let erased := (← get).vmSizeExprs != n0
     -- The operand gives its alignment only (`dropped`).
@@ -1071,7 +1071,7 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     if t.quals.mayAlias then
       modify fun s => { s with mayAliasRvals := s.mayAliasRvals.insert l.pos }
     -- (The type name as written, which the node's type is not, #514.)
-    keepWritten (.typeName t l.pos (spanOf l))
+    keepWritten (.typeName none t l.pos (spanOf l))
     return afterBounds pre (mkE (.vaArg ap) t.unqualNonAtomic .rvalue l.pos) l.pos
   | .offsetof l tn path => offsetof l.pos tn path
   | .typesCompatible l a b =>
@@ -4605,14 +4605,18 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
   -- then sees it with its `n` elements, in a copy of the state that is not
   -- kept. The composite cannot contain itself, so only this object's
   -- initialiser is affected.
-  let st0 ← get
-  let flex := if flexOK && pre.isNone && init matches .list .. then TypedSource.flexibleMember? st0.composites t else none
+  -- (Only the members of the composite are held, not the state: what the
+  -- initialiser keeps, `keepWritten`, is then not copied.)
+  let comps := (← get).composites
+  let flex := if flexOK && pre.isNone && init matches .list .. then
+      (TypedSource.flexibleMember? comps t).map fun (c, i, e) => (c, i, e, comps[c]!.members)
+    else none
   let declared := match flex with
-    | some (c, i, _) => st0.composites[c]!.members[i]!.type
+    | some (_, i, _, ms) => ms[i]!.type
     | none => default
   let sized (e : QualType) (n : Nat) : QualType := .mk (.array e (.fixed n)) declared.quals declared.written
-  let members (n : Nat) : Option (Nat × Array Member) := flex.map fun (c, i, e) =>
-    (c, st0.composites[c]!.members.modify i fun m => { m with type := sized e n })
+  let members (n : Nat) : Option (Nat × Array Member) := flex.map fun (c, i, e, ms) =>
+    (c, ms.modify i fun m => { m with type := sized e n })
   let saved := (← get).inStaticInit
   let savedFlex := (← get).initFlex
   modify fun s => { s with inStaticInit := true, initFlex := members maxInitElements }
@@ -4620,13 +4624,13 @@ partial def elabStaticInit (t : QualType) (init : Initializer) (pre : Option AEx
     finally modify fun s => { s with inStaticInit := saved, initFlex := savedFlex }
   -- The number of elements the member's initialiser gives.
   let n := match flex, tree with
-    | some (_, i, _), .struct ms =>
+    | some (_, i, _, _), .struct ms =>
       match ms[i]? with
       | some (.arr es) => (es.back?.map (·.2.1 + 1)).getD 0
       | some (.string us _) => us.size
       | _ => 0
     | _, _ => 0
-  let some (_, _, elemTy) := (if n == 0 then none else flex)
+  let some (_, _, elemTy, _) := (if n == 0 then none else flex)
     | -- Not a flexible array member's initialiser.
       let s ← get
       if denseTooLarge s t tree then
@@ -4751,7 +4755,12 @@ others, which share its specifiers' type, or when its specifiers do not
 define the anonymous structure or union they denote. -/
 partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
-  let .mk l lead decl asmLabel attrs0 init := idecl
+  let .mk l lead decl asmLabel' attrs0 init := idecl
+  let asmLabel := asmLabel'.map (·.2)
+  -- (The assembler name as written, which the symbol or the register
+  -- holds, `TypedSource.WrittenPart.text`, #524.)
+  if let some (ml, lit) := asmLabel' then
+    keepWritten (.text "asm" 0 (strLitText lit) ml.pos (.ofPair ml.first ml.last))
   -- Outside a function definition, the declarator owns the symbols
   -- generated in it (`State.declOwner`, `State.owner`; the first of its
   -- declaration is already the owner, `elabExternal`).
@@ -4896,7 +4905,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
     -- The type as written (the name's type has the name as its spelling,
     -- and a redefinition keeps the first's), with its typedef names (#514).
-    keepWritten (.typeName d.type pos (spanOf l))
+    keepWritten (.typeName (some name) d.type pos (spanOf l))
     modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
     if d.type.quals.mayAlias then
       -- (Also when a redefinition keeps the name's first type: the name
