@@ -10,13 +10,19 @@ maximum, pattern, oneOf. Any other keyword in a schema is an error, so the
 validator never silently ignores a constraint.
 
 Usage:
-  schema.py SCHEMA FILE...        validate each FILE (one JSON document)
+  schema.py SCHEMA FILE...        validate each FILE (one JSON document; a
+                                  FILE.gz is read through gzip)
   schema.py --lines SCHEMA FILE...  validate each line of each FILE
+  schema.py --kinds OUT SCHEMA FILE...
+      validate each FILE, and append to OUT, one per line, each kind the
+      documents have, with where the schema has it (`kinds`, below): the
+      evidence of tests/json/typed_kinds.py that every kind is produced
   schema.py --self-test SCHEMA FILE
       check that FILE (an encoded AST) is valid and that each of a set of
       corrupted copies of it is rejected
 """
 import copy
+import gzip
 import json
 import re
 import sys
@@ -63,10 +69,19 @@ def same(a, b):
 
 
 class Validator:
-    def __init__(self, schema):
+    def __init__(self, schema, kinds=False):
         self.root = schema
         self.patterns = {}
+        # Each oneOf's alternatives by their constant `kind` (None: none).
+        self.by_kind = {}
         self.check_schema(schema)
+        # With `kinds`, each object that a schema with a `kind` (a constant,
+        # or one of an enum) matches, in the alternative of each oneOf that
+        # matches, as (place, kind): the place is the $defs entry the schema
+        # is in, then the members from that entry's object to the schema,
+        # such as `expr/lowering` for a builtin call's lowering in an
+        # expression.
+        self.kinds = [] if kinds else None
 
     def check_schema(self, s):
         if isinstance(s, bool):
@@ -88,23 +103,31 @@ class Validator:
         if "$ref" in s:
             self.resolve(s["$ref"])
 
+    def kind_of(self, s):
+        """The constant `kind` of the objects schema `s` matches, or None."""
+        if not isinstance(s, dict):
+            return None
+        k = s.get("properties", {}).get("kind")
+        return k.get("const") if isinstance(k, dict) else None
+
     def resolve(self, r):
         m = re.fullmatch(r"#/\$defs/([A-Za-z0-9_]+)", r)
         if not m or m.group(1) not in self.root.get("$defs", {}):
             raise Invalid(f"schema: unresolvable $ref {r!r}")
         return self.root["$defs"][m.group(1)]
 
-    def validate(self, v, s, path="$"):
+    def validate(self, v, s, path="$", place=("",)):
         """Raise Invalid, with the path of the offending value, unless `v`
         conforms to `s`. Keywords are checked in a fixed order, and the
         properties in the schema's order, so a `oneOf` branch for another
-        `kind` fails at once."""
+        `kind` fails at once. `place`: the $defs entry `s` is in and the
+        members from it to `s`."""
         if s is True:
             return
         if s is False:
             raise Invalid(f"{path}: no value is allowed here")
         if "$ref" in s:
-            self.validate(v, self.resolve(s["$ref"]), path)
+            self.validate(v, self.resolve(s["$ref"]), path, (s["$ref"].rsplit("/", 1)[1],))
         if "type" in s:
             ts = s["type"] if isinstance(s["type"], list) else [s["type"]]
             if not any(is_type(v, t) for t in ts):
@@ -128,14 +151,14 @@ class Validator:
             props = s.get("properties", {})
             for k, sub in props.items():
                 if k in v:
-                    self.validate(v[k], sub, f"{path}.{k}")
+                    self.validate(v[k], sub, f"{path}.{k}", place + (k,))
             for k in s.get("required", []):
                 if k not in v:
                     raise Invalid(f"{path}: missing member {k!r}")
             if "additionalProperties" in s:
                 for k in v:
                     if k not in props:
-                        self.validate(v[k], s["additionalProperties"], f"{path}.{k}")
+                        self.validate(v[k], s["additionalProperties"], f"{path}.{k}", place + (k,))
         if isinstance(v, list):
             if "minItems" in s and len(v) < s["minItems"]:
                 raise Invalid(f"{path}: fewer than {s['minItems']} items")
@@ -143,28 +166,52 @@ class Validator:
                 raise Invalid(f"{path}: more than {s['maxItems']} items")
             pre = s.get("prefixItems", [])
             for i, sub in enumerate(pre[:len(v)]):
-                self.validate(v[i], sub, f"{path}[{i}]")
+                self.validate(v[i], sub, f"{path}[{i}]", place)
             if "items" in s:
                 for i in range(len(pre), len(v)):
-                    self.validate(v[i], s["items"], f"{path}[{i}]")
+                    self.validate(v[i], s["items"], f"{path}[{i}]", place)
         if "oneOf" in s:
             errors, matched = [], 0
-            for sub in s["oneOf"]:
+            alts = s["oneOf"]
+            # An alternative whose `kind` is another constant than the
+            # object's fails at that member: only the others are tried
+            # (when there are any; otherwise all, for the error).
+            if isinstance(v, dict) and isinstance(v.get("kind"), str):
+                by_kind = self.by_kind.get(id(alts))
+                if by_kind is None:
+                    ks = [self.kind_of(sub) for sub in alts]
+                    by_kind = self.by_kind[id(alts)] = {
+                        k: [sub for sub, j in zip(alts, ks) if j in (None, k)] for k in set(ks)}
+                same_kind = by_kind.get(v["kind"], by_kind.get(None))
+                if same_kind:
+                    alts = same_kind
+            for sub in alts:
+                mark = len(self.kinds) if self.kinds is not None else 0
                 try:
-                    self.validate(v, sub, path)
+                    self.validate(v, sub, path, place)
                     matched += 1
                 except Invalid as e:
                     errors.append(str(e))
+                    # (What a failed alternative matched is not the document's.)
+                    if self.kinds is not None:
+                        del self.kinds[mark:]
             if matched != 1:
                 if matched > 1:
                     raise Invalid(f"{path}: matches {matched} alternatives of a oneOf")
                 # Report the alternative that got furthest (its error has the
                 # longest path), which is the one whose `kind` matched.
                 raise Invalid(max(errors, key=lambda e: len(e.split(":")[0])))
+        if self.kinds is not None and isinstance(v, dict) and "kind" in s.get("properties", {}):
+            k = s["properties"]["kind"]
+            if "const" in k or "enum" in k:
+                self.kinds.append(("/".join(place), v["kind"]))
 
 
 def load(path):
-    with open(path, encoding="utf-8") as f:
+    # (A document compressed with gzip, as scripts/typed-roundtrip.sh keeps
+    # them, is read through it.)
+    with (gzip.open(path, "rt", encoding="utf-8") if path.endswith(".gz")
+          else open(path, encoding="utf-8")) as f:
         return json.load(f)
 
 
@@ -306,10 +353,13 @@ def main():
     if args[0] == "--self-test":
         self_test(args[1], args[2])
         return
+    kinds_out = None
+    if args[0] == "--kinds":
+        kinds_out, args = args[1], args[2:]
     lines = args[0] == "--lines"
     if lines:
         args = args[1:]
-    val = Validator(load(args[0]))
+    val = Validator(load(args[0]), kinds=kinds_out is not None)
     bad = 0
     for f in args[1:]:
         try:
@@ -325,6 +375,11 @@ def main():
         except (Invalid, ValueError) as e:
             print(f"FAIL {f}: {e}")
             bad += 1
+        if kinds_out is not None:
+            with open(kinds_out, "a", encoding="utf-8") as h:
+                for place, k in sorted(set(val.kinds)):
+                    h.write(f"{place} {k} {f}\n")
+            val.kinds = []
     if bad:
         sys.exit(1)
 

@@ -9720,7 +9720,10 @@
               "$ref": "#/$defs/init",
               "properties": {
                 "kind": {
-                  "const": "list"
+                  "enum": [
+                    "list",
+                    "empty"
+                  ]
                 }
               }
             }
@@ -9733,7 +9736,7 @@
             "init"
           ],
           "additionalProperties": false,
-          "description": "Init.compound: a compound literal of the object's type as its initialiser (GNU, T s = (T){ ... }): the literal's type name as written, its position and span, and its list (a list), which lowering lowers as if written alone."
+          "description": "Init.compound: a compound literal of the object's type as its initialiser (GNU, T s = (T){ ... }): the literal's type name as written, its position and span, and its braces (a list, or empty, (T){}), which lowering lowers as if written alone."
         },
         {
           "type": "object",

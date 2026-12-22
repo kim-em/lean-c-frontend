@@ -20,7 +20,13 @@
 #       without a span), and keeps every construct of the program as
 #       written, with its span (`--emit=typed-coverage`,
 #       LeanCFrontend/TypedSource/Coverage.lean; scripts/typed-coverage.sh
-#       runs it on the whole corpus and the real code).
+#       runs it on the whole corpus and the real code), those of
+#       tests/json/permissive too;
+#     - every kind of the typed tree's encoding is made by one of the small
+#       inputs tests/json/typed_kinds.py generates, round-trips and
+#       validates (scripts/typed-roundtrip.sh runs the round trip and the
+#       schema on the whole corpus, in every configuration, and the real
+#       code).
 #  3. The decoder refuses other versions and formats, malformed JSON and
 #     corrupted encodings, each with its diagnostic identifier.
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
@@ -108,6 +114,12 @@ for f in "$ROOT"/tests/json/permissive/*.c; do
   fi
   "$BIN" -fpermissive -w --emit=json -o "$j" "$f" || { bad "$name: --emit=json"; continue; }
   jsons+=("$j")
+  if ! out=$("$BIN" -fpermissive -w --emit=typed-json-roundtrip "$f" 2>&1); then
+    bad "$name: typed json round trip:"; echo "$out" | head -5; continue
+  fi
+  "$BIN" -fpermissive -w --emit=typed-json -o "$WORK/$name.typed.json" "$f" \
+    || { bad "$name: --emit=typed-json"; continue; }
+  tjsons+=("$WORK/$name.typed.json")
   if ! out=$("$BIN" -fpermissive -w --emit=typed-coverage "$f" 2>&1); then
     bad "$name: the typed source tree does not keep every construct as written:"
     echo "$out" | grep -v '^left out' | head -5; continue
@@ -126,6 +138,10 @@ if python3 -I "$ROOT/tests/json/typed_schema.py" --check "$ROOT/docs/ast.schema.
 if $SCHEMA "$ROOT/docs/typed-source.schema.json" "${tjsons[@]}"; then
   echo "ok ${#tjsons[@]} typed source trees validate against their schema"; ok
 else fail=1; fi
+# Every kind of the typed tree's encoding, from small generated inputs:
+# made, round-tripped and valid (tests/json/typed_kinds.py, #533).
+if out=$(python3 -I "$ROOT/tests/json/typed_kinds.py" "$BIN" 2>&1); then echo "$out" | tail -2; ok
+else echo "$out" | head -20; bad "tests/json/typed_kinds.py"; fi
 # The typed schema check must be able to fail: an expression without its
 # span, and an AST encoding, are rejected.
 python3 -I -c '

@@ -7016,8 +7016,8 @@ constructors, with the same fields and meaning, and in addition:
   `compound type loc span init` (a compound literal of the object's type
   as its initialiser, `T s = (T){ .x = 1 };`, which GCC takes as the
   literal's list, an extension: the literal's type name as written, with
-  its typedef names, its position and span, and its list, `init`, which
-  lowering lowers as if written alone) and `steps` (steps already made,
+  its typedef names, its position and span, and its list, `init`, or its
+  empty braces, `(T){}`, which lowering lowers as if written alone) and `steps` (steps already made,
   which lowering keeps in order: the compound literal of an AST
   expression typing reads back, `Expr.ofAst`). Each item of a list (`InitItem`, in list order) has its
   `designators` as written (`member name loc span`; `index e value span`
@@ -7678,7 +7678,8 @@ which `tests/json/run.sh` checks is up to date):
   below `loValue`), `path` (each step with `lo` and `hi`, not below
   `lo`), `init` and, only when true, `overridden` or `noop`, never both;
   `empty` also has `loc` and `span`, after `key`; `compound` has `type`,
-  `loc`, `span` and `init`, a `list`), and the statement
+  `loc`, `span` and `init`, a `list`, or `empty` for the empty braces of
+  `(T){}`, C23 6.7.10, #533), and the statement
   `initObject` has `name`, `type` and `init` (and `steps`, with `steps`, for steps already made: `Init.steps`, a
   compound literal of an AST expression that typing reads back,
   `Expr.ofAst`, which lowering keeps in order);
@@ -7812,7 +7813,24 @@ and `roundTrip` (`TypedSource/Json.lean`) are the codec;
 encoding again gives the same text (`internal.typed-json-roundtrip`
 otherwise; a `Target` has no `BEq`, so the comparison is of the
 encodings). Typing with `--emit=typed-json` runs neither lowering nor
-the checker.
+the checker. For a built-in target (`Target.byName?`, those
+`--target=` names), every tree typing makes round-trips, and its
+encoding validates against the schema (#533); the encoder refuses a
+target of the caller's that is not one in every fact (`encodeChecked`:
+`cannot encode the target`), though typing types the program. `scripts/typed-roundtrip.sh`
+checks both on every configuration of the staged oracle's corpus, on both
+targets, and with `--realcode` on the real code, and
+`tests/json/typed_kinds.py` (in `tests/json/run.sh`) on small generated
+inputs that make every kind the encoder writes: those of
+`TypedSource/Json.lean`, and those of the AST's encoding functions it
+shares (`Ast/Json.lean`: a builtin's, a type's, an arithmetic kind's, an
+`asm` place's, ...), each found from the calls of the typed encoder, but
+for the AST's own expressions, in the AST value of a scalar initialiser,
+whose kinds the AST's tests check. The kinds typing does not make (those
+only what it reads back from the AST has: `Init.steps`, with its steps
+and their paths' steps, and `vlaAlloc`; and a call of an embedder's
+builtin, which the command line cannot declare) are in a document crafted
+with them, which validates, and unit tests round-trip them.
 
 ### The coverage check
 

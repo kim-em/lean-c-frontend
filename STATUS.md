@@ -864,6 +864,34 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The typed JSON reads back the empty braces of a compound literal
+  taken as its object's initialiser, `T t = (T){};`, and every typed
+  tree the corpus, both targets and the real code give round-trips and
+  validates** (#533, milestone 18; in place in typed source tree version
+  1, from the commit that makes it; docs/AST.md, *The typed source tree*).
+  An initialiser `compound`'s `init` is a `list` or, for `(T){}` and
+  `(int){}` (C23 6.7.10's empty braces, at file or block scope, nested in
+  a list or a designated item), `empty`: typing gave `empty` before, which
+  the decoder and docs/typed-source.schema.json refused
+  (`internal.typed-json-roundtrip`), so a consumer that reads only `list`
+  there must read `empty` too. `scripts/typed-roundtrip.sh` runs
+  `--emit=typed-json-roundtrip` and the schema on every configuration of
+  the staged oracle (`tests/staged/run.sh --list`), on both targets, and
+  with `--realcode` on the real code (refusing the oracle's recording
+  modes; a real-code check the oracle skips fails);
+  `tests/json/typed_kinds.py` (in tests/json/run.sh) makes every kind of
+  the encoder, read from `TypedSource/Json.lean` and the AST encoding
+  functions it calls (builtins, types, arithmetic kinds, `asm` places,
+  ...), from a small generated input, but for the eight typing does not
+  make (`Init.steps`, its three steps and their paths' two, `vlaAlloc`:
+  only what typing reads back from the AST has them; the `embedder`
+  builtin, which only an embedder declares), which a crafted document
+  makes and unit tests round-trip. The guarantee is for a built-in
+  target: the encoder refuses a target of the caller's that is not one. tests/json/permissive is
+  round-tripped too. The staged oracle now hashes
+  `tests/aarch64/guest_preload.c` (tests/cpp/agree.sh elaborates it), whose
+  output is a7f1831's on both targets. The AST, its JSON and every other
+  output are unchanged; WellTyped and the proofs are not touched.
 - **Every construct PLAN.md's *Staged elaboration* names has a span of its
   own in the typed source tree, and the coverage check requires that
   span, not only what is inside it** (#530, milestone 18; in place in

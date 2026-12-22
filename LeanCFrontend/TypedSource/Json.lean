@@ -1025,7 +1025,9 @@ partial def decInit (j : Json) : DecM Init := do
   | "compound" =>
     let fs ← fields j w #["kind", "type", "loc", "span", "init"]
     let i ← fld fs "init" decInit
-    if !(i matches .list ..) then within ".init" (fail "a compound literal as an initialiser whose initialiser is not a list")
+    -- (Its braces: a list, or empty braces, `(T){}`, C23 6.7.10, #533.)
+    if !(i matches .list .. | .empty ..) then
+      within ".init" (fail "a compound literal as an initialiser whose initialiser is neither a list nor empty braces")
     return .compound (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan) i
   | "expr" =>
     let fs ← fields j w #["kind", "e", "key"]

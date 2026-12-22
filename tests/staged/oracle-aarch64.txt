@@ -115,6 +115,8 @@
 # #520 review: every argument of assume is typed, and counted where GCC counts them (new tests)
 # #524: tests/json/declarators.c, new in #524, added with main's binary at 4f14a054, in the lcf-aarch64 container
 # #527: tests/json/designators.c, new in #527, added with main's binary at 41233f62, in the lcf-aarch64 container
+# #533: added with the branch's binary: tests/aarch64/guest_preload.c, which tests/cpp/agree.sh elaborates (gnu17, no flags: its base configuration), gives a7f1831's output byte for byte (one diagnostic, unsupported.attribute for 'constructor'), on both targets; tests/json/compound_empty.c, new, gives main's (872aab86) output byte for byte in each of its configurations
+tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -3240,6 +3242,8 @@ tests/json/atomics.c 51d0efc87b1e52ebdd404a94d1da478d7a9d2b108940bb3b9ae55a84f2b
 tests/json/atomics.c@-std=c11 51d0efc87b1e52ebdd404a94d1da478d7a9d2b108940bb3b9ae55a84f2b4564e host
 tests/json/bits_enum.c 776ba22c4dec26a21d86a7f94fa107cf10cc53245109bd425b70b26726572460
 tests/json/char_pointer_sign.c b5656566a6098640817ec7fc0ce71b84e22d4534cd554ba1cf9d8d1181f43654 host
+tests/json/compound_empty.c c4d58f19eb0505701d78b6a2a83a8807515b740a1a569e2e7a8d8de9789b7980
+tests/json/compound_empty.c@-std=gnu17 c4d58f19eb0505701d78b6a2a83a8807515b740a1a569e2e7a8d8de9789b7980
 tests/json/const_exprs.c 2e4add666fcaa9a6d868c20c97dc5951fc2b3184d18e4fb48c548d77016e3845
 tests/json/declarators.c abe4703000d91751c86c47c834f4eeed093926602d8700891058ebf8612bf581
 tests/json/designators.c 1c57d54cfd869cb6f7909b0ead522cacd6ff500bd6248fa1cc99e73eb890a4cd
