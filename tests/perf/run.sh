@@ -7,7 +7,9 @@ BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 python3 -I "$ROOT/tests/perf/scaling.py" --self-test
 # The machine, for reading the measurements (and a baseline taken from them).
 echo "machine: $(grep -m1 'model name' /proc/cpuinfo 2> /dev/null | sed 's/.*: //'), $(nproc) processors"
-python3 -I "$ROOT/tests/perf/scaling.py" "$BIN" "$ROOT/tests/perf/baseline.json"
+# Unbuffered (-u): scaling.py prints each shape's times as it measures it,
+# so that a run cut short (a CI job's timeout) shows how far it got.
+python3 -I -u "$ROOT/tests/perf/scaling.py" "$BIN" "$ROOT/tests/perf/baseline.json"
 # Preprocessing only (`-E`) keeps no provenance: 500000 lines of `int a;`
 # take about 55 MB; recording the provenance as well took about 140 MB.
 work="$(mktemp -d)"

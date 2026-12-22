@@ -1470,7 +1470,7 @@ def measured_variants(only=None):
             if (v[0] in only if only is not None else v[1] not in OPT_IN)]
 
 
-def measure(exe, tmp, only=None, largest_only=False):
+def measure(exe, tmp, only=None, largest_only=False, progress=None):
     """Return {shape: [(size, {phase: ms})]}, {shape: calibration ms} and
     {shape: [[{phase: ms} for each round] for each size]} (`measure_rounds`).
     The sizes of each shape and the calibration workload are measured in
@@ -1479,7 +1479,9 @@ def measure(exe, tmp, only=None, largest_only=False):
     `only` restricts the measurement to the shapes it names (without it,
     every shape but those of OPT_IN is measured); with
     `largest_only`, only the largest size of each is measured (for the
-    baseline)."""
+    baseline). `progress`, if given, is called with each shape's results
+    and calibration as soon as the shape is measured (`report`, so that a
+    run cut short, by a CI job's timeout, shows what it measured)."""
     results, cals, rounds = {}, {}, {}
     for shape, name, gen, sizes, extra, is_json in measured_variants(only):
         if largest_only:
@@ -1498,6 +1500,8 @@ def measure(exe, tmp, only=None, largest_only=False):
             samples = [[{"serialise": ps["serialise"]} for ps in size] for size in samples]
         results[shape] = list(zip(sizes, times))
         rounds[shape] = samples
+        if progress is not None:
+            progress({shape: results[shape]}, {shape: cals[shape]})
     return results, cals, rounds
 
 
@@ -1609,6 +1613,7 @@ def report(results, cals):
         print("  " + "size".rjust(8) + "".join(p.rjust(12) for p in phases))
         for n, ps in rows:
             print("  " + str(n).rjust(8) + "".join(f"{ps.get(p, 0):12.1f}" for p in phases))
+    sys.stdout.flush()
 
 
 def self_test():
@@ -2044,8 +2049,8 @@ def main():
             sys.exit(f"unknown shapes: {sorted(set(shapes) - known)}")
         only = {v for v, n, _, _, _, _ in variants() if n in shapes}
     with tempfile.TemporaryDirectory() as tmp:
-        results, cals, rounds = measure(exe, tmp, only=only)
-        report(results, cals)
+        # (Each shape's times are printed as it is measured.)
+        results, cals, rounds = measure(exe, tmp, only=only, progress=report)
         norm = normalised(results, cals)
         long = long_phases(results)
         model = machine_model()

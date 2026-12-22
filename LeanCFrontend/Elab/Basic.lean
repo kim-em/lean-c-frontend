@@ -1302,6 +1302,16 @@ which no symbol contains. -/
 def linkKey (isFunction : Bool) (idx : Nat) : String :=
   s!"\x00{if isFunction then "f" else "g"}{idx}"
 
+/-- The index `i < size` whose key is `k` (`linkKey isFunction i == k`), if
+there is one: what a search of every index below `size` finds, without
+the search, which every call made when it looked for its callee (#551). -/
+def linkKeyIdx? (isFunction : Bool) (size : Nat) (k : String) : Option Nat :=
+  if k.startsWith (if isFunction then "\x00f" else "\x00g") then
+    match (k.drop 2).toNat? with
+    | some i => if i < size && linkKey isFunction i == k then some i else none
+    | none => none
+  else none
+
 /-- The references to the objects with static storage that
 `State.discarding` moves from `s1` to the source-only storage (those from
 the `g0`-th on), by their symbols rather than by their keys (`linkKey`),

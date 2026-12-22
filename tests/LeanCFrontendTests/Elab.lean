@@ -577,6 +577,20 @@ def hiddenBuiltinName : List TestCase :=
        "int f(const char *p) { int strlen = 0; return (int)__builtin_strlen(p) + strlen; }\n"))
      [("f", "f", false), ("strlen", "strlen", false)]]
 
+/-- `linkKeyIdx?` finds what a search of every index finds (#551): the keys
+of indices below and at the size, and strings that are not keys. -/
+def linkKeyIndices : List TestCase :=
+  let search (f : Bool) (size : Nat) (k : String) : Option Nat :=
+    (List.range size).find? (linkKey f · == k)
+  let keys : List String := (List.range 25).flatMap (fun i => [linkKey true i, linkKey false i]) ++
+    ["\x00f", "\x00g", "\x00f007", "\x00f1_0", "\x00f+1", "\x00h3", "f3", "", "main"]
+  [check "every key and non-key, at sizes 0 to 21"
+     ((List.range 22).all fun size => [true, false].all fun f =>
+       keys.all fun k => linkKeyIdx? f size k == search f size k),
+   checkEq "the key of index 20" (linkKeyIdx? true 21 (linkKey true 20)) (some 20),
+   checkEq "a key at the size" (linkKeyIdx? true 20 (linkKey true 20)) none,
+   checkEq "an object's key is no function's" (linkKeyIdx? true 21 (linkKey false 3)) none]
+
 def suites : List (String × List TestCase) :=
   [("integer constant types", intTyping), ("float literals", floats), ("float literals from source", sourceLiterals),
    ("integer conversions", wrapping),
@@ -584,6 +598,7 @@ def suites : List (String × List TestCase) :=
    ("second review of milestone 3", review2), ("type identity", sameCases),
    ("scoped bindings", scopedMaps), ("names that share a symbol", asmNames),
    ("kept conditions", keptConditions), ("folded round trips record the source's conversions", replacedConversions),
-   ("a libc builtin whose name a local hides", hiddenBuiltinName)]
+   ("a libc builtin whose name a local hides", hiddenBuiltinName),
+   ("the index of a key", linkKeyIndices)]
 
 end LeanCFrontendTests.ElabTests
