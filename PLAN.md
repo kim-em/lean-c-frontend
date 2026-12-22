@@ -1762,9 +1762,12 @@ work in other repositories, so they take priority within its plan.
     issue #405, a renaming that `tests/staged/bijection.py` checks keeps
     every reference bound to its definition, inside types too, with
     everything else, declaration order, positions, diagnostics and exit
-    status, equal, on every oracle entry re-recorded for it), and every
+    status, equal, on every oracle entry re-recorded for it; the
+    comparison is of the split itself, so an output change a later
+    issue makes on purpose, recorded in an oracle note naming it, is not
+    a difference, decision 90), and every
     rejected or warning fixture gives the same diagnostic IDs, severities
-    and locations; lowering reports no source diagnostics; and the typed
+    and locations (with the same reading, decision 90); lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
     constructs as written, with the temporaries above (*Staged
     elaboration*) made and named by lowering;
@@ -1772,7 +1775,9 @@ work in other repositories, so they take priority within its plan.
     Lean API, and a theorem states, for every elaboration entry point,
     that a successful result's program `p` satisfies `lower t = .ok p`
     for the `t` that `typeSource` gives on the same input, with the
-    diagnostics as described in *Staged elaboration*.
+    diagnostics as described in *Staged elaboration* for the entry points
+    that return diagnostics (`elaborateOpts` returns only the program,
+    docs/INTERFACE.md).
 
 ## Definition of done
 

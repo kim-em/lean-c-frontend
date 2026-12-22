@@ -146,6 +146,76 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   `reconstruct-*`); the comparison with a per-runner baseline is pending
   #242, as the `reconstruct-*` shapes have only the `default` baseline,
   whose slowdowns are reported but not enforced)
+- 18 (staged elaboration; PLAN.md, *Staged elaboration*; see *Available*):
+  typing (`typeSource` and its forms, and `--emit=typed-json`, whose JSON
+  round-trips and validates against docs/typed-source.schema.json in every
+  configuration of the staged oracle, both targets and the real code,
+  `scripts/typed-roundtrip.sh`: 2729 programs on the host, 5061 in the
+  aarch64 container and 1819 of the real code, 0 failures, and for each of
+  the 242 kinds of the typed codec, `tests/json/typed_kinds.py`, #533,
+  #534) keeps the constructs *Staged elaboration* names as written, with
+  their spans, parentheses and typedef names, and more of the syntax tree
+  too, among them the integer constant expressions (#487, #498), the
+  unevaluated bounds, `__alignof__` operands and string initialisers
+  (#503, #507), the rest of what typing folded or dropped (#508, #512),
+  the parentheses of a builtin's designator, `typeof_unqual`'s operand and
+  `[*]` (#514, #517), typedef names under `_Atomic`, mode bases and `(V)`
+  (#518, #519), `assume`'s arguments (#520, #522), and each declaration's
+  typedef names, positionally, and declarator parentheses (#524, #525),
+  and the designators of initialisers and of `__builtin_offsetof` with
+  their spans, a written empty `else`, and C23's `(void)` against `()`
+  (#527, #528), and the variable length array declarators with their spans
+  (`vlaDeclarator`) and the typedef name of a declaration that declares
+  nothing (#530, #531). The coverage check, `--emit=typed-coverage`
+  (docs/AST.md, *The coverage check*), finds nothing not kept, of what it
+  checks, on the whole corpus, both targets, and the real code
+  (`scripts/typed-coverage.sh`, each file with its own flags; declarators
+  since #525, initialiser lists and statement kinds since #528, and since
+  #531 each construct *Staged elaboration* names with its own span, each
+  with a test that the check finds it missing, `namedSpansKept` and
+  `namedSpansReview`: 1795803 constructs checked on the host, 3533344 in
+  the aarch64 container, both targets together, and 8736051 on the real
+  code, on a host with the recorded compiler; #531); what it leaves out,
+  each with its reason there, is the arguments of attributes that are not
+  expressions of the program or that typing ignores, builtin callee names,
+  the standard attributes' token arguments, and the spans of statements
+  that have no expression, which the tree's statements do not have
+  (follow-ups: those spans and asm template details; smaller residual
+  cases are #513; the check does not resolve scopes for the kind of a VLA
+  bound, #532). The pure `TypedSource.lower` makes and names the
+  temporaries (#404) and reports no source diagnostic (a `LowerError` is
+  the internal diagnostic `internal.lower`); `TypedSource.Program` and
+  `lower` are public API, with a theorem for every elaboration entry point
+  that its program is `lower` of its typing's tree, with typing's
+  diagnostics for the entry points that return them (`elaborateOpts`
+  returns the program only, docs/INTERFACE.md, so `elaborateOpts_lower`
+  states the program; PLAN.md, decision 91) (`elaborate_lower` and the
+  rest, `LeanCFrontend/Elaborate.lean`, `Frontend.lean`, and for
+  `include_c` and `inline_c` `Pinned.checked_lower` and
+  `Pinned.runInline_checkRun_lower`). The AST JSON, diagnostics and exit
+  status match the pre-split elaborator's (`tests/staged/run.sh`: 0
+  different on the corpus's 4219 entries, the 3788 for aarch64-linux and
+  the 1858 of the real code), each file in every configuration (dialect
+  and flags) a suite or Lean test elaborates it in, `tests/profile/fail`
+  under each `--reject=CLASS` included (#488, #490; #491, #500; #501,
+  #515), the embed fixture in its manifest's environment and c-testsuite's
+  excluded files too (#502, #504), but for decision 56's change and
+  decision 77d's renaming of the generated names (#405, #484, checked by
+  `tests/staged/bijection.py`, which compares the type rows the documents
+  reach, not unreferenced ones, a follow-up). Every other re-recording is
+  for a change of output made since the split, not by it (the position
+  format of #402, the `--reject=atomics` change of #330 and the others),
+  named in its note in the oracle files
+  (`tests/ldbl64/progs/math_builtins.c`, whose input #287 rewrote, has its
+  reason in that commit, not a note; a follow-up), which is not a
+  difference, for the AST and the diagnostics alike (decision 90,
+  PLAN.md); the entries for files, flags or classes newer than the split
+  (such as `tests/staticdata/fcommon.c` and its `-fcommon`) have no output
+  before the split to compare with, and were checked against their suites'
+  expectations instead. `tests/aarch64/guest_preload.c`, the preload
+  library of the qemu runs, which `tests/cpp/agree.sh` elaborates, is in
+  the oracle too, its output byte-identical to the elaborator's before the
+  split on both targets (#533, #534).
 
 Not yet complete, and what remains for each:
 
@@ -2970,11 +3040,17 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   and `reconstruct` (the perf shapes `reconstruct-*`; `scaling.py
   --shape=NAME` measures one shape).
 - **Staged elaboration: the typed source tree, `typeSource` and `lower`**
-  (milestone 18, in progress; PLAN.md, *Staged elaboration*; docs/AST.md,
+  (milestone 18, complete; PLAN.md, *Staged elaboration*; docs/AST.md,
   *The typed source tree*; docs/INTERFACE.md, *Staged elaboration*). The
   AST, its JSON, diagnostics and every other output are unchanged, byte for
   byte, on the corpus and real code, but for decision 56's deliberate
-  change (*Initialiser values are evaluated at their own steps*, above);
+  change (*Initialiser values are evaluated at their own steps*, above)
+  and decision 77d's renaming of the generated names (#405, *Notes for
+  consumers*, *Generated names are numbered within their owner and role*;
+  `tests/staged/bijection.py` checks that the renaming keeps every
+  reference bound to its definition, inside types too); the oracle's
+  other re-recordings are for changes of output made since the split,
+  each named in its note;
   `Elaborated`, `elaborate` and its
   forms keep their signatures. New public API: `TypedSource.Program`
   (with `Expr`, `ExprNode`, `InitStep`, `Stmt`, `Span`, `FunctionBody`,
@@ -2994,7 +3070,11 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   carries an error; the `_ok` corollaries), `Pinned.runFrom_lower`,
   `Pinned.checked_lower` (about the result's own typing run, besides the
   replay), `Pinned.runInline_checkRun_lower` and
-  `Pinned.checkRun_lower`, the outcomes of `finishTyped`
+  `Pinned.checkRun_lower` (the replay check, which relates the replayed
+  elaboration to the returned one by `sameElaborated`, not proved to be
+  equality; the exact statements for `include_c` and `inline_c` are
+  `checked_lower` and `runInline_checkRun_lower`), the outcomes of
+  `finishTyped`
   (`finishTyped_error`, `finishTyped_lowerError`, `finishTyped_checkError`,
   `finishTyped_checked`, `finishTyped_ok`) and the defining equations
   `elaborate_eq` and the rest. `lower` reaches no `partial def` or
@@ -3010,13 +3090,27 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   parentheses (`paren`, a call's designator included), spans and
   `sizeof` operands (`sizeofExpr`, and `vlaSizeofExpr` with whether the
   operand is evaluated), and static initialisers typed as written
-  (`globalInits`, `sharedGlobalInits`), besides the typedef names,
-  compound assignments and statement expressions that the AST already
-  kept. `encodeChecked` refuses a tree whose target is not the built-in
-  one of its name. `elaborateFile` is `typeFile` then `finishFile`
-  (`elaborateFile_eq`, `finishFile_lower`). `tests/staged/run.sh` checks
-  the AST JSON, diagnostics and exit status on the corpus against hashes
-  recorded from main before the split (tests/staged/oracle.txt).
+  (`globalInits`, `sharedGlobalInits`), and the integer constant
+  expressions whose values the AST holds folded (`constExprs`, #487,
+  *Notes for consumers*), besides the typedef names, compound assignments
+  and statement expressions that the AST already kept. `encodeChecked`
+  refuses a tree whose target is not the built-in one of its name.
+  `elaborateFile` is `typeFile` then `finishFile` (`elaborateFile_eq`,
+  `finishFile_lower`). `tests/staged/run.sh` checks
+  the AST JSON, diagnostics and exit status on the corpus, for both
+  targets, and with `--realcode` on the real code, against hashes
+  recorded from main before the split (tests/staged/oracle.txt,
+  oracle-aarch64.txt and oracle-realcode.txt; each later change of
+  output re-recorded with a note naming what differs), each file with
+  the dialect and the frontend flags its own suite gives it, read as the
+  suite reads them (`STAGED_FLAG_TABLE` in run.sh: `-fpermissive`,
+  `-mlong-double-64`, `--elementwise-builtins`, `-fcommon`,
+  `--minimal-math`, `--no-check` and `--reject=all`; #488, #491; the
+  embed fixture with its manifest's dialect and include roots, #502), and
+  with `--realcode` the projects' excluded files too, c-testsuite's
+  included (#502). A file that a suite or Lean test elaborates in several
+  configurations is run in each of them, as its own entry (`PATH@OPTS`,
+  `tests/staged/configs.py`; #501).
   Moved to lowering since: initialisers, automatic and static, are kept
   as written (`TypedSource.Init`, in `compoundLit`, the statement
   `initObject` and `globalInits`: designators, braces and overridden
