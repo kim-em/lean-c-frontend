@@ -557,15 +557,20 @@ def derive(ast):
                         "the operators around it (outermost first), its position and span; the * of a [*] "
                         "declarator, its position and span; a typeof (type-name) or typeof_unqual "
                         "(type-name) specifier, its operand's type as written, position and span; or a "
-                        "string literal typing reads as text (an attribute's argument, or the message of "
-                        "_Static_assert, owner _Static_assert and index 1), its text, position and span; or "
+                        "string literal typing reads as text (an attribute's argument, the message of "
+                        "_Static_assert, owner _Static_assert and index 1, or a declarator's assembler name, owner asm "
+                        "and index 0), its text, position and span; or "
                         "a size expression the tree holds nowhere else, with its bound's name (in the type name of "
                         "a compound literal taken as its object's initialiser list, which nothing evaluates, or "
                         "one that reads a bound); or the assignment "
                         "as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type "
                         "name as written of an expression whose node does not hold it (va_arg's); or the parentheses "
-                        "around a compound literal taken as its object's initialiser list or an attribute's string "
-                        "argument."),
+                        "around a compound literal taken as its object's initialiser list, an attribute's string "
+                        "argument or a declarator; or the type of one declaration of an object or function as "
+                        "written, when it has a typedef name below the outermost ones its spelling records "
+                        "(declaredType); or a parameter declaration as written, its identifier (null for none), "
+                        "its type before the adjustment, its type after it with its qualifiers, and whether its "
+                        "outermost array declarator has static (param)."),
         "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex, params={
                       "type": "array", "items": {
                           "type": "object", "properties": {"name": {"type": "string"},
@@ -595,7 +600,11 @@ def derive(ast):
                   obj("parens", spans={"type": "array", "items": span, "minItems": 1}),
                   obj("atomicBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
                   obj("modeBase", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
-                  obj("voidParam", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span)]}
+                  obj("voidParam", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                  obj("declaredType", type={"$ref": "#/$defs/typeRef"}, loc=pos, span=span),
+                  obj("param", name={"oneOf": [{"type": "null"}, {"type": "string"}]},
+                      type={"$ref": "#/$defs/typeRef"}, adjusted={"$ref": "#/$defs/typeRef"},
+                      static={"type": "boolean"}, loc=pos, span=span)]}
     s["properties"]["writtenParts"] = dict(arr("writtenPart"), description=(
         "The parts of declarations and type names written outside function bodies that the AST does not "
         "hold, as written, in source order. Omitted when empty."))

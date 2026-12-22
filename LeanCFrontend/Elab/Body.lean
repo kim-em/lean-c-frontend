@@ -4751,7 +4751,12 @@ others, which share its specifiers' type, or when its specifiers do not
 define the anonymous structure or union they denote. -/
 partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false) : ElabM (Array TypedSource.Stmt) := do
   let H := hooks ()
-  let .mk l lead decl asmLabel attrs0 init := idecl
+  let .mk l lead decl asmLabel' attrs0 init := idecl
+  let asmLabel := asmLabel'.map (·.2)
+  -- (The assembler name as written, which the symbol or the register
+  -- holds, `TypedSource.WrittenPart.text`, #524.)
+  if let some (ml, lit) := asmLabel' then
+    keepWritten (.text "asm" 0 (strLitText lit) ml.pos (.ofPair ml.first ml.last))
   -- Outside a function definition, the declarator owns the symbols
   -- generated in it (`State.declOwner`, `State.owner`; the first of its
   -- declaration is already the owner, `elabExternal`).

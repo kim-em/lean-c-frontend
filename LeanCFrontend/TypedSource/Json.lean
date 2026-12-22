@@ -409,8 +409,10 @@ each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
 with `owner`, `index`, `value`, `loc` and `span`, `boundSize`
 with `bound` and `size`, `boundAssign` with `bound`, `written`, each
 with `kind` and `span`, `loc` and `span`, `typeName` with `type`, `loc`
-and `span`, `parens` with `spans`, or `atomicBase`, `modeBase` or
-`voidParam` with `type`, `loc` and `span`). -/
+and `span`, `parens` with `spans`, `atomicBase`, `modeBase`,
+`voidParam` or `declaredType` with `type`, `loc` and `span`, or `param`
+with `name`, `null` for none, `type`, `adjusted`, `static`, `loc` and
+`span`). -/
 def wWrittenPart : WrittenPart → EncM Unit
   | .prototypeBound b x ps => do
     kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
@@ -438,6 +440,11 @@ def wWrittenPart : WrittenPart → EncM Unit
     kindObj "modeBase"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
   | .voidParam t l sp => do
     kindObj "voidParam"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .declaredType t l sp => do
+    kindObj "declaredType"; key "type"; typeRef t; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .param n t a st l sp => do
+    kindObj "param"; key "name"; wStrOpt n; key "type"; typeRef t; key "adjusted"; typeRef a
+    key "static"; wBool st; key "loc"; wPos l; key "span"; wSpan sp; close
   | .parens sps => do
     kindObj "parens"; key "spans"; wArr sps wSpan; close
   | .boundAssign b ws l sp => do
@@ -1266,6 +1273,13 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   | "voidParam" =>
     let fs ← fields j w #["kind", "type", "loc", "span"]
     return .voidParam (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "declaredType" =>
+    let fs ← fields j w #["kind", "type", "loc", "span"]
+    return .declaredType (← fld fs "type" decTypeRef) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "param" =>
+    let fs ← fields j w #["kind", "name", "type", "adjusted", "static", "loc", "span"]
+    return .param (← fld fs "name" (decOpt decStr)) (← fld fs "type" decTypeRef) (← fld fs "adjusted" decTypeRef)
+      (← fld fs "static" decBool) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | "parens" =>
     let fs ← fields j w #["kind", "spans"]
     let sps ← fld fs "spans" (decArrayOf decSpan)

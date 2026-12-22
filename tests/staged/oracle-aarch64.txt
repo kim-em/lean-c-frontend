@@ -113,6 +113,7 @@
 # #514: tests/elab/fail/attr-mode-parenthesized.c, new in #514, added with the #514 branch's binary (main's accepts mode((QI)), which GCC rejects), in the lcf-aarch64 container
 # #520: the assume attribute's argument is typed (new tests)
 # #520 review: every argument of assume is typed, and counted where GCC counts them (new tests)
+# #524: tests/json/declarators.c, new in #524, added with main's binary at 4f14a054, in the lcf-aarch64 container
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
 tests/asm/aarch64-linux/fail/punctuation.c f0e37198a73c51bf65c062431caf8e16e98f6cc50b7c22ad78c201a17990c8ae
@@ -3239,6 +3240,7 @@ tests/json/atomics.c@-std=c11 51d0efc87b1e52ebdd404a94d1da478d7a9d2b108940bb3b9a
 tests/json/bits_enum.c 776ba22c4dec26a21d86a7f94fa107cf10cc53245109bd425b70b26726572460
 tests/json/char_pointer_sign.c b5656566a6098640817ec7fc0ce71b84e22d4534cd554ba1cf9d8d1181f43654 host
 tests/json/const_exprs.c 2e4add666fcaa9a6d868c20c97dc5951fc2b3184d18e4fb48c548d77016e3845
+tests/json/declarators.c 01a133935ba77c19ff47e981894676fab098bece2f746d5bed1bda32805888f5
 tests/json/init_order.c 824804f7d27f807bc312f8d36772be3c141d97cf6a6a123b686f9c398bd74f1f
 tests/json/may_alias.c 78d124da9a3f9d9d1a8577667f77e9e6d871b14d5139ca8979215790c6f88854
 tests/json/permissive/implicit_after_block.c 38dca745b46679246109dda0cbe273b846ce9cec34b9a24cde257762e9f5fa05

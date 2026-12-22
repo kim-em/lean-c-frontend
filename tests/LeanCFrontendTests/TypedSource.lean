@@ -2181,7 +2181,8 @@ def prototypeBounds : TestCase := keptLowered "#508: a prototype's parameter bou
   -- void0 g1 (2 int3 n4 ,5 int6 a7 [8 n9 ++10 ]11 )12 ;13 int14 f15 (16 int17 m18 )19 {20
   -- return21 sizeof22 (23 void24 (25 *26 )27 (28 int29 ,30 int31 [32 m33 ++34 ]35 )36 )37 ;38 }39
   let want := #["prototypeBound: incDec (some (33, 34))", "prototypeBound: incDec (some (9, 10))"]
-  let got := writtenPartsOf j
+  -- (The parameters' declarations are kept too, `param`, #524.)
+  let got := (writtenPartsOf j).filter (·.startsWith "prototypeBound")
   if got != want then some s!"kept {got}" else none
 
 /-- The type name of `_Alignas (type)` is kept, as an `alignofType` with
@@ -2658,6 +2659,163 @@ def coverageSound : TestCase :=
         | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
       return none }
 
+/-- `t` with each written part `f` maps (dropped when `none`), of the
+program and of each function body: a tree deliberately broken. -/
+def mapParts (f : TypedSource.WrittenPart → Option TypedSource.WrittenPart) (t : TypedSource.Program) :
+    TypedSource.Program :=
+  let fn (d : TypedSource.FunctionDecl) : TypedSource.FunctionDecl :=
+    { d with body := d.body.map fun b => { b with writtenParts := b.writtenParts.filterMap f } }
+  { t with writtenParts := t.writtenParts.filterMap f, functions := t.functions.map fn,
+           sharedFunctions := t.sharedFunctions.map fn }
+
+/-- What the check finds on the tree of `src` that `f` breaks. -/
+def brokenGaps (src : String) (f : TypedSource.Program → TypedSource.Program) : Except String (Array String) := do
+  let d := env.dialect
+  let (toks, _) := Syntax.lex d "<input>" src
+  let (tu, ds) := Syntax.parse d toks true
+  if ds.any (·.severity == .error) then throw "does not parse"
+  match typeSource env src with
+  | .error ds => throw s!"diagnostics: {ds.toList.map (·.render)}"
+  | .ok t => return (TypedSource.Coverage.check toks tu (f t.program)).gaps.map (·.kind)
+
+/-- The written parts of the tree of `src`, of the program and of each
+function body. -/
+def partsOf (src : String) : Except String (Array TypedSource.WrittenPart) :=
+  match typeSource env src with
+  | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+  | .ok t => .ok (t.program.functions.foldl (fun acc d => acc ++ ((d.body.map (·.writtenParts)).getD #[]))
+      t.program.writtenParts)
+
+/-- The AST of `src`'s program as JSON, without the digests of the source
+(`DeclProvenance.sha256`). -/
+def astOf (src : String) : Except String String :=
+  match elaborate env src with
+  | .error _ => .error s!"{src}: does not elaborate"
+  | .ok p =>
+    let parts := (Ast.JsonCodec.encodeString p.program).splitOn "\"sha256\":\""
+    .ok (parts.head! ++ String.join (parts.tail!.map fun x => (x.drop 64).toString))
+
+/-- #524: each declaration's typedef names are kept at their places, a
+redeclaration's too (`WrittenPart.declaredType`); the parentheses of every
+declarator, with their spans (`WrittenPart.parens`); and every parameter
+declaration with an identifier or an adjusted type, as written
+(`WrittenPart.param`). Lowering drops them: the AST is the AST of the
+program without them (spaces in their place, where the declarator's last
+token is the same, the scope's start, `Ast.DeclLoc.scopeStart`). The check passes on the
+frontend's own trees, and finds what a deliberately broken tree lacks: one
+without those parts, with a parameter's part changed, or of a source of
+the same tokens' shape without the construct; and a declarator's pointer,
+array or function, or a declared identifier, that the tree's type or
+entities do not have. The qualifiers of a parameter that the function type
+drops, and a declarator's assembler name (`text`), are kept too. -/
+def declaratorsKept : TestCase :=
+  { name := "#524: typedef names of redeclarations, declarator parentheses and parameters are kept",
+    run := pure <| Id.run do
+      let issue := "typedef int T; typedef int U; void f(int (*)(T), int (*)(U));\nvoid f(int (*)(U), int (*)(T));\n"
+      let objects := "typedef int T; typedef int U; extern T *p[2]; U *p[2];\nvoid g(void) { extern T *(*q)(U); extern U *(*q)(T); }\nextern U *(*q)(T);\n"
+      let parens := "int (c)[2];\nint (*(d))(void);\n"
+      let contexts := #[
+        ("int (c)[2];\n", "declaration"),
+        ("void f(int (x));\n", "parameter"),
+        ("int n = sizeof(int (*)(void));\n", "type name"),
+        ("int m = sizeof(void (*)(int (*)[2]));\n", "nested abstract declarator"),
+        ("struct s { int (m); };\n", "member"),
+        ("int k(p) int (p); { return p; }\n", "K&R parameter"),
+        ("int (g)(void) { return 0; }\n", "function definition"),
+        ("void b(void) { int (l) = 0; (void)l; }\n", "block scope"),
+        ("void b(void) { (void)(int (*)[2])0; }\n", "cast")]
+      let params := "typedef int T;\nvoid h(int x, int a[], int b[static 4], int fn(void), int *ptr, T t[3]);\n" ++
+        "int n = sizeof(void (*)(int y, int [static 2], int (*)(int z)));\n" ++
+        "int d(int a[], int g(void)) { return a[0] + g(); }\n"
+      let asm := "int x asm(\"y\" \"z\"); int f(void) __asm__(\"g\");\n" ++
+        "void h(void) { register int r asm(\"rbx\") = 1; (void)r; }\n"
+      let quals := "void q(const int, int *const, int [const 2], volatile int v, int *restrict);\n" ++
+        "int n = sizeof(void (*)(const int, int [restrict]));\n"
+      -- The frontend's own trees.
+      for own in #[issue, objects, parens, params, quals, asm] ++ contexts.map (·.1) do
+        match coverageGaps own own with
+        | .error e => return some s!"{own}: {e}"
+        | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
+      -- The parts, with their spans: `(c)` is tokens 1-3; in `(*(d))`,
+      -- the outer pair 1-6, the inner 3-5.
+      match partsOf parens with
+      | .error e => return some e
+      | .ok ps =>
+        let spans := ps.filterMap fun | .parens #[sp] => some (sp.first, sp.last) | _ => none
+        if spans.qsort (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)) != #[(1, 3), (9, 14), (11, 13)] then
+          return some s!"declarator parentheses: {spans}"
+      match partsOf params with
+      | .error e => return some e
+      | .ok ps =>
+        let got := ps.filterMap fun
+          | .param n q _ st _ _ => some (n.getD "-", (match q.ty with
+              | .array .. => "array" | .function _ => "function" | .pointer _ => "pointer" | _ => "other"), st)
+          | _ => none
+        let want := #[("x", "other", false), ("a", "array", false), ("b", "array", true), ("fn", "function", false),
+          ("ptr", "pointer", false), ("t", "array", false), ("y", "other", false), ("-", "array", true),
+          ("z", "other", false), ("a", "array", false), ("g", "function", false)]
+        if got != want then return some s!"parameters: {got}"
+      -- Lowering drops them: the AST is the program's without them.
+      for (a, b) in #[("int (c)[2]; int ((e))[1], (*f)[2];\n", "int  c [2]; int   e  [1], (*f)[2];\n"),
+                      ("void f(int x, int a[static 2]);\n", "void f(int  , int  [static 2]);\n"),
+                      -- (The AST has the first declaration's names only.)
+                      (issue, issue.replace "void f(int (*)(U), int (*)(T));" "void f(int (*)(T), int (*)(U));")] do
+        match astOf a, astOf b with
+        | .ok x, .ok y => if x != y then return some s!"{a}: the AST is not that of {b}"
+        | .error e, _ | _, .error e => return some e
+      -- Broken trees.
+      let drop (keep : TypedSource.WrittenPart → Bool) := mapParts fun p => if keep p then some p else none
+      let noParens := drop fun | .parens _ => false | _ => true
+      let noDeclared := drop fun | .declaredType .. => false | _ => true
+      let noParams := drop fun | .param .. => false | _ => true
+      let adjusted := mapParts fun
+        | .param n (.mk (.array e _) _ w) a st l sp => some (.param n (.mk (.pointer e) {} w) a st l sp)
+        | .param n (.mk (.function f) _ w) a st l sp => some (.param n (.mk (.pointer (.mk (.function f) {} none)) {} w) a st l sp)
+        | p => some p
+      let notStatic := mapParts fun | .param n q a _ l sp => some (.param n q a false l sp) | p => some p
+      let renamed := mapParts fun | .param (some _) q a st l sp => some (.param (some "zz") q a st l sp) | p => some p
+      let unqualified := mapParts fun | .param n q a st l sp => some (.param n q a.unqual st l sp) | p => some p
+      let mut broken : Array (String × (TypedSource.Program → TypedSource.Program) × String) :=
+        contexts.map fun (src, _) => (src, noParens, "declarator parentheses")
+      broken := broken ++ #[
+        (issue, noDeclared, "typedef name 'U'"), (issue, noDeclared, "typedef name 'T'"),
+        (objects, noDeclared, "typedef name 'U'"), (objects, noDeclared, "typedef name 'T'"),
+        ("void f(int x);\n", noParams, "parameter 'x'"),
+        ("void f(int []);\n", noParams, "parameter declared as an array"),
+        ("int n = sizeof(void (*)(int g(void)));\n", noParams, "parameter 'g' declared as a function"),
+        ("int f(int a[]) { return a[0]; }\n", noParams, "parameter 'a' declared as an array"),
+        ("void f(int a[]);\n", adjusted, "parameter 'a' declared as an array"),
+        ("void f(int g(void));\n", adjusted, "parameter 'g' declared as a function"),
+        ("void f(int a[static 2]);\n", notStatic, "parameter 'a' declared as an array with 'static'"),
+        ("void f(int x);\n", renamed, "parameter 'x'"),
+        ("void f(const int);\n", unqualified, "parameter, with its qualifiers"),
+        ("void f(int *const);\n", unqualified, "parameter declared as a pointer, with its qualifiers"),
+        ("void f(int a[const 2]);\n", unqualified, "parameter 'a' declared as an array, with its qualifiers"),
+        ("int n = sizeof(void (*)(volatile int));\n", noParams, "parameter, with its qualifiers"),
+        (asm, drop fun | .text "asm" .. => false | _ => true, "asm label")]
+      for (src, f, k) in broken do
+        match brokenGaps src f with
+        | .error e => return some s!"{src}: {e}"
+        | .ok gs => if !gs.contains k then return some s!"{src}: found {gs}, not {k}"
+      -- Trees of sources of the same tokens' shape without the construct.
+      let cases := #[
+        (issue, issue.replace "void f(int (*)(U), int (*)(T));" "void f(int (*)(U), int (*)(U));", "typedef name 'T'"),
+        ("int *p;\n", "int  p;\n", "pointer declarator"),
+        ("int a[2];\n", "int a   ;\n", "array declarator"),
+        ("int f(void);\n", "int f      ;\n", "function declarator"),
+        ("int n = sizeof(int *);\n", "int n = sizeof(int const);\n", "pointer declarator"),
+        ("void f(void) { (void)(int *)0; }\n", "void f(void) { (void)(int const)0; }\n", "pointer declarator"),
+        ("struct s { int *m; };\n", "struct s { int  m; };\n", "pointer declarator"),
+        ("void f(int (*g)(void));\n", "void f(int (*g)      );\n", "function declarator"),
+        ("int x;\n", "int  ;\n", "declared identifier 'x'"),
+        ("struct s { int a; int m; };\n", "struct s { int a; int  ; };\n", "declared identifier 'm'"),
+        ("void f(void) { int x; }\n", "void f(void) { int  ; }\n", "declared identifier 'x'")]
+      for (a, b, k) in cases do
+        match coverageGaps a b with
+        | .error e => return some s!"{a}: {e}"
+        | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
+      return none }
+
 /-- The argument of GCC's `assume` attribute is kept, typed (#520), and
 lowering drops it: the AST of each program is the AST of the program with
 the argument replaced by `1` (padded, so that the positions after it are
@@ -2780,6 +2938,6 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

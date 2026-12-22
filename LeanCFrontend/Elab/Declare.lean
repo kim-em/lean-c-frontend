@@ -304,6 +304,29 @@ def declaredAt (t : DeclTokens) (dl : Ast.DeclLoc) : ElabM Ast.DeclLoc := do
   modify fun st => { st with declScopes.digests := digests }
   return { dl with provenance := some pv }
 
+/-- Whether the type `q`, below its outermost typedef name (none: it has
+none), was written with a typedef name: the walk stops at a typedef name,
+whose type's names its own declaration wrote. -/
+partial def writtenBelow (q : QualType) : Bool :=
+  q.written.isNone && match q.ty with
+    | .pointer p | .array p _ => p.written.isSome || writtenBelow p
+    | .function (.mk r ps _ _) => (r :: ps).any fun p => p.written.isSome || writtenBelow p
+    | _ => false
+
+/-- Keep the type a declaration of an object or a function declares, as
+written, when it has a typedef name its `Ast.DeclLoc.spelling` does not
+record, below the outermost ones (`TypedSource.WrittenPart.declaredType`,
+#524): `q`, the declaration's type, `function`, whether it declares a
+function, which the spelling records the result's and each parameter's
+outermost names of. -/
+def keepDeclaredType (q : QualType) (function : Bool) (pos : SrcPos) (dt : DeclTokens) : ElabM Unit := do
+  let below := match function, q.ty with
+    | true, .function (.mk r ps _ _) => (r :: ps).any writtenBelow
+    | _, _ => writtenBelow q
+  -- (In an argument of `assume`, the entity does not get the declaration:
+  -- its type is kept whatever its names, `State.declaredTypesAll`.)
+  if below || (← get).declaredTypesAll then keepWritten (.declaredType q pos (.ofPair dt.name dt.name))
+
 /-- The storage-class specifier of a declaration, as `DeclLoc` records it. -/
 def declStorage (s : Specs) : Ast.DeclStorage :=
   match s.storage with
@@ -726,6 +749,10 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     { loc := pos, scope := if file then .file else .block,
       status := if isDefinition then .definition else .declaration, storage := declStorage s,
       gnuAligned := a.aligned, spelling := .ofFunction ft written }
+  -- (Through a typedef name of function type, `F f;`, the names below it
+  -- are the typedef's.)
+  if written.isNone || (← get).declaredTypesAll then
+    keepDeclaredType (.mk (.function ft) {} written) true pos dt
   -- The prior declaration is found by name only: a declaration of another
   -- name with the same assembler name declares an entity of its own
   -- (`resolveSymbols`).
@@ -1053,6 +1080,7 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
   let dl ← declaredAt dt <| withAlignSpecs
     { loc := pos, scope := if file then .file else .block, status, storage := declStorage s,
       spelling := .ofObject t } s a
+  keepDeclaredType t false pos dt
   -- A libc builtin called earlier made `name` a function (`externCall`).
   if (file || s.storage == some .extern) && (← get).builtinProtos.contains name then
     fail pos "decl.conflicting-types" s!"'{name}' is declared as an object, but its builtin '__builtin_{name}' was called as a function"

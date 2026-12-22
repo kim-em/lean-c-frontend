@@ -701,11 +701,16 @@ it is on (as in GCC: `__attribute__((assume (u))) int y = 0;` declares
 def keepAssumeArg (index : Nat) (x : ElabM AExpr) : ElabM Unit := do
   let keep : ElabM Unit := do
     let s0 ← get
-    let (r, c1?) ← typedOnlyWith do
+    -- (The declarations in it are kept as written, `State.declaredTypesAll`.)
+    modify fun s => { s with declaredTypesAll := true }
+    let (r, c1?) ← tryCatch (typedOnlyWith do
       let r ← x
-      return (r, (← get).fn)
+      return (r, (← get).fn)) fun e => do
+        modify fun s => { s with declaredTypesAll := s0.declaredTypesAll }
+        throw e
     modify fun s =>
       { s with extUses := s0.extUses, addrTaken := s0.addrTaken, protoParams := s0.protoParams,
+               declaredTypesAll := s0.declaredTypesAll,
                globals := s0.globals, functions := s0.functions, redeclarations := s0.redeclarations,
                fn := match s.fn, c1? with
                  | some c, some c1 =>
@@ -2574,7 +2579,10 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
   | .name l n _, .name ai =>
     return { name := some (n, l.pos), type := t, attrs := ai, nameNoreturns := ai.noreturns.size }
   | .abstract, _ => return { name := none, type := t }
-  | .paren _ _ d, .paren ai pas dp =>
+  | .paren l _ d, .paren ai pas dp =>
+    -- The parentheses, which only group the declarator: the type does not
+    -- keep them (`TypedSource.WrittenPart.parens`, #524).
+    keepWritten (.parens #[.ofPair l.first l.last])
     -- A `mode` at the start of a parenthesised declarator applies to the
     -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
     -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
@@ -2817,6 +2825,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         if let some ns := d.krNames then
           if !ns.isEmpty then
             error dpos "decl.identifier-list" "parameter names (without types) in a function declaration"
+        let declared := d.type
         -- `mode` gives the parameter its type before the adjustment, as in
         -- GCC (`double x __attribute__((mode(SF)))` is a `float`).
         let d := { d with type := ← applyMode d.type d.attrs.modes }
@@ -2832,6 +2841,12 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           | some p => makeAtomic adj p
           | none => pure adj
         let adj ← if adjusts then applyMayAlias adj d.attrs.mayAlias else pure adj
+        -- The declaration as written: its identifier, which only a
+        -- definition's parameter is an object for, its type before the
+        -- adjustment, and its qualifiers, which the function type does not
+        -- keep (`TypedSource.WrittenPart.param`, #524).
+        if d.name.isSome || (declared.ty matches .array .. | .function _) || adj.quals.cvr != ({} : Quals) then
+          keepWritten (.param (d.name.map (·.1)) declared adj d.arrayStatic l.pos (.ofPair l.first l.last))
         if let some (nm, p) := d.name then
           if (← lookupOrdinaryHere nm).isSome then
             error p "decl.redeclared" s!"redefinition of parameter '{nm}'"

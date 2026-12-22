@@ -808,6 +808,11 @@ structure State where
   does not hold (`TypedSource.WrittenPart`), in the order typing made
   them, as `constExprs`. -/
   writtenParts : Array TypedSource.WrittenPart := #[]
+  /-- Typing the argument of an `assume` attribute (`keepAssumeArg`), whose
+  declarations of objects and functions the entities do not get: the type
+  each declares is kept as written whatever its typedef names
+  (`TypedSource.WrittenPart.declaredType`, #524). -/
+  declaredTypesAll : Bool := false
   /-- The `gnu_inline` definitions a later definition replaced
   (`TypedSource.Program.replacedFunctions`), each as it was before the
   later one was declared, with the index of the first token of its body,
