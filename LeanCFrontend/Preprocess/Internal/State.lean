@@ -242,6 +242,9 @@ structure FileState where
   key : String
   delta : Int := 0
   sys : Bool := false
+  /-- The physical line from which `delta`, `fid` and `sys` hold: the line
+  after the last `#line` directive or line marker (1 without one). -/
+  mapLine : Nat := 1
   /-- Index of the search directory where the file was found. -/
   dirIdx : Option Nat := none
   /-- With `Config.track`: the index of the file's bytes among the sources
@@ -252,6 +255,23 @@ structure FileState where
   kind : FileKind := .include
   /-- This reading of the file, a number of its own (`St.trackIncls`). -/
   inst : Nat := 0
+  deriving Inhabited
+
+/-- A presumed file that the text is presumed to be included from, and so
+returns to (#538): GCC keeps one chain of these, which an `#include` and a
+line marker with flag 1 extend (with the includer's presumed file, at the
+line after the directive), a line marker with flag 2 shortens (only when it
+names the file at the end of the chain), and the end of an included file
+shortens too, resuming the includer at the end of the chain, wherever line
+markers have left it. -/
+structure Includer where
+  fid : Nat
+  sys : Bool
+  /-- The presumed line the text returns to. -/
+  line : Nat
+  /-- `<command-line>`, the includer of a `-include` file: returning to it
+  goes on at the main file's first line. -/
+  cmdLine : Bool := false
   deriving Inhabited
 
 /-- The parameters of `#embed` (C23 6.10.4.2 to 6.10.4.5). -/
@@ -298,6 +318,9 @@ structure Cold (ω : Type) where
   pushed : HashMap String (Array (Option Macro)) := {}
   answers : HashMap String (Option Int) := {}
   baseFile : String := ""
+  /-- The presumed includers of the text being read, innermost last
+  (`Includer`). -/
+  includers : Array Includer := #[]
   deriving Inhabited
 
 /-- The provenance being recorded (`St.tr`, with `Config.track`), apart
@@ -410,6 +433,7 @@ structure St (ω : Type) where
 @[inline] def St.pushed (st : St ω) : HashMap String (Array (Option Macro)) := st.cold.pushed
 @[inline] def St.answers (st : St ω) : HashMap String (Option Int) := st.cold.answers
 @[inline] def St.baseFile (st : St ω) : String := st.cold.baseFile
+@[inline] def St.includers (st : St ω) : Array Includer := st.cold.includers
 @[inline] def St.trackCols (st : St ω) : Array Nat := st.tr.trackCols
 @[inline] def St.trackExps (st : St ω) : Array Nat := st.tr.trackExps
 @[inline] def St.trackSpellFiles (st : St ω) : Array Nat := st.tr.trackSpellFiles

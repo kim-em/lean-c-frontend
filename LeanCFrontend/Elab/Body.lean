@@ -139,12 +139,14 @@ recorded as the choice. (`convertAssign` to `long` gives no other result:
 `a`, or `conv` of `a`, or a failure; were it another, the call would be
 `a`, as for `a` itself.) With `hint`, the hint `b`, converted to `long`
 (`bv`), is evaluated before `a`, and the call keeps its sequence points
-(`BuiltinLowering.sequencedArg`); with `seq` alone, the hint is dropped
-but the sequence points are kept; otherwise the call is `a`. -/
-def expectCall (n : String) (a b bv v : AExpr) (seq hint : Bool) : AExpr :=
+(`BuiltinLowering.sequencedArg`), or after `a` with the temporary `temp`
+that holds `a`'s value (AArch64, #538); with `seq` alone, the hint is
+dropped but the sequence points are kept; otherwise the call is `a`. -/
+def expectCall (n : String) (a b bv v : AExpr) (seq hint : Bool)
+    (temp : Option TypedSource.LocalDecl := none) : AExpr :=
   let (as, un) := if hint then (#[a, bv], #[]) else (#[a], #[b])
   let mk (c : Option (Ast.ConvKind × Bool × Bool)) : TypedSource.BuiltinLowering :=
-    if seq || hint then .sequencedArg c else .arg c
+    if seq || hint then .sequencedArg c temp else .arg c
   if v.ty == a.ty && v.cat == a.cat then builtinCallE n as un (mk none) a.ty .rvalue a.loc else
   match v with
   | .mk (.conv k _ f fa _) t c l _ => builtinCallE n as un (mk (some (k, f, fa))) t (if seq || hint then .rvalue else c) l
@@ -188,6 +190,40 @@ where
     | .paren x _ | .generic _ x _ _ _ => viaBuiltin x
     | .builtinCall .. => true
     | _ => false
+
+/-- The automatic objects (`.var (.local n)`) that `e` names, each with
+the number of times it is named and the number of times it is read (the
+operand of an lvalue conversion): a name used otherwise is written, or its
+address taken. The `volatile` ones are left out with `volatile := false`.
+-/
+def localUses (e : AExpr) (volatile : Bool := true) : Std.HashMap String (Nat × Nat) :=
+  TypedSource.foldSrcE (kept := false) (fun acc x =>
+      match x.ownNode with
+      | .var (.local n) =>
+        if !volatile && x.ty.quals.volatile then acc
+        else acc.alter n fun | some (k, r) => some (k + 1, r) | none => some (1, 0)
+      | .conv .lvalue y _ _ _ =>
+        match y.node with
+        | .var (.local n) =>
+          if !volatile && y.ty.quals.volatile then acc
+          else acc.alter n fun | some (k, r) => some (k, r + 1) | none => some (0, 1)
+        | _ => acc
+      | _ => acc) (fun acc _ => acc) {} e
+
+/-- Whether GCC for AArch64 (15, as a black box, at `-O0` to `-O3`) may
+read an object of the value `e` of `__builtin_expect (e, c)` after the
+hint `c` has written it (#538). It evaluates `e` first, then `c`, as the
+arguments of a call, and takes `e`'s value then, except that the value of
+an automatic object that is not `volatile` and whose address the function
+does not take (anywhere: typing does not know yet), when GCC folds `e` to
+it (`w`, `w = 3`, `++w`, `(g, w)`, `(unsigned long) w` of a `long w`, but
+not `w += 1`), is read at the call, after `c`. Such an object `c` cannot
+write but by name, so the order matters only when `c` names an automatic
+object `e` names, other than to read it (to write it, or take its
+address): such a call is refused on AArch64. -/
+def expectReadsLate (e c : AExpr) : Bool :=
+  let es := localUses e (volatile := false)
+  (localUses c).fold (init := false) fun acc n (k, r) => acc || (k > r && es.contains n)
 
 /-- Whether `e` has a `__builtin_constant_p` call, whose value GCC folds
 at one optimisation level and not at another. -/
@@ -1342,8 +1378,10 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
     | "__builtin_expect" =>
       if h : args.size = 2 then
         -- `long __builtin_expect(long, long)`: the value of the first
-        -- argument, converted to `long` (#400). GCC evaluates the hint
-        -- first, then the value, with a call's sequence points, unless it
+        -- argument, converted to `long` (#400). GCC evaluates the hint and
+        -- the value in the order of a call's arguments (the hint first on
+        -- x86-64, the value first on AArch64, #538), with a call's sequence
+        -- points, unless it
         -- folds the value to a constant, when it drops the hint
         -- (`expectOpaque`). Without side effects the call is the value; a
         -- hint without side effects is dropped; one with side effects is
@@ -1370,7 +1408,20 @@ partial def call (pos : SrcPos) (fn : Syntax.Expr) (args : Array Syntax.Expr) : 
           profileCheck pos .stmtExpr "a __builtin_expect whose operands have side effects (a statement expression in the AST)"
         -- (Lowering drops an expected value it does not evaluate, `dropped`.)
         if !hint then dropped b
-        return expectCall n a b bv v seq hint
+        -- GCC for AArch64 evaluates the value first, then the hint (#538):
+        -- the value is held in a temporary, which lowering makes
+        -- (`TypedSource.BuiltinLowering.sequencedArg`).
+        let temp ← if !(hint && (← target).isAArch64) then pure none else do
+          if expectReadsLate a b then
+            fail pos "unsupported.builtin-expect"
+              "__builtin_expect with a hint that writes an automatic object its value reads is not supported on AArch64 (GCC reads the object before or after the hint, depending on whether its address is taken anywhere in the function)"
+          let name ← freshTemp .stmtExprValue
+          let ty := intType .long
+          let al := (typeAlign? (← get) ty.ty).getD 1
+          -- In the function's list only: the statement expression lowering
+          -- makes lists it.
+          some <$> addLocal { name, type := ty, align := al, loc := pos } (inBlock := false)
+        return expectCall n a b bv v seq hint temp
       else fail pos "expr.builtin-args" "__builtin_expect takes two arguments"
     | "__builtin_constant_p" =>
       if h : args.size = 1 then

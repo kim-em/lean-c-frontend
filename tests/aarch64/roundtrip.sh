@@ -41,7 +41,12 @@ fi
 # they are not lock-free (PLAN.md, Expressions), and the output runs.
 # x87_*.c: the x87 extended format of long double on x86-64 (their bytes
 # and limits; binary128 has its own tests, tests/ldbl128/run.sh).
-declare -A EXCLUDED=([interp/progs/atomic_libatomic.c]="misaligned atomic accesses, which GCC's code does not survive on AArch64")
+# builtin_expect_hint_locals.c: __builtin_expect of the value of an
+# automatic object with a hint that writes the object or takes its address,
+# which the frontend refuses on AArch64 (#538: GCC reads the object before
+# or after the hint as the function takes its address or not).
+declare -A EXCLUDED=([interp/progs/atomic_libatomic.c]="misaligned atomic accesses, which GCC's code does not survive on AArch64"
+  [interp/progs/builtin_expect_hint_locals.c]="__builtin_expect of an automatic object's value with a hint that writes the object, refused on AArch64 (#538)")
 for x in "$ROOT"/tests/interp/progs/x87_*.c; do
   EXCLUDED[interp/progs/${x##*/}]="x87 extended long double (x86-64 only)"
 done

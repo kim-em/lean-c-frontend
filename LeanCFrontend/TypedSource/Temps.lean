@@ -76,7 +76,8 @@ def ExprNode.anyDecl (p : LocalDecl → Bool) : ExprNode → Bool
     Expr.anyDecl p a || Expr.anyDecl p b || Expr.anyDecl p d
   | .builtinCall _ args _ l =>
     match l with
-    | .arg _ | .sequencedArg _ | .libCall .. => args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
+    | .arg _ | .sequencedArg _ none | .libCall .. => args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
+    | .sequencedArg _ (some d) => p d || args.attach.any fun ⟨x, _⟩ => Expr.anyDecl p x
     | .atomic a => AtomicLowering.anyDecl p a
     | _ => false
   | .atomicCompound _ _ _ a | .atomicOp a => AtomicLowering.anyDecl p a

@@ -359,6 +359,61 @@ def returned? (p : Program) (fn : String) : Option Expr :=
     | .ret (some e) => some e
     | _ => none
 
+/-- `__builtin_expect (e, c)` with a hint that has side effects, on each
+target (#538): GCC for x86-64 evaluates the hint first, then the value,
+`({ (void) c; e; })`; GCC for AArch64 the value first, into a temporary
+the statement expression lists, `({ long t; t = e; (void) c; t; })`, but
+reads an automatic object of the value at the call, or not, as the
+function takes its address, so that a hint that writes one is refused
+there. -/
+def expectOrderTests : List TestCase :=
+  let a64 := Target.aarch64_linux
+  let pre := "long k, g; long mark(long x); "
+  let src := pre ++ "long f(void) { return __builtin_expect(mark(g), mark(k)); }"
+  -- The statements of the statement expression `f` returns.
+  let kind (s : Stmt) : String := match s with
+    | .init n _ => s!"init {n}"
+    | .expr x => if (x.node matches .conv .toVoid ..) then "void" else "expr"
+    | _ => "other"
+  let readsLocal (v : Expr) : Bool := match v.node with
+    | .conv .lvalue x _ _ _ => (x.node matches .var (.local _))
+    | _ => false
+  let stmts (tg : Target) : Option (Array String × Array String × Bool) :=
+    match returned? (elabC src "gnu17" tg).1 "f" with
+    | some e => match e.node with
+      | .stmtExpr ls ss (some v) => some (ls, ss.map kind, readsLocal v)
+      | _ => none
+    | none => none
+  let ok (tg : Target) (body : String) := errorIds (elabC (pre ++ body) "gnu17" tg).2
+  let local_ := "long f(void) { long w = 7; return __builtin_expect(w, (w = 9, 1L)); }"
+  let refused := ["unsupported.builtin-expect"]
+  [checkEq "x86-64: the hint, then the value" (stmts .x86_64_linux) (some (#[], #["void"], false)),
+   checkEq "aarch64: the value into a temporary, then the hint"
+     (stmts a64) (some (#["__stmt_expr_value.0"], #["init __stmt_expr_value.0", "void"], true)),
+   checkEq "aarch64: a hint that writes the automatic object of the value is refused"
+     (ok a64 local_) refused,
+   checkEq "aarch64: also through an assignment and a comma"
+     (ok a64 "long f(void) { long w = 7; return __builtin_expect((g, w = 3), w++); }") refused,
+   checkEq "aarch64: also through a cast GCC folds away (Codex review)"
+     (ok a64 "long f(void) { long w = 7; return __builtin_expect((unsigned long)w, ({ w = 20; 1L; })); }")
+     refused,
+   checkEq "aarch64: also a hint that takes its address"
+     (ok a64 "long *p; long f(void) { long w = 7; return __builtin_expect(w, (p = &w, 1L)); }") refused,
+   checkEq "aarch64: also a parameter"
+     (ok a64 "long f(long long w) { return __builtin_expect(w, w--); }") refused,
+   checkEq "x86-64: a hint that writes the automatic object of the value is accepted"
+     (ok .x86_64_linux local_) [],
+   checkEq "aarch64: a hint that does not write the automatic object of the value is accepted (Codex review)"
+     (ok a64 "long f(long w) { return __builtin_expect(w, k++) + __builtin_expect((g, w = 3), k++); }") [],
+   checkEq "aarch64: a hint that only reads it is accepted"
+     (ok a64 "long f(long w) { return __builtin_expect(w, k += w); }") [],
+   checkEq "aarch64: a hint that writes a static object of the value is accepted"
+     (ok a64 "long f(void) { return __builtin_expect(g, g++); }") [],
+   checkEq "aarch64: a hint that writes a volatile automatic object of the value is accepted"
+     (ok a64 "long f(void) { volatile long w = 7; return __builtin_expect(w, w++); }") [],
+   checkEq "aarch64: without side effects in the hint, the value of an automatic object is accepted"
+     (ok a64 "long f(void) { long w = 7; return __builtin_expect(w++, 1); }") []]
+
 /-- Reads of `constexpr` bit-field members are constants of GCC's types of
 the fields (the declared type, a standard type of the field's width, or
 `IntKind.bits`), so the integer constant expressions that contain them are
@@ -1950,6 +2005,7 @@ def suites : List (String × List TestCase) :=
    ("named constants", constexprTests), ("constexpr bit-fields", constexprBitFieldTests),
    ("integer types of widths in the checker", bitsCheckTests), ("bit-field promotion", bitFieldTests),
    ("parameter types", paramTests), ("va_list operands", vaListTests),
+   ("__builtin_expect's order on each target", expectOrderTests),
    ("the va_list composite", vaListCompositeTests),
    ("variably modified statics", vmStaticTests), ("file-scope asm", fileAsmTests),
    ("type queries and identity casts", typeQueryTests), ("VLA pointer updates", vmPtrUpdateTests), ("embedder builtins", builtinTests),

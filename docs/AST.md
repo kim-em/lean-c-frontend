@@ -4227,12 +4227,14 @@ dialects, under `__extension__` and in system headers;
 `parse.variadic-without-named` otherwise, as GCC's `-pedantic-errors`;
 #389), whose arguments a GNU dialect reads after `__builtin_va_start(ap,
 0)` (above). `__builtin_expect(e, c)` is
-`e` converted to `long`, as GCC (14, as a black box, at `-O0` to `-O3`,
-on x86-64 and AArch64) computes it, keeping the evaluation of the hint `c`
-and the sequence points of a call where GCC has them (#400). GCC evaluates
-`c` first, then `e`, as the arguments of a call, unless it folds `e` to a
-constant, when it drops `c`, side effects and all (`__builtin_expect (1,
-k++)` leaves `k`, even at run time). So the call is:
+`e` converted to `long`, as GCC (14 and 15, as a black box, at `-O0` to
+`-O3`, on x86-64 and AArch64) computes it, keeping the evaluation of the
+hint `c` and the sequence points of a call where GCC has them (#400). GCC
+evaluates `c` and `e` as the arguments of a call, in the target's order
+(#538): `c` first, then `e`, on x86-64, and `e` first, then `c`, on
+AArch64, unless it folds `e` to a constant, when it drops `c`, side
+effects and all (`__builtin_expect (1, k++)` leaves `k`, even at run
+time). So the call is:
 - `e` (converted), when neither `e` nor `c` has side effects, or `e` is an
   integer constant expression (and has no `__builtin_constant_p`, whose
   value GCC folds differently at different optimisation levels): `c` is
@@ -4252,6 +4254,19 @@ k++)` leaves `k`, even at run time). So the call is:
   (__builtin_expect (j, 0), k++)` is refused: GCC folds it, and leaves `k`);
   `__builtin_expect (v (), (hint = 1, 1L))` sets `hint`, and
   `__builtin_expect (j++, j++)` gives `j`'s value after one increment;
+  on AArch64, `({ long t; t = e; (void) c; t; })` instead, `t` a
+  temporary (`__stmt_expr_value.N`) that the statement expression lists:
+  `e` first, into `t`, and `__builtin_expect (j++, j++)` gives `j`'s value
+  before the increments. GCC for AArch64 reads an automatic object that
+  is not `volatile`, in a value it folds to the object (`w`, `w = 3`,
+  `++w`, `(g, w)`, `(unsigned long) w` of a `long` `w`, but not `w += 1`),
+  before `c` when the function takes the object's address (anywhere, also
+  after the call) and after `c` otherwise, which typing does not know yet;
+  the order matters only when `c` writes the object or takes its address,
+  so such a hint, of a value that reads an automatic object that is not
+  `volatile`, is refused there (`unsupported.builtin-expect`), and
+  `__builtin_expect (w, k++)` is not;
+  (`unsupported.builtin-expect`);
 - refused otherwise (`unsupported.builtin-expect`): a hint with side
   effects of a value that GCC may fold to a constant without it being an
   integer constant expression (`j * 0`, `0 && f ()`, a `const` object,
@@ -6836,7 +6851,8 @@ constructors, with the same fields and meaning, and in addition:
   `sequencedArg`, the same as the value of a statement expression with no
   objects whose statements evaluate the other arguments, `(void) b`, in
   order (`__builtin_expect` with side effects, *Builtins*), the node that
-  `Expr.node` stops at;
+  `Expr.node` stops at, or, with a temporary (`temp`, AArch64), of one
+  that evaluates the first argument into the temporary first;
   `intConst` and `floatConst`, a constant; `libCall`, the call of the
   library function `fn` (a reference to it) with the arguments, `declared` being the type
   of its declaration and `called` the builtin's prototype (through a
@@ -7686,7 +7702,9 @@ which `tests/json/run.sh` checks is up to date):
 - the kind `builtinCall`, with members `name`, `args`, `unevaluated` and
   `lowering`, an object of `kind` `arg`, `conv` (with `convKind`,
   `fromCast` and `fenvAccess`), `sequencedArg`, `sequencedConv` (with
-  `convKind`, `fromCast` and `fenvAccess`), `intConst` (with `value`), `floatConst`
+  `convKind`, `fromCast` and `fenvAccess`), `valueFirstArg` and
+  `valueFirstConv` (the same, with `temp`, the temporary's declaration,
+  #538), `intConst` (with `value`), `floatConst`
   (with `bits`), `libCall` (with `fn`, a variable reference, `declared` and `called`)
   or `atomic` (with `value`, an atomic
   operation);

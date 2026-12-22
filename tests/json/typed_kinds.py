@@ -421,6 +421,10 @@ int f(int n, ...) {
 __builtin_va_list get(void);
 void g(__builtin_va_list d) { __builtin_va_copy(d, get()); }
 """),
+    ("expect-value-first", ["-std=gnu17", "--target=aarch64-linux"], """\
+long k, g;
+long f(int x) { return __builtin_expect(g, k++) + __builtin_expect(x, k++); }
+"""),
     ("atomics", ["-std=gnu17"], """\
 __extension__ typedef unsigned __int128 u128;
 _Atomic u128 x;
@@ -554,8 +558,12 @@ int f(int n, int (*a)[n]) {
 
 # The kinds an input for the second target alone makes, which a host
 # without its cross compiler ($AARCH64_CC) cannot check: a va_list
-# rvalue, a structure there.
-SKIPPED_MAKE = {"va-list-copy": {("nodeKind", "vaListCopy")}}
+# rvalue, a structure there; __builtin_expect's value held in a
+# temporary before a hint with side effects, as GCC for AArch64 evaluates
+# it (#538).
+SKIPPED_MAKE = {"va-list-copy": {("nodeKind", "vaListCopy")},
+                "expect-value-first": {("wNode/builtinCall", "valueFirstArg"),
+                                       ("wNode/builtinCall", "valueFirstConv")}}
 
 
 # The kinds of the encoder that typing does not make, and why: each is

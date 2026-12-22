@@ -116,6 +116,7 @@
 # #524: tests/json/declarators.c, new in #524, added with main's binary at 4f14a054, in the lcf-aarch64 container
 # #527: tests/json/designators.c, new in #527, added with main's binary at 41233f62, in the lcf-aarch64 container
 # #533: added with the branch's binary: tests/aarch64/guest_preload.c, which tests/cpp/agree.sh elaborates (gnu17, no flags: its base configuration), gives a7f1831's output byte for byte (one diagnostic, unsupported.attribute for 'constructor'), on both targets; tests/json/compound_empty.c, new, gives main's (872aab86) output byte for byte in each of its configurations
+# #538: on AArch64 __builtin_expect with a hint now evaluates its value first, into a temporary (GCC's order there); builtin_shadow_sysheader_definition.c's marker no longer uses flag 2
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1774,8 +1775,8 @@ tests/emitc/progs/bitfields.c 80b6ce5ca8fa8108cd6383a6751b138d85727440145d5b94bc
 tests/emitc/progs/bitfields.c@-std=gnu17,--erase-enums 80b6ce5ca8fa8108cd6383a6751b138d85727440145d5b94bc6a96566fbc300d host
 tests/emitc/progs/block_statics.c 5899c8ab1ca2662e3b1ea8405760cb0ec13450fa243f9bdd2491eefeac253a84 host
 tests/emitc/progs/block_statics.c@-std=gnu17,--erase-enums 5899c8ab1ca2662e3b1ea8405760cb0ec13450fa243f9bdd2491eefeac253a84 host
-tests/emitc/progs/builtin_expect_sequenced.c e1fe0d3edba1236872428c8d8026f476f74294b360c5b823c88d42794d71899c host
-tests/emitc/progs/builtin_expect_sequenced.c@-std=gnu17,--erase-enums e1fe0d3edba1236872428c8d8026f476f74294b360c5b823c88d42794d71899c host
+tests/emitc/progs/builtin_expect_sequenced.c 57b8707f5f7810c25971544597d0f190b503804aba60baaa8b80cec165891d46 host
+tests/emitc/progs/builtin_expect_sequenced.c@-std=gnu17,--erase-enums 57b8707f5f7810c25971544597d0f190b503804aba60baaa8b80cec165891d46 host
 tests/emitc/progs/builtin_expect_sequenced.c@-std=gnu17,--reject=stmt-expr 0c920b911ec757210c16e90809f5319a1db2c58beeb9f3a9059e5aa6d40200e7 host
 tests/emitc/progs/builtin_spelt_collide.c 1597513c34dde499fae9e7711e1e473ee30404ac19d3856c010a316da714a808 host
 tests/emitc/progs/builtin_spelt_collide.c@-std=gnu17,--erase-enums 1597513c34dde499fae9e7711e1e473ee30404ac19d3856c010a316da714a808 host
@@ -2356,8 +2357,8 @@ tests/interp/progs/builtin_chk_abort.c f9badbf3c7d5b65624eaa3adcfe9517746430691a
 tests/interp/progs/builtin_chk_abort.c@-std=gnu17,--erase-enums f9badbf3c7d5b65624eaa3adcfe9517746430691a6c3186c079bdc808bbe499c host
 tests/interp/progs/builtin_dynamic_object_size.c c5f7693eed7e87d8c6ca5de93a41931c99caeea6d4cd0b2207d6aef2cd14d0ba host
 tests/interp/progs/builtin_dynamic_object_size.c@-std=gnu17,--erase-enums c5f7693eed7e87d8c6ca5de93a41931c99caeea6d4cd0b2207d6aef2cd14d0ba host
-tests/interp/progs/builtin_expect_hint.c 6433af99fc733e4ddd6a402fc7008bfbee370c0baae937da1241a01d658c9dbe host
-tests/interp/progs/builtin_expect_hint.c@-std=gnu17,--erase-enums 6433af99fc733e4ddd6a402fc7008bfbee370c0baae937da1241a01d658c9dbe host
+tests/interp/progs/builtin_expect_hint.c 98710b8110cf206b199c63bf2b26971fb451a49fe32f44aba7963ba9784b2515 host
+tests/interp/progs/builtin_expect_hint.c@-std=gnu17,--erase-enums 98710b8110cf206b199c63bf2b26971fb451a49fe32f44aba7963ba9784b2515 host
 tests/interp/progs/builtin_libc_asm_label_other.c 88694c98f9495e5203a30a111ef1c0ca0242ead48f681e15873377db0c1c567d host
 tests/interp/progs/builtin_libc_asm_label_other.c@-std=gnu17,--erase-enums 88694c98f9495e5203a30a111ef1c0ca0242ead48f681e15873377db0c1c567d host
 tests/interp/progs/builtin_libc_defined_after.c adb8be96687207aad5b893893cb5f25babc9fa101fc0f7b97262d56f79f9d086 host
@@ -2370,8 +2371,8 @@ tests/interp/progs/builtin_shadow_atomics.c 1d3104a17609bca9e74265aed1a242b17756
 tests/interp/progs/builtin_shadow_atomics.c@-std=gnu17,--erase-enums 1d3104a17609bca9e74265aed1a242b1775645be9d3e6d136b5f6fa4139323d0 host
 tests/interp/progs/builtin_shadow_scopes.c a4a00ac74bb83b1e7f69488f54fad1ef016ac9c2cd0d2f7b417718b035a27d0f host
 tests/interp/progs/builtin_shadow_scopes.c@-std=gnu17,--erase-enums a4a00ac74bb83b1e7f69488f54fad1ef016ac9c2cd0d2f7b417718b035a27d0f host
-tests/interp/progs/builtin_shadow_sysheader_definition.c 708a94a0f166c588ea95b4465b2a62a6ddfaf476bb9e39efc16a1482413dbcf0
-tests/interp/progs/builtin_shadow_sysheader_definition.c@-std=gnu17,--erase-enums 708a94a0f166c588ea95b4465b2a62a6ddfaf476bb9e39efc16a1482413dbcf0
+tests/interp/progs/builtin_shadow_sysheader_definition.c 115eace2c409a296947dcf0c97e10de2594aecdfef14f3d48f5900a44ff07ec1
+tests/interp/progs/builtin_shadow_sysheader_definition.c@-std=gnu17,--erase-enums 115eace2c409a296947dcf0c97e10de2594aecdfef14f3d48f5900a44ff07ec1
 tests/interp/progs/builtin_shadow_trap_pointer.c eb7c2a285fe04294e5b0b1377e9d0a389c6745e4fb56969b8f2d8ba9f4b87a0a
 tests/interp/progs/builtin_shadow_trap_pointer.c@-std=gnu17,--erase-enums eb7c2a285fe04294e5b0b1377e9d0a389c6745e4fb56969b8f2d8ba9f4b87a0a
 tests/interp/progs/builtin_strcat_chk_unterminated.c b0617556ef1e2fc761a714327a6316fd2c00c4731404556c84487f9c1bb1174e host
