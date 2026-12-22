@@ -727,10 +727,12 @@ partial def addsMayAlias (old new : QualType) : Bool :=
 
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
-of function type (`F f;`). -/
+of function type (`F f;`). `resultAlign` is the alignment of its result
+type, when its declarator writes the function derivation
+(`Declared.resultAlign`; `Scope.resultAligns`). -/
 def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunType) (s : Specs)
-    (a : AttrInfo) (asmLabel : Option String) (isDefinition : Bool) (written : Option String := none) :
-    ElabM Nat := do
+    (a : AttrInfo) (asmLabel : Option String) (isDefinition : Bool) (written : Option String := none)
+    (resultAlign : Option Nat := none) : ElabM Nat := do
   let file ← atFileScope
   -- (The latest declaration of `name` with linkage is this one, not an
   -- implicit one: `State.implicitLast`.)
@@ -895,9 +897,21 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
         | some (.mk (.function pt) _ _) => pt
         | _ => f.type
       pure (respellFun (compositeFun st pv ft) (if isDefinition then ft else pv))
+    -- The alignment of a call's value: for a function with external
+    -- linkage, the visible prior declaration's, as GCC keeps its result
+    -- type (`L f (void); long f (void);` gives 16 for `typedef long L
+    -- __attribute__((aligned(16)))`, `long f (void); L f (void);` 8), and
+    -- else this one's (a block-scope `L f (void);` that is not visible
+    -- gives a later `long f (void);` nothing); for one with internal
+    -- linkage, this one's, as GCC keeps the latest result type there
+    -- (`static L f (void); static long f (void);` gives 8; #548).
+    let alignHere ← if hidden || f.linkage == .internal then pure resultAlign else do
+      if (← visibleLinkedType? name (.function idx)).isSome then visibleResultAlign? name idx
+      else pure resultAlign
     if (← lookupOrdinaryHere name) != some (.function idx) then
       bindOrdinary name (.function idx)
     setLinkedType name (.function idx) (.ofType (.function here))
+    setResultAlign name alignHere
     return idx
   | some (.global _) => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
   | _ =>
@@ -969,6 +983,8 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
           funAux := st.funAux.insert idx aux }
     bindOrdinary name (.function idx)
     setLinkedType name (.function idx) (.ofType (.function ft))
+    -- (Not known after a declaration the frontend made, `made`.)
+    setResultAlign name (if made.isSome then none else resultAlign)
     return idx
 
 /-- The `common` (`some true`) or `nocommon` (`some false`) attribute that

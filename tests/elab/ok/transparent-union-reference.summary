@@ -1,0 +1,4 @@
+composite #1 union u: size 8, align 8
+  a: int * at byte 0
+  b: long * at byte 0
+object p: union u *, external linkage, tentative definition, align 8

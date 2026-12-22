@@ -751,18 +751,35 @@ def keepAssumeArgs (H : Hooks) (args : AttrArgs) : ElabM Unit := do
   if let .exprs es := args then
     keepAttrArgs (es.mapIdx fun i e => ("assume", i, H.raw e))
 
+/-- The arguments of the attributes `attrs`, which GCC 14 ignores where
+they are, that it types there (`Syntax.ignoredAttrArgs`): typed by `raw`
+and kept as written, in one scope (`keepAttrArgs`), as GNU `assume`'s are
+(#548). -/
+def keepIgnoredAttrArgs (raw : Syntax.Expr → ElabM AExpr) (attrs : Array Syntax.Attribute) :
+    ElabM Unit := do
+  let x86 ← targetX86
+  let mut xs : Array (String × Nat × ElabM AExpr) := #[]
+  for a in attrs do
+    let .mk _ _ name _ _ := a
+    for (i, e) in ignoredAttrArgs a x86 do xs := xs.push (normAttrName name, i, raw e)
+  if !xs.isEmpty then keepAttrArgs xs
+
 /-- The attributes `attrs` before the tag of a structure, union or
 enumeration specifier without a body (`struct __attribute__ ((assume (1,
-2))) T *p;`), but for GNU `assume`, whose arguments GCC 14 types there
-(`keepAssumeArgs`) and which it then ignores, without counting them or
-warning (black-box tests, #520). -/
-def assumeOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) : ElabM (Array Syntax.Attribute) :=
-  attrs.filterM fun a => do
-    let .mk _ ns name args std := a
-    if normAttrName name == "assume" && (!std || ns == some "gnu" || ns == some "__gnu__") then
-      keepAssumeArgs H args
-      return false
-    return true
+2))) T *p;`), but for the GNU ones (`__attribute__`, and `[[gnu::assume]]`),
+which GCC 14 ignores there, silently, whatever they are, even when the
+definition follows (`struct __attribute__((packed)) T; struct T { char c;
+int i; };` is not packed, `struct __attribute__((hot (1))) T *p;` is
+accepted), typing their arguments (`keepIgnoredAttrArgs`: an undeclared
+name in `assume`'s or `fallthrough`'s is an error; black-box tests,
+#520, #548). -/
+def ignoredOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) :
+    ElabM (Array Syntax.Attribute) := do
+  let ignored (a : Syntax.Attribute) : Bool :=
+    let .mk _ ns name _ std := a
+    !std || (normAttrName name == "assume" && (ns == some "gnu" || ns == some "__gnu__"))
+  keepIgnoredAttrArgs H.raw (attrs.filter ignored)
+  return attrs.filter (!ignored ·)
 
 /-- Keep the identifier argument `name` (at `l`, the identifier's place)
 of the attribute `attr` as written, with the operators around the name
@@ -1443,6 +1460,11 @@ structure Declared where
   parameter list, which a function definition's body also sees (C11
   6.2.1p4). -/
   paramScope : Array (String × OrdBinding) × Array (String × TagBinding) := (#[], #[])
+  /-- For the same case, the alignment of the result type the declarator
+  derives the function from (`Quals.align`, 0 for none), which the
+  function type does not keep (`Scope.resultAligns`, #548); `none` for a
+  function type that the declarator does not derive (`F f;`). -/
+  resultAlign : Option Nat := none
   deriving Inhabited
 
 /-- Add the `noreturn`-related attributes `xs` of a part of the declarator
@@ -2043,7 +2065,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
   -- the type (GCC manual, "Type Attributes"). Those after the brace are
   -- processed after the members, whose declarations they may see.
   let kw := if isUnion then "union" else "struct"
-  let attrs0 ← if members.isSome then pure attrs0 else assumeOfTagReference H attrs0
+  let attrs0 ← if members.isSome then pure attrs0 else ignoredOfTagReference H attrs0
   let ai ← processAttrs H .composite attrs0
   let newIncomplete : ElabM CompositeId :=
     newComposite { tag, isUnion, members := #[], size := 0, align := 1, complete := false,
@@ -2364,7 +2386,7 @@ partial def memberNames (t : CType) : ElabM (Array String) := do
 partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bool) :
     ElabM CType := do
   let .mk attrs tag underlying enumerators trailing close := spec
-  let attrs ← if enumerators.isSome then pure attrs else assumeOfTagReference H attrs
+  let attrs ← if enumerators.isSome then pure attrs else ignoredOfTagReference H attrs
   let ai0 ← processAttrs H .enum attrs
   -- `may_alias` on an enumeration's definition: GCC 14 gives it to the
   -- type, but not to a pointer to the type formed before the definition
@@ -2813,7 +2835,8 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     warnTypeNoreturns ai.noreturns
     let r := { r with attrs := r.attrs.merge { ai with noreturns := #[] } }
     if isDirectName inner then
-      return { r with params := some infos, krNames := kr, paramScope := scope }
+      return { r with params := some infos, krNames := kr, paramScope := scope,
+                      resultAlign := some t.quals.align }
     return r
   | _, _ => fail default "internal.declarator" "internal error: a declarator typed as another"
 
@@ -2847,7 +2870,10 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
     ElabM (FunType × Array ParamInfo × Option (Array (String × SrcPos)) ×
       (Array (String × OrdBinding) × Array (String × TagBinding))) := do
   match ps with
-  | .empty =>
+  | .empty as =>
+    -- (GNU attributes alone there, which GCC 14 ignores, typing their
+    -- arguments, #548.)
+    keepIgnoredAttrArgs H.raw as
     -- C23: `()` is `(void)`.
     return (.mk ret [] false (← isC23), #[], none, (#[], #[]))
   | .identList names =>

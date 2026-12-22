@@ -2,6 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
+import LeanCFrontend.Syntax.Attr
 import LeanCFrontend.Syntax.Print
 import LeanCFrontend.TypedSource.Traverse
 
@@ -130,8 +131,10 @@ What the check leaves out, each counted by kind in the report
 (`Report.excluded`): the arguments of attributes whose arguments are not
 expressions of the program (`format (printf, 1, 2)`, `nonnull (1)`,
 `access (read_only, 1)`, `cleanup`'s, which typing refuses), and of
-statement attributes but `assume`, whose arguments typing types and keeps
-(`WrittenPart.attrExpr`, #520), the statements without an expression (a
+the attributes typing ignores (on a statement or a label, before the tag
+of a specifier without a body, alone in a parameter list) but those GCC
+types there, which typing keeps (`WrittenPart.attrExpr`, #520, #548:
+`assume`'s, and those of `Syntax.ignoredAttrArgs`), the statements without an expression (a
 label, `case`, `default`, a compound or null statement, `goto`, `break`,
 `continue`, `return;`, a `for` without a condition or a step), and the
 keywords and punctuation of statements, declarators and specifiers,
@@ -1678,7 +1681,7 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
     checkSpan "_Atomic (type name)" l (· == "atomicBase")
     typeNameIn t (((← read).ix.typesAt l).map View.ofType)
   | .struct _ (.mk _ attrs _ members trailing _) =>
-    for a in attrs do attr a
+    for a in attrs do if members.isNone then tagRefAttr a else attr a
     if let some ms := members then
       for m in ms do
         match m with
@@ -1719,7 +1722,7 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
         | .pragma .. => pure ()
     for a in trailing do attr a
   | .enum _ (.mk attrs _ u es trailing _) =>
-    for a in attrs do attr a
+    for a in attrs do if es.isNone then tagRefAttr a else attr a
     if let some u := u then
       -- (The underlying type, against its `typeName` part.)
       let .mk ul _ _ := u
@@ -1746,20 +1749,41 @@ partial def attr (a : Syntax.Attribute) (pointer : Bool := false) : M Unit := do
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
   | .none => pure ()
 
-/-- An attribute of a statement or a label: GNU `assume`'s and GNU
-`fallthrough`'s arguments, which typing types and keeps
-(`Elab.assumeArgs`, #520, #544), or the arguments of
-another, which typing does not type (GCC ignores them, but checks their
-number, `Elab.checkStmtAttrs`). -/
+/-- An attribute that typing ignores, typing the arguments GCC types
+(`Syntax.ignoredAttrArgs`, `Elab.keepIgnoredAttrArgs`, #548): those are
+checked, the others left out. (Those GCC knows on x86-64 only, which
+typing types there, are left out on every target.) -/
+partial def ignoredAttr (a : Syntax.Attribute) : M Unit := do
+  let .mk _ _ name args _ := a
+  let n := normAttr name
+  match args with
+  | .exprs xs =>
+    let typed := (LeanCFrontend.Syntax.ignoredAttrArgs a false).map (·.1)
+    for h : i in [0:xs.size] do
+      if typed.contains i then within s!"attribute '{n}'" (expr xs[i])
+      else exclude s!"argument of an ignored attribute ('{n}', not typed)"
+  | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
+  | .none => pure ()
+
+/-- An attribute before the tag of a structure, union or enumeration
+specifier without a body: a GNU one (and `[[gnu::assume]]`) is ignored
+(`Elab.ignoredOfTagReference`, #548), another one is as elsewhere. -/
+partial def tagRefAttr (a : Syntax.Attribute) : M Unit := do
+  let .mk _ ns name _ std := a
+  if !std || (normAttr name == "assume" && (ns == some "gnu" || ns == some "__gnu__")) then ignoredAttr a
+  else attr a
+
+/-- An attribute of a statement or a label: GNU `assume`'s arguments,
+which typing types and keeps (`Elab.assumeArgs`, #520), and those of the
+other GNU attributes that GCC types there, and ignores (`ignoredAttr`;
+`fallthrough`'s, #544, #548). -/
 partial def stmtAttr (a : Syntax.Attribute) : M Unit := do
-  let .mk _ _ name args std := a
+  let .mk _ _ _ args _ := a
   match args with
   | .exprs xs =>
     if isGnuAssume a then within "attribute 'assume'" do
       for x in xs do expr x
-    else if normAttr name == "fallthrough" && !std then within "attribute 'fallthrough'" do
-      for x in xs do expr x
-    else for _ in xs do exclude s!"argument of a statement attribute ('{normAttr name}', not typed)"
+    else ignoredAttr a
   | .tokens _ => exclude "arguments of a standard attribute kept as tokens"
   | .none => pure ()
 
@@ -1809,7 +1833,8 @@ partial def directDecl (dd : Syntax.DirectDecl) : M Unit := do
         declarator decl
         for a in pas do attr a
     | .identList _ => pure ()
-    | .empty =>
+    | .empty pas =>
+      for a in pas do ignoredAttr a
       -- (No `voidParam` inside `()`: C23's `()` is not `(void)`, #527.)
       count
       let r ← read

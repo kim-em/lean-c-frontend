@@ -245,8 +245,10 @@ inductive Params where
   | prototype (params : Array ParamDecl) (variadic : Bool)
   /-- A K&R identifier list (non-empty). -/
   | identList (names : Array (Loc × String))
-  /-- `()` -/
-  | empty
+  /-- `()`, or GNU attributes alone in the parentheses (`attrs`:
+  `int f (__attribute__((unused)));`), which GCC 14 takes as `()`, and
+  ignores, typing their arguments (#548). -/
+  | empty (attrs : Array Attribute)
 
 /-- A parameter declaration. `attrs` are the GNU attributes after the
 declarator (GCC accepts them there, as after an init-declarator). -/
@@ -338,7 +340,7 @@ instance : Inhabited Declarator := ⟨.mk #[] .abstract⟩
 instance : Inhabited TypeName := ⟨.mk default #[] default⟩
 instance : Inhabited Initializer := ⟨.list default #[]⟩
 instance : Inhabited Declaration := ⟨.mk default #[] #[]⟩
-instance : Inhabited Params := ⟨.empty⟩
+instance : Inhabited Params := ⟨.empty #[]⟩
 instance : Inhabited StructSpec := ⟨.mk false #[] none none #[] default⟩
 instance : Inhabited EnumSpec := ⟨.mk #[] none none none #[] default⟩
 instance : Inhabited AsmStmt := ⟨.mk default #[] default false #[] #[] #[] #[]⟩

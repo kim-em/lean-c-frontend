@@ -2799,10 +2799,13 @@ preprocessors. These are rejected:
   pointer of the union's size that member's (black-box tests of `float`,
   `double`, `_Complex float`, `long double`, `_Atomic` and over-aligned
   members);
-- on a structure, an enumeration, a union that is not defined there, an
-  object, function or parameter, where GCC ignores it, and on a typedef of
-  any other type, for which GCC makes a distinct copy of the union type,
-  incompatible with it (`unsupported.attribute`).
+- on a structure, an enumeration, an object, function or parameter,
+  where GCC ignores it, and on
+  a typedef of any other type, for which GCC makes a distinct copy of the
+  union type, incompatible with it (`unsupported.attribute`). Before the
+  tag of a specifier without a body (`union
+  __attribute__((transparent_union)) u *p;`) it is ignored, as GCC 14
+  ignores every GNU attribute there (#548; it was rejected).
 
 An argument for a fixed parameter of a transparent union type (or an
 atomic one, `_Atomic(U)`), in a call through a prototype, whose type is not
@@ -3180,9 +3183,17 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   follow (`p + ((i++, 0) + 1)` and `p + (i++ & 0)` are 1, `p + (1 + (i++,
   0))` and `p + (i++ & 1)` are 8; #458); and for a call of a function
   declared with an aligned result type, whose alignment the function type
-  does not keep (GCC keeps the first declaration's: `L16 f (void); long
-  f (void);` gives 16, the other order 8), or through a pointer of a
-  type compatible with such a function's. The
+  does not keep, through a typedef name of function type (`F f;`) or
+  through a pointer of a type compatible with such a function's (a call
+  that names the function, `f ()` or `(f) ()`, whose declarations write
+  their function declarators, has the alignment GCC keeps, #548: for a
+  function with external linkage, that of the first declaration of the
+  chain the visible one composes with, `L16 f (void); long f (void);`
+  giving 16, the other order 8, a block-scope one no longer visible
+  giving a later one nothing; for one with internal linkage, the latest
+  declaration's, `static L16 f (void); static long f (void);` giving 8;
+  also with `aligned` at the start of a parenthesised declarator, `int
+  (__attribute__((aligned (32))) f (void));` giving 32). The
   value is an `alignofType` node when it is the alignment of the
   operand's type, otherwise an `intConst`, but for an operand with a
   size expression the node marks (`erasedVM`), which an `intConst` could
@@ -4998,6 +5009,31 @@ one scope, in order: what one declares is in scope in those after it, as
 in GCC (`__attribute__((fallthrough (sizeof (enum { K = 1 }), K)));`,
 Codex review of #544), and an argument in error is undone alone, the
 others typed all the same.
+
+So are the arguments of every other GNU attribute GCC 14 knows
+(`Syntax.gnuAttrKnown`; `__attribute__` or `[[gnu::...]]`) where GCC
+ignores it, typing them (#548; `Syntax.ignoredAttrArgs`, kept as
+`WrittenPart.attrExpr` of the attribute, by its name without `__`): on a
+statement or a label (`__attribute__((hot (missing)));` is an error,
+"'missing' undeclared"; the frontend accepted it), before the tag of a
+structure, union or enumeration specifier without a body, and alone in a
+parameter list. An identifier GCC takes as one is not typed: the first
+argument of `access`, `cleanup`, `format` and `mode`
+(`__attribute__((format (printf, missing, 2)));` is an error for
+`missing` only); nor are the arguments of an attribute GCC does not know
+(`foo (missing)`), or of a `[[gnu::...]]` one whose C23 syntax GCC
+rejects. Before the tag of a specifier without a body, GCC 14 ignores
+every GNU attribute, silently, whatever it is and its number of
+arguments, even when the definition follows (`struct
+__attribute__((packed)) T; struct T { char c; int i; };` is not packed):
+so does the frontend (`struct __attribute__((hot (1))) T *p;`,
+`transparent_union` and `mode (DI)` there were rejected, `may_alias` and
+`hot` warned about). GNU attributes alone in a parameter list are an
+empty one, `()` (`Syntax.Params.empty` keeps them): `int f
+(__attribute__((unused)));` declares `int f ()`, and in an abstract
+declarator `int (__attribute__((unused)))` is the function type `int
+()`, as in GCC (it was taken as `int`, and `int (*) (__attribute__
+((unused)))` rejected).
 
 A C23 attribute in a declarator appertains to the identifier before it,
 to the array or function suffix before it, or to the pointer of the `*`

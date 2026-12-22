@@ -934,6 +934,49 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Ignored GNU attributes' arguments, `()` with attributes alone, and the
+  alignment of a call's result** (#548, leftovers of #541-#544; values
+  and acceptance change; the syntax tree's `Params.empty` gains the
+  attributes; docs/AST.md, *Attributes*, *Operators* (`alignofType`), the
+  `transparent_union` list). Found by black-box tests of GCC 14 (x86-64)
+  and GCC 15 (AArch64):
+  - `int (__attribute__((aligned(32))) *f(void)); int *f(void) { ... }`
+    (and the same with an aligned typedef, `I32 *f(void); int *f(void) {
+    ... }`) was an internal error (`internal.check`): a `return` now
+    converts its value to the function's result type composed with its
+    other declarations', which the checker reads, a pointer to an `int`
+    aligned to 32, as GCC keeps the first declaration's.
+  - `__alignof__ (f ())` of a function named in the call, whose
+    declarations write their function declarators, is now the alignment
+    GCC gives (it was refused, `unsupported.alignof-expr`): with external
+    linkage the first declaration's of the chain the visible one composes
+    with (`int (__attribute__((aligned(32))) f(void));` gives 32, `L f
+    (void); long f (void);` the alignment of `L`, the other order `long`'s),
+    with internal linkage the latest declaration's (`static L f (void);
+    static long f (void);` gives `long`'s). Still refused: a function
+    declared through a typedef name of function type, and a call through
+    a pointer.
+  - GNU attributes alone in a parameter list are `()`, ignored (`int f
+    (__attribute__((unused)));` is `int f ()`, it was rejected as an
+    implicit `int` parameter; `int (__attribute__((aligned(32))))` in a
+    type name is the function type `int ()`, it was `int`).
+  - Every GNU attribute before the tag of a specifier without a body is
+    ignored, silently, as GCC ignores it there, even when the definition
+    follows: `struct __attribute__((fallthrough(k))) T *p;`, `hot (1)`,
+    `aligned (3)`, `mode (DI)`, `transparent_union`, `vector_size` there
+    were rejected, `hot`, `may_alias`, unknown ones warned about.
+  - The arguments of every GNU attribute GCC knows where it ignores it (on
+    a statement or a label, before such a tag, alone in a parameter list)
+    are now typed, as GCC types them, but for the identifier first
+    argument of `access`, `cleanup`, `format` and `mode`:
+    `__attribute__((hot(missing)));` and `__attribute__((unused(missing)));`
+    on a null statement, accepted before, are errors (`expr.undeclared`),
+    as `[[gnu::aligned(missing)]] x = 1;` and `l:
+    __attribute__((aligned(missing)));` are. Each is kept in the typed
+    source tree as a `writtenParts` entry of the existing kind `attrExpr`,
+    with the attribute's name; `--emit=typed-coverage` checks those GCC
+    types on every target; lowering drops them, so the AST is unchanged.
+
 - **GNU `__alignof__` through a compound assignment or a compound literal
   with side effects, `aligned` at the start of a parenthesised
   declarator, and the arguments of GNU `fallthrough`** (#541, #542, #543,

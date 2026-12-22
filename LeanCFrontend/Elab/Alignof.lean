@@ -1418,14 +1418,21 @@ partial def valueCandidates (e : AExpr) (pos : SrcPos) : ElabM (Array Nat) := do
   | .call f _ ft _ =>
     -- A function named in the call has its own declarations; one called
     -- through a pointer may be any of a compatible type.
-    let name? : Option String := match (stripParens f).unparen.rawNode with
+    let callee? : Option (Option Nat × String) := match (stripParens f).unparen.rawNode with
       | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
         | .var (.global sym n?) =>
           let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
           let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
-          n? <|> i?.bind fun i => st.functions[i]?.map (·.name)
+          (n? <|> i?.bind fun i => st.functions[i]?.map (·.name)).map (i?, ·)
         | _ => none
       | _ => none
+    let name? := callee?.map (·.2)
+    -- Where the visible declarations of the function named tell the
+    -- alignment (`Scope.resultAligns`: the first of them that composes
+    -- with the others, as in GCC), it is that (#548).
+    if let some (some i, n) := callee? then
+      if let some a ← visibleResultAlign? n i then
+        return #[if a == 0 then natural else a]
     let mut out : Array Nat := #[natural]
     for (g, a, n?) in st.alignedResults do
       -- (A declaration that declares no function of its name, a

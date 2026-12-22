@@ -4997,6 +4997,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
     if asmLabel.isSome then asmLabelCheck pos
     let idx ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
+      (resultAlign := d.resultAlign)
     -- Declared with a qualified function type (`const FT f;`): the
     -- qualifiers, merged with those of its other declarations
     -- (`FunctionDecl.typeQuals`, #384).
@@ -5476,17 +5477,21 @@ frontend ignores those silently). The arguments of GNU `fallthrough`
 (`__attribute__((fallthrough (e)))`; the C23 spellings take none, a
 syntax error) are typed and kept the same way, without the scalar check,
 wherever the attribute is (GCC 14 types them, an undeclared name is an
-error, and warns that the attribute has them, `checkStmtAttrs`, #544). -/
+error, and warns that the attribute has them, `checkStmtAttrs`, #544).
+So are those of every other GNU attribute GCC knows, which it ignores
+there, but for an identifier it takes as one (`Syntax.ignoredAttrArgs`:
+`__attribute__((hot (missing)));` and `[[gnu::aligned (missing)]];` are
+errors, "'missing' undeclared"; `__attribute__((mode (DI)));` and
+`__attribute__((foo (missing)));` are not; #548). -/
 partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit := do
+  let x86 ← targetX86
   let mut xs : Array (String × Nat × ElabM AExpr) := #[]
   let mut ignoredAt : Array SrcPos := #[]
-  for .mk loc ns name args std in attrs do
-    if normAttrName name == "fallthrough" && !std then
-      if let .exprs es := args then
-        for h : i in [0:es.size] do xs := xs.push ("fallthrough", i, elabRaw es[i])
+  for a@(.mk loc ns name args std) in attrs do
+    let isAssume := normAttrName name == "assume" && (!std || ns == some "gnu" || ns == some "__gnu__")
+    if !isAssume then
+      for (i, e) in ignoredAttrArgs a x86 do xs := xs.push (normAttrName name, i, elabRaw e)
       continue
-    if normAttrName name != "assume" then continue
-    if std && !(ns == some "gnu" || ns == some "__gnu__") then continue
     -- (Every argument is typed; another number than one is an error on
     -- a null statement, `checkStmtAttrs`, where one is checked as a
     -- scalar.)
@@ -6419,7 +6424,7 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
     match ← lookupOrdinary name with
     | some (.function i) => pure (((← get).functions[i]?.filter (·.body.isSome)).map (i, ·))
     | _ => pure none
-  let idx ← declareFunction name pos (declTokens f.decl) ft s a none true
+  let idx ← declareFunction name pos (declTokens f.decl) ft s a none true (resultAlign := d.resultAlign)
   -- A definition is a use of a deprecated typedef name or tag in its
   -- specifiers, deprecated itself or not (GCC 14); it is deprecated from
   -- here, its body included.
@@ -6459,7 +6464,17 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
         modify fun st => { st with deprecations := { st.deprecations with
           byScope := st.deprecations.byScope.insert (n, depth) info } }
     for (n, b) in tags do bindTag n b
-    let fc : FnCtx := { name, ret := ft.ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
+    -- A `return` converts its value to the function's result type, the
+    -- composite of its declarations' (`declareFunction`), as the checker
+    -- reads it: an earlier declaration may give it an alignment that the
+    -- definition does not write, and GCC keeps (`int
+    -- (__attribute__((aligned(32))) *f(void)); int *f(void) { ... }`
+    -- returns a pointer to an `int` aligned to 32, #548). (The
+    -- definition's own, with its typedef names, when it is the same type.)
+    let ret := match (← get).functions[idx]?.map (·.type.ret) with
+      | some r => if QualType.same r ft.ret then ft.ret else r
+      | none => ft.ret
+    let fc : FnCtx := { name, ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
     -- The body's own unevaluated `typeof` operands, constant expressions
     -- and written parts go with it.
     let typeofs0 := (← get).typeofOperands
