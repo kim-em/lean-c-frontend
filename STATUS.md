@@ -864,6 +864,47 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Every construct PLAN.md's *Staged elaboration* names has a span of its
+  own in the typed source tree, and the coverage check requires that
+  span, not only what is inside it** (#530, milestone 18; in place in
+  typed source tree version 1, from the commit that makes it; docs/AST.md,
+  *The typed source tree*, *The coverage check*). New in the tree:
+  - each item of an initialiser list (`InitItem`) has `span`, the item as
+    written (from its first designator, or its initialiser, to the end of
+    its initialiser; `[0, 0]` for an item of a split read, which is not
+    written), and `designatorList`, its designators' span (without the
+    `=`; omitted for an item without designators);
+  - a new written part, `vlaDeclarator bound loc span`: each variable
+    length array declarator (a size not an integer constant expression,
+    or `[*]`, whose `bound` is `null`), with its span (`a[n]`, `(*p)[n]`,
+    `[n]` in a type name, both `w[n]` and `w[n][m]`), in every declarator
+    and type name, parameters with `static` or qualifiers in the brackets
+    included;
+  - `typeName` parts (`name` `null`) for the type name of `sizeof`,
+    `_Alignof`, `__alignof__`, `typeof`, `typeof_unqual` and
+    `__typeof__`, at the type name's own span, and for the type the
+    specifiers of a declaration that declares nothing give, at the
+    declaration's span: `typedef int T; void f(void) { T; }` keeps `T`,
+    which the check now checks instead of leaving out.
+
+  `--emit=typed-coverage` now requires: each item's span and its
+  designator list's, in the list compared; a compound assignment's own
+  node with its operator (`+=` is not `-=`, nor `=`); the operand of
+  `sizeof`, `__alignof__` and `typeof` as the node's operand or as a kept
+  `typeof` operand, and a type name operand's `typeName` at its span;
+  `sizeof (type-name)` a `sizeofType` or `vlaSizeof` node and `_Alignof` an
+  `alignofType` node (a wrapper with the same span no longer suffices);
+  each array declarator whose size is not a fixed array bound's
+  `ConstExpr`, and each `[*]`, its `vlaDeclarator` (and none on an array
+  of fixed length); each call of an atomic builtin (`__atomic_*`,
+  `__c11_atomic_*`, `__sync_*`, and so the `<stdatomic.h>` macros) the
+  `builtinCall` of that name, unless a declaration hides the builtin; a
+  statement expression its `stmtExpr` node (not a `folded` value); and
+  parentheses their `paren` node or `parens` part, as before. The
+  typed-tree JSON codec, `tests/json/typed_schema.py` and
+  docs/typed-source.schema.json have the new fields. The AST, its JSON and
+  every other output are unchanged; WellTyped and the proofs are not
+  touched.
 - **The typed source tree keeps every designator with its span, a written
   `else ;`, a sole `void` parameter and `return` of a `void` expression;
   the coverage check checks initialisers' items and statements** (#527,

@@ -2303,7 +2303,7 @@ partial def withValues (k0 : Nat) (vals : Array TypedSource.Init) :
   | i@(.expr _ k) => match vals.getD (k - k0) .none with
     | x@(.scalar ..) => x
     | _ => i
-  | .list items l sp => .list (items.map fun (.mk ds p x o) => .mk ds p (withValues k0 vals x) o) l sp
+  | .list items l sp => .list (items.map fun (.mk ds p x o isp dl) => .mk ds p (withValues k0 vals x) o isp dl) l sp
   | .compound ty l sp i => .compound ty l sp (withValues k0 vals i)
   | i => i
 
@@ -2329,7 +2329,7 @@ order, which is list order for an initialiser whose items are in order,
 partial def staticFoldWritten (s : State) (k0 : Nat) (t : QualType) (bf? : Option Ast.BitFieldLayout)
     (vals : Array TypedSource.Init) : TypedSource.Init → StaticM (Array TypedSource.Init)
   | .expr e k => return vals.set! (k - k0) (← staticScalarInit s t bf? e k)
-  | .list items _ _ => items.foldlM (init := vals) fun vals (.mk _ p x _) =>
+  | .list items _ _ => items.foldlM (init := vals) fun vals (.mk _ p x _ _ _) =>
       match leafAt s t p with
       | some (st, bf) => staticFoldWritten s k0 st bf vals x
       | none => return vals

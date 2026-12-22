@@ -565,7 +565,7 @@ def Init.resolveAst (C : LowerCtx) (t : Ast.QualType) : Init → Resolved ALeaf
     let L := C.initCtx
     items.attach.foldl (init := L.empty t) fun tree ⟨it, h⟩ =>
       match it, h with
-      | .mk _ path init use, h =>
+      | .mk _ path init use _ _, h =>
         have : sizeOf init < sizeOf items := by
           have := Array.sizeOf_lt_of_mem h
           simp only [InitItem.mk.sizeOf_spec] at this

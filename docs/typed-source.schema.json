@@ -9422,7 +9422,7 @@
             "items": {
               "type": "array",
               "items": {
-                "description": "TypedSource.InitItem: an item of a braced list, in list order: its designators as written, the subobject typing resolved it to (path, from the list's object: each step the elements lo..hi of an array, hi not below lo, or the member lo of a structure or union), its initialiser, and what lowering makes of it (TypedSource.ItemUse), written only when not lowered: overridden, later items override all of what it initialises, or noop, it initialises and overrides nothing (empty braces for a flexible array member of an object with static storage); never both.",
+                "description": "TypedSource.InitItem: an item of a braced list, in list order: its designators as written, the subobject typing resolved it to (path, from the list's object: each step the elements lo..hi of an array, hi not below lo, or the member lo of a structure or union), its initialiser, and what lowering makes of it (TypedSource.ItemUse), written only when not lowered: overridden, later items override all of what it initialises, or noop, it initialises and overrides nothing (empty braces for a flexible array member of an object with static storage); never both. And, as written, the item's span (from its first designator, or its initialiser, to the end of its initialiser; empty, [0, 0], for an item of a split read, which is not written) and its designator list's (designatorList, from the first designator to the last, without the =; omitted for an item without designators).",
                 "oneOf": [
                   {
                     "type": "object",
@@ -9537,6 +9537,12 @@
                       "init": {
                         "$ref": "#/$defs/init"
                       },
+                      "span": {
+                        "$ref": "#/$defs/span"
+                      },
+                      "designatorList": {
+                        "$ref": "#/$defs/span"
+                      },
                       "overridden": {
                         "const": true
                       }
@@ -9544,7 +9550,8 @@
                     "required": [
                       "designators",
                       "path",
-                      "init"
+                      "init",
+                      "span"
                     ],
                     "additionalProperties": false
                   },
@@ -9661,6 +9668,12 @@
                       "init": {
                         "$ref": "#/$defs/init"
                       },
+                      "span": {
+                        "$ref": "#/$defs/span"
+                      },
+                      "designatorList": {
+                        "$ref": "#/$defs/span"
+                      },
                       "noop": {
                         "const": true
                       }
@@ -9669,6 +9682,7 @@
                       "designators",
                       "path",
                       "init",
+                      "span",
                       "noop"
                     ],
                     "additionalProperties": false
@@ -10938,7 +10952,7 @@
       ]
     },
     "writtenPart": {
-      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, the message of _Static_assert, owner _Static_assert and index 1, or a declarator's assembler name, owner asm and index 0), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's); or the parentheses around a compound literal taken as its object's initialiser list, an attribute's string argument or a declarator; or the type of one declaration of an object or function as written, when it has a typedef name below the outermost ones its spelling records (declaredType); or a parameter declaration as written, its identifier (null for none), its type before the adjustment, its type after it with its qualifiers, and whether its outermost array declarator has static (param).",
+      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a variable length array declarator, the id or name of its bound (null for [*]), its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, the message of _Static_assert, owner _Static_assert and index 1, or a declarator's assembler name, owner asm and index 0), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's), of the operand of sizeof, _Alignof or typeof (at the type name's span), or of the specifiers of a declaration that declares nothing (at the declaration's span); or the parentheses around a compound literal taken as its object's initialiser list, an attribute's string argument or a declarator; or the type of one declaration of an object or function as written, when it has a typedef name below the outermost ones its spelling records (declaredType); or a parameter declaration as written, its identifier (null for none), its type before the adjustment, its type after it with its qualifiers, and whether its outermost array declarator has static (param).",
       "oneOf": [
         {
           "type": "object",
@@ -11090,6 +11104,38 @@
             "span"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "vlaDeclarator"
+            },
+            "bound": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "loc": {
+              "$ref": "#/$defs/pos"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
+            }
+          },
+          "required": [
+            "kind",
+            "bound",
+            "loc",
+            "span"
+          ],
+          "additionalProperties": false,
+          "description": "A variable length array declarator as written (its size not an integer constant expression, or [*], bound null), with the id or name of its bound, its position and span, from the declarator's first token (or its [ in an abstract declarator) to its ]: the type has it as an array of variable length, adjusted to a pointer for a parameter."
         },
         {
           "type": "object",

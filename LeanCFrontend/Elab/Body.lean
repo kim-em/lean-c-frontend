@@ -965,6 +965,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     exemptUses (exempt := fun r => return r.node matches .sizeofType ..) do
     let n0 ← vmSizeCount
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
+    -- The type name as written, at its own span (#530).
+    keepWritten (.typeName none t tn.loc.pos (spanOf tn.loc))
     -- The size expressions of a variable length array type name are
     -- evaluated (6.5.3.4p2); of another type, whether they are is
     -- unspecified (6.7.6.2p5), and they are not: the node is marked when
@@ -981,6 +983,8 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     exemptUses (exempt := fun _ => return true) do
     let n0 ← vmSizeCount
     let (t, bs) ← withBounds (vmTypeName (elabTypeName (hooks ()) tn))
+    -- The type name as written, at its own span (#530).
+    keepWritten (.typeName none t tn.loc.pos (spanOf tn.loc))
     -- Nothing in the type name is evaluated (6.5.3.4p3): the node is marked
     -- as `sizeof`'s is, and the size expressions are kept as written
     -- (#503).
@@ -4133,7 +4137,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       if let .mk #[] (.expr e) := items[0] then
         if let some units ← stringInitFor? t e then
           let k ← nextInitKey
-          return (.string units k, .list #[.mk #[] #[] (.string (← stringWritten e) units k) .live] l.pos (spanOf l))
+          return (.string units k, .list #[.mk #[] #[] (.string (← stringWritten e) units k) .live (spanOf e.loc) none] l.pos (spanOf l))
     match aggKind (← get) t with
     | some _ => initList t l items
     | none =>
@@ -4142,7 +4146,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
       if !ds.isEmpty then fail l.pos "init.designator" "designator in a scalar initializer"
       if items.size > 1 then error l.pos "init.excess" "excess elements in scalar initializer"
       let (tree, w) ← elabInitializer t i
-      return (tree, .list #[.mk #[] #[] w .live] l.pos (spanOf l))
+      return (tree, .list #[.mk #[] #[] w .live (spanOf i.loc) none] l.pos (spanOf l))
 
 /-- `elabInitializer`, with what its form as written needs (`InitMarks`). -/
 partial def elabInitializerW (t : QualType) (init : Initializer) (pre : Option AExpr := none) :
@@ -4240,7 +4244,7 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
     if !splits.isEmpty then
       modify fun s => { s with initSplits := #[] }
       for (e, k, r) in splits do
-        written := written.map fun (.mk ds p x o) => .mk ds p (splitWritten e k r x) o
+        written := written.map fun (.mk ds p x o isp dl) => .mk ds p (splitWritten e k r x) o isp dl
     -- A GNU range evaluates its initialiser once, the result going to
     -- every element (GCC manual, "Designated Inits"): its expressions with
     -- side effects, or that read an object (which the range's earlier
@@ -4271,7 +4275,11 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
           if t.ty == .composite c && placed.map (·.1) == [ms.size - 1] then pure .noop else pure .live
         else pure .live
       else pure .live
-    written := written.push (.mk wds placed.toArray w use)
+    -- (The item's span and its designator list's as written, #530.)
+    let dl := match ds[0]?, ds.back? with
+      | some a, some b => some (TypedSource.Span.ofPair a.loc.first b.loc.last)
+      | _, _ => none
+    written := written.push (.mk wds placed.toArray w use (spanOf it.loc) dl)
     if let some q := prev then
       if !pathAfter q placed then modify fun s => { s with initDisorder := s.initDisorder + 1 }
     prev := some placed
@@ -4285,7 +4293,7 @@ partial def rangeWritten (temps : Std.HashMap Nat TypedSource.LocalDecl) : Typed
   | i@(.expr e k) => match temps[k]? with
     | some d => .rangeValue d e k
     | none => i
-  | .list items l sp => .list (items.map fun (.mk ds p x o) => .mk ds p (rangeWritten temps x) o) l sp
+  | .list items l sp => .list (items.map fun (.mk ds p x o isp dl) => .mk ds p (rangeWritten temps x) o isp dl) l sp
   | .compound ty l sp i => .compound ty l sp (rangeWritten temps i)
   | i => i
 
@@ -4432,19 +4440,19 @@ written for them), #527. -/
 partial def splitWrittenForm (pos : SrcPos) (span : TypedSource.Span := {}) : ITree → TypedSource.Init
   | .expr e _ k => .expr e k
   | .struct ms => .list (items ms.toList.zipIdx) pos span
-  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos {} x) .live) pos span
+  | .arr es => .list (es.map fun (lo, hi, x) => .mk #[] #[(lo, hi)] (splitWrittenForm pos {} x) .live {} none) pos span
   | _ => .none
 where
   items : List (ITree × Nat) → Array TypedSource.InitItem
     | [] => #[]
     | (.none, _) :: rest => items rest
-    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos {} x) .live] ++ items rest
+    | (x, i) :: rest => #[.mk #[] #[(i, i)] (splitWrittenForm pos {} x) .live {} none] ++ items rest
 
 /-- The initialiser as written `w` with the read `e` of key `k` replaced by
 its split form `r` (`State.initSplits`). -/
 partial def splitWritten (e : AExpr) (k : Nat) (r : TypedSource.Init) : TypedSource.Init → TypedSource.Init
   | i@(.expr x k') => if k' == k && x == e then r else i
-  | .list items l sp => .list (items.map fun (.mk ds p x o) => .mk ds p (splitWritten e k r x) o) l sp
+  | .list items l sp => .list (items.map fun (.mk ds p x o isp dl) => .mk ds p (splitWritten e k r x) o isp dl) l sp
   | .compound ty l sp i => .compound ty l sp (splitWritten e k r i)
   | i => i
 
@@ -4723,6 +4731,9 @@ partial def elabDeclarationE (d : Syntax.Declaration) : ElabM (Array TypedSource
     if inits.isEmpty then
       if !declaresTag specs then
         warn l.pos "decl.does-not-declare" "declaration does not declare anything"
+        -- The type its specifiers give, as written, which no entity has
+        -- (`typedef int T; T;`): at the declaration's span (#530).
+        keepWritten (.typeName none s.type l.pos (spanOf l))
       -- They are evaluated without a declarator too, as in GCC
       -- (`__typeof__(int[n++]);` increments `n`): in an expression
       -- statement, as a type name's are, since no identifier has the

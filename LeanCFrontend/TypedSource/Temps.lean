@@ -143,7 +143,7 @@ def Init.anyDecl (p : LocalDecl → Bool) : Init → Bool
 termination_by i => sizeOf i
 
 def InitItem.anyDecl (p : LocalDecl → Bool) : InitItem → Bool
-  | .mk _ _ x o => o == .live && Init.anyDecl p x
+  | .mk _ _ x o _ _ => o == .live && Init.anyDecl p x
 termination_by e => sizeOf e
 
 def Stmt.anyDecl (p : LocalDecl → Bool) : Stmt → Bool

@@ -621,7 +621,7 @@ def directItems (s : StaticCtx) (t : QualType) (off : Nat) (flex : Option Nat) (
     (items : Array InitItem) (st : FlatState) : Option (Ast.StaticInit × FlatState) :=
   items.attach.foldlM (init := (out, st)) fun (out, st) ⟨it, h⟩ =>
     match it, h with
-    | .mk _ path init use, h =>
+    | .mk _ path init use _ _, h =>
       have : sizeOf init < sizeOf items := by
         have := Array.sizeOf_lt_of_mem h
         simp only [InitItem.mk.sizeOf_spec] at this

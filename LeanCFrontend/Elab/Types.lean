@@ -1965,6 +1965,9 @@ partial def typeSpec (H : Hooks) (ts : TypeSpec) (declOnly : Bool) : ElabM QualT
     -- The operand as written, with its typedef names, which
     -- `typeof_unqual` removes (`TypedSource.WrittenPart.typeofType`, #514).
     keepWritten (.typeofType unqual t l.pos (.ofPair l.first l.last))
+    -- And the operand's own span (#530).
+    let .mk tl _ _ := tn
+    keepWritten (.typeName none t tl.pos (.ofPair tl.first tl.last))
     let t := if unqual then unqualDeep t else t
     return if std then dropFnQuals t else t
   | .atomic l tn =>
@@ -2185,6 +2188,9 @@ partial def structMembers (H : Hooks) (isUnion : Bool) (ms : Array StructMember)
                                 alignGiven := s.alignas.isSome }
         else
           warn l.pos "decl.does-not-declare" "declaration does not declare anything"
+          -- The type its specifiers give, as written, which no member has
+          -- (`struct s { T; };`): at the declaration's span (#530).
+          keepWritten (.typeName none s.type l.pos (.ofPair l.first l.last))
         continue
       for sd in decls do
         -- A flexible array member must be last, also among the declarators
@@ -2668,6 +2674,13 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
             error pos "decl.array-size-zero" "zero-size array"
           pure (ArrayLen.fixed v.toNat)
         | .error _ => variableBound x pos
+    -- A variable length array declarator as written, which the type does
+    -- not keep (a parameter's is adjusted to a pointer), with its span
+    -- (`TypedSource.WrittenPart.vlaDeclarator`, #530).
+    match len with
+    | .variable u => keepWritten (.vlaDeclarator (some u) l.pos (.ofPair l.first l.last))
+    | .unspecified => keepWritten (.vlaDeclarator none l.pos (.ofPair l.first l.last))
+    | _ => pure ()
     -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
     -- limit), so neither may an array type.
     if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then

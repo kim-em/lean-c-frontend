@@ -302,7 +302,7 @@ partial def wInit : Init → EncM Unit
   | .string e us k => do kindObj "string"; key "e"; wExpr e; key "units"; wUnits us; key "key"; wNat k; close
   | .list items l sp => do
     kindObj "list"; key "loc"; wPos l; key "span"; wSpan sp; key "items"
-    wArr items fun (.mk ds p x o) => do
+    wArr items fun (.mk ds p x o isp dl) => do
       openObj "designators"
       wArr ds fun
         | .member n l sp => do
@@ -313,6 +313,8 @@ partial def wInit : Init → EncM Unit
           key "hiValue"; wNat b; key "span"; wSpan sp; close
       key "path"; wArr p fun (lo, hi) => do openObj "lo"; wNat lo; key "hi"; wNat hi; close
       key "init"; wInit x
+      key "span"; wSpan isp
+      if let some dl := dl then key "designatorList"; wSpan dl
       match o with
       | .live => pure ()
       | .overridden => key "overridden"; wBool true
@@ -408,7 +410,8 @@ def wConstExpr (c : ConstExpr) : EncM Unit := do
 `attribute`, `index`, `e` and `value`, `null` when it is not an integer
 constant, `attrName` with `attribute`, `index`, `name`, `wrappers`,
 each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
-`span`, `typeofType` with `unqual`, `type`, `loc` and `span`, `text`
+`span`, `vlaDeclarator` with `bound`, `null` for `[*]`, `loc` and `span`,
+`typeofType` with `unqual`, `type`, `loc` and `span`, `text`
 with `owner`, `index`, `value`, `loc` and `span`, `boundSize`
 with `bound` and `size`, `boundAssign` with `bound`, `written`, each
 with `kind` and `span`, `loc` and `span`, `typeName` with `type`, `loc`
@@ -430,6 +433,8 @@ def wWrittenPart : WrittenPart → EncM Unit
     key "loc"; wPos l; key "span"; wSpan sp; close
   | .star l sp => do
     kindObj "star"; key "loc"; wPos l; key "span"; wSpan sp; close
+  | .vlaDeclarator b l sp => do
+    kindObj "vlaDeclarator"; key "bound"; wStrOpt b; key "loc"; wPos l; key "span"; wSpan sp; close
   | .typeofType u t l sp => do
     kindObj "typeofType"; key "unqual"; wBool u; key "type"; typeRef t
     key "loc"; wPos l; key "span"; wSpan sp; close
@@ -1069,7 +1074,8 @@ partial def decInit (j : Json) : DecM Init := do
       if hi < lo then fail "an empty range in an item's path"
       return (lo, hi)
     let item (j : Json) : DecM InitItem := do
-      let fs ← fieldsOpt j "an initialiser list's item" #["designators", "path", "init"] #["overridden", "noop"]
+      let fs ← fieldsOpt j "an initialiser list's item" #["designators", "path", "init", "span"]
+        #["designatorList", "overridden", "noop"]
       let o ← fldD fs "overridden" false fun v => do
         if !(← decBool v) then fail "overridden is omitted when false"
         return true
@@ -1078,8 +1084,9 @@ partial def decInit (j : Json) : DecM Init := do
         return true
       if o && n then fail "an item both overridden and noop"
       let u : ItemUse := if o then .overridden else if n then .noop else .live
-      return .mk (← fld fs "designators" (decArrayOf desig)) (← fld fs "path" (decArrayOf step))
-        (← fld fs "init" decInit) u
+      let ds ← fld fs "designators" (decArrayOf desig)
+      let dl ← fldD fs "designatorList" none fun v => some <$> decSpan v
+      return .mk ds (← fld fs "path" (decArrayOf step)) (← fld fs "init" decInit) u (← fld fs "span" decSpan) dl
     let items ← fld fs "items" (decArrayOf item)
     if items.isEmpty then within ".items" (fail "an initialiser list without items (empty braces are \"empty\")")
     return .list items (← fld fs "loc" decPos) (← fld fs "span" decSpan)
@@ -1260,6 +1267,9 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   | "star" =>
     let fs ← fields j w #["kind", "loc", "span"]
     return .star (← fld fs "loc" decPos) (← fld fs "span" decSpan)
+  | "vlaDeclarator" =>
+    let fs ← fields j w #["kind", "bound", "loc", "span"]
+    return .vlaDeclarator (← fld fs "bound" (decOpt decStr)) (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | "typeofType" =>
     let fs ← fields j w #["kind", "unqual", "type", "loc", "span"]
     return .typeofType (← fld fs "unqual" decBool) (← fld fs "type" decTypeRef)

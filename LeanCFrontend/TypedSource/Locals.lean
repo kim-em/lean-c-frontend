@@ -219,7 +219,7 @@ termination_by i => sizeOf i
 `declare` statement, as lowering drops it; nor its designators, constant
 expressions, `Elab.constValue`.) -/
 def InitItem.collect (cur : Nat) (c : Collected) : InitItem → Collected
-  | .mk _ _ x o => if o != .live then c else Init.collect cur c x
+  | .mk _ _ x o _ _ => if o != .live then c else Init.collect cur c x
 termination_by e => sizeOf e
 
 /-- `c` with the declarations in `s`, which is in the scope `cur`. -/
