@@ -948,7 +948,8 @@ partial def paramDecl (pl : Loc) (specs : Array Syntax.DeclSpec) (decl : Syntax.
   -- written as a typedef name or `typeof`, `const A a`, are its
   -- elements' or the function type's, `declaredQuals`.)
   let ok := own.any fun p => p.name == name &&
-    qs.all (fun q => has p.quals q || (dv.isNone && has (declaredQuals p.type) q)) &&
+    qs.all (fun q => has p.quals q ||
+      (dv.isNone && (p.type.ty matches .array .. | .function _) && has (declaredQuals p.type) q)) &&
     match dv with
     | some d => typeDerivation p.type p.isStatic == some d
     | none => !p.isStatic
