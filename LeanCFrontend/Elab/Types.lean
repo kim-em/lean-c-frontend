@@ -636,7 +636,8 @@ which it checks as a declaration's (after their number, `checkGnuArity`),
 if it rejects it there: the identifier and the message (#550). `aligned`
 and `warn_if_not_aligned`, "alignment may not be specified" (GCC 14
 reports an argument that is not a power of 2, or not an integer constant,
-as such instead; an error all the same); `section`; `strict_flex_array`; `mode`, whose type a label does not have;
+as such instead; an error all the same); `section`; `strict_flex_array`; `mode` of a machine mode (an identifier),
+whose type a label does not have;
 `vector_size`; and `designated_init`, only for a structure. -/
 def labelAttrError? (n : String) (args : AttrArgs) (l : String) : Option (String × String) :=
   match n with
@@ -646,10 +647,11 @@ def labelAttrError? (n : String) (args : AttrArgs) (l : String) : Option (String
   | "strict_flex_array" =>
     some ("attr.label-attribute", s!"'strict_flex_array' attribute may not be specified for '{l}'")
   | "mode" =>
-    let m := match args with
-      | .exprs #[.ident _ m] => s!"mode '{m}'"
-      | _ => "mode"
-    some ("attr.mode-type", s!"{m} applied to inappropriate type")
+    -- (Not for an argument that is not an identifier, which GCC ignores
+    -- with a warning, `checkStmtAttrs`; Codex review of #550.)
+    match args with
+      | .exprs #[.ident _ m] => some ("attr.mode-type", s!"mode '{m}' applied to inappropriate type")
+      | _ => none
   | "vector_size" => some ("attr.label-attribute", "invalid vector type for attribute 'vector_size'")
   | "designated_init" =>
     some ("attr.label-attribute", "'designated_init' attribute is only valid on 'struct' type")
@@ -685,6 +687,8 @@ def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Option String := no
           -- (`aligned` after its arguments are typed, `checkLabelAligned`.)
           if let some (id, m) := labelAttrError? n args l then
             if !labelAlignAttr n then error loc.pos id m
+          else if n == "mode" then
+            warn loc.pos "attr.ignored" "'mode' attribute ignored"
       else if ns.isNone then discard <| checkStdArity loc.pos n args
       continue
     if std then
@@ -702,9 +706,12 @@ def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Option String := no
 (`labelAlignAttr`), which GCC 14 rejects (`labelAttrError?`) unless an
 argument of theirs was in error (`l: __attribute__((aligned
 (missing)));` is only "'missing' undeclared", where `section (missing)`
-is also rejected; #550): `failed`, the indices in `attrs` of those whose
-arguments were (`keepAttrArgsFailing`). -/
-def checkLabelAligned (attrs : Array Syntax.Attribute) (l : String) (failed : Array Nat) :
+is also rejected; #550), or unless it is 0, which GCC 14 ignores with a
+warning (`l: __attribute__((aligned (0)));`, Codex review of #550):
+`failed` and `zero`, the indices in `attrs` of those whose arguments
+were in error, and of those with an argument that is the integer
+constant 0 (`keepAttrArgsFailing`). -/
+def checkLabelAligned (attrs : Array Syntax.Attribute) (l : String) (failed zero : Array Nat) :
     ElabM Unit := do
   let x86 ← targetX86
   for h : k in [0:attrs.size] do
@@ -719,6 +726,9 @@ def checkLabelAligned (attrs : Array Syntax.Attribute) (l : String) (failed : Ar
         | .exprs es => es.size
         | _ => 0
       if count < lo || hi.any (count > ·) then continue
+    if zero.contains k then
+      warn loc.pos "attr.ignored" "requested alignment '0' is not a positive power of 2"
+      continue
     if let some (id, m) := labelAttrError? n args l then error loc.pos id m
 
 /-- The value of an attribute's argument as an integer constant, if it is
@@ -765,15 +775,17 @@ second argument): a use of it there is an error. An error in an argument
 undoes it alone, and does not end the declaration or statement it is on
 (as in GCC: `__attribute__((assume (u))) int y = 0;` declares `y`).
 The indices in `xs` of the arguments in error (an error reported while
-typing it), which GCC then does not process further (`checkLabelAligned`,
-#550). -/
-def keepAttrArgsFailing (xs : Array (String × Nat × ElabM AExpr)) : ElabM (Array Nat) := recovering (do
+typing it), which GCC then does not process further, and of those that
+are the integer constant 0 (`checkLabelAligned`, #550). -/
+def keepAttrArgsFailing (xs : Array (String × Nat × ElabM AExpr)) :
+    ElabM (Array Nat × Array Nat) := recovering (do
   let s0 ← get
   -- (The declarations in them are kept as written, `State.declaredTypesAll`.)
   modify fun s => { s with declaredTypesAll := true }
-  let (c1?, failed) ← tryCatch (do
+  let (c1?, failed, zero) ← tryCatch (do
     let (_, r) ← typedOnlyCore do
       let mut failed : Array Nat := #[]
+      let mut zero : Array Nat := #[]
       for h : k in [0:xs.size] do
         let (attr, index, x) := xs[k]
         let sb ← get
@@ -786,10 +798,11 @@ def keepAttrArgsFailing (xs : Array (String × Nat × ElabM AExpr)) : ElabM (Arr
             | .ok (v, _) => pure (some v)
             | .error _ => pure none
           keepWritten (.attrExpr attr index r v?)
-          return (← get).errors == sb.errors)
-          (do modify fun s1 => (sb.withDiagnosticsOf s1).withNamesOf s1; return false)
-        if !ok then failed := failed.push k
-      return (none, ((← get).fn, failed))
+          return ((← get).errors == sb.errors, v? == some 0))
+          (do modify fun s1 => (sb.withDiagnosticsOf s1).withNamesOf s1; return (false, false))
+        if !ok.1 then failed := failed.push k
+        if ok.2 then zero := zero.push k
+      return (none, ((← get).fn, failed, zero))
     pure r) fun e => do
       modify fun s => { s with declaredTypesAll := s0.declaredTypesAll }
       throw e
@@ -805,7 +818,7 @@ def keepAttrArgsFailing (xs : Array (String × Nat × ElabM AExpr)) : ElabM (Arr
                                labelAddrs := c1.labelAddrs, computedGotos := c1.computedGotos,
                                nextStmtExpr := c1.nextStmtExpr }
                | f, _ => f }
-  return failed) (pure (Array.range xs.size))
+  return (failed, zero)) (pure (Array.range xs.size, #[]))
 
 /-- `keepAttrArgsFailing`, for the arguments alone. -/
 def keepAttrArgs (xs : Array (String × Nat × ElabM AExpr)) : ElabM Unit :=
@@ -849,10 +862,10 @@ others in place, as an unevaluated operand is (their uses exempted, the
 objects they declare dropped), as the frontend typed `aligned`'s there
 before #548, so that a tag or an enumerator they declare is in scope
 after them, as in GCC (`struct __attribute__((aligned (sizeof (enum { K
-= 1 })))) T *p; int x = K;`, Codex review of #548), but for the string
-literals and objects with static storage they make, which are not the
-program's (`typedInPlace`: a file-scope compound literal in one makes no
-object, as in GCC, #550). An argument in error does not end the
+= 1 })))) T *p; int x = K;`, Codex review of #548), but at file scope
+for the string literals and objects with static storage they make, which
+are not the program's (`typedInPlace`: a file-scope compound literal in
+one makes no object, as in GCC, #550). An argument in error does not end the
 declaration. -/
 def ignoredOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) :
     ElabM (Array Syntax.Attribute) := do
@@ -869,10 +882,18 @@ def ignoredOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) :
       continue
     for (i, e) in ignoredAttrArgs a x86 do
       recovering (do
-        -- (Moving the objects with static storage it makes, a file-scope
-        -- compound literal's, to the source-only storage, as GCC makes
-        -- none: `typedInPlace`, #550.)
-        let x ← typedInPlace (exemptUses (H.raw e) (fun _ => pure true))
+        -- (At file scope, moving the objects with static storage it
+        -- makes, a compound literal's, to the source-only storage, as GCC
+        -- makes none: `typedInPlace`, #550. Not in a function, where a
+        -- compound literal is automatic, and a statement expression may
+        -- declare an object with linkage, which is the program's:
+        -- `({ extern long x; 1; })` conflicts with a later `int x;`,
+        -- Codex review of #550.)
+        let typed := exemptUses (H.raw e) (fun _ => pure true)
+        let x ← if (← get).fn.isNone then typedInPlace typed else do
+          let x ← typed
+          dropped x
+          pure x
         let v? ← if !x.ty.ty.isInteger || x.cat != .rvalue then pure none else
           match (evalIntConstExpr (← get) x.toAstConst).run false with
           | .ok (v, _) => pure (some v)

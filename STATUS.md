@@ -948,20 +948,30 @@ requirement `hardwarefloat`).
     ((0, v))` and `__alignof__ (*f ())` follow (they gave the first
     declaration's value, silently); also through `extern` and a
     block-scope `extern`, in its block. External linkage keeps the first
-    declaration's, as before. The entity's own `type` is unchanged (the
-    first declaration's alignments), compatible with every reference's.
+    declaration's, as before, and so does an old-style function
+    definition (without a prototype). Two pointer types that differ
+    merge, whatever the linkage, to a pointer type without an alignment,
+    as in GCC (`static long *p; static P p;` and `P e; long *e;`, with an
+    aligned pointer typedef `P`, give `__alignof__ ((0, p))` 8; it was
+    32), also for a call's result (`P f (void); long *f (void);`). Below
+    the top, a typedef name whose alignment the merge dropped is dropped
+    too. The entity's own `type` is unchanged (the first declaration's
+    alignments), compatible with every reference's.
   - On a label, `aligned`, `warn_if_not_aligned`, `section`, `mode`,
     `strict_flex_array`, `vector_size` and `designated_init` are now
     rejected, as by GCC (`attr.label-attribute`, a new identifier;
     `attr.section-not-allowed`; `attr.mode-type`): `l:
     __attribute__((aligned(8)));` is "alignment may not be specified for
     'l'". An `aligned` whose argument is in error gives that error alone,
-    as in GCC.
+    as in GCC; `aligned (0)` there, and `mode` of an argument that is not
+    an identifier, are ignored with a warning (`attr.ignored`), as by GCC.
   - A compound literal (or string literal) at file scope in the argument
     of an ignored GNU attribute before the tag of a specifier without a
     body (`struct __attribute__((aligned (sizeof ((int){1})))) T *p;`) no
     longer makes an unused object of the program: it is in the typed
-    source tree's `sourceOnly` storage, as GCC makes no object.
+    source tree's `sourceOnly` storage, as GCC makes no object. (In a
+    function, what such an argument declares stays the program's: `({
+    extern long x; 1; })` there declares `x`.)
 
 - **Ignored GNU attributes' arguments, `()` with attributes alone, and the
   alignment of a call's result** (#548, leftovers of #541-#544; values

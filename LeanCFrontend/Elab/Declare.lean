@@ -725,6 +725,47 @@ partial def addsMayAlias (old new : QualType) : Bool :=
     addsMayAlias r r' || (ps.zip ps').any fun (a, b) => addsMayAlias a b
   | _, _ => false
 
+open Ast.TypeIntern in
+mutual
+/-- The type GCC 14 gives a reference after a redeclaration (black-box
+tests, x86-64; GCC 15 on AArch64; #550): the composite of the
+declaration it prefers, `a`, with `b` (`compositeQual`, C11 6.2.7p3),
+but for the alignments of aligned types (`Quals.align`, which
+compatibility ignores). Where the two are the same type, `a`; else the
+alignments of `a`, at every depth, but for a pointer type, where GCC
+makes a pointer type of its own, without one (`static long *p; static P
+p;`, with `typedef long *P __attribute__((aligned(32)))`, gives
+`__alignof__ ((0, p))` 8, as do `static P p; static long *p;` and
+`static P p; static P2 p;` with `P2` another such typedef; `static P p;
+static P p;` 32; and so with external linkage). The typedef names are
+`a`'s, or `b`'s where `a` has none, as in `compositeQual`, but where the
+two alignments differ, `a`'s alone (after `static L *p; static long
+*p;` the pointee has no name, not `L`). -/
+partial def gccMergeQ (a b : QualType) : QualType :=
+  if eqQ a b then a else
+  match a, b with
+  | .mk t q w, .mk t' q' w' =>
+    let q := q.withMayAliasOf q'
+    let w := if q.align == q'.align then w <|> w' else w
+    match t, t' with
+    | .pointer p, .pointer p' => .mk (.pointer (gccMergeQ p p')) { q with align := 0 } none
+    | .array e n, .array f m => .mk (.array (gccMergeQ e f) (compLen n m)) q w
+    | .function f, .function g => .mk (.function (gccMergeF f g)) q w
+    | _, _ => .mk (compSpecC t t') q w
+/-- `gccMergeQ` of function types (as `compositeFun`). -/
+partial def gccMergeF : FunType → FunType → FunType
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    match p, p' with
+    | true, true => .mk (gccMergeQ r r') (gccMergeL ps ps') v true
+    | true, false => .mk (gccMergeQ r r') ps v true
+    | false, true => .mk (gccMergeQ r r') ps' v' true
+    | false, false => .mk (gccMergeQ r r') [] false false
+/-- `gccMergeQ` of parameter lists (as far as the shorter goes). -/
+partial def gccMergeL : List QualType → List QualType → List QualType
+  | a :: as, b :: bs => gccMergeQ a b :: gccMergeL as bs
+  | _, _ => []
+end
+
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
 of function type (`F f;`). `resultAlign` is the alignment of its result
@@ -892,16 +933,21 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
                   | none => st.krForgotten }
     -- Its type here: the composite with the visible declaration's, if it
     -- has linkage, and else its own (C11 6.2.7p4).
-    -- As for an object (`declareObject`), GCC keeps this declaration's
-    -- aligned types for a function with internal linkage, the visible
-    -- one's for one with external linkage (`static L *f (void); static
-    -- long *f (void);` gives `__alignof__ (*f ())` 8; #550).
+    -- As for an object (`declareObject`, `gccMergeQ`), GCC keeps this
+    -- declaration's aligned types for a function with internal linkage,
+    -- the visible one's for one with external linkage (`static L *f
+    -- (void); static long *f (void);` gives `__alignof__ (*f ())` 8;
+    -- #550), and the visible one's too for an old-style definition, one
+    -- without a prototype (`static L *f (void); static long *f () { ...
+    -- }` gives 16, as does `static L *f (); static long *f () { ... }`;
+    -- Codex review of #550).
+    let latest := f.linkage == .internal && !(isDefinition && !ft.prototyped)
     let here : FunType ← if hidden then pure ft else do
       let pv := match ← visibleLinkedType? name (.function idx) with
         | some (.mk (.function pt) _ _) => pt
         | _ => f.type
-      if f.linkage == .internal then pure (respellFun (compositeFun st ft pv) ft)
-      else pure (respellFun (compositeFun st pv ft) (if isDefinition then ft else pv))
+      if latest then pure (respellFun (gccMergeF ft pv) ft)
+      else pure (respellFun (gccMergeF pv ft) (if isDefinition then ft else pv))
     -- The alignment of a call's value: for a function with external
     -- linkage, the visible prior declaration's, as GCC keeps its result
     -- type (`L f (void); long f (void);` gives 16 for `typedef long L
@@ -909,10 +955,28 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     -- else this one's (a block-scope `L f (void);` that is not visible
     -- gives a later `long f (void);` nothing); for one with internal
     -- linkage, this one's, as GCC keeps the latest result type there
-    -- (`static L f (void); static long f (void);` gives 8; #548).
-    let alignHere ← if hidden || f.linkage == .internal then pure resultAlign else do
-      if (← visibleLinkedType? name (.function idx)).isSome then visibleResultAlign? name idx
-      else pure resultAlign
+    -- (`static L f (void); static long f (void);` gives 8; #548), but
+    -- for an old-style definition (`latest`: `static L f (void); static
+    -- long f () { ... }` gives 16).
+    -- Where the two result types are pointer types that differ, GCC makes
+    -- a pointer type of its own, without an alignment (`gccMergeQ`: `P f
+    -- (void); long *f (void);` gives 8, `P f (void); P f (void);` 32,
+    -- with `typedef long *P __attribute__((aligned(32)))`; Codex review
+    -- of #550); the function type does not keep the result's alignment,
+    -- so the two are the same only with the same one too (after `static
+    -- long *f (void); static P f (void);`, a third `static P f (void);`
+    -- gives 8).
+    let prior? ← if hidden then pure none else visibleLinkedType? name (.function idx)
+    let alignHere ← match prior? with
+      | some (.mk (.function pt) _ _) =>
+        if pt.ret.ty.isPointer && ft.ret.ty.isPointer then
+          let before ← visibleResultAlign? name idx
+          pure (if Ast.TypeIntern.eqQ pt.ret ft.ret && before == resultAlign then resultAlign
+            else some 0)
+        else if latest then pure resultAlign
+        else visibleResultAlign? name idx
+      | some _ => if latest then pure resultAlign else visibleResultAlign? name idx
+      | none => pure resultAlign
     if (← lookupOrdinaryHere name) != some (.function idx) then
       bindOrdinary name (.function idx)
     setLinkedType name (.function idx) (.ofType (.function here))
@@ -1200,15 +1264,15 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     -- external linkage, and this one's for one with internal linkage
     -- (`static L *p; static long *p;` gives `__alignof__ (*p)` 8, `L *p;
     -- long *p;` 16, for `typedef long L __attribute__((aligned(16)))`;
-    -- also through a block-scope `extern long *p;`, in its block; #550):
-    -- the composite has the qualifiers and typedef names of that one
-    -- first. (The object's own `type` keeps its declarations' composite.)
+    -- also through a block-scope `extern long *p;`, in its block; #550),
+    -- and a pointer type that differs has none (`gccMergeQ`). (The
+    -- object's own `type` keeps its declarations' composite.)
     let here : QualType ← if hidden then pure t else do
       let pv := (← visibleLinkedType? name (.global idx)).getD g.type
       if g.linkage == .internal then
-        pure ((compositeQual st t pv).withWritten t.written)
+        pure ((gccMergeQ t pv).withWritten t.written)
       else
-        pure ((compositeQual st pv t).withWritten
+        pure ((gccMergeQ pv t).withWritten
           (if status == .definition then t.written else pv.written))
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then

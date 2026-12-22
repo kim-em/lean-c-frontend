@@ -5487,9 +5487,10 @@ there, but for an identifier it takes as one (`Syntax.ignoredAttrArgs`:
 `__attribute__((hot (missing)));` and `[[gnu::aligned (missing)]];` are
 errors, "'missing' undeclared"; `__attribute__((mode (DI)));` and
 `__attribute__((foo (missing)));` are not; #548). The indices in `attrs`
-of the attributes with an argument in error (`keepAttrArgsFailing`). -/
+of the attributes with an argument in error, and of those with an argument
+that is the integer constant 0 (`keepAttrArgsFailing`). -/
 partial def assumeArgsFailing (attrs : Array Syntax.Attribute) (onNull ignored : Bool) :
-    ElabM (Array Nat) := do
+    ElabM (Array Nat × Array Nat) := do
   let x86 ← targetX86
   let mut xs : Array (String × Nat × ElabM AExpr) := #[]
   -- (The index in `attrs` of the attribute of each of `xs`.)
@@ -5529,9 +5530,9 @@ partial def assumeArgsFailing (attrs : Array Syntax.Attribute) (onNull ignored :
           return v)
       owners := owners.push j
     if ignored then ignoredAt := ignoredAt.push loc.pos
-  let failed ← if xs.isEmpty then pure #[] else keepAttrArgsFailing xs
+  let (failed, zero) ← if xs.isEmpty then pure (#[], #[]) else keepAttrArgsFailing xs
   for pos in ignoredAt do warn pos "attr.ignored" "attribute 'assume' ignored"
-  return failed.filterMap (owners[·]?)
+  return (failed.filterMap (owners[·]?), zero.filterMap (owners[·]?))
 
 /-- `assumeArgsFailing`, for the arguments alone. -/
 partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit :=
@@ -5555,8 +5556,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   | .labeled l name as s =>
     checkStmtAttrs as (label := some name)
     -- (GCC types `assume`'s argument on a label, and ignores it.)
-    let failed ← assumeArgsFailing as (onNull := false) (ignored := true)
-    checkLabelAligned as name failed
+    let (failed, zero) ← assumeArgsFailing as (onNull := false) (ignored := true)
+    checkLabelAligned as name failed zero
     if c.labels.contains name then
       error l.pos "stmt.duplicate-label" s!"duplicate label '{name}'"
     modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs,
