@@ -1767,7 +1767,7 @@ work in other repositories, so they take priority within its plan.
     issue makes on purpose, recorded in an oracle note naming it, is not
     a difference, decision 90), and every
     rejected or warning fixture gives the same diagnostic IDs, severities
-    and locations; lowering reports no source diagnostics; and the typed
+    and locations (with the same reading, decision 90); lowering reports no source diagnostics; and the typed
     source tree's JSON round-trips and keeps typedef names, spans and the
     constructs as written, with the temporaries above (*Staged
     elaboration*) made and named by lowering;
