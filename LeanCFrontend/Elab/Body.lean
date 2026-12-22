@@ -544,7 +544,8 @@ def trailEnds (d : Syntax.Declaration) (evaluates : Option Bool) : ElabM Bool :=
 
 /-- A statement without the labels (and `#pragma` lines) in front of it. -/
 partial def afterLabels : Syntax.Stmt → Syntax.Stmt
-  | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .withPragma _ _ s =>
+  | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .withPragma _ _ s
+  | .attributed _ _ s =>
     afterLabels s
   | s => s
 
@@ -552,7 +553,7 @@ partial def afterLabels : Syntax.Stmt → Syntax.Stmt
 nested `switch` statements, whose labels are theirs), added to `acc`. -/
 partial def caseLabelsIn (acc : Array SrcPos) : Syntax.Stmt → Array SrcPos
   | .case l _ s | .caseRange l _ _ s | .default l s => caseLabelsIn (acc.push l.pos) s
-  | .labeled _ _ _ s | .withPragma _ _ s => caseLabelsIn acc s
+  | .labeled _ _ _ s | .withPragma _ _ s | .attributed _ _ s => caseLabelsIn acc s
   | .compound _ items => items.foldl (init := acc) fun a i => match i with
     | .stmt s => caseLabelsIn a s
     | .decl _ => a
@@ -572,7 +573,7 @@ of labels (`case 1: case 2: L: s`), which is allowed. `#pragma` lines
 before the body's `{` are skipped. -/
 def unstructuredLabels (body : Syntax.Stmt) : Array SrcPos :=
   let rec unwrap : Syntax.Stmt → Syntax.Stmt
-    | .withPragma _ _ s => unwrap s
+    | .withPragma _ _ s | .attributed _ _ s => unwrap s
     | s => s
   let tops : Array Syntax.Stmt := match unwrap body with
     | .compound _ items => items.filterMap fun
@@ -591,14 +592,17 @@ def relabelNull (e : TypedSource.Expr) : TypedSource.Stmt → Option TypedSource
   | _ => none
 
 /-- A labelled expression statement (`L: case 1: e;`, labels of every
-kind), as the same labels on a null statement and the expression `e`;
-`none` for any other statement. -/
-def labelledValue : Syntax.Stmt → Option (Syntax.Stmt × Syntax.Expr)
+kind), as the same labels on a null statement and the expression `e`, with
+the attributes of the expression statement, which the null statement does
+not have (#520: `assume`'s is ignored there, not GCC's attribute of a null
+statement); `none` for any other statement. -/
+def labelledValue : Syntax.Stmt → Option (Syntax.Stmt × Syntax.Expr × Array Syntax.Attribute)
   | .labeled l n a s => (labelledValue s).map fun (s', e) => (.labeled l n a s', e)
   | .case l v s => (labelledValue s).map fun (s', e) => (.case l v s', e)
   | .caseRange l lo hi s => (labelledValue s).map fun (s', e) => (.caseRange l lo hi s', e)
   | .default l s => (labelledValue s).map fun (s', e) => (.default l s', e)
-  | .expr l a (some e) => some (.expr l a none, e)
+  | .attributed l a s => (labelledValue s).map fun (s', e) => (.attributed l a s', e)
+  | .expr l a (some e) => some (.expr l #[] none, e, a)
   | _ => none
 
 /-- A fresh initialiser key (`ITree.expr`). -/
@@ -3669,7 +3673,7 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
       let p := split fun it => inert it || declItem it
       let isValue := match p.2.1 with
         | some (.stmt s) => match labelledValue s with
-          | some (_, e) => !isReservedBoundSyntax e
+          | some (_, e, _) => !isReservedBoundSyntax e
           | none => false
         | _ => false
       if isValue && p.2.2.any declItem then p else split inert
@@ -3705,6 +3709,9 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
           value := some v
         | _ => stmts := stmts ++ ss
       else
+      -- (The expression statement's `assume` attributes, as `stmt` types
+      -- them; #520.)
+      if let .stmt (.expr _ as _) := it then assumeArgs as (onNull := false) (ignored := true)
       let raw ← elabRaw e
       let declares := (← get).scopes.back?.any fun sc =>
         !sc.tagNames.isEmpty || !sc.ordinaryNames.isEmpty || sc.typesDeclared > 0
@@ -3754,13 +3761,16 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
     | some (.stmt s) =>
       let leading := init.all fun | .stmt (.pragma ..) => true | _ => false
       match labelledValue s with
-      | some (labels, e) =>
+      | some (labels, e, as) =>
         -- A labelled final expression statement gives the value too, as
         -- in GCC (`({ goto L; L: 42; })` is an `int`): its labels label a
         -- null statement before the value, which a jump to them reaches
         -- as it would reach the expression statement. Its value is never
         -- an lvalue (GCC: "lvalue required" for `({ L: x; }) = 1`).
         stmts := stmts ++ (← blockItems #[.stmt labels] leading)
+        -- (The expression statement's attributes, as `stmt` checks them.)
+        checkStmtAttrs as
+        assumeArgs as (onNull := false) (ignored := true)
         value := some (← elabRValue e)
         labelled := true
       | none => stmts := stmts ++ (← blockItems #[.stmt s] leading)
@@ -5375,6 +5385,50 @@ partial def condition (c : Syntax.Expr) : ElabM AExpr := do
   requireScalar v "the controlling expression"
   return v
 
+/-- The arguments of the GNU `assume` attributes among `attrs`, those of a
+statement or a label, typed as GCC 14 types them and kept as written
+(`keepAssumeArg`, #520), each of them, whatever their number. On a null
+statement (`onNull`), where the attribute is GCC's, its one argument (any
+other number is an error there, `checkStmtAttrs`) must have scalar type, as a controlling
+expression must, but is not converted from an array or a function first,
+with GCC's messages ("used struct type value where scalar is required"; GCC
+14 crashes on a function); elsewhere GCC ignores the attribute after
+typing it, with a warning (`ignored`; the parser has warned about those
+before a statement other than a null, an expression or a labelled one,
+`Syntax.Stmt.attributed`). The standard `[[assume (e)]]` is not GCC's:
+its argument is not typed (GCC 14 ignores it with a warning, as it does
+every C23 attribute it ignores on a statement, `[[maybe_unused]];`; the
+frontend ignores those silently). -/
+partial def assumeArgs (attrs : Array Syntax.Attribute) (onNull ignored : Bool) : ElabM Unit := do
+  for .mk loc ns name args std in attrs do
+    if normAttrName name != "assume" then continue
+    if std && !(ns == some "gnu" || ns == some "__gnu__") then continue
+    -- (Every argument is typed; another number than one is an error on
+    -- a null statement, `checkStmtAttrs`, where one is checked as a
+    -- scalar.)
+    let .exprs es := args | continue
+    let check := onNull && es.size == 1
+    for h : i in [0:es.size] do
+      keepAssumeArg i do
+        let x ← elabRaw es[i]
+        if !check then return x
+        let notScalar (m : String) : ElabM AExpr := fail loc.pos "expr.type" m
+        let base := match x.ty.ty with
+          | .atomic b _ _ => b
+          | t => t
+        match base with
+        | .array .. => notScalar "used array that cannot be converted to pointer where scalar is required"
+        | .function _ => notScalar "used function designator where scalar is required (GCC 14 crashes on it)"
+        | .void => notScalar "void value not ignored as it ought to be"
+        | .composite c =>
+          let k := if (← getComposite c).isUnion then "union" else "struct"
+          notScalar s!"used {k} type value where scalar is required"
+        | _ =>
+          let v ← lvalueConv x
+          requireScalar v "the argument of 'assume'"
+          return v
+    if ignored then warn loc.pos "attr.ignored" "attribute 'assume' ignored"
+
 partial def elabStmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt :=
   recovering (return fillTop (spanOf st.loc) (← stmt st)) (pure .null)
 
@@ -5392,6 +5446,8 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
   match st with
   | .labeled l name as s =>
     checkStmtAttrs as (label := true)
+    -- (GCC types `assume`'s argument on a label, and ignores it.)
+    assumeArgs as (onNull := false) (ignored := true)
     if c.labels.contains name then
       error l.pos "stmt.duplicate-label" s!"duplicate label '{name}'"
     modifyFn fun c => { c with labels := c.labels.insert name l.pos, labelStmtExprs := c.labelStmtExprs.insert name c.stmtExprs,
@@ -5445,10 +5501,12 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
       let (id, _, body) ← closeScope [] body
       return .block id body
   | .expr _ as none =>
-    checkStmtAttrs as
+    checkStmtAttrs as (null := true)
+    assumeArgs as (onNull := true) (ignored := false)
     return .null
   | .expr _ as (some e) =>
     checkStmtAttrs as
+    assumeArgs as (onNull := false) (ignored := true)
     -- Setting a `__vla_bound` object (in the reserved name space) of the
     -- --emit=c output sets a bound.
     if let some (u, r) ← reservedBoundAssign? e then
@@ -5579,6 +5637,11 @@ partial def stmt (st : Syntax.Stmt) : ElabM TypedSource.Stmt := do
     pragma l text
     let s ← stmt s
     return .seq #[.pragma { text, loc := l.pos }, s]
+  | .attributed _ as s =>
+    -- Attributes GCC ignores (the parser warned), but for the argument of
+    -- `assume`, which it types (#520). The statement keeps its own span.
+    assumeArgs as (onNull := false) (ignored := false)
+    elabStmt s
 
 /-- An operand of an `asm` statement in a register: a scalar of at most the
 target's register size (not `long double`, whose values are unsupported). -/

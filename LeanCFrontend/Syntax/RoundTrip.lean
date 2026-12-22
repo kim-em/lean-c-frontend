@@ -174,6 +174,7 @@ partial def eStmt : Stmt → Stmt
   | .computedGoto l e => .computedGoto l (eExpr e)
   | .asm a => .asm (eAsmStmt a)
   | .withPragma l t s => .withPragma l t (eStmt s)
+  | .attributed l as s => .attributed l (as.map eAttribute) (eStmt s)
   | s => s
 
 end

@@ -1,0 +1,3 @@
+object g: int, external linkage, declaration, align 4
+function h: int (int), external linkage, no definition
+function f: int (int, int *, double), external linkage, external definition

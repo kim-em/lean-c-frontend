@@ -631,14 +631,17 @@ def checkStdArity (pos : SrcPos) (n : String) (args : AttrArgs) : ElabM Bool := 
   return false
 
 /-- Check the attributes of a statement, which are otherwise ignored, as
-GCC 14 does: the C23 syntax (`c23AttrSyntaxError?`), and the number of
-arguments of `assume`, which GCC processes on a statement (it only warns
-about `__attribute__((fallthrough(1)))`, and does not count the arguments
-of the others: `[[gnu::section]];` is accepted). With `label`, the
+GCC 14 does: the C23 syntax (`c23AttrSyntaxError?`), and, on a null
+statement (`null`), the number of arguments of `assume`, which GCC
+processes there (on another statement, `[[gnu::assume (x, y)]] return
+x;`, it ignores it without counting them; it only warns about
+`__attribute__((fallthrough(1)))`, and does not count the arguments of
+the others: `[[gnu::section]];` is accepted). With `label`, the
 attributes of a label, which GCC checks as a declaration's
-(`checkGnuArity`, `checkStdArity`: `l: __attribute__((unused(1)));` is
-rejected). -/
-def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) : ElabM Unit := do
+(`checkGnuArity`, `checkStdArity`: `l: __attribute__((unused(1)));` and
+`l: __attribute__((assume (x, y)));` are rejected). -/
+def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) (null : Bool := false) :
+    ElabM Unit := do
   let x86 ← targetX86
   for .mk loc ns name args std in attrs do
     let n := normAttrName name
@@ -651,7 +654,7 @@ def checkStmtAttrs (attrs : Array Syntax.Attribute) (label : Bool := false) : El
       if let some m := c23AttrSyntaxError? ns name args x86 then
         error loc.pos "attr.bad-argument" m
         continue
-    if (!std || gnuNs) && n == "assume" then
+    if null && (!std || gnuNs) && n == "assume" then
       let count := match args with | .exprs es => es.size | _ => 0
       if count != 1 then
         error loc.pos "attr.bad-argument" "wrong number of arguments specified for 'assume' attribute"
@@ -671,6 +674,74 @@ def attrIntArg? (H : Hooks) (attr : String) (index : Nat) (e : Syntax.Expr) : El
     | .error _ => pure none
   keepWritten (.attrExpr attr index x v?)
   return v?
+
+/-- The argument `index` of a GNU `assume` attribute (`__attribute__((assume
+(e)))`, `[[gnu::assume (e)]]`), typed by `x`, and kept as written, as the
+argument `index` of `assume` (`TypedSource.WrittenPart.attrExpr`, with its
+value when it is an integer constant; #520). GCC 14 types each argument
+wherever the attribute is written, on a statement or a declaration, as an
+expression that is not evaluated: a name not declared there is an error,
+as is the address of a `register` object or of a label the function does
+not define. Lowering drops it, as GCC does (at `-O0`; it otherwise only
+assumes it), and typing it leaves the program as it was (`typedOnly`): it
+uses no external symbol (`State.extUses`), takes no address
+(`State.addrTaken`), what it declares is not the program's, and a
+redeclaration in it of an object or a function (in a statement
+expression) adds no declaration and no alignment to it (where GCC applies
+an `aligned` attribute there: the frontend keeps lowering's output as it
+was without the argument). The labels it defines, and the jumps and
+label addresses in it, are kept for the function's checks at its end
+(`Elab.finishBody`: a label used but not defined, a jump into a statement
+expression), and the statement expressions it opens keep their numbers.
+Unlike in GCC, a tag, an enumerator or an implicit declaration of a
+function in it is not in scope after it (as in C23 `va_start`'s second
+argument). An error in it does not end the declaration or statement
+it is on (as in GCC: `__attribute__((assume (u))) int y = 0;` declares
+`y`). -/
+def keepAssumeArg (index : Nat) (x : ElabM AExpr) : ElabM Unit := do
+  let keep : ElabM Unit := do
+    let s0 ← get
+    let (r, c1?) ← typedOnlyWith do
+      let r ← x
+      return (r, (← get).fn)
+    modify fun s =>
+      { s with extUses := s0.extUses, addrTaken := s0.addrTaken, protoParams := s0.protoParams,
+               globals := s0.globals, functions := s0.functions, redeclarations := s0.redeclarations,
+               fn := match s.fn, c1? with
+                 | some c, some c1 =>
+                   some { c with labels := c1.labels, labelStmtExprs := c1.labelStmtExprs,
+                                 labelLives := c1.labelLives, gotos := c1.gotos,
+                                 gotoStmtExprs := c1.gotoStmtExprs, gotoLives := c1.gotoLives,
+                                 labelAddrs := c1.labelAddrs, computedGotos := c1.computedGotos,
+                                 nextStmtExpr := c1.nextStmtExpr }
+                 | f, _ => f }
+    let v? ← if !r.ty.ty.isInteger || r.cat != .rvalue then pure none else
+      match (evalIntConstExpr (← get) r.toAstConst).run false with
+      | .ok (v, _) => pure (some v)
+      | .error _ => pure none
+    keepWritten (.attrExpr "assume" index r v?)
+  recovering keep (pure ())
+
+/-- Each argument of a GNU `assume` attribute (`args`), typed by `H.raw`
+and kept (`keepAssumeArg`): GCC 14 types them all, whatever their number
+(another number than one is an error where GCC processes the attribute,
+`checkGnuArity`). -/
+def keepAssumeArgs (H : Hooks) (args : AttrArgs) : ElabM Unit := do
+  if let .exprs es := args then
+    for h : i in [0:es.size] do keepAssumeArg i (H.raw es[i])
+
+/-- The attributes `attrs` before the tag of a structure, union or
+enumeration specifier without a body (`struct __attribute__ ((assume (1,
+2))) T *p;`), but for GNU `assume`, whose arguments GCC 14 types there
+(`keepAssumeArgs`) and which it then ignores, without counting them or
+warning (black-box tests, #520). -/
+def assumeOfTagReference (H : Hooks) (attrs : Array Syntax.Attribute) : ElabM (Array Syntax.Attribute) :=
+  attrs.filterM fun a => do
+    let .mk _ ns name args std := a
+    if normAttrName name == "assume" && (!std || ns == some "gnu" || ns == some "__gnu__") then
+      keepAssumeArgs H args
+      return false
+    return true
 
 /-- Keep the identifier argument `name` (at `l`, the identifier's place)
 of the attribute `attr` as written, with the operators around the name
@@ -783,6 +854,8 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
     warn pos "attr.ignored" s!"attribute '{(ns.map (· ++ "::")).getD ""}{name}' ignored"
     return info
   let n := normAttrName name
+  -- (`assume`'s arguments are typed whatever their number, #520.)
+  if n == "assume" then keepAssumeArgs H args
   if ← checkGnuArity pos n args std then return info
   let rival (cond : NoreturnRivalCond) : ElabM AttrInfo := do
     warn pos "attr.ignored" s!"attribute '{n}' ignored"
@@ -819,6 +892,11 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       warn pos "attr.ignored" "attribute 'packed' ignored here"
       return info
   | "noreturn" => return { info with noreturns := info.noreturns.push ⟨.gnu, pos, std⟩ }
+  | "assume" =>
+    -- GCC 14 types the arguments on a declaration too (above), and
+    -- ignores the attribute there (#520).
+    warn pos "attr.ignored" s!"attribute '{n}' ignored"
+    return info
   | "pure" | "const" | "returns_twice" => rival .always
   | "warn_unused_result" => rival .nonVoid
   | "malloc" =>
@@ -1539,6 +1617,9 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
         if std then
           if let some m := c23AttrSyntaxError? (some "gnu") name args x86 then
             error l.pos "attr.bad-argument" m
+        -- But for `assume`'s arguments, which GCC 14 types there too
+        -- (without counting them; #520).
+        if normAttrName name == "assume" then keepAssumeArgs H args
       else keep := keep.push a
     processAttrs H site keep
   for s in specs do
@@ -1900,6 +1981,7 @@ partial def structSpec (H : Hooks) (pos : SrcPos) (spec : StructSpec) (declOnly 
   -- the type (GCC manual, "Type Attributes"). Those after the brace are
   -- processed after the members, whose declarations they may see.
   let kw := if isUnion then "union" else "struct"
+  let attrs0 ← if members.isSome then pure attrs0 else assumeOfTagReference H attrs0
   let ai ← processAttrs H .composite attrs0
   let newIncomplete : ElabM CompositeId :=
     newComposite { tag, isUnion, members := #[], size := 0, align := 1, complete := false,
@@ -2217,6 +2299,7 @@ partial def memberNames (t : CType) : ElabM (Array String) := do
 partial def enumSpec (H : Hooks) (pos : SrcPos) (spec : EnumSpec) (declOnly : Bool) :
     ElabM CType := do
   let .mk attrs tag underlying enumerators trailing close := spec
+  let attrs ← if enumerators.isSome then pure attrs else assumeOfTagReference H attrs
   let ai0 ← processAttrs H .enum attrs
   -- `may_alias` on an enumeration's definition: GCC 14 gives it to the
   -- type, but not to a pointer to the type formed before the definition

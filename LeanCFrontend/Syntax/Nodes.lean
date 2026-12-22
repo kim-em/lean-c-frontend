@@ -236,6 +236,7 @@ partial def cStmt (acc : Acc) (s : Stmt) (item := false) : Acc :=
   | .case _ e s => cStmt (cExpr acc e) s
   | .caseRange _ lo hi s => cStmt (cExpr (cExpr acc lo) hi) s
   | .default _ s | .withPragma _ _ s => cStmt acc s
+  | .attributed _ as s => cStmt (as.foldl cAttribute acc) s
   | .compound _ is => is.foldl cBlockItem acc
   | .expr _ as e =>
     let acc := as.foldl cAttribute acc

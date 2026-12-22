@@ -117,6 +117,8 @@
 # #514: tests/json/as_written_all.c, new in #514, added with main's binary at b506aece (the branch's gives the same output; #515's change is to __builtin_va_start before C23, which it does not use)
 # #514: tests/elab/fail/va-start-c23-argument.c, new in #514, added with the #514 branch's binary (main's accepts it: C23 va_start's second argument was not typed, which #514 fixes)
 # #514: tests/elab/fail/attr-mode-parenthesized.c, new in #514, added with the #514 branch's binary (main's accepts mode((QI)), which GCC rejects)
+# #520: the assume attribute's argument is typed (new tests)
+# #520 review: every argument of assume is typed, and counted where GCC counts them (new tests)
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
 tests/asm/aarch64-linux/fail/punctuation.c 96946b6b28455a98359f13be99e9b8135d2c06081bb59b609a96d0ce9373cc1c
@@ -374,6 +376,29 @@ tests/elab/fail/attr-aligned-typedef.c 049585c5bbc40fd5dd94b6b97129d9a714cb2e97e
 tests/elab/fail/attr-alloc-size-arguments.c a74edb3bf8b8529ea1e723b5c5548f610d38619b8c23418f3932f2447f64b3b6
 tests/elab/fail/attr-alloc-size-scope.c 63bdaab9fff0a7a2018f3745c6c6fe8d96f21cc4cfc7c95687da6e760644e741
 tests/elab/fail/attr-alloc-size-undeclared.c ce60b3e9d0a5b51e69129e669157b4e0c4e1ddbc5175d558557390928158ea4f
+tests/elab/fail/attr-assume-array.c 31e8bf743e23d2945ab9bb0579723c6b888c77c712d8e705de2f0c7675e1b5f9
+tests/elab/fail/attr-assume-assignment.c f1ff9b24e09df3fb165379efec5ebc8e0f67809103b68f283561f743682e3e5d
+tests/elab/fail/attr-assume-c23-undeclared.c db890fc66e4fe897a65b8c33436e83fc71ee3f18836b77f2cc254973538405c4
+tests/elab/fail/attr-assume-count-declaration.c d3ba2e711337d0a0fe9b9bc3c995b7b86b40e080b07d42fc2e5eaad480f1a069
+tests/elab/fail/attr-assume-count-label.c 62ec895ad59616400eeabf3d95070bf4743f6949c693362e482efa962daf473e
+tests/elab/fail/attr-assume-count-member.c ea5bb7d21a0eda6471c8ad834264ec812fb15d51b5a0db14f2bf103be713ff05
+tests/elab/fail/attr-assume-declaration.c 9504976278067b1de4726f5ce64ed7ba057acde6dc98bbd1d223698c1afefcaa
+tests/elab/fail/attr-assume-enum-reference.c f20a4d69ba02d8e0fbdce601b08fe5131de5a82ab05465d582311d538703a53e
+tests/elab/fail/attr-assume-expression-statement.c 68135bcca2bd348c1f4b6137670463021c88b37555d66e904391825c40038fe2
+tests/elab/fail/attr-assume-function.c 1ac9f0f1f13e9a00fe63f2a593d43d8fa2027e1181edc5dd3d9d7f84fe0b91c6
+tests/elab/fail/attr-assume-goto.c 1f6710ac6d515db2abbd036e9506f017601659a93ee109310adad937aabc3969
+tests/elab/fail/attr-assume-label-address.c bf302f15a54d3c2224fdeecd388eb75a22ef51d4a2ece67ea80ccb7df7c53819
+tests/elab/fail/attr-assume-label.c 6c8959229a890638f9dc89a6bcc4703c889b5ef843773dcf14dfdf96dd3fda08
+tests/elab/fail/attr-assume-register.c a4534ebe57f5c7b54bf80aa00578c1794afff75b63c2dc70173bbc3c93c8dae4
+tests/elab/fail/attr-assume-second-undeclared.c b230923eebb6418dcd3545c60edd36a096367827e3246a1a0df11024c142f7c2
+tests/elab/fail/attr-assume-statement.c c2e02454174909fe89b9d6dff692e39069ea92ed46d01cb71276c58cb1f02804
+tests/elab/fail/attr-assume-stmt-expr-value.c d7b6bc39d1a3740d30f147954582c1a68d6e885523b621eba0f2dbe111039a06
+tests/elab/fail/attr-assume-struct.c 0c1af5c1c4b33859011e79c37912cf6ffaf9c9dffcb1b8b3a092a783b53324ca
+tests/elab/fail/attr-assume-tag-declaration.c 14ad013eb318dc57d2a629be0abd154c11f719e23c0ba273d1fd25fd01b7d228
+tests/elab/fail/attr-assume-tag-reference.c aadd763e1ca648355dc3fb2f4ce9cf2da4eb2d6fb3f590c5d5fa1b4aa512fbe4
+tests/elab/fail/attr-assume-undeclared.c 5b52e3484b674aa8603ae510888dbf6875a13ca6f18113591e187092d807b0d8
+tests/elab/fail/attr-assume-union.c 8dae0a454522a141487aeb55704737d3d105d039577eb4c55a1a5a27c1cb6b73
+tests/elab/fail/attr-assume-void.c 8cc3baf1af794590312adb3e273621711d332afe419bb3d0012e1c021987f5a5
 tests/elab/fail/attr-bad-alignment.c 628229d141dcfde680c7d4dedd784f27423e43a4765b0ec906d691c44acbd2d1
 tests/elab/fail/attr-c23-after-declarator-gnu.c a1cbe046e7eacde0035f208ea438a9f705ae11bd3e34b50da7711ae8ccdb61a7
 tests/elab/fail/attr-c23-after-paren-declarator.c 895968cd996b302c0dbbb96c89099fd859c7ec55afdfd9a0e0723d6037f34ab7
@@ -1165,6 +1190,18 @@ tests/elab/ok/atomic.c@-std=gnu17,--target=x86_64-linux-ldbl64 67e362329628a3f93
 tests/elab/ok/attr-after-parameter.c 4154d391e0064555940ed014001baf9bbf24879cfa436c19959239659c81bfd3
 tests/elab/ok/attr-after-parameter.c@-std=gnu17,--erase-enums 4154d391e0064555940ed014001baf9bbf24879cfa436c19959239659c81bfd3
 tests/elab/ok/attr-after-parameter.c@-std=gnu17,--target=x86_64-linux-ldbl64 d97a9ed40449623d0373f6ef0aaf5dea531d23fbe965db766b4bf7c26e4fe843
+tests/elab/ok/attr-assume-c23.c 8157ebe53abb06276ca9a801819d92cbb06bd526466db948b77407eaeb9909e6
+tests/elab/ok/attr-assume-c23.c@-std=c23,--erase-enums 8157ebe53abb06276ca9a801819d92cbb06bd526466db948b77407eaeb9909e6
+tests/elab/ok/attr-assume-c23.c@-std=c23,--target=x86_64-linux-ldbl64 d536feb88daccf8f19971fab780c581d3e8e1de3be776dcb87e55bbf318c7919
+tests/elab/ok/attr-assume-standard.c 71d97617b64654c1d9eda34e6ea2acb5f8cea871aa8cff95e36d6b3d50be76ce
+tests/elab/ok/attr-assume-standard.c@-std=c23,--erase-enums 71d97617b64654c1d9eda34e6ea2acb5f8cea871aa8cff95e36d6b3d50be76ce
+tests/elab/ok/attr-assume-standard.c@-std=c23,--target=x86_64-linux-ldbl64 a084bea648a648d5d760252c6fb0138f3f61cb16402c0a6e2f9f8ef379a1753f
+tests/elab/ok/attr-assume-uncounted.c 1867c00726248e3da1c523f7dea74e34c60a1327be1a668c2cfe1896c6e79110
+tests/elab/ok/attr-assume-uncounted.c@-std=gnu17,--erase-enums 1867c00726248e3da1c523f7dea74e34c60a1327be1a668c2cfe1896c6e79110
+tests/elab/ok/attr-assume-uncounted.c@-std=gnu17,--target=x86_64-linux-ldbl64 065c6f7f0d5a041f262e86aa944325aa6f5ac8a852c86a789cae545c53710fb5
+tests/elab/ok/attr-assume.c 62da34553a5fd9e55710382e6aade414276a64a28048e8c9b45cd508b1813903
+tests/elab/ok/attr-assume.c@-std=gnu17,--erase-enums 62da34553a5fd9e55710382e6aade414276a64a28048e8c9b45cd508b1813903
+tests/elab/ok/attr-assume.c@-std=gnu17,--target=x86_64-linux-ldbl64 ac906f06b48c25660f2c0ea7df57641c4b5462d1734f57123bc0c3e73e00e53f
 tests/elab/ok/attr-c23-declarator-places.c c74fb0c9661e94027818d81237260a66c75ccc1b9bde88f2405f848a7a14f527
 tests/elab/ok/attr-c23-declarator-places.c@-std=c23,--erase-enums c74fb0c9661e94027818d81237260a66c75ccc1b9bde88f2405f848a7a14f527
 tests/elab/ok/attr-c23-declarator-places.c@-std=c23,--target=x86_64-linux-ldbl64 29b6153ae991fd3be391d4bcfff2b3cb610cb215e1c40e70d7b956ff16cfc697
@@ -1490,6 +1527,14 @@ tests/elab/warn/asm-escape-out-of-range-permissive.c@-std=gnu17 0b9c540382fc4d39
 tests/elab/warn/asm-escape-out-of-range-permissive.c@-std=gnu17,-fpermissive,--erase-enums 99575398474a3eef577c48e7ded881b5d59e8a6eb4e6105b636486be8abc3d29
 tests/elab/warn/atomic-clear-consume.c e11b1740e9599dab16669db78e23ba8821f9ee7e7d7d0941563d2fac8f3c9112 host
 tests/elab/warn/atomic-clear-consume.c@-std=gnu17,--erase-enums bf689cf392a43aa84a6a9d2f2a553c565ac2120288a6e17d38988f70ee7199d8 host
+tests/elab/warn/attr-assume-expression-statement.c bf37e134f80ef2c81881ee333b71e347dd65d3b901da7a56d7f204bc407e4434
+tests/elab/warn/attr-assume-expression-statement.c@-std=c23,--erase-enums bf37e134f80ef2c81881ee333b71e347dd65d3b901da7a56d7f204bc407e4434
+tests/elab/warn/attr-assume-expression-statement.c@-std=gnu17 f293edb86efbc4a50c5f26cda14c65b3c4fb8f017224133fc2f3d524dfb006ae
+tests/elab/warn/attr-assume-label.c d87a4bf170e0f0b9506f8227c8c50560ee642b0a5f6b63a4dc0491216302f34e
+tests/elab/warn/attr-assume-label.c@-std=gnu17,--erase-enums d87a4bf170e0f0b9506f8227c8c50560ee642b0a5f6b63a4dc0491216302f34e
+tests/elab/warn/attr-assume-uncounted-statement.c ebbde087b036e820821043a4d9565e664913652686af855c43e23adb87dbe39a
+tests/elab/warn/attr-assume-uncounted-statement.c@-std=c23,--erase-enums ebbde087b036e820821043a4d9565e664913652686af855c43e23adb87dbe39a
+tests/elab/warn/attr-assume-uncounted-statement.c@-std=gnu17 cbe0ab947c71aebf90ad0c312a1cc107b673a7fbe48b6ab190f8880d43bdda77
 tests/elab/warn/attr-common-conflict.c 50cfd3343f4cf0c9535c8364a08eacee541375cc838590bc1f7e8362454ac65e
 tests/elab/warn/attr-common-conflict.c@-std=gnu17,--erase-enums 50cfd3343f4cf0c9535c8364a08eacee541375cc838590bc1f7e8362454ac65e
 tests/elab/warn/attr-common-function.c d80395a0670739a26a0a4a367abbded3dedc471e992823ea3ba0671377742801

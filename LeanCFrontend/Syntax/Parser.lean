@@ -730,6 +730,20 @@ abbrev ParamScope := Array (String × Bool)
 
 mutual
 
+/-- The arguments of an attribute `name` (in the namespace `ns`, if any),
+inside its parentheses: assignment expressions, but for GNU `assume`
+(`__attribute__((assume (e)))`, `[[gnu::assume (e)]]`), whose arguments
+GCC 14 parses as conditional expressions (`assume (x = 1)` is a syntax
+error, "expected ')' before '=' token"; `assume ((x = 1))` is accepted;
+#520). -/
+partial def attrExprList (ns : Option String) (name : String) : P (Array Expr) := do
+  if normAttrName name == "assume" && (ns.isNone || ns == some "gnu" || ns == some "__gnu__") then
+    let mut es := #[← condExpr]
+    while (← tryPunct .comma) do
+      es := es.push (← condExpr)
+    return es
+  exprList
+
 /-- Balanced tokens up to (not including) the closing `)` of a C23
 attribute argument clause. -/
 partial def balancedTokens : P (Array TokKind) := do
@@ -784,7 +798,7 @@ partial def stdAttrSpec : P (Array Attribute) := do
         let known := ns == some "gnu" || ns == some "__gnu__" ||
           (ns.isNone && (normAttrName name == "deprecated" || normAttrName name == "nodiscard"))
         let a ← if known then do
-            let es ← if (← isPunct .rparen) then pure #[] else nest exprList
+            let es ← if (← isPunct .rparen) then pure #[] else nest (attrExprList ns name)
             pure (AttrArgs.exprs es)
           else pure (AttrArgs.tokens (← balancedTokens))
         expectPunct .rparen
@@ -837,7 +851,7 @@ partial def attributes (gnuOnly : Bool := false) : P (Array Attribute) := do
         let name ← attrName
         let args ← do
           if (← tryPunct .lparen) then
-            let es ← if (← isPunct .rparen) then pure #[] else nest exprList
+            let es ← if (← isPunct .rparen) then pure #[] else nest (attrExprList none name)
             expectPunct .rparen
             pure (AttrArgs.exprs es)
           else pure .none
@@ -1956,7 +1970,9 @@ partial def attributedStatement (as : Array Attribute) (start : Loc) : P Stmt :=
       if std then
         if let some m := c23AttrSyntaxError? ns name args (← get).x86 then
           report al "attr.bad-argument" m
-    return st
+    -- (Kept, for their arguments: GCC types `assume`'s, #520.)
+    if as.isEmpty then return st
+    return .attributed { st.loc with first := start.first } as st
 
 /-- Skip to the end of the current statement after an error: past the next
 `;` at the same brace level, or to (not past) a `}` that closes the
