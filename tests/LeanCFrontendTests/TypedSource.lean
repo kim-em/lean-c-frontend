@@ -3528,6 +3528,70 @@ def namedSpansKept : TestCase :=
         | .ok gs => if !gs.any (·.startsWith k) then return some s!"{a} against the tree of {b}: found {gs}, not {k}"
       return none }
 
+/-- #530 review: a cast to a pointer to a variable length array in the
+initialiser of an object with static storage, whose type has the array
+incomplete, passes; a declaration of an atomic builtin's name elsewhere
+does not waive the check of a builtin's call (its name changed is a gap);
+an enumeration constant is checked by its name, so that an array bound of
+fixed length is not another constant's (`int a[k]` for `int a[n]`); each
+operand of `sizeof` and `__alignof__` is its own node's (two swapped are a
+gap); and the type name of `sizeof`, `_Alignof` and `typeof` is checked
+against the type of its own `typeName` part. -/
+def namedSpansReview : TestCase :=
+  { name := "#530 review: static VLA casts, shadowed builtins, bound kinds, operands, type names", run := pure <| Id.run do
+      let casts := "int a[4];\nint f(int n) {\n  static int (*p)[n] = (int (*)[n])a;\n" ++
+        "  static int (*q)[2][n] = (int (*)[2][n])a;\n  static void *l = (int (*)[n][n])a;\n" ++
+        "  return (p != 0) + (q != 0) + (l != 0);\n}\n"
+      let shadow := "int g; int h(void) { int __atomic_load_n = 1; return __atomic_load_n; }\n" ++
+        "int k(void) { return __atomic_load_n(&g, 0); }\n"
+      let enums := "enum { k = 3 }; void f(int n) { int a[n]; (void)a; }\n"
+      let sizeofs := "int a; long b; unsigned long n = sizeof a + sizeof b + __alignof__(a) + __alignof__(b);\n"
+      let tnames := "typedef int T; unsigned long n = sizeof(T) + _Alignof(T); typeof(T) x;\n"
+      for (own, e) in #[(casts, env), (shadow, env), (enums, env), (sizeofs, env), (tnames, c23)] do
+        match coverageGaps own own e with
+        | .error err => return some s!"{own}: {err}"
+        | .ok gs => if !gs.isEmpty then return some s!"{own}: its own tree: {gs}"
+      -- (The builtin's call renamed, with a variable of its name elsewhere.)
+      let isLoad (fs : Array (String × Json)) : Bool :=
+        field fs "kind" == some (.str "builtinCall") && field fs "name" == some (.str "__atomic_load_n")
+      match eachBrokenJson shadow env isLoad (setField · "name" (.str "__atomic_fetch_add")) with
+      | .error err => return some s!"shadowed builtin: {err}"
+      | .ok gss =>
+        if !gss.all (·.contains "atomic builtin call '__atomic_load_n'") then
+          return some s!"shadowed builtin renamed: found {gss}"
+      -- (Another constant for the size of a VLA.)
+      match coverageGaps enums "enum { k = 3 }; void f(int n) { int a[k]; (void)a; }\n" with
+      | .error err => return some s!"enum bound: {err}"
+      | .ok gs => if !gs.contains "enumeration constant 'n'" then return some s!"enum bound: found {gs}"
+      -- (Two operands swapped, the nodes kept.)
+      for (k, what) in #[("sizeofExpr", "operand of sizeof"), ("alignofExpr", "operand of __alignof__")] do
+        let some j := (match typeSource env sizeofs with
+            | .ok t => (Json.parse (TypedSource.JsonCodec.encodeString t.program)).toOption
+            | .error _ => none) | return some s!"{sizeofs}: does not type"
+        let ops := ((objects j).filter (field · "kind" == some (.str k))).filterMap (field · "operand")
+        if ops.size != 2 then return some s!"{k}: {ops.size} operands"
+        let swap := mapObjectsCounted fun i fs =>
+          if field fs "kind" == some (.str k) then some (setField fs "operand" ops[1 - i]!) else none
+        match brokenJsonGaps sizeofs swap with
+        | .error err => return some s!"{k}: {err}"
+        | .ok gs => if !gs.contains what then return some s!"{k} operands swapped: found {gs}"
+      -- (The type name part's type without its typedef name.)
+      let (toks, _) := Syntax.lex c23.dialect "<input>" tnames
+      let (tu, _) := Syntax.parse c23.dialect toks true
+      match typeSource c23 tnames with
+      | .error _ => return some s!"{tnames}: does not type"
+      | .ok t =>
+        let ps := t.program.writtenParts.filter (· matches .typeName none ..)
+        if ps.size != 3 then return some s!"{tnames}: {ps.size} type name parts"
+        for q in ps do
+          let f (x : TypedSource.WrittenPart) : Option TypedSource.WrittenPart :=
+            if x != q then some x else match x with
+              | .typeName n (.mk ty qs _) pos sp => some (.typeName n (.mk ty qs none) pos sp)
+              | x => some x
+          let gs := (TypedSource.Coverage.check toks tu (mapParts f t.program)).gaps.map (·.kind)
+          if !gs.any (·.startsWith "typedef name 'T'") then return some s!"{tnames}: type name part retyped: {gs}"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -3544,6 +3608,6 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests

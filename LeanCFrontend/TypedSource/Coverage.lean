@@ -117,7 +117,7 @@ an array bound's `ConstExpr` (`ConstSite.arrayBound`), and each `[*]`,
 its `WrittenPart.vlaDeclarator` at its span, and one of fixed length
 none; a call of an atomic builtin its `builtinCall` of that name
 (`atomicCallee?`), unless a declaration hides the builtin
-(`Index.idents`); a statement expression its `stmtExpr`; and parentheses
+(`Index.idents`) and the call is one of the variable it declares; a statement expression its `stmtExpr`; and parentheses
 their `paren` node or `WrittenPart.parens`. A declaration that declares
 nothing (`T;`) is checked against its `WrittenPart.typeName` at the
 declaration's span.
@@ -205,9 +205,9 @@ def compoundOp? : ExprNode → Option String
 it is one: the call must be its `builtinCall` with that name, with the
 call's span (#530). The C11 generic functions of `<stdatomic.h>` are
 macros, which are these builtins after preprocessing. -/
-partial def atomicCallee? : Syntax.Expr → Option String
-  | .ident _ n =>
-    if n.startsWith "__atomic_" || n.startsWith "__c11_atomic_" || n.startsWith "__sync_" then some n else none
+partial def atomicCallee? : Syntax.Expr → Option (Loc × String)
+  | .ident l n =>
+    if n.startsWith "__atomic_" || n.startsWith "__c11_atomic_" || n.startsWith "__sync_" then some (l, n) else none
   | .paren _ x | .unary _ .addrOf x | .unary _ .deref x => atomicCallee? x
   | _ => none
 
@@ -338,6 +338,11 @@ structure View where
   result), rather than a type inside one, which has those its declarator
   wrote (`int *const *p`). -/
   outer : Bool := true
+  /-- Whether this place is a pointer's target, where a variable length
+  array may be incomplete in the tree: a cast in the initialiser of an
+  object with static storage, whose bounds are not evaluated, is to the
+  type with them so (`Elab.staticVMType?`). -/
+  pointee : Bool := false
   deriving Inhabited
 
 namespace View
@@ -375,7 +380,7 @@ def inside (v : View) (q : QualType) : View := { q, exact := v.exact, spelt := !
 
 /-- The type a pointer declarator points to. -/
 def ptr (v : View) : Option View :=
-  if v.named then none else (pointee? v.q).map v.inside
+  if v.named then none else (pointee? v.q).map fun q => { v.inside q with pointee := true }
 
 /-- The element type of an array declarator (the pointee, for a parameter's). -/
 def arr (v : View) : Option View :=
@@ -651,6 +656,11 @@ def typeNameTags : List String :=
   ["cast", "sizeofType", "alignofType", "vlaSizeof", "compoundLit", "staticCompoundLit", "vmTypeName",
    "unevaluatedBounds", "vaArg", "offsetof"]
 
+/-- The tag of the operand of the `sizeof` or `__alignof__` (`op`) node
+whose span is from token `first` to `last`, at the operand's span: so
+that each operand is that of its own node (#530 review). -/
+def operandTag (op : String) (first last : Nat) : String := s!"operand of {op} {first} {last}"
+
 /-- The bounds without a name among `bs`, the operands of `typeof` of
 variably modified type (`ExprNode.unevaluatedBounds`), tagged as such
 (#530). -/
@@ -685,8 +695,10 @@ def addExpr (ix : Index) (e : Expr) : Index :=
   | .calleeWrappers ws _ => ws.foldl (fun ix (op, s) => ix.addTag s op) ix
   -- (The operand of `sizeof` and `__alignof__` at its span, and a builtin
   -- call by its name, #530.)
-  | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => ix.addTag x.span "operand of sizeof"
-  | .alignofExpr x _ => ix.addTag x.span "operand of __alignof__"
+  -- (Each with the span of its own node, `operandTag`.)
+  | .sizeofExpr x _ | .vlaSizeofExpr x _ _ => ix.addTag x.span (operandTag "sizeof" sp.first sp.last)
+  | .alignofExpr x _ => ix.addTag x.span (operandTag "__alignof__" sp.first sp.last)
+  | .enumConst n _ => ix.addTag sp s!"enumConst {n}"
   | .builtinCall n .. => ix.addTag sp s!"builtinCall {n}"
   -- (The operand of a `typeof` of variably modified type in a type name
   -- that is not evaluated, a bound without a name, #530.)
@@ -1215,7 +1227,13 @@ partial def expr (e : Syntax.Expr) : M Unit := do
   let views := ((ix.types[span]?).getD #[]).map View.ofType
   let typeName (tn : Syntax.TypeName) : M Unit := typeNameIn tn views
   match e with
-  | .ident .. | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr .. | .labelAddr .. => pure ()
+  -- (An enumeration constant by its name, #530 review: so that an array
+  -- bound of fixed length is not one of another constant, `int a[k]` for
+  -- `int a[n]`.)
+  | .ident _ n =>
+    if ix.has l.first l.last (· == "enumConst") then
+      checkSpan s!"enumeration constant '{n}'" l (· == s!"enumConst {n}")
+  | .int .. | .float .. | .char .. | .string .. | .bool .. | .nullptr .. | .labelAddr .. => pure ()
   | .generic _ c as =>
     expr c
     -- (Each association's type name against that association's type.)
@@ -1228,29 +1246,36 @@ partial def expr (e : Syntax.Expr) : M Unit := do
   | .stmtExpr _ s => stmt s
   | .index _ a b => expr a; expr b
   | .call cl fn args =>
-    -- (An atomic builtin's call: its own node, which names it, #530; not
-    -- where a declaration of the name hides the builtin, #477.)
-    if let some n := atomicCallee? fn then
-      if !ix.idents.contains n then checkSpan s!"atomic builtin call '{n}'" cl (· == s!"builtinCall {n}")
+    -- (An atomic builtin's call: its own node, which names it, #530; or,
+    -- where a declaration of the name hides the builtin, #477, a call
+    -- whose callee is the variable that declaration declares, at the
+    -- identifier's span, which a builtin's call has none of.)
+    if let some (il, n) := atomicCallee? fn then
+      let hidden := ix.idents.contains n && ix.has cl.first cl.last (· == "call") &&
+        ix.has il.first il.last (· == "var")
+      if !hidden then checkSpan s!"atomic builtin call '{n}'" cl (· == s!"builtinCall {n}")
     if skipCallee then calleeParens fn else expr fn
     for a in args do expr a
   | .member _ x _ | .arrow _ x _ | .postInc _ x | .postDec _ x | .unary _ _ x
   | .extension _ x | .realImag _ _ x | .paren _ x => expr x
   -- (The operand itself, as the node's operand, #530.)
   | .sizeofExpr _ x =>
-    checkSpan "operand of sizeof" x.loc (· == "operand of sizeof")
+    let t := Index.operandTag "sizeof" l.first l.last
+    checkSpan "operand of sizeof" x.loc (· == t)
     expr x
   | .alignofExpr _ x =>
-    checkSpan "operand of __alignof__" x.loc (· == "operand of __alignof__")
+    let t := Index.operandTag "__alignof__" l.first l.last
+    checkSpan "operand of __alignof__" x.loc (· == t)
     expr x
   | .compoundLit _ t items braces =>
     typeName t
     initList braces items
   -- (The type name itself, at its span, #530.)
+  -- (And against the types of that part, #530 review.)
   | .sizeofType _ t | .alignofType _ _ t =>
     checkSpan (if e matches .sizeofType .. then "type name of sizeof" else "type name of _Alignof") t.loc
       (· == "typeName")
-    typeName t
+    typeNameIn t ((ix.typesAt t.loc).map View.ofType)
   | .cast _ t x => typeName t; expr x
   | .binary _ _ a b | .assign _ _ a b | .comma _ a b => expr a; expr b
   | .cond _ a b c => expr a; expr b; expr c
@@ -1321,18 +1346,21 @@ partial def directViews (dd : Syntax.DirectDecl) (vs : Option (Array View)) : M 
     -- (Of the length as written, #530: a variable length array declarator,
     -- its `vlaDeclarator`, a variable one, or an unspecified one where the
     -- type of a type name not evaluated has its bounds erased, as
-    -- `sizeof`'s (`ExprNode.sizeofType`); `[*]` an unspecified one; an
-    -- array bound's a fixed one. Where the type is the declarator's, not a
+    -- `sizeof`'s (`ExprNode.sizeofType`), or an incomplete one as a
+    -- pointer's target, as a cast's in a static initialiser
+    -- (`View.pointee`); `[*]` an unspecified one; an array bound's a fixed
+    -- one. Where the type is the declarator's, not a
     -- parameter's, adjusted, nor one composed from several declarations.)
     let ix := (← read).ix
-    let want : Option (Ast.ArrayLen → Bool) := match size with
-      | .star _ => some fun len => (len matches .unspecified)
-      | .expr _ => some fun len => if ix.has l.first l.last (· == "vlaDeclarator") then
-          (len matches .variable _ | .unspecified) else (len matches .fixed _)
+    let want : Option (View → Ast.ArrayLen → Bool) := match size with
+      | .star _ => some fun _ len => (len matches .unspecified)
+      | .expr _ => some fun v len => if ix.has l.first l.last (· == "vlaDeclarator") then
+          (len matches .variable _ | .unspecified) || (v.pointee && len matches .incomplete)
+          else (len matches .fixed _)
       | .none => none
     derive "array declarator" l (← directViews inner vs) fun v =>
       match want, v.adjusted || !v.exact || v.named, View.unatomic v.q with
-      | some ok, false, .mk (.array _ len) _ _ => if ok len then View.arr v else none
+      | some ok, false, .mk (.array _ len) _ _ => if ok v len then View.arr v else none
       | _, _, _ => View.arr v
   | .func l inner ps _ =>
     let w ← directViews inner vs
@@ -1523,7 +1551,7 @@ partial def typeSpec (ts : Syntax.TypeSpec) : M Unit := do
     checkSpan "typeof (type name)" l (· == "typeofType")
     -- (The type name itself, at its span, #530.)
     checkSpan "type name of typeof" t.loc (· == "typeName")
-    typeNameIn t (((← read).ix.typesAt l).map View.ofType)
+    typeNameIn t (((← read).ix.typesAt t.loc).map View.ofType)
   | .atomic l t =>
     -- (Against its `atomicBase` part, which has the operand as written.)
     checkSpan "_Atomic (type name)" l (· == "atomicBase")
