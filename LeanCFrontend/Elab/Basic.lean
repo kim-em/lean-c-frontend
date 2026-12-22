@@ -1369,8 +1369,11 @@ nothing (the payload string of `__builtin_nan`): a tag or an enumerator
 declared in an operand that is not evaluated is in scope after it all the
 same (C17 6.2.1p4, p7), so such an operand (a generic selection's other
 associations, the operand of `__builtin_constant_p` or `sizeof`) is typed
-in place, and lowering drops it (`dropped`; #344). -/
-def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
+in place, and lowering drops it (`dropped`; #344). The result of `x` may
+be no expression (the arguments of an attribute typed in one scope keep
+theirs as written parts themselves, `keepAttrArgs`); `typedOnlyWith` is
+for one that is. -/
+def typedOnlyCore (x : ElabM (Option AExpr × β)) : ElabM (Option AExpr × β) := do
   let s ← get
   let (t0, c0, w0) := (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
   -- The state to go back to holds no `typeof` operands, constant
@@ -1391,8 +1394,8 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
   try
     let (r, b) ← x
     let s1 ← modifyGet fun st => (st, { st with typeofOperands := #[], constExprs := #[], writtenParts := #[] })
-    let (r', so, typeofs, consts, parts) := s.keepSourceOnly s1 (some r) t0 c0 w0
-    let r := r'.getD r
+    let (r', so, typeofs, consts, parts) := s.keepSourceOnly s1 r t0 c0 w0
+    let r := r'.orElse fun _ => r
     -- The `typeof` operands, constant expressions and written parts in
     -- `r` are kept, as `r` is.
     set { back s1 typeofs consts parts with sourceOnly := so }
@@ -1401,6 +1404,13 @@ def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
     let s1 ← modifyGet fun st => (st, { st with typeofOperands := #[], constExprs := #[], writtenParts := #[] })
     set (back s1 #[] #[] #[])
     throw e
+
+/-- `typedOnlyCore` with an expression as its result. -/
+def typedOnlyWith (x : ElabM (AExpr × β)) : ElabM (AExpr × β) := do
+  let (r', r, b) ← typedOnlyCore do
+    let (r, b) ← x
+    return (some r, r, b)
+  return (r'.getD r, b)
 
 /-- `typedOnlyWith` of an expression alone. -/
 def typedOnly (x : ElabM AExpr) : ElabM AExpr :=

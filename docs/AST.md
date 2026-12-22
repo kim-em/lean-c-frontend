@@ -3063,6 +3063,11 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     when it has other items, which the tree may not show (a declaration
     gives it side effects, `({ typedef int T; 0; })` and `({ static int s;
     0; })` are 1, but a static assertion, a pragma or `int;` does not, 8);
+    a compound literal has side effects for GCC wherever it is evaluated,
+    whatever its initialiser, at file scope too, as does `sizeof` of a
+    variable length array (`*(char *)((int){0}, p)` and `*(char
+    *)(sizeof (vla), p)` are 1, `*(char *)(sizeof ((int){0}), p)` 8; GCC
+    14, 13, 11 and 15, at `-O0` and `-O2`, #542);
     and 1 for a null pointer, an
     integer converted to a pointer and `__builtin_expect` of a pointer
     that is not an address constant. It is 1, too, when an offset of the
@@ -3075,9 +3080,32 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     `*(short *)(p + (i++, 0))` is 2), an assignment of an integer constant
     expression (`p + (i = 0)`, not `p + (i = j)`) and a conditional
     expression whose condition has side effects and whose arms are the same
-    constant (`p + (i++ ? 0 : 0)`), converted or not, or when it is a comma
+    constant (`p + (i++ ? 0 : 0)`, `p + ((int){0} ? 0 : 0)`), converted or
+    not, or when it is a comma
     expression whose left operand has side effects (`*(char *)&(i++,
-    q)[0] + 1`); side effects as GCC counts them here: not a call of a
+    q)[0] + 1`) or a compound assignment whose offset has any (#541:
+    `*(char *)(p += (i = 0))`, `*(char *)(p -= i++)`, `*(char *)(p +=
+    f ())`, `*(char *)(p += vi)`, `*(char *)(p += (int){0})`, also under
+    conversions, an addition, a comma and as the pointer of a subscript
+    whose address is taken, `*(char *)&(p += (i = 0))[0]`, are 1, and
+    `*(short *)(p += (i = 0))` 2, where `*(char *)(p += 1)`, `*(char *)(p
+    += i)` and `*(char *)(p = p + (i = 0))` are 8; the side effects of the
+    assigned lvalue do not count, `*(char *)(pa[i++] += 1)` is 8; GCC 14,
+    13, 11 and 15, at `-O0` and `-O2`); the address of a subscript of a
+    conditional with an arm that is either is refused
+    (`*(char *)&(c ? (i++, p) : q)[0]` is 1), but where the condition is
+    an integer constant expression, which selects its arm
+    (`*(char *)&(0 ? (i++, p) : q)[0]` is 8), and such a subscript of
+    either under a conversion or an addition is 1 too
+    (`*(char *)&((long *)(p += (i = 0)))[0]`, `*(char *)&((p += (i =
+    0)) + 1)[1]`, `*(char *)&((p + (i = 0)) + 1)[1]`, `*(char *)&((i++,
+    p) + 1)[0]`; Codex review); an offset whose only side effects are a
+    compound literal's or `sizeof` of a variable length array's is not
+    moved out but for a comma expression, such a conditional, and `l & 0`
+    with `l` a compound literal read (`p + ((int){0} & 0)` is 1; `p +
+    sizeof (vla)`, `p + ((int){0} + 1)`, `p + ((int){0} == 0)` are 8, and
+    other `&` of them are refused: `p + (sizeof (vla) & 0)` is 8, `p +
+    ((sizeof (vla) & 0) + 1)` 1); side effects as GCC counts them here: not a call of a
     function declared `pure` or `const`, nor a statement expression
     that is only an expression without one (`(({ 0; }), p)` is 8; not
     `({ static int s; 0; })`, above), and a store to a bit-field is not
@@ -4955,6 +4983,21 @@ an enumerator or an implicit declaration of a function in it is not in
 scope after it (`__attribute__((assume (sizeof (enum E { A }))));` does
 not declare `A` for later code), as in C23 `va_start`'s second argument.
 An error in it does not end the declaration or the statement it is on.
+The arguments of GNU `fallthrough` (`__attribute__((fallthrough (e)))`,
+which GCC 14 accepts with a warning, `attr.ignored`: "'fallthrough'
+attribute specified with a parameter") are typed and kept the same way
+(`WrittenPart.attrExpr` of `fallthrough`), every one, of any type and not
+evaluated, wherever the attribute is written (#544): an undeclared name,
+an implicit declaration of a function, the address of a `register` object
+or of a label the function does not define is an error there, as in GCC
+(`__attribute__((fallthrough (missing)));` was accepted with the warning
+only). The C23 spellings take no argument (a syntax error). The
+arguments of all the GNU `assume` and `fallthrough` attributes of a
+statement, and those of one such attribute of a declaration, are typed in
+one scope, in order: what one declares is in scope in those after it, as
+in GCC (`__attribute__((fallthrough (sizeof (enum { K = 1 }), K)));`,
+Codex review of #544), and an argument in error is undone alone, the
+others typed all the same.
 
 A C23 attribute in a declarator appertains to the identifier before it,
 to the array or function suffix before it, or to the pointer of the `*`
@@ -4970,7 +5013,30 @@ are rejected with `unsupported.attribute`. This includes `vector_size`,
 `ms_abi`, `regparm`, `cleanup`, `constructor`,
 `hardbool` and `strub` (`rejectedAttrs` in `Elab/Types.lean` has the full
 list). `aligned` on a typedef or at a pointer declarator gives the type
-an alignment (*Types*: aligned types). On a typedef of an untagged
+an alignment (*Types*: aligned types). At the start of a parenthesised
+declarator (GCC 14 and 11, also 13 and 15, black-box tests; #543), it
+applies to the declared entity when the parentheses hold just its name
+(`int (__attribute__((aligned(32))) x);`, in more parentheses too), but
+not to a function, which GCC leaves as it was (`void
+(__attribute__((aligned(32))) g)(void);` gives `__alignof__ (g)` 1, and
+with an `aligned (4)` elsewhere on it 4; at block scope and on a typedef of
+a function type too); otherwise it gives the type the declarator derives
+from the alignment, as a typedef's does (`int (__attribute__((aligned(32)))
+*p)` is a pointer to an `int` aligned to 32, `__alignof__ (p)` 8 and
+`__alignof__ (*p)` 32; `int (__attribute__((aligned(32))) a[2])` an array
+of them, an error; `int (__attribute__((aligned(32))) f(void))` a function
+returning one), dropped on a function type, where GCC's alignment shows
+nowhere (`void (__attribute__((aligned(32))) *fp)(void)`), and not supported
+(`unsupported.attribute`) where it lowers the type's alignment or the type
+is `void`, another incomplete type or variably modified. The attributes of
+a declaration there before a pointer declarator appertain to the
+pointed-to type, and GCC ignores them, with a warning (`int
+(__attribute__((weak)) *p);` declares a `p` that is not weak: `section`,
+`alias`, `weak`, `visibility`, `used`, `always_inline`, `noinline`,
+`gnu_inline`, `tls_model`, `common`, `nocommon` and `transparent_union`,
+`attr.ignored`); before a function or array declarator they apply to the
+declaration (`void (__attribute__((weak)) g(void));` declares a weak
+`g`). On a typedef of an untagged
 structure or union that the declaration defines and no other declarator
 of it names (glibc's `__pthread_unwind_buf_t`), it raises the composite's alignment
 instead, without changing its size, as in GCC; an array of it is then an
@@ -7157,8 +7223,9 @@ constructors, with the same fields and meaning, and in addition:
   `q`'s `n`; a definition's own parameters' bounds are in its
   parameters); `attrExpr attr index e value`, an expression argument
   of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`,
-  and `assume`'s, wherever it is written, #520: *Attributes*), typed, not
-  evaluated, with its value when it is an integer constant;
+  and `assume`'s, wherever it is written, #520, and GNU `fallthrough`'s,
+  #544: *Attributes*), typed, not evaluated, with its value when it is an
+  integer constant;
   and `attrName attr index name wrappers loc span`, an identifier
   argument (the machine mode of `mode`, the deallocator of `malloc`), its
   span the identifier's, with the operators written around it, outermost
@@ -8011,8 +8078,9 @@ has KINDS]`), then what it leaves out, by kind (the callee name of a
 builtin call, which the call's node implies; the arguments of `format`,
 `nonnull` and other attributes that are not expressions of the program,
 and of attributes where typing ignores them;
-the arguments of statement attributes other than `assume`, which typing
-does not type (`assume`'s are checked, #520); the arguments of a
+the arguments of statement attributes other than `assume` and GNU
+`fallthrough`, which typing does not type (theirs are checked, #520,
+#544); the arguments of a
 standard attribute kept as tokens; the typedef names of declarators with
 no entity at their position; a declaration that declares nothing, `T;`,
 is checked against its `typeName`, #530),
