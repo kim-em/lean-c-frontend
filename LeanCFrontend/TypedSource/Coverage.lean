@@ -1317,7 +1317,23 @@ partial def directViews (dd : Syntax.DirectDecl) (vs : Option (Array View)) : M 
   match dd with
   | .name .. | .abstract => return vs
   | .paren _ _ d => declViews d vs
-  | .array l inner _ _ _ _ => derive "array declarator" l (← directViews inner vs) View.arr
+  | .array l inner _ _ size _ =>
+    -- (Of the length as written, #530: a variable length array declarator,
+    -- its `vlaDeclarator`, a variable one, or an unspecified one where the
+    -- type of a type name not evaluated has its bounds erased, as
+    -- `sizeof`'s (`ExprNode.sizeofType`); `[*]` an unspecified one; an
+    -- array bound's a fixed one. Where the type is the declarator's, not a
+    -- parameter's, adjusted, nor one composed from several declarations.)
+    let ix := (← read).ix
+    let want : Option (Ast.ArrayLen → Bool) := match size with
+      | .star _ => some fun len => (len matches .unspecified)
+      | .expr _ => some fun len => if ix.has l.first l.last (· == "vlaDeclarator") then
+          (len matches .variable _ | .unspecified) else (len matches .fixed _)
+      | .none => none
+    derive "array declarator" l (← directViews inner vs) fun v =>
+      match want, v.adjusted || !v.exact || v.named, View.unatomic v.q with
+      | some ok, false, .mk (.array _ len) _ _ => if ok len then View.arr v else none
+      | _, _, _ => View.arr v
   | .func l inner ps _ =>
     let w ← directViews inner vs
     -- (The function types, with as many parameters as the list as
