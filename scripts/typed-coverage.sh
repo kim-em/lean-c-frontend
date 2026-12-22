@@ -41,7 +41,9 @@ args=(); cov=
 for a in "\$@"; do
   case \$a in
     --emit=json) cov=1; args+=(--emit=typed-coverage) ;;
-    --diagnostics=json) ;;
+    # (--erase-enums is applied to the AST after lowering: the typed tree
+    # is the same without it.)
+    --diagnostics=json|--erase-enums) ;;
     *) args+=("\$a") ;;
   esac
 done
