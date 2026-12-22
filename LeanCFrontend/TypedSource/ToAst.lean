@@ -102,17 +102,25 @@ def lowerBuiltin (l : BuiltinLowering) (args : Array Ast.Expr) (ty : Ast.QualTyp
   match l with
   | .arg none => args[0]?.getD (.mk (.intConst 0) ty cat loc)
   | .arg (some (k, f, fa)) => .mk (.conv k (args[0]?.getD (.mk (.intConst 0) ty cat loc)) f fa []) ty cat loc
-  | .sequencedArg c =>
+  | .sequencedArg c temp =>
     let a := args[0]?.getD (.mk (.intConst 0) ty cat loc)
     let v : Ast.Expr := match c with
       | none => a
       | some (k, f, fa) => .mk (.conv k a f fa []) ty cat loc
+    let rest := (args.extract 1 args.size).map fun b =>
+      Ast.Stmt.expr (.mk (.conv .toVoid b false false []) (.ofType .void) .rvalue b.loc)
+    match temp with
     -- `({ (void) b; a; })`: the other arguments, then the first, the value
     -- (a full expression, so that its side effects are complete before the
     -- value is used, as a call's would be).
-    let pre := (args.extract 1 args.size).map fun b =>
-      Ast.Stmt.expr (.mk (.conv .toVoid b false false []) (.ofType .void) .rvalue b.loc)
-    .mk (.stmtExpr #[] pre (some v)) ty .rvalue loc
+    | none => .mk (.stmtExpr #[] rest (some v)) ty .rvalue loc
+    -- `({ long t = a; (void) b; t; })`: the first argument, into the
+    -- temporary (an object of this statement expression, in no block's list,
+    -- `LocalDecl.inBlock`), then the others; the value is the temporary's.
+    | some d =>
+      let t : Ast.Expr := .mk (.var (.local d.name)) d.var.type .lvalue loc
+      .mk (.stmtExpr #[d.name] (#[Ast.Stmt.init d.name #[.store #[] v]] ++ rest)
+        (some (.mk (.conv .lvalue t false false []) ty .rvalue loc))) ty .rvalue loc
   | .intConst v => .mk (.intConst v) ty cat loc
   | .floatConst b => .mk (.floatConst b) ty cat loc
   -- A `libCall` lowering is a libc builtin's (`Elab.libCallE`), never a

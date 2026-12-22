@@ -1,6 +1,10 @@
-/* __builtin_expect (e, c) evaluates its hint c, first, then e, with a
-   call's sequence points, unless GCC folds e to a constant, when it drops
-   the hint (#400; GCC 14 as a black box, -O0 to -O3). */
+/* __builtin_expect (e, c) evaluates its hint c and e, with a call's
+   sequence points, unless GCC folds e to a constant, when it drops the hint
+   (#400; GCC 14 and 15 as a black box, -O0 to -O3): c first, then e, on
+   x86-64, and e first, then c, on AArch64 (#538), where this runs too
+   (tests/aarch64/roundtrip.sh). A hint that writes an automatic object of
+   the value, which GCC for AArch64 reads before or after the hint, is in
+   builtin_expect_hint_locals.c. */
 #include <stdio.h>
 long k, j = 7, hint, order[4];
 int n;
@@ -66,6 +70,12 @@ int main(void) {
   int m = 2, nn = 3;
   int (*pa[m])[nn];
   printf("%d %d\n", (int)sizeof *(0 ? (int (* (*)[])[++nn])0 : &pa), nn);
+  /* Automatic objects of the value, which the hint does not write: GCC for
+     AArch64 reads them at the call, after the hint, which is the same here
+     (#538, Codex review). */
+  long w = 7;
+  r = __builtin_expect(w, k++) + __builtin_expect((unsigned long)w, k++) + __builtin_expect(++w, k++);
+  printf("%ld %ld %ld\n", r, w, k);
   /* In a condition. */
   k = 0;
   if (__builtin_expect(v(), k++)) k += 10;

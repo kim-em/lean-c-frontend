@@ -909,9 +909,34 @@ partial def popFile : PPM ω Unit := do
   if let some g := st.files.back? then
     if st.cfg.track then
       modify fun st => { st with tr.trackIncls := st.trackIncls.push (st.trackOuts.size, g.ofid + 1, g.inst) }
+    -- The includer goes on in the presumed file at the end of the chain of
+    -- includers (#538), at the line recorded there: its own presumed file,
+    -- at the line after the `#include`, unless line markers in the file
+    -- left entered files open or returned past it. With an empty chain (a
+    -- line marker with flag 2 returned to the includer's includer), as GCC
+    -- does, in the file's last presumed file and system-header state, at
+    -- its last line (or the line after its last line marker, if later).
+    -- (A `-include` file's includer is `<command-line>`: the main file
+    -- then starts as it would have, at its first line.)
+    let (g, back) := match st.includers.back? with
+      | some i => if i.cmdLine then (g, true) else
+        ({ g with fid := i.fid, sys := i.sys, mapLine := g.lp.line,
+                  delta := Int.ofNat i.line - Int.ofNat g.lp.line }, true)
+      | none =>
+        -- The last line: the one a final new-line ends, or with a final
+        -- CR LF, as GCC counts, the line after it (#538).
+        let buf := f.src.buf
+        let lastLine := if buf.size > 0 && buf[buf.size - 1]! == 10 &&
+            !(buf.size > 1 && buf[buf.size - 2]! == 13) then f.lp.line - 1 else f.lp.line
+        let line := (Int.ofNat (max lastLine f.mapLine) + f.delta).toNat
+        ({ g with fid := f.fid, sys := f.sys, mapLine := g.lp.line,
+                  delta := Int.ofNat line - Int.ofNat g.lp.line }, false)
+    modify fun st => { st with files := st.files.set! (st.files.size - 1) g,
+                               cold.includers := st.includers.pop }
     let line := (Int.ofNat g.lp.line + g.delta).toNat
     if f.kind != .preinclude || g.kind != .preinclude then
-      modify fun st => { st with w := st.w.leave st.names g.fid line g.sys }
+      modify fun st => { st with w := if back then st.w.leave st.names g.fid line g.sys
+                                      else st.w.marker st.names g.fid line g.sys }
       checkOutput none
 
 /-- The next token after macro replacement. -/
@@ -1839,10 +1864,14 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
 accepts in source. -/
 partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   let d := ts[1]!
-  let rest := if marker then ts.extract 1 ts.size else ts.extract 2 ts.size
   -- The operands are macro-replaced (C11 6.10.4p5), all of them, even when
-  -- the first is already a number; GCC does the same for line markers.
-  let rest ← (·.1) <$> expandList rest d
+  -- the first is already a number. GCC replaces a line marker's file name
+  -- too, but not its flags (#538: `# 40 "v.h" M` is an invalid flag, even
+  -- with `M` defined as 3), and its number is a number already.
+  let rest ← if marker then do
+      let name ← (·.1) <$> expandList (ts.extract 2 3) d
+      pure (#[ts[1]!] ++ name ++ ts.extract 3 ts.size)
+    else (·.1) <$> expandList (ts.extract 2 ts.size) d
   let some n := rest[0]? |
     err "cpp.line" "unexpected end of #line directive" (some d); return
   if n.kind != .number || !n.text.all Char.isDigit then
@@ -1853,6 +1882,8 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   let mut fname : Option String := none
   let mut fbytes : Option ByteArray := none
   let mut sys : Option Bool := none
+  -- A line marker's flag 1 (true) or 2 (false), with its token.
+  let mut enters : Option (Bool × Tok) := none
   if let some s := rest[1]? then
     if s.kind == .string && s.text.startsWith "\"" then
       -- Only a token marked as not UTF-8 spells its bytes with the
@@ -1879,8 +1910,26 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
       fname := some (bytesToString bytes)
       fbytes := some bytes
       if marker then
-        let flags := (rest.extract 2 rest.size).map (·.text)
-        sys := some (flags.contains "3")
+        -- The flags, as GCC reads them: 1 or 2, then 3, then 4 (only after
+        -- 3), each at most once. Any other token where a flag can be is an
+        -- error (and any token after it a warning), after a 4 a warning;
+        -- the marker still takes effect, with the flags before it (#538).
+        let mut i := 2
+        if let some t := rest[i]? then
+          if t.text == "1" || t.text == "2" then
+            enters := some (t.text == "1", t); i := i + 1
+        let mut s3 := false
+        let mut f4 := false
+        if (rest[i]?.map (·.text)) == some "3" then
+          s3 := true; i := i + 1
+          if (rest[i]?.map (·.text)) == some "4" then f4 := true; i := i + 1
+        if let some t := rest[i]? then
+          if f4 then warn "cpp.extra-tokens" "extra tokens at end of line marker" (some t)
+          else
+            err "cpp.line" s!"invalid flag \"{t.text}\" in line directive" (some t)
+            if let some t' := rest[i + 1]? then
+              warn "cpp.extra-tokens" "extra tokens at end of line marker" (some t')
+        sys := some s3
       else if rest.size > 2 then
         warn "cpp.extra-tokens" "extra tokens at end of #line directive" (some rest[2]!)
     else
@@ -1899,15 +1948,48 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
       else some <$> internName f
     | some f, none => some <$> internName f
     | none, _ => pure none
+  -- Flag 1 enters a presumed file included from the line after the marker;
+  -- flag 2 returns to the presumed includer, and is ignored, as GCC does,
+  -- unless it names that includer's file (#538: GCC goes on in the file it
+  -- was in, a system header's warning aside).
+  if let some (enter, ft) := enters then
+    let st ← get
+    let f := st.files.back!
+    if enter then
+      let i : Includer := { fid := f.fid, sys := f.sys, line := (Int.ofNat f.lp.line + f.delta).toNat }
+      modify fun st => { st with cold.includers := st.includers.push i }
+    else if (st.includers.back?.map (·.fid)) == fid? then
+      modify fun st => { st with cold.includers := st.includers.pop }
+      -- Returning to `<command-line>`, a `-include` file's includer, GCC
+      -- goes on at the main file's first line, outside a system header.
+      if (st.includers.back?.map (·.cmdLine)) == some true then
+        let main := (st.files[0]?.map (·.fid)).getD f.fid
+        modifyFile fun f => { f with delta := 1 - Int.ofNat f.lp.line, fid := main, sys := false,
+                                     mapLine := f.lp.line }
+        modify fun st =>
+          let f := st.files.back!
+          { st with w := (st.w.marker st.names (fid?.getD f.fid) v (sys.getD false) "2").marker
+                           st.names f.fid 1 false }
+        checkOutput (some d)
+        return
+    else
+      warn "cpp.line"
+        s!"file \"{fname.getD ""}\" linemarker ignored due to incorrect nesting" (some ft)
+      return
   modifyFile fun f =>
     { f with delta := Int.ofNat v - Int.ofNat f.lp.line, fid := fid?.getD f.fid,
-             sys := sys.getD f.sys }
+             sys := sys.getD f.sys, mapLine := f.lp.line }
   -- As GCC does, every `#line` directive and line marker gives a line
   -- marker in the output, even one that sets the line the text is already
-  -- on (so a token after `#line N` never joins the line before it).
+  -- on (so a token after `#line N` never joins the line before it); with
+  -- the marker's flag 1 or 2, as GCC writes it.
+  let flag := match enters with
+    | some (true, _) => "1"
+    | some (false, _) => "2"
+    | none => ""
   modify fun st =>
     let f := st.files.back!
-    { st with w := st.w.marker st.names f.fid v f.sys }
+    { st with w := st.w.marker st.names f.fid v f.sys flag }
   checkOutput (some d)
 
 partial def undefDirective (rest : Array Tok) (d : Tok) : PPM ω Unit := do
@@ -2137,7 +2219,7 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
   pushFile path key bytes sys idx .include
 
 partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx : Option Nat)
-    (kind : FileKind) : PPM ω Unit := do
+    (kind : FileKind) (includer : Option Includer := none) : PPM ω Unit := do
   -- The presumed name: one of the frontend's own headers is presumed to be
   -- in `Config.frontendName`, not where it is cached (#290).
   let cfg := (← get).cfg
@@ -2163,6 +2245,13 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
   set st
   let f : FileState := { src, lp := { pos := 0, line := 1 }, fid, ofid, path, key, sys,
                          dirIdx := idx, kind, source, inst }
+  -- The includer, in the chain of presumed includers (`Includer`): that
+  -- of a `-include` file is given (`<command-line>`).
+  if let some i := includer then
+    modify fun st => { st with cold.includers := st.includers.push i }
+  else if let some g := st.files.back? then
+    let i : Includer := { fid := g.fid, sys := g.sys, line := (Int.ofNat g.lp.line + g.delta).toNat }
+    modify fun st => { st with cold.includers := st.includers.push i }
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys, tr.nextInst := inst + 1,
                              tr.trackIncls := if st.cfg.track then

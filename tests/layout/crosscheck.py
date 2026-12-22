@@ -46,6 +46,36 @@ GENERIC_TYPES = ["_Bool", "char", "signed char", "unsigned char", "short", "unsi
                  "unsigned long long", "__int128", "unsigned __int128"]
 
 
+# The generated program's helpers, defined before it includes FILE.c, so
+# that nothing the file declares changes them (#538): the file may declare
+# a function named __builtin_memcpy, say, and GCC then calls that one for
+# every later __builtin_memcpy in the unit, the check's too (glibc 2.43's
+# <stdio.h> has a bit-field, _IO_FILE._flags2, which
+# tests/emitc/progs/builtin_spelt_names.c then reached with a memcpy that
+# copies nothing). The copies are loops, so that they name nothing; the one
+# call, to __builtin_printf, precedes any declaration the file can make,
+# and GCC binds a call to the builtin known where the call is
+# (tests/layout/builtin_shadowing.c defines all four that the check used to
+# call, each doing nothing).
+PRELUDE = r"""static void __lcf_fill(void *p, unsigned char c, unsigned long n) {
+  unsigned char *q = p;
+  while (n--) *q++ = c;
+}
+static void __lcf_copy(void *d, const void *s, unsigned long n) {
+  unsigned char *p = d;
+  const unsigned char *q = s;
+  while (n--) *p++ = *q++;
+}
+static int __lcf_streq(const char *a, const char *b) {
+  while (*a && *a == *b) a++, b++;
+  return *a == *b;
+}
+static void __lcf_mismatch(const char *a, const char *b, const char *c) {
+  __builtin_printf("MISMATCH %s%s%s\n", a, b, c);
+}
+"""
+
+
 def c_int(v):
     if -2 ** 63 <= v < 0:
         return "(-%dLL - 1)" % (-v - 1)
@@ -301,7 +331,7 @@ def main():
     def check(cond_expr, msg):
         nonlocal n
         n += 1
-        body.append('  if (!(%s)) { __builtin_printf("MISMATCH %%s\\n", %s); bad = 1; }'
+        body.append('  if (!(%s)) { __lcf_mismatch(%s, "", ""); bad = 1; }'
                     % (cond_expr, c_string(msg)))
 
     ordinary = {}  # composite -> [(path, offset, size or None)]
@@ -341,17 +371,17 @@ def main():
             body.append("    union { %s s; unsigned char b[sizeof(%s)]; } u;" % (ty, ty))
             body.append("    unsigned long i, count = 0;")
             # Exactly the claimed bits set: the field reads as all ones.
-            body.append("    __builtin_memset(&u, 0, sizeof u);")
+            body.append("    __lcf_fill(&u, 0, sizeof u);")
             body.append("    for (i = %d; i < %d; i++) u.b[i / 8] |= 1u << (i %% 8);" % (bit, bit + width))
             check("u.s.%s == %s" % (member, ones), what + ": does not read as all ones from its bits")
             # Every other bit set: the field reads as zero.
-            body.append("    __builtin_memset(&u, 0xff, sizeof u);")
+            body.append("    __lcf_fill(&u, 0xff, sizeof u);")
             body.append("    for (i = %d; i < %d; i++) u.b[i / 8] &= ~(1u << (i %% 8));" % (bit, bit + width))
             check("u.s.%s == 0" % member, what + ": does not read as zero without its bits")
             # Initialising it to -1 sets every claimed bit (other bits are
             # unspecified). An initialiser, not an assignment, so that a
             # const-qualified field (or one in a const member) can be probed.
-            body.append("    { %s w = { .%s = -1 }; __builtin_memcpy(&u, &w, sizeof w); }" % (ty, member))
+            body.append("    { %s w = { .%s = -1 }; __lcf_copy(&u, &w, sizeof w); }" % (ty, member))
             body.append("    for (i = %d; i < %d; i++) count += u.b[i / 8] >> (i %% 8) & 1;" % (bit, bit + width))
             check("count == %d" % width, what + ": assigning -1 does not set all its bits")
             check("(u.s.%s < 0) == %d" % (member, int(signed)),
@@ -375,15 +405,15 @@ def main():
             size, compat = int(f[3]), " ".join(f[5:])
             check("sizeof(%s) == %d" % (ty, size), "sizeof(%s) != %d" % (ty, size))
             n += 1
-            body.append('  if (__builtin_strcmp(%s, "%s") != 0) { __builtin_printf("MISMATCH compatible type of %s is %%s, expected %s\\n", %s); bad = 1; }'
-                        % (generic_name("(%s)0" % ty), compat, ty, compat, generic_name("(%s)0" % ty)))
+            body.append('  if (!__lcf_streq(%s, "%s")) { __lcf_mismatch("compatible type of %s is ", %s, ", expected %s"); bad = 1; }'
+                        % (generic_name("(%s)0" % ty), compat, ty, generic_name("(%s)0" % ty), compat))
         elif kind == "enumerator":
             name, value = f[1], int(f[3])
             ctype = " ".join(f[5:])
             check("(%s) == %s" % (name, c_int(value)), "value of %s != %d" % (name, value))
             n += 1
-            body.append('  if (__builtin_strcmp(%s, "%s") != 0) { __builtin_printf("MISMATCH type of %s is %%s, expected %s\\n", %s); bad = 1; }'
-                        % (generic_name(name), ctype, name, ctype, generic_name(name)))
+            body.append('  if (!__lcf_streq(%s, "%s")) { __lcf_mismatch("type of %s is ", %s, ", expected %s"); bad = 1; }'
+                        % (generic_name(name), ctype, name, generic_name(name), ctype))
     with tempfile.TemporaryDirectory() as tmp:
         try:
             inv = dwarf_inventory(gcc, std, path, tmp)
@@ -399,6 +429,7 @@ def main():
         with open(src, "w") as out:
             # The program's own main, if any, is renamed; its functions are
             # never called, so references to undefined ones are ignored.
+            out.write(PRELUDE)
             out.write('#define main __lcf_user_main\n#include "%s"\n#undef main\n' % path)
             out.write("int __lcf_layout_check(void) {\n  int bad = 0;\n")
             out.write("\n".join(body))

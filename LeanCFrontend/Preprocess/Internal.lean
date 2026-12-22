@@ -418,7 +418,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
         if st.macros.contains g then continue
       let some bytes ← readFileCached path |
         fatal "cpp.include-not-found" s!"{f}: cannot read the file" (some tok)
-      pushFile path key bytes sys idx .preinclude
+      pushFile path key bytes sys idx .preinclude (some { fid := cmdFid, sys := false, line := 0, cmdLine := true })
       modify fun st => { st with cold.floor := 2 }
       repeat
         let some t ← nextExpanded | break

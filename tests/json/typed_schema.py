@@ -270,6 +270,9 @@ def derive(ast):
         low("sequencedArg"),
         low("sequencedConv", convKind={"$ref": "#/$defs/convKind"}, fromCast={"type": "boolean"},
             fenvAccess={"type": "boolean"}),
+        low("valueFirstArg", temp=decl),
+        low("valueFirstConv", convKind={"$ref": "#/$defs/convKind"}, fromCast={"type": "boolean"},
+            fenvAccess={"type": "boolean"}, temp=decl),
         low("intConst", value={"$ref": "#/$defs/int"}),
         low("floatConst", bits=copy.deepcopy(next(
             a for a in alts if a["properties"]["kind"]["const"] == "floatConst")["properties"]["bits"])),
@@ -278,7 +281,8 @@ def derive(ast):
         "description": ("TypedSource.BuiltinLowering: what the call lowers to, as typing chose it: "
                         "the first argument, or its conversion; the same as the value of a statement "
                         "expression that evaluates the other arguments first (sequencedArg, "
-                        "sequencedConv); an integer or floating constant; a "
+                        "sequencedConv), or the first into the temporary temp first (valueFirstArg, "
+                        "valueFirstConv); an integer or floating constant; a "
                         "call of a library function with the arguments; or an atomic operation, "
                         "which lowering expands.")}
     # An atomic operation as typing resolved it (`TypedSource.AtomicLowering`).

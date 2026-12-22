@@ -96,6 +96,19 @@ def fails (name src : String) (expected : List String) (s : Setup := {}) : TestC
 def custom (name src : String) (f : Result → Option String) (s : Setup := {}) : TestCase :=
   { name, run := do return f (← run src s) }
 
+/-- The output's identifiers other than `int`, each with its presumed file,
+line and system-header flag, must be `expected`, with diagnostics of exactly
+the identifiers `wantIds` and no error. -/
+def located (name src : String) (expected : List (String × String × Nat × Bool))
+    (wantIds : List String := []) (s : Setup := {}) : TestCase :=
+  { name, run := do
+      let r ← run src s
+      let got := r.tokens.toList.filterMap fun t =>
+        if t.kind == .ident && t.text != "int" then some (t.text, t.file, t.line, t.sysHeader)
+        else none
+      if r.ok && ids r == wantIds && got == expected then return none
+      return some s!"ok {r.ok}, diagnostics {ids r}, got {got}" }
+
 def c23 : Setup := { dialect := ⟨.c23, false⟩ }
 def c11 : Setup := { dialect := ⟨.c11, false⟩ }
 
@@ -320,6 +333,69 @@ def builtins : List TestCase := [
   -- line the text is already on: the next token starts a line of its own.
   custom "#line to the same line" "a b;\n#line 1\nc;\n#line 1\n" fun r =>
     if r.text.endsWith "a b;\n# 1 \"main.c\"\nc;\n# 1 \"main.c\"\n" then none else some r.text,
+  -- Line markers with flags 1 and 2 (#538), as GCC 14 and 15 read them:
+  -- flag 1 enters a presumed file, flag 2 returns to the presumed includer
+  -- only if it names that includer's file, and is otherwise ignored (with
+  -- a warning, outside a system header), and the end of an included file
+  -- resumes the includer where the chain of presumed includers ends.
+  located "line marker: flag 2 naming another file than the includer is ignored"
+    "# 1 \"v.h\" 1 3\nint a;\n# 6 \"other.c\" 2\nint b;\n"
+    [("a", "v.h", 1, true), ("b", "v.h", 3, true)],
+  located "line marker: flag 2 without an includer is ignored, with a warning"
+    "int a;\n# 6 \"main.c\" 2\nint b;\n"
+    [("a", "main.c", 1, false), ("b", "main.c", 3, false)] ["cpp.line"],
+  located "line marker: flag 2 naming the includer returns to it"
+    "# 1 \"v.h\" 1 3\nint a;\n# 6 \"main.c\" 2\nint b;\n"
+    [("a", "v.h", 1, true), ("b", "main.c", 6, false)],
+  located "line marker: flag 2 returns one entered file at a time"
+    "# 1 \"a.h\" 1\nint a;\n# 1 \"b.h\" 1 3\nint b;\n# 7 \"main.c\" 2\nint d;\n# 5 \"a.h\" 2\nint e;\n"
+    [("a", "a.h", 1, false), ("b", "b.h", 1, true), ("d", "b.h", 3, true), ("e", "a.h", 5, false)],
+  located "line marker: the includer's name is its presumed name"
+    "#line 10 \"ren.c\"\nint z;\n# 1 \"v.h\" 1 3\nint a;\n# 5 \"ren.c\" 2\nint b;\n"
+    [("z", "ren.c", 10, false), ("a", "v.h", 1, true), ("b", "ren.c", 5, false)],
+  located "line marker: an included file that ends in an entered file"
+    "#include \"kh.h\"\nint m;\nint n;\n" [("k", "kh.h", 1, false), ("x", "x.h", 1, false),
+      ("m", "kh.h", 3, false), ("n", "kh.h", 4, false)]
+    (s := { files := [("kh.h", "int k;\n# 1 \"x.h\" 1\nint x;\n")] }),
+  located "line marker: an included file that returns to its includer's file"
+    "int pre;\n\n#include \"mh.h\"\nint m;\nint n;\n"
+    [("pre", "main.c", 1, false), ("h1", "mh.h", 1, false), ("h2", "main.c", 30, true),
+      ("h3", "main.c", 34, true), ("m", "main.c", 34, true), ("n", "main.c", 35, true)]
+    (s := { files := [("mh.h", "int h1;\n# 30 \"main.c\" 2 3\nint h2;\n\n\n\nint h3;\n")] }),
+  located "line marker: an included file that returns to its includer's file on its last line"
+    "#include \"uh.h\"\nint m;\n" [("h1", "uh.h", 1, false), ("m", "main.c", 30, false)]
+    (s := { files := [("uh.h", "int h1;\n# 30 \"main.c\" 2\n")] }),
+  located "line marker: an included file without a final new-line that returns to its includer's file"
+    "#include \"sh.h\"\nint m;\n"
+    [("h1", "sh.h", 1, false), ("h2", "main.c", 30, false), ("m", "main.c", 30, false)]
+    (s := { files := [("sh.h", "int h1;\n# 30 \"main.c\" 2\nint h2;")] }),
+  located "line marker: flags 1, 3 and 4" "# 5 \"x.c\" 1 3 4\nint b;\n" [("b", "x.c", 5, true)],
+  located "line marker: tokens after flag 4" "# 5 \"x.c\" 3 4 4\nint b;\n" [("b", "x.c", 5, true)]
+    ["cpp.extra-tokens"],
+  fails "line marker: flag 1 after 3" "# 5 \"x.c\" 3 1\nint b;\n" ["cpp.line"],
+  fails "line marker: flag 4 without 3" "# 5 \"x.c\" 4\nint b;\n" ["cpp.line"],
+  fails "line marker: flag 3 twice" "# 5 \"x.c\" 3 3\nint b;\n" ["cpp.line"],
+  fails "line marker: flags 1 and 2" "# 1 \"v.h\" 1\n# 6 \"main.c\" 1 2\nint b;\n" ["cpp.line"],
+  fails "line marker: flag 5" "# 5 \"x.c\" 5\nint b;\n" ["cpp.line"],
+  -- A header ending in CR LF returns to the line after its last line, as an
+  -- LF ending does not (GCC 15).
+  located "line marker: an included file ending in CR LF that returns to its includer's file"
+    "#include \"ch.h\"\nint m;\n"
+    [("h1", "ch.h", 1, false), ("h2", "main.c", 30, false), ("m", "main.c", 31, false)]
+    (s := { files := [("ch.h", "int h1;\r\n# 30 \"main.c\" 2\r\nint h2;\r\n")] }),
+  -- The presumed includer of an `-include` file is `<command-line>`, not
+  -- the main file.
+  located "line marker: flag 2 naming the main file in an -include file is ignored"
+    "int m;\n" [("a", "fh.h", 1, false), ("b", "fh.h", 3, false), ("m", "main.c", 1, false)]
+    ["cpp.line"]
+    (s := { files := [("fh.h", "int a;\n# 40 \"main.c\" 2\nint b;\n")], preIncludes := #["fh.h"] }),
+  located "line marker: flag 2 naming <command-line> in an -include file"
+    "int m;\n" [("a", "gh.h", 1, false), ("m", "main.c", 1, false)]
+    (s := { files := [("gh.h", "int a;\n# 1 \"<command-line>\" 2\n")], preIncludes := #["gh.h"] }),
+  -- The file name of a line marker is macro-replaced, its flags are not.
+  located "line marker: a macro file name" "#define F \"v.h\"\n# 40 F 1 3\nint b;\n"
+    [("b", "v.h", 40, true)],
+  fails "line marker: a macro flag" "#define M 3\n# 40 \"v.h\" 1 M\nint b;\n" ["cpp.line"],
   pp "__COUNTER__" "__COUNTER__ __COUNTER__ __COUNTER__" "0 1 2",
   pp "__INCLUDE_LEVEL__ and __BASE_FILE__" "__INCLUDE_LEVEL__\n#include \"a.h\""
     "0 1 \"main.c\" \"a.h\"" { files := [("a.h", "__INCLUDE_LEVEL__ __BASE_FILE__ __FILE__\n")] },
