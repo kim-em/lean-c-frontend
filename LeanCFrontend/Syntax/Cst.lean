@@ -318,6 +318,11 @@ inductive Stmt where
   iteration statement, or of a label), as GCC accepts. It does not take
   the statement's place: it applies to `s`, as `#pragma GCC unroll` does. -/
   | withPragma (loc : Loc) (text : String) (s : Stmt)
+  /-- C23 attributes before a statement other than a null, expression or
+  labeled statement (`[[gnu::assume (n > 0)]] return n;`), which GCC 14
+  ignores with a warning; kept for their arguments, which it types all the
+  same when they are `assume`'s (#520). The statement is `s`. -/
+  | attributed (loc : Loc) (attrs : Array Attribute) (s : Stmt)
 
 end
 
@@ -611,7 +616,7 @@ def Stmt.loc : Stmt → Loc
   | .labeled l _ _ _ | .case l _ _ | .caseRange l _ _ _ | .default l _ | .compound l _
   | .expr l _ _ | .if l _ _ _ | .switch l _ _ | .while l _ _ | .doWhile l _ _
   | .for l _ _ _ _ | .goto l _ | .computedGoto l _ | .continue l | .break l | .return l _ | .pragma l _
-  | .withPragma l _ _ => l
+  | .withPragma l _ _ | .attributed l _ _ => l
   | .asm a => a.loc
 
 def BlockItem.loc : BlockItem → Loc

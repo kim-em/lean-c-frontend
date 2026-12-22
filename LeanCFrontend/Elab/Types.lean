@@ -672,6 +672,33 @@ def attrIntArg? (H : Hooks) (attr : String) (index : Nat) (e : Syntax.Expr) : El
   keepWritten (.attrExpr attr index x v?)
   return v?
 
+/-- The argument of a GNU `assume` attribute (`__attribute__((assume
+(e)))`, `[[gnu::assume (e)]]`), typed by `x`, and kept as written, as the
+argument 0 of `assume` (`TypedSource.WrittenPart.attrExpr`, with its value
+when it is an integer constant; #520). GCC 14 types it wherever the
+attribute is written, on a statement or a declaration, as an expression
+that is not evaluated: a name not declared there is an error, as is the
+address of a `register` object. Lowering drops it, as GCC does (at `-O0`;
+it otherwise only assumes it), so typing it leaves the program as it was
+(`typedOnly`): it uses no external symbol (`State.extUses`), takes no
+address (`State.addrTaken`), and what it declares is not the program's.
+Unlike in GCC, a tag, an enumerator or an implicit declaration of a
+function in it is not in scope after it (as in C23 `va_start`'s second
+argument). An error in it does not end the declaration or statement
+it is on (as in GCC: `__attribute__((assume (u))) int y = 0;` declares
+`y`). -/
+def keepAssumeArg (x : ElabM AExpr) : ElabM Unit := do
+  let keep : ElabM Unit := do
+    let s0 ← get
+    let r ← typedOnly x
+    modify fun s => { s with extUses := s0.extUses, addrTaken := s0.addrTaken }
+    let v? ← if !r.ty.ty.isInteger || r.cat != .rvalue then pure none else
+      match (evalIntConstExpr (← get) r.toAstConst).run false with
+      | .ok (v, _) => pure (some v)
+      | .error _ => pure none
+    keepWritten (.attrExpr "assume" 0 r v?)
+  recovering keep (pure ())
+
 /-- Keep the identifier argument `name` (at `l`, the identifier's place)
 of the attribute `attr` as written, with the operators around the name
 (`wrappers`; `TypedSource.WrittenPart.attrName`, #508). -/
@@ -819,6 +846,12 @@ def processAttr (H : Hooks) (site : AttrSite) (info : AttrInfo) (a : Syntax.Attr
       warn pos "attr.ignored" "attribute 'packed' ignored here"
       return info
   | "noreturn" => return { info with noreturns := info.noreturns.push ⟨.gnu, pos, std⟩ }
+  | "assume" =>
+    -- GCC 14 types the argument on a declaration too, and ignores the
+    -- attribute there (#520).
+    if let .exprs #[e] := args then keepAssumeArg (H.raw e)
+    warn pos "attr.ignored" s!"attribute '{n}' ignored"
+    return info
   | "pure" | "const" | "returns_twice" => rival .always
   | "warn_unused_result" => rival .nonVoid
   | "malloc" =>

@@ -4888,6 +4888,42 @@ attribute statement, and after a label's `:` they are the label's. C23
 attributes alone begin a statement or a declaration as the tokens after
 them do.
 
+**`assume`** (#520). GCC 14's `assume` attribute (`__attribute__((assume
+(e)))`, `[[gnu::assume (e)]]`, also spelt `__assume__`) is GCC's on a null
+statement, the attribute statement `__attribute__((assume (e)));`. Its
+argument is a conditional expression (`assume (x = 1)` is a syntax error,
+"expected ')' before '=' token", and `assume ((x = 1))` is not), and is
+typed as GCC types it, not evaluated: a name not declared there is an
+error (`expr.undeclared`), as is the address of a `register` object, and
+side effects and calls are accepted. On a null statement it must have
+scalar type, and is not converted from an array or a function first, with
+GCC's messages (`expr.type`: "used struct type value where scalar is
+required", "used array that cannot be converted to pointer where scalar
+is required", "void value not ignored as it ought to be"; a function
+designator, on which GCC 14 crashes, is rejected too). GCC types the
+argument wherever the attribute is written, and ignores the attribute
+anywhere else, with a warning (`attr.ignored`), and so does the frontend:
+on a label (`l: __attribute__((assume (e)));`), before an expression
+statement or another statement (`[[gnu::assume (e)]] return x;`, whose
+attributes the syntax tree keeps, `Syntax.Stmt.attributed`), on the
+expression statement that gives a statement expression its value, and on
+a declaration, at file scope or in a block, in any of its attribute
+places. The standard `[[assume (e)]]`, which GCC 14 does not know, is
+ignored, its argument not typed (GCC warns, as it does for every C23
+attribute it ignores on a statement, which the frontend ignores
+silently). The argument is kept in
+the typed source tree (`WrittenPart.attrExpr` of `assume`, index 0) and
+dropped by lowering, as GCC drops it (at `-O0`; it otherwise only assumes
+it): the AST is as without it. So typing it changes nothing in the
+program: the external objects and functions it names are not used by it,
+the automatic objects whose address it takes keep `notRegisterable` as
+they were, and what it declares (in a statement expression or a compound
+literal) is not part of the program (`typedOnly`). Unlike in GCC, a tag,
+an enumerator or an implicit declaration of a function in it is not in
+scope after it (`__attribute__((assume (sizeof (enum E { A }))));` does
+not declare `A` for later code), as in C23 `va_start`'s second argument.
+An error in it does not end the declaration or the statement it is on.
+
 A C23 attribute in a declarator appertains to the identifier before it,
 to the array or function suffix before it, or to the pointer of the `*`
 before it (`int *[[gnu::unused]] p;`); GCC 14 rejects one anywhere else
@@ -7076,8 +7112,9 @@ constructors, with the same fields and meaning, and in addition:
   and adjusted type: in `int k(int n) { void q(int n, int c[n]); }`,
   `q`'s `n`; a definition's own parameters' bounds are in its
   parameters); `attrExpr attr index e value`, an expression argument
-  of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`),
-  typed, not evaluated, with its value when it is an integer constant;
+  of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`,
+  and `assume`'s, wherever it is written, #520: *Attributes*), typed, not
+  evaluated, with its value when it is an integer constant;
   and `attrName attr index name wrappers loc span`, an identifier
   argument (the machine mode of `mode`, the deallocator of `malloc`), its
   span the identifier's, with the operators written around it, outermost
@@ -7710,29 +7747,38 @@ a `conv` from a cast, not an implicit conversion; and so on), so that a
 node's span does not cover the constructs inside it. Each braced
 initialiser must have an `Init` list with its span, each `[*]` a `star`,
 each `typeof (type-name)` a `typeofType`, each `_Static_assert` message
-and string argument a `text`; each typedef name written in a type name
-inside an expression must be a written name of the types the node with
-the expression's span holds, and one written in a declaration a written
-name of the type (or of the spelling, `DeclLoc.spelling`) of the entity
-the tree has at the position of that declarator's identifier (for a
-parameter of a prototype, the enclosing declarator's entity), and one
-written in a member declaration a written name of the types of the
-members it declares (found by `Member.declRange`), one in a typedef
-declaration a written name of its `typeName`, one in a K&R parameter's
-declaration one of the parameter's type (at its identifier in the
-list), one in an enumeration's underlying type one of its `typeName`;
-one under `_Atomic` (in `_Atomic (T)`, or in declaration specifiers with
-the `_Atomic` qualifier, wherever they are written) a written name of the
-`atomicBase` with the span of the specifier or of the (last) qualifier,
-which each of those must have (#518); one of a declarator whose `mode`
-attributes replace its type (in the specifiers, the declarator, before or
-after it) may instead be a written name of the `modeBase` at the last of
-those attributes, and one of a sole `void` parameter must be one of its
-`voidParam` (#518); the written names of a type include those below an
-atomic type's base (`T * _Atomic`); a
-declarator with no
-entity at its position is checked against all the tree's typedef names,
-and counted as left out.
+and string argument a `text`. Each typedef name must be the written name
+of the tree's type at its place (#521): the type a declaration's
+specifiers give is found by following its declarator through the type it
+declares (a pointer's pointee, an array's element, a function's result
+and each of its parameters, the base of an atomic type, `T * _Atomic`;
+for a parameter, after the adjustment of an array or a function to a
+pointer), so that `_Atomic (T (*)(T))` needs both `T`s, and a tree of
+`void f (U, T)` does not pass for `void f (T, U)`. The type is, for a type
+name inside an expression, one the node with the expression's span holds
+(for `__builtin_types_compatible_p` and the associations of `_Generic`,
+the node's type of that operand); for a declaration, the type of the
+entity the tree has at the position of that declarator's identifier, or
+the name its declaration was written with there
+(`DeclLoc.spelling`: its declared type's, its result's, each of its
+parameters'); for a member declaration, the type of the member of the
+declarator's name among those it declares (found by `Member.declRange`);
+for a typedef declaration, its `typeName`; for a K&R parameter's
+declaration, the parameter's type (at its identifier in the list); for
+an enumeration's underlying type, `typeof (type-name)` and
+`_Alignas (type-name)`, their `typeName`, `typeofType` and the type of
+their `alignofType` node; for a parameter of a prototype, the type of that
+parameter in the enclosing declarator's type, or the parameter's own type
+if it is an entity (a definition's parameter). One under `_Atomic` (in
+`_Atomic (T)`, or in declaration specifiers with the `_Atomic` qualifier,
+wherever they are written) must be the written name of the `atomicBase`
+with the span of the specifier or of the (last) qualifier, which each of
+those must have (#518); one of a declarator whose `mode` attributes
+replace its type (in the specifiers, the declarator, before or after it)
+may instead be a written name of the `modeBase` at the last of those
+attributes, and one of a sole `void` parameter must be one of its
+`voidParam` (#518). A declarator with no entity at its position is
+checked against all the tree's typedef names, and counted as left out.
 The callee of a builtin call must be the builtin's node (its parentheses
 `calleeWrappers`); an attribute's arguments are checked where typing
 keeps them (a standard `deprecated` or `nodiscard` message, a GNU
@@ -7743,8 +7789,13 @@ has KINDS]`), then what it leaves out, by kind (the callee name of a
 builtin call, which the call's node implies; the arguments of `format`,
 `nonnull` and other attributes that are not expressions of the program,
 and of attributes where typing ignores them;
-the arguments of statement attributes, which typing does not type; the typedef names of declarators with no entity at their
-position), then a count, and exits 1 when some construct is not kept.
+the arguments of statement attributes other than `assume`, which typing
+does not type (`assume`'s are checked, #520); the arguments of a
+standard attribute kept as tokens; the typedef names of declarators with
+no entity at their position, and of declarations that declare nothing),
+then a count, and exits 1 when some construct is not kept. Its time is
+linear in the size of the program (#521: its tables were keyed by
+`Span.packed`, whose hash put every one-token span in one bucket).
 `tests/json/run.sh` runs it on each corpus file it types;
 `scripts/typed-coverage.sh` runs it with each file's own flags over the
 whole corpus (`tests/staged/run.sh`) or the real code (`--realcode`),

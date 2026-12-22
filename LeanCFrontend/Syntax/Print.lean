@@ -430,6 +430,7 @@ partial def stmt (n : Nat) : Stmt → String
   | .asm a => asmStmt a ++ ";"
   | .pragma _ t => "\n#pragma " ++ t ++ "\n"
   | .withPragma _ t s => "\n#pragma " ++ t ++ "\n" ++ indent n ++ stmt n s
+  | .attributed _ as s => attrs as ++ stmt n s
 
 partial def blockItem (n : Nat) : BlockItem → String
   | .decl d => declaration d

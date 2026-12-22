@@ -759,7 +759,7 @@ partial def labelsInStmt (sys : Std.HashSet String) : Syntax.Stmt → Bool
     | .decl d => labelsInDecl sys d
     | .stmt s => labelsInStmt sys s
   | .labeled _ _ _ s | .case _ _ s | .caseRange _ _ _ s | .default _ s | .switch _ _ s
-  | .while _ _ s | .doWhile _ s _ | .withPragma _ _ s => labelsInStmt sys s
+  | .while _ _ s | .doWhile _ s _ | .withPragma _ _ s | .attributed _ _ s => labelsInStmt sys s
   | .if _ _ t e => labelsInStmt sys t || e.any (labelsInStmt sys)
   | .for _ i _ _ b => (match i with | .decl d => labelsInDecl sys d | _ => false) || labelsInStmt sys b
   | _ => false

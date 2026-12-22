@@ -216,6 +216,7 @@ partial def cStmt (n : Ctx) (acc : Acc) (s : Stmt) : Acc :=
   | .case _ e s => cStmt n (cExpr n acc e) s
   | .caseRange _ lo hi s => cStmt n (cExpr n (cExpr n acc lo) hi) s
   | .default _ s | .withPragma _ _ s => cStmt n acc s
+  | .attributed _ as s => cStmt n (as.foldl (cAttribute n) acc) s
   | .compound _ is => is.foldl (fun acc it =>
       match it with
       | .decl d => cDeclaration n acc d

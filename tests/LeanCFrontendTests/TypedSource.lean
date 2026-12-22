@@ -2658,6 +2658,85 @@ def coverageSound : TestCase :=
         | .ok gs => if !gs.contains k then return some s!"{a}: found {gs}, not {k}"
       return none }
 
+/-- The argument of GCC's `assume` attribute is kept, typed (#520), and
+lowering drops it: the AST of each program is the AST of the program with
+the argument replaced by `1` (padded, so that the positions after it are
+the same), though the argument names an external object, takes the
+address of an automatic object, or declares objects (a statement
+expression, a compound literal). (On a label or a declaration, where GCC
+ignores the attribute with a warning, the elaboration tests and the staged
+oracle check it.) -/
+def assumeKept : TestCase :=
+  -- (Without the digests of the source, `DeclProvenance.sha256`.)
+  let ast (p : Ast.Program) : String :=
+    let parts := (Ast.JsonCodec.encodeString p).splitOn "\"sha256\":\""
+    parts.head! ++ String.join (parts.tail!.map fun x => (x.drop 64).toString)
+  { name := "#520: the argument of assume is kept, and lowering drops it", run := pure <| Id.run do
+      let cases := #[
+        ("extern int g; int f(int x) { __attribute__((assume(g > 0))); return x; }\n", "g > 0"),
+        ("int f(int x) { int y = 0; __attribute__((assume(&y != 0))); return x + y; }\n", "&y != 0"),
+        ("int f(int x) { __attribute__((assume(({ int t = x; t; })))); return x; }\n", "({ int t = x; t; })"),
+        ("int f(int x) { __attribute__((assume((int){x} > 0))); return x; }\n", "(int){x} > 0")]
+      for (a, arg) in cases do
+        let b := a.replace arg ("1".pushn ' ' (arg.length - 1))
+        match elaborate env a, elaborate env b with
+        | .ok pa, .ok pb =>
+          if ast pa.program != ast pb.program then
+            return some s!"{a}: the AST is not that of {b}"
+        | _, _ => return some s!"{a}: does not elaborate"
+        match typedJson a with
+        | .error e => return some s!"{a}: {e}"
+        | .ok j =>
+          if !(writtenPartsOf j).any (·.startsWith "attrExpr assume 0: ") then
+            return some s!"{a}: kept {writtenPartsOf j}"
+        match coverageGaps a a with
+        | .error e => return some s!"{a}: {e}"
+        | .ok gs => if !gs.isEmpty then return some s!"{a}: not kept {gs}"
+      return none }
+
+/-- The check matches typedef names by their place in the type (#521): it
+passes on the trees of their own sources, and finds the name a tree of a
+source with the same tokens' shape lost at one place while keeping it at
+another, where matching the names as a set did not: under `_Atomic`, in a
+prototype's parameters (two names swapped too), in arrays of function
+pointers, below pointers, in `typeof`, `sizeof` and a cast, in a member, in
+a typedef, in a K&R parameter's declaration, and in the operands of
+`__builtin_types_compatible_p` and the associations of `_Generic`. -/
+def coveragePositions : TestCase :=
+  { name := "#521: the coverage check matches typedef names by position", run := pure <| Id.run do
+      let pre := "typedef int T; typedef long U; "
+      -- (Each name lost is written `T  ` in the source the check reads, so
+      -- that the identifiers after it are at the same positions in both.)
+      let cases := #[
+        ("_Atomic(T (*)(T  )) x;\n", "_Atomic(T (*)(int)) x;\n", "typedef name 'T'"),
+        ("_Atomic(T   (*)(T)) x;\n", "_Atomic(int (*)(T)) x;\n", "typedef name 'T' in a type name"),
+        ("void f(T, U);\n", "void f(U, T);\n", "typedef name 'T'"),
+        ("void f(T   **, T);\n", "void f(int **, T);\n", "typedef name 'T'"),
+        ("void f(T *a, T   b) { }\n", "void f(T *a, int b) { }\n", "typedef name 'T'"),
+        ("T (*a[3])(T  );\n", "T (*a[3])(int);\n", "typedef name 'T'"),
+        ("T *(*p)(T  );\n", "T *(*p)(int);\n", "typedef name 'T'"),
+        ("T   *(*p)(T);\n", "int *(*p)(T);\n", "typedef name 'T'"),
+        ("typeof(T (*)(T  )) x;\n", "typeof(T (*)(int)) x;\n", "typedef name 'T'"),
+        ("int n = sizeof(T (*)(T  ));\n", "int n = sizeof(T (*)(int));\n", "typedef name 'T'"),
+        ("void *p = (T   (*)(T))0;\n", "void *p = (int (*)(T))0;\n", "typedef name 'T' in a type name"),
+        ("struct s { T (*m)(T  ); };\n", "struct s { T (*m)(int); };\n", "typedef name 'T'"),
+        ("struct s { T a, *b; };\n", "struct s { U a, *b; };\n", "typedef name 'T'"),
+        ("typedef T (*F)(T  );\n", "typedef T (*F)(int);\n", "typedef name 'T'"),
+        ("int g(a, b) T *a; T   b; { return b; }\n", "int g(a, b) T *a; int b; { return b; }\n",
+         "typedef name 'T'"),
+        ("int c = __builtin_types_compatible_p(T, U);\n", "int c = __builtin_types_compatible_p(U, T);\n",
+         "typedef name 'T' in a type name"),
+        ("int g = _Generic(0, T: 1, U: 2);\n", "int g = _Generic(0, U: 1, T: 2);\n",
+         "typedef name 'T' in a type name")]
+      for (a, b, k) in cases do
+        match coverageGaps (pre ++ a) (pre ++ a) with
+        | .error e => return some s!"{a}: {e}"
+        | .ok gs => if !gs.isEmpty then return some s!"{a}, its own tree: {gs}"
+        match coverageGaps (pre ++ a) (pre ++ b) with
+        | .error e => return some s!"{a} against {b}: {e}"
+        | .ok gs => if !gs.contains k then return some s!"{a} against {b}: found {gs}, not {k}"
+      return none }
+
 /-- `elaborateFile` is typing then lowering, and its theorem holds. -/
 example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts file :=
   funext fun env => funext fun opts => funext fun file => elaborateFile_eq env opts file
@@ -2674,6 +2753,6 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, atomicBases, coverageSound] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests
