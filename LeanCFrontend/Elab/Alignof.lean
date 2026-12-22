@@ -115,11 +115,11 @@ def declaredAlign? (st : State) (x : AExpr) : Option Nat :=
     -- `aligned (2)` 2 on x86-64 and 4 on AArch64; `__alignof__
     -- (__typeof__ (g))` is the type's).
     if x.ty.ty matches .function _ then
-      let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+      let byKey := linkKeyIdx? true st.functions.size sym
       let i? := byKey <|> (List.range st.functions.size).find? (fun i => st.functions[i]!.symbol == sym)
       i?.bind fun i => st.functions[i]?.map fun f => max st.target.functionAlign (f.align.getD 1)
     else
-    let byKey := (List.range st.globals.size).find? (linkKey false · == sym)
+    let byKey := linkKeyIdx? false st.globals.size sym
     let i? := byKey <|> (List.range st.globals.size).find? (fun i => st.globals[i]!.symbol == sym)
     i?.bind fun i => st.globals[i]?.map (declaredGlobalAlign st i)
   | .var (.local n) => (st.fn.bind fun c => c.locals.find? (·.name == n)).map (·.align)
@@ -230,7 +230,7 @@ partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
     let callee : Option Bool := match (stripParens f).unparen.rawNode with
       | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
         | .var (.global sym _) =>
-          let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+          let byKey := linkKeyIdx? true st.functions.size sym
           let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
           match i?.bind (st.funAux[·]?) |>.bind (·.noreturnFirst) with
           | some (some r) => if r == "pure" || r == "const" then some false else none
@@ -1001,7 +1001,7 @@ def namedCallee? (st : State) (f : AExpr) : Option (Option Nat × String) :=
   match (stripParens f).unparen.rawNode with
   | .conv .functionDecay g _ _ _ => match (stripParens g).unparen.rawNode with
     | .var (.global sym n?) =>
-      let byKey := (List.range st.functions.size).find? (linkKey true · == sym)
+      let byKey := linkKeyIdx? true st.functions.size sym
       let i? := byKey <|> (List.range st.functions.size).find? (st.functions[·]!.symbol == sym)
       (n? <|> i?.bind fun i => st.functions[i]?.map (·.name)).map (i?, ·)
     | _ => none

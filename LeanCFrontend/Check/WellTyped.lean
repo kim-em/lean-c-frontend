@@ -6,6 +6,7 @@ import LeanCFrontend.Ast.Program
 import LeanCFrontend.Ast.HelperSites
 import LeanCFrontend.Float.CView
 import LeanCFrontend.Util.KString
+import LeanCFrontend.Util.KMap
 
 /-!
 # The `WellTyped` judgement
@@ -1575,6 +1576,116 @@ def ptrVal (ld : Bool) : Nat → Expr → Option PtrVal
   | _ + 1, .mk (.labelAddr f l) _ _ _ => some (.label f l)
   | _ + 1, _ => none
 end
+
+/-! `ptrVal` asks `weakUndefined` at each conditional whose condition is
+an address, and `weakUndefined` scans every object and function of the
+program: a static initialiser whose pointer conditionals nest `d` deep in
+their conditions took time `d` times the size of the program (#551).
+`ptrValW` is `ptrVal` with that question asked of `wk`, and the code of
+`ptrVal` (`ptrVal_eq_ptrValT`) asks it of the undefined weak symbols,
+collected once per evaluation, at its first conditional of an address. -/
+
+mutual
+/-- `lvalAddr`, with `wk` in place of `weakUndefined p` (`ptrValW`). -/
+def lvalAddrW (wk : String → Bool) (ld : Bool) : Nat → Expr → Option (String × Int)
+  | 0, _ => none
+  | _ + 1, .mk (.var (.global s _)) _ _ _ => some (s, 0)
+  | _ + 1, .mk (.stringLit s) _ _ _ => some (s, 0)
+  | n + 1, .mk (.member x c i) _ _ _ =>
+    match lvalAddrW wk ld n x, memberOf p c i with
+    | some (s, o), some (_, m) => if m.bitField.isNone then some (s, o + m.offset) else none
+    | _, _ => none
+  | n + 1, .mk (.deref x _) _ _ _ =>
+    match ptrValW wk ld n x with
+    | some (.addr s o) => some (s, o)
+    | _ => none
+  | n + 1, .mk (.complexPart im x) _ _ _ =>
+    match lvalAddrW wk ld n x, x.ty.ty with
+    | some (s, o), .complex fk => some (s, if im then o + (t.floatLayout fk).size else o)
+    | _, _ => none
+  | _ + 1, _ => none
+/-- `ptrVal`, with `wk s` in place of `weakUndefined p s`. -/
+def ptrValW (wk : String → Bool) (ld : Bool) : Nat → Expr → Option PtrVal
+  | 0, _ => none
+  | n + 1, .mk (.addrOf (.mk (.deref q _) _ _ _)) _ _ _ => ptrValW wk ld n q
+  | n + 1, .mk (.conv .arrayDecay x _ _ _) _ _ _ | n + 1, .mk (.conv .functionDecay x _ _ _) _ _ _
+  | n + 1, .mk (.addrOf x) _ _ _ => (lvalAddrW wk ld n x).map fun (s, o) => .addr s o
+  | n + 1, .mk (.conv .pointerToPointer x _ _ _) _ _ _ => ptrValW wk ld n x
+  | n + 1, .mk (.conv .cast x _ _ _) T _ _ => if isPointerTy T.ty then ptrValW wk ld n x else none
+  | _ + 1, .mk (.conv .nullToPointer x _ _ _) _ _ _ => if isNullPtrConst t p x then some (.int 0) else none
+  | _ + 1, .mk (.conv .intToPointer x _ _ _) _ _ _ =>
+    (iceVal t p x).map fun v => .int (toBits (8 * t.pointer.size) v)
+  | n + 1, .mk (.conv .lvalue x _ _ _) _ _ _ =>
+    if !ld then none else
+    match namedInit p x with
+    | some (.scalar v) => ptrValW wk ld n v
+    | some .zero => some (.int 0)
+    | _ => none
+  | n + 1, .mk (.cond c a b) _ _ _ =>
+    let nz : Option Bool :=
+      if (match c.ty.ty with | .pointer _ | .nullptr => true | _ => false) then
+        (ptrValW wk ld n c).bind fun
+          | .int v => some (v ≠ 0)
+          | .addr s _ => if wk s then none else some true
+          | .label .. => some true
+      else arithTruth t p c
+    match nz with
+    | some true => ptrValW wk ld n a
+    | some false => ptrValW wk ld n b
+    | none => none
+  | n + 1, .mk (.ptrAdd q k sz sub) _ _ _ =>
+    match ptrValW wk ld n q, iceVal t p k with
+    | some (.addr s o), some k => some (.addr s (if sub then o - k * sz else o + k * sz))
+    | some (.int v), some k =>
+      some (.int (toBits (8 * t.pointer.size) (if sub then v - k * sz else v + k * sz)))
+    | _, _ => none
+  | _ + 1, .mk (.intConst v) T _ _ => if T.ty = .nullptr then some (.int v) else none
+  | _ + 1, .mk (.labelAddr f l) _ _ _ => some (.label f l)
+  | _ + 1, _ => none
+end
+
+theorem ptrValW_weakUndefined :
+    lvalAddrW t p (weakUndefined p) = lvalAddr t p ∧ ptrValW t p (weakUndefined p) = ptrVal t p := by
+  have h1 : lvalAddrW._f t p (weakUndefined p) = lvalAddr._f t p := by
+    funext ld n f
+    delta lvalAddrW._f lvalAddr._f
+    with_unfolding_all rfl
+  have h2 : ptrValW._f t p (weakUndefined p) = ptrVal._f t p := by
+    funext ld n f
+    delta ptrValW._f ptrVal._f
+    with_unfolding_all rfl
+  constructor <;> funext ld n x
+  · delta lvalAddrW lvalAddr; rw [h1, h2]
+  · delta ptrValW ptrVal; rw [h1, h2]
+
+/-- The symbols for which `weakUndefined` holds (`weakUndefinedSymbols`). -/
+def weakUndefinedList : List String :=
+  (p.globals.toList.filter fun g => g.attrs.weak && g.status == .declaration && g.attrs.aliasOf.isNone).map
+    (·.symbol) ++
+  (p.functions.toList.filter fun f => f.attrs.weak && f.attrs.aliasOf.isNone &&
+    (f.definition == .none || f.definition == .inlineOnly)).map (·.symbol)
+
+theorem weakUndefinedList_contains (s : String) :
+    (weakUndefinedList p).contains s = weakUndefined p s := by
+  simp only [weakUndefinedList, weakUndefined, List.contains_eq_any_beq, ← Array.any_toList,
+    List.any_append, List.any_map, List.any_filter, Function.comp_def]
+  congr 1 <;> congr 1 <;> funext x
+  all_goals
+    rw [show (s == x.symbol) = (x.symbol == s) from Bool.eq_iff_iff.2 (by simp only [beq_iff_eq]; exact ⟨Eq.symm, Eq.symm⟩)]
+    cases (x.symbol == s) <;> simp
+
+/-- `ptrVal`, asking `weakUndefined` of the undefined weak symbols, which
+are collected (`weakUndefinedList`) when first asked. -/
+def ptrValT (ld : Bool) (n : Nat) (e : Expr) : Option PtrVal :=
+  let weak : Thunk KSet := Thunk.mk fun _ => KSet.ofList (weakUndefinedList p)
+  ptrValW t p (fun s => weak.get.contains s) ld n e
+
+@[csimp] theorem ptrVal_eq_ptrValT : @ptrVal = @ptrValT := by
+  funext t p ld n e
+  have : (fun s => (KSet.ofList (weakUndefinedList p)).contains s) = weakUndefined p := by
+    funext s; rw [KSet.contains_ofList, weakUndefinedList_contains]
+  show ptrVal t p ld n e = ptrValW t p (fun s => (KSet.ofList (weakUndefinedList p)).contains s) ld n e
+  rw [this, (ptrValW_weakUndefined t p).2]
 
 /-! ## Local conditions of expression nodes -/
 

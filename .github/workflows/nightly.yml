@@ -151,6 +151,10 @@ jobs:
   # `scaling.py --from-logs` (`gh run view RUN --log`). A copy that fails
   # does not stop the others. Same image and toolchain as the nightly job;
   # the caches are only restored (the nightly job saves them).
+  # tests/perf/run.sh takes 80 to 95 minutes on Intel Xeon 6975P-C and AMD
+  # EPYC 9V45 runners when many shapes are measured again (run
+  # 51117783899), and AMD EPYC 7763 runners, about 1.6 times slower, were
+  # cancelled at 120: hence 240, so that every model gets its baseline.
   perf-baselines:
     if: github.event_name == 'workflow_dispatch' && inputs.perf_baselines
     runs-on: ubuntu-latest
@@ -158,7 +162,7 @@ jobs:
       image: ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
     env:
       CI: "true"
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
