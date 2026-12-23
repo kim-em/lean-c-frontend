@@ -173,8 +173,8 @@ structure SwitchCtx where
   live : List (String × Bool) := []
   deriving Inhabited
 
-/-- The function definition whose body is being elaborated. -/
-structure FnCtx where
+/-- The parts of `FnCtx` about the function itself. -/
+structure FnSig where
   name : String
   ret : QualType
   variadic : Bool
@@ -191,6 +191,16 @@ structure FnCtx where
   index, `static`, and the bound (`Ast.Param.outerBound`; linked on
   entry when the body's entry sets them). -/
   outerLinks : Array (Nat × Bool × String) := #[]
+  /-- The symbol of the function's `__func__` array, once referred to. -/
+  funcName : Option String := none
+  /-- The function's index among the translation unit's functions: its
+  symbol is `linkKey true index` until the symbols are settled, for the
+  label addresses (`&&label`) it takes. -/
+  index : Nat := 0
+  deriving Inhabited
+
+/-- The parts of `FnCtx` about the function's automatic objects and blocks. -/
+structure FnLocals where
   /-- Every automatic object of the function other than its parameters. -/
   locals : Array LocalVar := #[]
   /-- Unique names already given to the function's objects. -/
@@ -200,21 +210,6 @@ structure FnCtx where
   /-- The explicit register variables (`LocalVar.asmRegister`), with their
   registers. -/
   asmRegs : Std.HashMap String String := {}
-  /-- Labels defined so far. -/
-  labels : Std.HashMap String SrcPos := {}
-  /-- `goto` targets, checked at the end of the body. -/
-  gotos : Array (String × SrcPos) := #[]
-  /-- The statement expressions open at this point, innermost first, and
-  the number opened so far: a jump may leave a statement expression but
-  not enter one (GCC manual, "Statement Exprs"). -/
-  stmtExprs : List Nat := []
-  nextStmtExpr : Nat := 0
-  /-- The statement expressions enclosing each label and each `goto` (in
-  the order of `gotos`). -/
-  labelStmtExprs : Std.HashMap String (List Nat) := {}
-  gotoStmtExprs : Array (List Nat) := #[]
-  /-- The positions of the `case` and `default` labels, in order. -/
-  caseLabels : Array SrcPos := #[]
   /-- For each enclosing block, innermost last, the objects whose lifetime
   it bounds, by their declarations (`TypedSource.LocalDecl`). -/
   blocks : Array (Array TypedSource.LocalDecl) := #[]
@@ -231,6 +226,44 @@ structure FnCtx where
   their indices (`TypedSource.LocalDecl.index`). -/
   dropped : Std.HashMap Nat (Array TypedSource.LocalDecl) := {}
   droppedIdx : Std.HashSet Nat := {}
+  /-- The block-scope static objects of variably modified type, by global
+  index: their declared types. The global's own type has the variable
+  length arrays incomplete (`staticVMType?`); a reference to the object is
+  to its declared type, `*(T *)&g`. -/
+  staticViews : Std.HashMap Nat QualType := {}
+  deriving Inhabited
+
+/-- The parts of `FnCtx` about labels, jumps and statement expressions. -/
+structure FnJumps where
+  /-- Labels defined so far. -/
+  labels : Std.HashMap String SrcPos := {}
+  /-- `goto` targets, checked at the end of the body. -/
+  gotos : Array (String × SrcPos) := #[]
+  /-- The statement expressions open at this point, innermost first, and
+  the number opened so far: a jump may leave a statement expression but
+  not enter one (GCC manual, "Statement Exprs"). -/
+  stmtExprs : List Nat := []
+  nextStmtExpr : Nat := 0
+  /-- The statement expressions enclosing each label and each `goto` (in
+  the order of `gotos`). -/
+  labelStmtExprs : Std.HashMap String (List Nat) := {}
+  gotoStmtExprs : Array (List Nat) := #[]
+  /-- The positions of the `case` and `default` labels, in order. -/
+  caseLabels : Array SrcPos := #[]
+  /-- `vmLive` at each label, and at each `goto` (in the order of
+  `gotos`). -/
+  labelLives : Std.HashMap String (List (String × Bool)) := {}
+  gotoLives : Array (List (String × Bool)) := #[]
+  /-- The labels whose address (`&&label`) the body takes, with where:
+  checked at the end of the body. -/
+  labelAddrs : Array (String × SrcPos) := #[]
+  /-- The computed `goto`s (`goto *e`) of the body. -/
+  computedGotos : Array SrcPos := #[]
+  deriving Inhabited
+
+/-- The parts of `FnCtx` about the statements being elaborated: loops,
+`switch` statements, initialisers and constants. -/
+structure FnFlow where
   /-- Whether an initialiser list is being typed (`Elab.initList`), and
   whether one of its initialisers replaced another. -/
   initDepth : Nat := 0
@@ -252,32 +285,17 @@ structure FnCtx where
   with the expression each holds and its declaration (`Elab/Body.lean`,
   `shareRangeValue`). -/
   rangeTemps : Std.HashMap String (TypedSource.Expr × TypedSource.LocalDecl) := {}
-  /-- The symbol of the function's `__func__` array, once referred to. -/
-  funcName : Option String := none
+  deriving Inhabited
+
+/-- The function definition whose body is being elaborated. Its fields are in
+parent structures, so that each change copies few fields (as `State`'s). -/
+structure FnCtx extends FnSig, FnLocals, FnJumps, FnFlow where
   /-- The variably modified declarations whose scope the current point is
   in, innermost first: the hidden bounds (`false`) and the variable length
   array objects (`true`), as `docs/AST.md` (*Variably modified types*)
   defines the scope of each, for the jump rules (C11 6.8.6.1p1, 6.8.4.2p2;
   lowering frees the arrays a jump leaves). -/
   vmLive : List (String × Bool) := []
-  /-- The block-scope static objects of variably modified type, by global
-  index: their declared types. The global's own type has the variable
-  length arrays incomplete (`staticVMType?`); a reference to the object is
-  to its declared type, `*(T *)&g`. -/
-  staticViews : Std.HashMap Nat QualType := {}
-  /-- `vmLive` at each label, and at each `goto` (in the order of
-  `gotos`). -/
-  labelLives : Std.HashMap String (List (String × Bool)) := {}
-  gotoLives : Array (List (String × Bool)) := #[]
-  /-- The function's index among the translation unit's functions: its
-  symbol is `linkKey true index` until the symbols are settled, for the
-  label addresses (`&&label`) it takes. -/
-  index : Nat := 0
-  /-- The labels whose address (`&&label`) the body takes, with where:
-  checked at the end of the body. -/
-  labelAddrs : Array (String × SrcPos) := #[]
-  /-- The computed `goto`s (`goto *e`) of the body. -/
-  computedGotos : Array SrcPos := #[]
   /-- Whether the body has a variably modified declaration (`pushLive`):
   a computed `goto` is then refused (`docs/AST.md`, *Labels as values*). -/
   hasVM : Bool := false
