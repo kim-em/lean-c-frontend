@@ -171,7 +171,7 @@ evaluated rather than written to the output (`#if`). -/
 def refuseNonUtf8 (t : Tok) : PPM ω Unit := reportNonUtf8 t t.pfile t.pline t.pcol
 
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
-  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
+  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, gnu := cfg.dialect.gnu, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
     site := 2 * (f.source + 1) + (if f.sys then 1 else 0) }
 
 /-- Count tokens produced by replacement against the limit. -/
@@ -1168,7 +1168,7 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   if r.kind == .placemarker then return #[l]
   let text := l.text ++ r.text
   let st ← get
-  let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := l.sfile }
+  let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := l.sfile }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
     -- The range of the `##` and its operands in the replacement list, from
@@ -1608,7 +1608,7 @@ partial def pragmaOperator (t : Tok) : PPM ω Unit := do
   -- Remove the encoding prefix and the quotes, and undo the escapes.
   let text := destringise (stringContents s)
   let st ← get
-  let (ts, _, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := t.sfile }
+  let (ts, _, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := t.sfile }
   let ts := ts.map fun x =>
     { x with sline := t.sline, col := t.col, pfile := t.pfile, pline := t.pline, pcol := t.pcol,
              sys := t.sys, exp := t.exp, site := t.site, enc := Tok.encIf s.nonUtf8 x.enc }

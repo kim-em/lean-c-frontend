@@ -1265,7 +1265,14 @@ apply across them), and then the main file.
   character names (a byte that is not UTF-8 is an error where it reaches
   the output, *Source bytes*); `\u00E9`, `\U000000E9` and `é` are the same identifier
   (for macro names, parameters, `defined` and `#ifdef`), and the spelling
-  is kept for `#` and the output. pp-numbers follow 6.4.8, with C23 digit separators
+  is kept for `#` and the output. In the GNU dialects, as in GCC 14, so is
+  the delimited `\u{E9}` (also in a pp-number, `1\u{e9}`; an empty or
+  unterminated one is not part of the token), and a named universal
+  character (`a\N{LATIN SMALL LETTER E WITH ACUTE}`) is part of an
+  identifier and refused (`unsupported.named-escape`) where the line is
+  lexed outside a skipped group; in the ISO dialects GCC 14 reads `\u{`
+  and `\N{` there as a `\` and an identifier, and so does the
+  preprocessor. pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
   as for the frontend's lexer). `::` is one punctuator in C23 dialects. The
   encoding prefixes are `L`, `u`, `U` and `u8` (on character constants only
@@ -1613,8 +1620,12 @@ Where the built-in preprocessor knowingly differs from GCC:
 - A byte that is not UTF-8 in the preprocessed text, or in an evaluated
   `#if` operand or a header name, is refused (`unsupported.non-utf8`,
   *Source bytes*); GCC keeps it in a literal.
-- Named universal characters (`\N{...}`) in a `#line` file name are
-  refused (`unsupported.named-escape`); GCC 14 accepts them.
+- Named universal characters (`\N{...}`) in a `#line` file name, in an
+  identifier (GNU dialects) and in a string literal or character constant
+  are refused (`unsupported.named-escape`); GCC 14 accepts them (in an
+  identifier, when the name is valid). The output keeps the spelling of an
+  identifier with a delimited universal character name (`a\u{e9}`), which
+  GCC 14 writes as `a\U000000e9`: the frontend's lexer reads both as `aé`.
 - Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
   are not supported; they lex as an identifier and a string.
 - Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15

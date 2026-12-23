@@ -118,10 +118,66 @@ def lexerTests : List TestCase :=
      ((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n'\\q' \"\\ \"").1.toList.map (·.kind)
        |>.take 2, (lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n'\\q' \"\\ \"").2.size)
      ([.char { pfx := .none, elems := #[.unit 113] }, .str { pfx := .none, elems := #[.unit 32] }], 0),
-   -- Not `\o` and `\N`, which GCC 14 reads as delimited escapes (#591).
+   -- Not a malformed `\o` or `\N`, which GCC 14 reads as delimited and
+   -- named escapes (#591, #600); a well-formed `\o{101}` is accepted.
    checkEq "\\o and \\N in a system header"
-     (((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n\"\\o{101}\" '\\N'").2.map (·.id)).toList)
+     (((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n\"\\o{101}\" '\\o' '\\N'").2.map (·.id)).toList)
      ["lex.bad-escape", "lex.bad-escape"],
+   -- GCC 14's delimited escapes (#600): in every dialect, tagged outside
+   -- the GNU dialects as `\e` is (also in a system header: the parser
+   -- lets it through there).
+   checkEq "delimited escapes"
+     (one "\"\\o{101}\\x{42}\\x{0043}\\u{e9}\\u{24}\"")
+     (some (.str { pfx := .none, elems := #[.unit 65, .unit 66, .unit 67, .codePoint 0xE9, .unit 36] })),
+   checkEq "a delimited escape in a wide character constant"
+     (one "L'\\x{1234}'") (some (.char { pfx := .wide, elems := #[.unit 0x1234] })),
+   checkEq "delimited escapes are tagged in c17, with the first one"
+     ((lex c17 "t.c" "\"\\n\\x{41}\\o{7}\" '\\u{e9}'").1.toList.take 2 |>.map (·.gnuOnly.map (·.2)))
+     [some "the escape sequence '\\x{41}' requires a GNU dialect or '__extension__'",
+      some "the escape sequence '\\u{e9}' requires a GNU dialect or '__extension__'"],
+   checkEq "delimited escapes are not tagged in gnu17"
+     ((lex Dialect.default "t.c" "\"\\x{41}\" '\\o{7}'").1.toList.take 2 |>.map (·.gnuOnly))
+     [none, none],
+   checkEq "malformed delimited escapes, as GCC 14"
+     (((lex Dialect.default "t.c" ("\"\\x{}\" \"\\x{41\" \"\\o{8}\" \"\\o\" \"\\u{}\" \"\\u{41}\" " ++
+         "\"\\u{e9\" \"\\N\" \"\\N{}\" \"\\N{a\" \"\\x{4 1}\"")).2.map fun d => (d.id, d.message)).toList)
+     [("lex.bad-escape", "empty delimited escape sequence"),
+      ("lex.bad-escape", "'\\x{' not terminated with '}' after \\x{41"),
+      ("lex.bad-escape", "'\\o{' not terminated with '}' after \\o{"),
+      ("lex.bad-escape", "'\\o' not followed by '{'"),
+      ("lex.bad-ucn", "empty delimited escape sequence"),
+      ("lex.bad-ucn", "invalid universal character name"),
+      ("lex.bad-ucn", "'\\u{' not terminated with '}' after \\u{e9"),
+      ("lex.bad-escape", "'\\N' not followed by '{'"),
+      ("lex.bad-escape", "empty named universal character escape sequence"),
+      ("lex.bad-escape", "'\\N{' not terminated with '}' after \\N{a"),
+      ("lex.bad-escape", "'\\x{' not terminated with '}' after \\x{4")],
+   checkEq "a named universal character is not supported"
+     (errId "\"\\N{LATIN SMALL LETTER E WITH ACUTE}\"") (some "unsupported.named-escape"),
+   -- The diagnostics about an escape are at the escape (#600).
+   checkEq "an escape's diagnostic is at the escape"
+     (((lex Dialect.default "t.c" "int s = u8\"ab\\q\" \"\\x\";\n  'x\\u12';").2.map
+       fun d => (d.pos.line, d.pos.col, d.pos.offset, d.start)).toList)
+     [(1, 14, 13, 13), (1, 19, 18, 18), (2, 5, 27, 27)],
+   -- In identifiers and pp-numbers GCC 14 reads delimited and named
+   -- universal character names in the GNU dialects only (#600).
+   checkEq "a delimited universal character name in an identifier"
+     (kinds Dialect.default "a\\u{e9} \\u{E9}b a\\u00e9")
+     [.ident "aé", .ident "éb", .ident "aé"],
+   checkEq "a bad delimited universal character name in an identifier"
+     (kinds Dialect.default "a\\u{41}b", ((lex Dialect.default "t.c" "a\\u{41}b").2.map (·.id)).toList)
+     ([.ident "a\\u{41}b"], ["lex.bad-ucn"]),
+   checkEq "an empty delimited universal character name ends an identifier"
+     ((lex Dialect.default "t.c" "a\\u{}").2.map (·.id)).toList ["lex.stray-character"],
+   checkEq "a named universal character in an identifier"
+     ((lex Dialect.default "t.c" "a\\N{LATIN SMALL LETTER E WITH ACUTE}").2.map (·.id)).toList
+     ["unsupported.named-escape"],
+   checkEq "no delimited universal character name in a c17 identifier"
+     ((lex c17 "t.c" "a\\u{e9}").2.map (·.id)).toList ["lex.stray-character"],
+   checkEq "1\\u{e9} is one constant in gnu17, not in c17"
+     ((kinds Dialect.default "1\\u{e9}").length, (kinds c17 "1\\u{e9}").length,
+      ((lex Dialect.default "t.c" "1\\u{e9} 1\\u{41}").2.map (·.id)).toList)
+     (1, 5, ["lex.bad-suffix", "lex.bad-ucn", "lex.bad-suffix"]),
    -- A universal character name continues a pp-number, as in GCC (#591):
    -- one token, an invalid suffix, and for one that is not valid in an
    -- identifier, also that error.

@@ -27,6 +27,29 @@ a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
 `-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
 
+## Escape sequences
+
+GCC 14's escape sequences beyond C11 6.4.4.4 are accepted in string
+literals and character constants as GCC 14 accepts them, in every dialect,
+and in the ISO dialects they are GNU extensions as above (`lex.bad-escape`
+outside `__extension__` and system headers, as with `-pedantic-errors`):
+
+- `\e` and `\E` (ESC), and `\(`, `\[`, `\{` and `\%`, their characters;
+- the delimited escapes `\o{...}` (octal), `\x{...}` (hexadecimal) and
+  `\u{...}` (a universal character name), with one or more digits
+  (#600). An empty or unterminated one, and `\o` without `{`, is an error
+  in every dialect (`lex.bad-escape`; `lex.bad-ucn` for `\u{`), as in GCC;
+  a value out of range for the code unit is as for `\x`
+  (`const.escape-out-of-range`).
+
+A named universal character, `\N{...}`, which GCC 14 also accepts, is
+refused (`unsupported.named-escape`: it needs the names of Unicode). In an
+identifier or pp-number, GCC 14 reads a delimited or named universal
+character name only in the GNU dialects (`a\u{e9}` is `aé`), and so does
+the frontend (docs/PREPROCESSING.md, *Tokens*). The diagnostics about an
+escape are at the escape itself (GCC 14 reports those in a string literal
+at the token after it); the GNU extension diagnostic is at the literal.
+
 ## Pointers to character types of different signedness
 
 In every dialect, a conversion as if by assignment between pointers to two

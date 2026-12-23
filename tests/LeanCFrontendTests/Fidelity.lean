@@ -500,6 +500,12 @@ def lexDiagnostics : List TestCase :=
    checkEq "a bad escape from a macro"
      (view "#define Q '\\q'\nint c = Q;\n")
      [("lex.bad-escape", 2, 9, ["Q"], ["in expansion of macro 'Q'"])],
+   -- At the escape in a literal written in the file (#600), and at the
+   -- macro's name in one from a macro.
+   checkEq "a bad escape at its place in a literal"
+     (view "const char *s =   \"ab\\q\" \"\\x\";\n#define S \"cd\\q\"\nconst char *t = S;\n")
+     [("lex.bad-escape", 1, 22, [], []), ("lex.bad-escape", 1, 27, [], []),
+      ("lex.bad-escape", 3, 17, ["S"], ["in expansion of macro 'S'"])],
    checkEq "a bad universal character name inside a macro's pp-number"
      -- (`1\u0001` is one pp-number, with an invalid suffix too, as in GCC.)
      (((view "#define BAD 1\\u0001\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map

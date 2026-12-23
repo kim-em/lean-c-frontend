@@ -1290,10 +1290,42 @@ partial def initializer : P Initializer := do
 
 -- Declarations
 
+/-- The attributes after `struct`, `union` or `enum` (`what`), and whether
+they start with a standard attribute specifier (`[[...]]`, even an empty
+one). As in GCC 14 and 15, standard attributes come first: `[[` after
+`__attribute__((...))` there is an error (GCC: "expected '{'"). -/
+partial def tagAttributes (what : String) : P (Array Attribute × Bool) := do
+  if !(← atStdAttr) then
+    let attrs ← attributes (gnuOnly := true)
+    if (← atStdAttr) then
+      fail "parse.expected"
+        s!"expected a tag or '\{' after '{what} __attribute__((...))', found '[[': standard attributes come first"
+    return (attrs, false)
+  let mut attrs := #[]
+  while (← atStdAttr) do attrs := attrs ++ (← stdAttrSpec)
+  let gnu ← attributes (gnuOnly := true)
+  if (← atStdAttr) then
+    fail "parse.expected"
+      s!"expected a tag or '\{' after '{what} __attribute__((...))', found '[[': standard attributes come first"
+  return (attrs ++ gnu, true)
+
+/-- After `struct`, `union` or `enum` (`what`) with standard attributes, a
+tag and no member or enumerator list: C23 (6.7.2.1, 6.7.2.3) allows these attributes
+only in a declaration of the tag alone, `struct [[...]] S;`, so a `;` must
+follow (GCC 14 and 15 reject `struct [[gnu::may_alias]] S *p;`, "expected
+';'", in every dialect, #565). `__attribute__((...))` there is not so
+restricted. The error is reported and the parse goes on. -/
+partial def tagOnlyDeclaration (what : String) : P Unit := do
+  if !(← isPunct .semi) then
+    let list := if what == "enum" then "an enumerator list" else "a member list"
+    report (← loc) "parse.expected"
+      s!"expected ';' after '{what} [[...]] T' without {list}: standard attributes there declare the tag alone (C23 6.7.2.1, 6.7.2.3), found {describe (← peek)}"
+
 /-- A structure or union specifier after its keyword, at `kw`. -/
 partial def structSpec (isUnion : Bool) (kw : Loc) : P StructSpec := nest do
   let mut close := kw
-  let attrs ← attributes
+  let what := if isUnion then "union" else "struct"
+  let (attrs, std) ← tagAttributes what
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
     | _ => pure none
@@ -1332,7 +1364,8 @@ partial def structSpec (isUnion : Bool) (kw : Loc) : P StructSpec := nest do
       pure (some ms)
     else pure none
   if tag.isNone && members.isNone then
-    fail "parse.expected" s!"expected a tag or '\{' after '{if isUnion then "union" else "struct"}'"
+    fail "parse.expected" s!"expected a tag or '\{' after '{what}'"
+  if std && members.isNone then tagOnlyDeclaration what
   -- Attributes after the closing brace apply to the type; they are kept
   -- apart from the leading ones, as their arguments may see the members'
   -- enumerators.
@@ -1364,7 +1397,7 @@ partial def structMember : P StructMember := do
 /-- An enum specifier after its keyword, at `kw`. -/
 partial def enumSpec (kw : Loc) : P EnumSpec := nest do
   let mut close := kw
-  let attrs ← attributes
+  let (attrs, std) ← tagAttributes "enum"
   let tag ← match ← peek with
     | .ident n => advance; pure (some n)
     | _ => pure none
@@ -1396,6 +1429,7 @@ partial def enumSpec (kw : Loc) : P EnumSpec := nest do
     else pure none
   if tag.isNone && enumerators.isNone then
     fail "parse.expected" "expected a tag or '{' after 'enum'"
+  if std && enumerators.isNone then tagOnlyDeclaration "enum"
   let trailing ← if enumerators.isSome then attributes else pure #[]
   return .mk attrs tag underlying enumerators trailing close
 
