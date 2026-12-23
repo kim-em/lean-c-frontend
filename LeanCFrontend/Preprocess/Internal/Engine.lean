@@ -923,16 +923,16 @@ partial def popFile : PPM ω Unit := do
         ({ g with fid := i.fid, sys := i.sys, mapLine := g.lp.line,
                   delta := Int.ofNat i.line - Int.ofNat g.lp.line }, true)
       | none =>
-        -- The last line: the one a final new-line ends, or with a final
-        -- CR LF, as GCC counts, the line after it (#538).
-        let buf := f.src.buf
-        let lastLine := if buf.size > 0 && buf[buf.size - 1]! == 10 &&
-            !(buf.size > 1 && buf[buf.size - 2]! == 13) then f.lp.line - 1 else f.lp.line
-        let line := (Int.ofNat (max lastLine f.mapLine) + f.delta).toNat
+        -- The last line, as GCC counts it (#538, #556): the first line of
+        -- the last logical line, or the line after it when that has a
+        -- splice or ends in CR LF (`Src.endLine`).
+        let line := (Int.ofNat (max f.src.endLine f.mapLine) + f.delta).toNat
         ({ g with fid := f.fid, sys := f.sys, mapLine := g.lp.line,
                   delta := Int.ofNat line - Int.ofNat g.lp.line }, false)
     modify fun st => { st with files := st.files.set! (st.files.size - 1) g,
-                               cold.includers := st.includers.pop }
+                               cold.includers := st.includers.pop,
+                               cold.endsPastChain := st.cold.endsPastChain +
+                                 (if st.includers.isEmpty then 1 else 0) }
     let line := (Int.ofNat g.lp.line + g.delta).toNat
     if f.kind != .preinclude || g.kind != .preinclude then
       modify fun st => { st with w := if back then st.w.leave st.names g.fid line g.sys
@@ -1067,6 +1067,32 @@ partial def expandList (ts : Array Tok) (at_ : Tok) : PPM ω (Array Tok × Bool)
   let trail := (← get).pending
   modify fun st => { st with ctxs := st.ctxs.pop, pending := savedPending, cold.nesting := st.nesting - 1 }
   return (out, trail)
+
+/-- The first token of the macro replacement of `ts`, with the tokens of
+`ts` that it did not read: a function-like macro's invocation is read
+whole, from `ts` only, and the rest of the replacement that gave the token
+is dropped (a GNU line marker's file name, #557). -/
+partial def expandFirst (ts : Array Tok) (at_ : Tok) : PPM ω (Option Tok × Array Tok) := do
+  let st ← get
+  if st.nesting ≥ st.cfg.limits.maxNesting then
+    fatal "cpp.expansion-depth"
+      s!"macro arguments nested more than {st.cfg.limits.maxNesting} deep" (some at_)
+  let savedPending := st.pending
+  let n0 := st.ctxs.size
+  set { st with ctxs := st.ctxs.push { toks := ts, barrier := true }, pending := false,
+                cold.nesting := st.nesting + 1 }
+  let t? ← nextExpanded
+  let st ← get
+  -- The barrier context stays at `n0` (it is never popped by reading);
+  -- the contexts after it are what is left of replacements (and a token
+  -- that `lookParen` pushed back), and are dropped.
+  let bar := st.ctxs[n0]!
+  let rest := bar.toks.extract bar.pos bar.toks.size
+  let active := (st.ctxs.extract (n0 + 1) st.ctxs.size).foldl
+    (fun a c => deactivate a c.macro_) st.active
+  set { st with ctxs := st.ctxs.extract 0 n0, active, pending := savedPending,
+                cold.nesting := st.nesting - 1 }
+  return (t?, rest)
 
 /-- Push a replacement as a context. -/
 partial def pushExpansion (m : Macro) (ts : Array Tok) (trail : Bool) (name : Tok) : PPM ω Unit := do
@@ -1429,8 +1455,13 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
     let path := (st.files.back?.map (·.path)).getD ""
     return some (mkTok .string (← st.host.timestamp path) t)
   | .includeLevel =>
-    let lvl := st.files.size - 1
-    return some (mkTok .number (toString lvl) t)
+    -- The depth of the chain of presumed includers, which line markers
+    -- with flags 1 and 2 change too (#558), as GCC counts it: the end of
+    -- an included file with an empty chain counts as a return as well, and
+    -- a negative count is written as an `unsigned int` (GCC 13 to 15).
+    let lvl : Int := Int.ofNat st.includers.size - Int.ofNat st.cold.endsPastChain
+    let v := if lvl < 0 then (lvl + 4294967296).toNat else lvl.toNat
+    return some (mkTok .number (toString v) t)
   | .baseFile => return some (mkTok .string (quote st.baseFile) t)
   | .fileName =>
     let raw? := st.cold.nonUtf8Names.get? t.pfile
@@ -1867,10 +1898,14 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   -- The operands are macro-replaced (C11 6.10.4p5), all of them, even when
   -- the first is already a number. GCC replaces a line marker's file name
   -- too, but not its flags (#538: `# 40 "v.h" M` is an invalid flag, even
-  -- with `M` defined as 3), and its number is a number already.
+  -- with `M` defined as 3), and its number is a number already. The file
+  -- name is the first token of the replacement of the tokens after the
+  -- number, which reads a function-like macro's invocation whole (#557:
+  -- `# 42 SRC() 1`); the rest of that replacement is dropped, and the
+  -- flags are the tokens after what it read, as GCC does.
   let rest ← if marker then do
-      let name ← (·.1) <$> expandList (ts.extract 2 3) d
-      pure (#[ts[1]!] ++ name ++ ts.extract 3 ts.size)
+      let (name, flags) ← expandFirst (ts.extract 2 ts.size) d
+      pure (#[ts[1]!] ++ name.toArray ++ flags)
     else (·.1) <$> expandList (ts.extract 2 ts.size) d
   let some n := rest[0]? |
     err "cpp.line" "unexpected end of #line directive" (some d); return

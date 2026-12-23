@@ -1296,9 +1296,16 @@ presumed file, unless line markers in the file left an entered file open
 (the includer goes on in the open file's includer) or returned past it
 (the includer goes on in the file's last presumed file, at its last line). The presumed includer of an `-include` file is
 `<command-line>`. Only the file name of a line marker is macro-replaced,
-not its flags. A file's last line, for that, is the line its final new-line
-ends, or the line after it when that new-line follows a CR (as GCC 14 and
-15 count them).
+not its flags: the file name is the first token of the replacement of the
+tokens after the number, which reads a function-like macro's invocation
+whole (`# 42 SRC() 1`, #557); the rest of that replacement is dropped, and
+the flags are the tokens after what it read (a `#line` directive's
+operands are all replaced, C17 6.10.4p5). A file's last line, for that, is
+the first physical line of its last logical line (C17 5.1.1.2p1, phase 2),
+or the line after the last physical line of that logical line when it
+contains a splice (with or without a final new-line) or ends in CR LF (as
+GCC 14 and 15 count them, #556): `int \`, `d;` and a final new-line on
+lines 45 and 46 go on at line 47, `int d;` and a final new-line at line 45.
 `#assert` and `#unassert` are
 rejected (`unsupported.cpp-assert`). A `#` line in a skipped group is not
 looked at beyond its directive name.
@@ -1366,7 +1373,11 @@ a replacement list, and for an argument of an invocation whose name itself
 comes from a replacement), `__DATE__` and `__TIME__` (from
 `SOURCE_DATE_EPOCH` in UTC when it is set, as GCC; otherwise the local
 time), `__TIMESTAMP__` (the modification time of the current file, local
-time, as GCC writes it), `__COUNTER__`, `__INCLUDE_LEVEL__`,
+time, as GCC writes it), `__COUNTER__`, `__INCLUDE_LEVEL__` (as GCC 13 to
+15: the depth of the chain of presumed includers, which line markers with
+flags 1 and 2 change too, #558; the end of an included file after a line
+marker with flag 2 returned past its includer counts as one more return,
+and a depth below 0 is written as an `unsigned int`, 4294967295 for -1),
 `__BASE_FILE__`, `__FILE_NAME__`, `_Pragma`, `defined`, `__has_include`,
 `__has_include_next`, `__has_embed`, `__has_attribute`,
 `__has_c_attribute`, `__has_cpp_attribute` (always 0), `__has_builtin`,

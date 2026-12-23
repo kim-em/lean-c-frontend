@@ -321,6 +321,10 @@ structure Cold (ω : Type) where
   /-- The presumed includers of the text being read, innermost last
   (`Includer`). -/
   includers : Array Includer := #[]
+  /-- The ends of included files reached with an empty chain of presumed
+  includers (after a line marker with flag 2 returned past the includer):
+  GCC's `__INCLUDE_LEVEL__` counts each as a return, below 0 too (#558). -/
+  endsPastChain : Nat := 0
   deriving Inhabited
 
 /-- The provenance being recorded (`St.tr`, with `Config.track`), apart

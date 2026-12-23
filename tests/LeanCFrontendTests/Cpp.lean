@@ -396,6 +396,105 @@ def builtins : List TestCase := [
   located "line marker: a macro file name" "#define F \"v.h\"\n# 40 F 1 3\nint b;\n"
     [("b", "v.h", 40, true)],
   fails "line marker: a macro flag" "#define M 3\n# 40 \"v.h\" 1 M\nint b;\n" ["cpp.line"],
+  -- The end of an included file after a line marker with flag 2 returned
+  -- past its includer (#556): the includer goes on at the first line of the
+  -- file's last logical line, or at the line after it when that line has a
+  -- splice (with either new-line, and without a final new-line) or ends in
+  -- CR LF, as GCC 14 and 15 count.
+  pp "line marker: __LINE__ after a return from a file ending in a splice"
+    "#line 12 \"top.c\"\n#include \"generated.h\"\n__LINE__\n" "int d; 47"
+    (s := { files := [("generated.h", "# 45 \"top.c\" 2\nint \\\nd;\n")] }),
+  located "line marker: the end of a file whose last line has a splice"
+    "#include \"e1.h\"\nint m;\n" [("d", "main.c", 46, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e1.h", "# 45 \"main.c\" 2\nint \\\nd;\n")] }),
+  located "line marker: the end of a file whose last line has a splice, in CR LF"
+    "#include \"e2.h\"\nint m;\n" [("d", "main.c", 46, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e2.h", "# 45 \"main.c\" 2\r\nint \\\r\nd;\r\n")] }),
+  located "line marker: the end of a file whose last line has a splice, without a new-line"
+    "#include \"e3.h\"\nint m;\n" [("d", "main.c", 46, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e3.h", "# 45 \"main.c\" 2\nint \\\nd;")] }),
+  located "line marker: the end of a file whose last line has two splices"
+    "#include \"e4.h\"\nint m;\n" [("d", "main.c", 47, false), ("m", "main.c", 48, false)]
+    (s := { files := [("e4.h", "# 45 \"main.c\" 2\nint \\\n\\\nd;\n")] }),
+  located "line marker: the end of a file whose last line is spliced to a blank line"
+    "#include \"e5.h\"\nint m;\n" [("d", "main.c", 45, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e5.h", "# 45 \"main.c\" 2\nint d; \\\n\n")] }),
+  located "line marker: the end of a file whose last line is a continued // comment"
+    "#include \"e6.h\"\nint m;\n" [("d", "main.c", 45, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e6.h", "# 45 \"main.c\" 2\nint d; // c \\\n x\n")] }),
+  located "line marker: the end of a file whose last line ends in a splice"
+    "#include \"e7.h\"\nint m;\n" [("d", "main.c", 45, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e7.h", "# 45 \"main.c\" 2\nint d;\\\n")] }),
+  located "line marker: the end of a file with a splice before its last line"
+    "#include \"e8.h\"\nint m;\n"
+    [("d", "main.c", 46, false), ("e", "main.c", 47, false), ("m", "main.c", 47, false)]
+    (s := { files := [("e8.h", "# 45 \"main.c\" 2\nint \\\nd;\nint e;\n")] }),
+  located "line marker: the end of a file with a splice before its last line, in CR LF"
+    "#include \"e9.h\"\nint m;\n"
+    [("d", "main.c", 46, false), ("e", "main.c", 47, false), ("m", "main.c", 48, false)]
+    (s := { files := [("e9.h", "# 45 \"main.c\" 2\r\nint \\\r\nd;\r\nint e;\r\n")] }),
+  located "line marker: the end of a file without splices, in LF"
+    "#include \"ea.h\"\nint m;\n" [("d", "main.c", 45, false), ("m", "main.c", 45, false)]
+    (s := { files := [("ea.h", "# 45 \"main.c\" 2\nint d;\n")] }),
+  located "line marker: the end of a file without splices, in CR LF"
+    "#include \"eb.h\"\nint m;\n" [("d", "main.c", 45, false), ("m", "main.c", 46, false)]
+    (s := { files := [("eb.h", "# 45 \"main.c\" 2\r\nint d;\r\n")] }),
+  located "line marker: the end of a file whose splice is before the line marker"
+    "#include \"ec.h\"\nint m;\n"
+    [("q", "ec.h", 2, false), ("d", "main.c", 45, false), ("m", "main.c", 45, false)]
+    (s := { files := [("ec.h", "int \\\nq;\n# 45 \"main.c\" 2\nint d;\n")] }),
+  -- A line marker's file name is the first token of the replacement of
+  -- what follows the number: a function-like macro's invocation is read
+  -- whole, the rest of its replacement is dropped, and the flags are the
+  -- tokens after the invocation (#557, as GCC 14 and 15).
+  located "line marker: a function-like macro file name"
+    "#define SRC() \"g.c\"\n# 42 SRC() 1\nint b;\n" [("b", "g.c", 42, false)],
+  located "line marker: a function-like macro file name with an argument"
+    "#define S(x) x\n# 42 S ( \"g.c\" ) 1 3\nint b;\n" [("b", "g.c", 42, true)],
+  located "line marker: a macro file name that names a function-like macro"
+    "#define SRC() \"g.c\"\n#define G SRC\n# 42 G() 1\nint b;\n" [("b", "g.c", 42, false)],
+  located "line marker: a function-like macro file name that returns to the includer"
+    "#define SRC() \"main.c\"\n# 1 \"v.h\" 1\nint a;\n# 42 SRC() 2\nint b;\n"
+    [("a", "v.h", 1, false), ("b", "main.c", 42, false)],
+  located "line marker: the rest of a file name's replacement is dropped"
+    "#define F \"g.c\" 3 x\n# 42 F 1\nint b;\n" [("b", "g.c", 42, false)],
+  located "line marker: a file name's argument can hold a flag"
+    "#define F(x, y) x\n# 42 F(\"g.c\", 1) 3\nint b;\n" [("b", "g.c", 42, true)],
+  located "line marker: an empty replacement before the file name"
+    "#define E\n#define S()\n# 42 E S() \"g.c\" 3\nint b;\n" [("b", "g.c", 42, true)],
+  fails "line marker: a function-like macro name without arguments as the file name"
+    "#define SRC() \"g.c\"\n# 42 SRC 1\nint b;\n" ["cpp.line"],
+  fails "line marker: a file name with an unterminated invocation"
+    "#define S(x) x\n# 42 S(\"g.c\"\nint b;\n" ["cpp.unterminated-arguments", "cpp.line"],
+  diags "line marker: a function-like macro flag"
+    "#define T() 3\n# 42 \"g.c\" T()\nint b;\n" ["cpp.line", "cpp.extra-tokens"],
+  located "#line with a function-like macro file name"
+    "#define SRC() \"g.c\"\n#line 42 SRC()\nint b;\n" [("b", "g.c", 42, false)],
+  -- `__INCLUDE_LEVEL__` is the depth of the chain of presumed includers,
+  -- which line markers with flags 1 and 2 change (#558); the end of an
+  -- included file after a return past its includer counts too, and below 0
+  -- GCC writes the count as an `unsigned int` (GCC 13 to 15).
+  pp "__INCLUDE_LEVEL__ after line markers with flags 1 and 2"
+    "__INCLUDE_LEVEL__\n# 40 \"g.h\" 1\n__INCLUDE_LEVEL__\n# 5 \"main.c\" 2\n__INCLUDE_LEVEL__\n"
+    "0 1 0",
+  pp "__INCLUDE_LEVEL__ after line markers in an included file"
+    "#include \"il.h\"\n__INCLUDE_LEVEL__\n" "1 2 1 0"
+    (s := { files := [("il.h",
+      "__INCLUDE_LEVEL__\n# 1 \"x.h\" 1\n__INCLUDE_LEVEL__\n# 3 \"il.h\" 2\n__INCLUDE_LEVEL__\n")] }),
+  pp "__INCLUDE_LEVEL__ after an included file that leaves an entered file open"
+    "#include \"im.h\"\n__INCLUDE_LEVEL__\n" "1 2 1"
+    (s := { files := [("im.h", "__INCLUDE_LEVEL__\n# 1 \"x.h\" 1\n__INCLUDE_LEVEL__\n")] }),
+  pp "__INCLUDE_LEVEL__ after an ignored line marker with flag 2"
+    "#include \"in.h\"\n__INCLUDE_LEVEL__\n" "1 1 0"
+    (s := { files := [("in.h", "__INCLUDE_LEVEL__\n# 9 \"nope.c\" 2\n__INCLUDE_LEVEL__\n")] }),
+  pp "__INCLUDE_LEVEL__ after a return past the includer"
+    "#include \"io.h\"\n__INCLUDE_LEVEL__\n#include \"ip.h\"\n" "1 0 4294967295 0"
+    (s := { files := [("io.h", "__INCLUDE_LEVEL__\n# 30 \"main.c\" 2\n__INCLUDE_LEVEL__\n"),
+                      ("ip.h", "__INCLUDE_LEVEL__\n")] }),
+  pp "__INCLUDE_LEVEL__ in an -include file that returns to <command-line>"
+    "__INCLUDE_LEVEL__\n" "1 0 4294967295"
+    (s := { files := [("iq.h", "__INCLUDE_LEVEL__\n# 1 \"<command-line>\" 2\n__INCLUDE_LEVEL__\n")],
+            preIncludes := #["iq.h"] }),
   pp "__COUNTER__" "__COUNTER__ __COUNTER__ __COUNTER__" "0 1 2",
   pp "__INCLUDE_LEVEL__ and __BASE_FILE__" "__INCLUDE_LEVEL__\n#include \"a.h\""
     "0 1 \"main.c\" \"a.h\"" { files := [("a.h", "__INCLUDE_LEVEL__ __BASE_FILE__ __FILE__\n")] },

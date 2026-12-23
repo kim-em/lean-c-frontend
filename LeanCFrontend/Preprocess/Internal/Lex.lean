@@ -334,6 +334,33 @@ def Src.origEnd (s : Src) (l stop : Nat) : Nat :=
     let l := s.lineFrom l p
     p - s.lineStarts[l]! + s.origStarts[l]! + 1
 
+/-- The physical line (1-based) at which GCC goes on after the end of the
+file when a line marker with flag 2 returned past its includer (#538,
+#556): the first physical line of the file's last logical line (C17
+5.1.1.2p1, phase 2), unless that line contains a splice or ends in CR LF;
+then the line after its last physical line. (A last line of `k` physical
+lines that starts on line `p` gives `p + k` in that case: with a splice,
+whether or not the file ends in a new-line.) -/
+def Src.endLine (s : Src) : Nat := Id.run do
+  let b := s.buf
+  let n := b.size
+  let lf := n > 0 && rawAt b (n - 1) == 10
+  let crlf := lf && n > 1 && rawAt b (n - 2) == 13
+  -- The last logical line is the buffer from `start` to `e` (its line
+  -- ending excluded): splices are already removed from the buffer.
+  let e := if lf then n - 1 else n
+  let mut start := e
+  while start > 0 && rawAt b (start - 1) != 10 do start := start - 1
+  -- Its physical lines: those that start in it, from `start` to `e` (a
+  -- line that a splice continues starts where the splice was).
+  let mut l := s.lineStarts.size
+  let mut k := 0
+  while l > 0 && s.lineStarts[l - 1]! ≥ start do
+    if s.lineStarts[l - 1]! ≤ e then k := k + 1
+    l := l - 1
+  let p := l + 1
+  return if k > 1 || crlf then p + max k 1 else p
+
 /-- The 1-based byte column of buffer index `p` on physical line index `l`. -/
 @[inline] def Src.col (s : Src) (l p : Nat) : Nat :=
   if s.trigraphs then s.orig p - s.origStarts[l]! + 1 else p - s.lineStarts[l]! + 1

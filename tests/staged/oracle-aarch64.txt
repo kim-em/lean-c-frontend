@@ -128,6 +128,7 @@
 # lean-cfront of issue-550 (#550), new tests
 # lean-cfront of issue-550 (#550), Codex review tests
 # lean-cfront of issue-550 (#550 Codex review): GCC's merge of differing pointer types and nested typedef names; ignored tag attribute arguments typed in place in a function
+# lean-cfront of issue-556-558 (#556-#558), new tests
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1578,6 +1579,8 @@ tests/elab/warn/cpp-if-unsigned.c 0b0d88a04fe915966b9ae68384ba30328730c33b20cb23
 tests/elab/warn/cpp-if-unsigned.c@-std=gnu17,--erase-enums 0b0d88a04fe915966b9ae68384ba30328730c33b20cb233068924d27e9dee118
 tests/elab/warn/cpp-line-escape-out-of-range.c e425336dd1b49f0ac35beea41e8abe0ebb906bf5ad8c1e58a905a0e7119503e4
 tests/elab/warn/cpp-line-escape-out-of-range.c@-std=gnu17,--erase-enums e425336dd1b49f0ac35beea41e8abe0ebb906bf5ad8c1e58a905a0e7119503e4
+tests/elab/warn/cpp-line-marker-macro-name.c 8e406e4f3609790f328b7ac8b8939261dcb7e64f00ddbdc827fd9b1e0d440543
+tests/elab/warn/cpp-line-marker-macro-name.c@-std=gnu17,--erase-enums 8e406e4f3609790f328b7ac8b8939261dcb7e64f00ddbdc827fd9b1e0d440543
 tests/elab/warn/cpp-line-marker-nesting.c 13a624d42b0e348fa4c593eeb935085467e3c2cd004978df9983d16bc3aa9612
 tests/elab/warn/cpp-line-marker-nesting.c@-std=gnu17,--erase-enums 13a624d42b0e348fa4c593eeb935085467e3c2cd004978df9983d16bc3aa9612
 tests/elab/warn/cpp-line-out-of-range.c f126d89bf35a882c6e4370dc7fc61df538628db57aa84a6aac372fb67a5d97a1
