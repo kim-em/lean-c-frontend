@@ -18,6 +18,7 @@
 # #501: the units some suite elaborates in another configuration, again in it (LABEL/FILE@OPTS), added with the branch's binary (b506aece with #501's fix, as in oracle.txt). Against a7f1831 under the same options: sqlite3.c's two of tests/realcode/run.sh (--reject=atomics, with and without -DSQLITE_MEMORY_BARRIER=) differ by #330 (172f052c: under the profile, __has_extension(c_atomic) is 0, so SQLITE_ATOMIC_INTRINSICS is 0 and AtomicLoad and AtomicStore are plain accesses): a7f1831 also rejects 34 uses of __atomic_load_n and __atomic_store_n (profile.atomics, lines 30560 to 184101); the diagnostics both give are the same (sqlite3MemoryBarrier's __sync_synchronize at 29650:21, without -DSQLITE_MEMORY_BARRIER=, and the stmt.jump-past-init warning at 161136:7); with -DSQLITE_MEMORY_BARRIER= the unit elaborates (exit 0). Lua's 34 units with -DLUA_USE_JUMPTABLE=0 and shell.c with -DSQLITE_THREADSAFE=0 (tests/cpp/agree.sh's) equal a7f1831's output up to #402's positions, #327, #400 and decision 77d (3 without a renaming, 32 up to it); sqlite3.c with -DSQLITE_THREADSAFE=0 differs first where its base entry does, by #494 (unixRemapfile's pNew == MAP_FAILED converts pNew to void *)
 # c-testsuite-excluded/00210.c re-recorded with the #541-544 branch binary: the new warning "'noinline' attribute does not apply to types" for the attribute before the pointer declarator of (int(ATTR *)(void)), as GCC 14 warns (#543)
 # #582 (binary of origin/main c5bf5c9d; the branch changes no Lean code): c-testsuite/00216.c, no longer excluded, moved from c-testsuite-excluded/00216.c (the same hash); musl's src/malloc/oldmalloc units, elaborated since #582 but not in libc.a
+# lean-cfront of main (f1bd479a): #559's merged redeclaration types, checked against GCC 14: each output differs from dbe8e1bf's only in the typedef names of the type of a reference to a static function declared and then defined with other typedef names of the same types (sqlite3PagerWrite, sqlite3PagerDontWrite and sqlite3BtreeIntegrityCheck in sqlite3.c, vfstraceFileSize in shell.c), now the definition's, as in GCC 14's diagnostics; no type, alignment, diagnostic or exit status changes
 Lua/lapi.c 5b9aa561cdc9531aa0592ca11eafca217f754bac7e32c0c030139ab84d858d50
 Lua/lapi.c@-std=gnu17,-DLUA_COMPAT_5_3,-DLUA_USE_LINUX,-DLUA_USE_JUMPTABLE=0 5b9aa561cdc9531aa0592ca11eafca217f754bac7e32c0c030139ab84d858d50
 Lua/lauxlib.c c500adab2ed3c604c768f42014ec5dc113f7bead19fb562e90a5d5ac3a890758
@@ -86,12 +87,12 @@ Lua/lvm.c b60e3b2391c91054a7b6bc57599a0c35ecf553a099fc4b5503234c0442e9a506
 Lua/lvm.c@-std=gnu17,-DLUA_COMPAT_5_3,-DLUA_USE_LINUX,-DLUA_USE_JUMPTABLE=0 10fcb451b91c35ae1fce4db011eb14bec64ca5196d51ba766da5ba097bbe65fa
 Lua/lzio.c ad45d1148006b4878c39ffdfb1ed18c5eaf0447e9866110389ec6e4313d14f5b
 Lua/lzio.c@-std=gnu17,-DLUA_COMPAT_5_3,-DLUA_USE_LINUX,-DLUA_USE_JUMPTABLE=0 ad45d1148006b4878c39ffdfb1ed18c5eaf0447e9866110389ec6e4313d14f5b
-SQLite/shell.c a72307a8e2876797694f738569cb95e9fc2c37d87615c6ceb91449604e5a075b
-SQLite/shell.c@-std=gnu17,-DSQLITE_THREADSAFE=0 a72307a8e2876797694f738569cb95e9fc2c37d87615c6ceb91449604e5a075b
-SQLite/sqlite3.c a803096ded8710611793b8936c2ffb1f00e00cbe472c5fc7742b75cea7459dd4
+SQLite/shell.c 713099394e320bc9ff582d45fe9407cece0bf7b2d9a1b8448478e4c75d2cd06d
+SQLite/shell.c@-std=gnu17,-DSQLITE_THREADSAFE=0 713099394e320bc9ff582d45fe9407cece0bf7b2d9a1b8448478e4c75d2cd06d
+SQLite/sqlite3.c 5b4a10f8b2d01182ea3a408b052e323fde755b836765df97abc9e0bb6c096058
 SQLite/sqlite3.c@-std=gnu17,--reject=atomics 2afca612753462d9664ac1aa3c64331f875320196055dc33e2b6d00b717691c5
-SQLite/sqlite3.c@-std=gnu17,--reject=atomics,-DSQLITE_MEMORY_BARRIER= b655fff362d62b9e6013f2f2d92dce516d34f0da7f8fc27e0e084ac075a3a82e
-SQLite/sqlite3.c@-std=gnu17,-DSQLITE_THREADSAFE=0 e602d1ea023ed00197416e7d1172d3da01f4f3f01f691d262cfecfea39968aa2
+SQLite/sqlite3.c@-std=gnu17,--reject=atomics,-DSQLITE_MEMORY_BARRIER= a9f7304c32ab6898f7d170c7cdd951681da20ababbb47307639da79964f728b8
+SQLite/sqlite3.c@-std=gnu17,-DSQLITE_THREADSAFE=0 2fd605e8c934534341a656caecf3857f21a5651ba6331379eff5bd917c5de7a4
 c-testsuite-excluded/00144.c 6694f6c311e71de97e095bbd517e0923537caf7fc5a2cb77af9ef7a49627f97c
 c-testsuite-excluded/00210.c ec48ae4a57250478d0727202564de7c59e50cc56ad411fb63522291ee46bf0ad
 c-testsuite/00001.c 1e5b3665714d99053e747a9a05081ef187ad7fe301ffcedc0804408c71019d67
