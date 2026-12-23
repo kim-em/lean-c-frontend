@@ -139,13 +139,14 @@ partial def expr (f : Renaming) (e : TypedSource.Expr) : TypedSource.Expr :=
   -- The node is rebuilt in one place, from its fields, so that the
   -- compiler updates an unshared node in place rather than freeing it and
   -- making another (ledger 72). A reference retargeted (`node`) is an
-  -- lvalue.
+  -- lvalue, from one lookup of its owner.
   match e with
   | .mk n ty cat loc sp =>
-    let cat := match n with
-      | .var (.global s none) => if (f.retarget s).isSome then .lvalue else cat
-      | _ => cat
-    .mk (node f n) ty cat loc sp
+    match n with
+    | .var (.global s none) => match f.retarget s with
+      | some v => .mk (.var v) ty .lvalue loc sp
+      | none => .mk (.var (.global (f.sym s) none)) ty cat loc sp
+    | _ => .mk (node f n) ty cat loc sp
 
 partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e ls => .paren (expr f e) ls

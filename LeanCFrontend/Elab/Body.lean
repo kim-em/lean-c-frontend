@@ -6783,11 +6783,6 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM 
   -- one: without them, nothing to walk, ledger 72.)
   if c.gotos.isEmpty && c.caseLabels.isEmpty then return
   let j := collectJumps body
-  -- The name of each object as written, looked up only for a warning: the
-  -- last of `c.locals` with its unique name.
-  let nameOf (x : String) : String := match c.locals.findRev? (·.name == x) with
-    | some v => if v.source.isEmpty then v.name else v.source
-    | none => x
   -- `goto`s, in source order, against their labels: those `collectJumps`
   -- reads, which are not in a statement expression, are those of
   -- `c.gotos` outside one, in the same order.
@@ -6796,18 +6791,30 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM 
     for h : k in [0:c.gotos.size] do
       if (c.gotoStmtExprs[k]?.getD []).isEmpty then out := out.push c.gotos[k].2
     return out
+  -- The skipped objects, in the order of their warnings: each jump's
+  -- label (none for a `case`), position and object.
+  let mut found : Array (SrcPos × Option String × String) := #[]
   for h : k in [0:j.gotos.size] do
     let (lbl, from_) := j.gotos[k]
     let some to := j.labels[lbl]? | continue
     let pos := gotoPos[k]?.getD _pos
     for x in skippedInits j from_ to do
-      warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{nameOf x}'"
+      found := found.push (pos, some lbl, x)
   -- `case` and `default` labels, against their `switch`.
   for h : k in [0:j.cases.size] do
     let (from_, to) := j.cases[k]
     let pos := c.caseLabels[k]?.getD _pos
     for x in skippedInits j from_ to do
-      warn pos "stmt.jump-past-init" s!"switch jumps into the scope of '{nameOf x}', skipping its initialization"
+      found := found.push (pos, none, x)
+  if found.isEmpty then return
+  -- The name of each object as written, made once and only for a warning
+  -- (ledger 72).
+  let names : Std.HashMap String String :=
+    c.locals.foldl (fun m v => m.insert v.name (if v.source.isEmpty then v.name else v.source)) {}
+  for (pos, lbl, x) in found do
+    match lbl with
+    | some lbl => warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{names.getD x x}'"
+    | none => warn pos "stmt.jump-past-init" s!"switch jumps into the scope of '{names.getD x x}', skipping its initialization"
 
 -- The jump-past-initialisation analysis: positions are paths of (block,
 -- index) pairs from the function body.
