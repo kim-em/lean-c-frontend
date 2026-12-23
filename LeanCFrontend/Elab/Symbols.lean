@@ -410,7 +410,11 @@ def resolveSymbols : ElabM Unit := do
       match oi.init.firstKey? with
       | some k => if freeKeys.contains k then acc.insert i else acc
       | Option.none => acc
-  let refs := referencedKeys (← get).typedInits functions free
+  -- Only the symbols that several entities share read which are
+  -- referenced (`symbolAttrsOf`, below): a program with none, almost
+  -- every one, does not walk its bodies and initialisers for them.
+  let shared := order.any fun sym => groups[sym]?.any fun g => g.members.size ≥ 2
+  let refs ← if shared then pure (referencedKeys (← get).typedInits functions free) else pure {}
   -- The C names used in the sense of C11 6.9p5 (`State.extUses`), for the
   -- attributes of a symbol that none of its names refers to.
   let uses := (← get).extUses
