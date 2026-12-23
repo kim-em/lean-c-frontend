@@ -345,11 +345,31 @@ Not yet complete, and what remains for each:
   reshaped by #576.
   What remains (PLAN.md, milestone 7):
   - Testing 11's checks on #576's reshaped shapes are not yet confirmed
-    on CI runners: `nested-subscripts`, `nested-subscripts [json]` and
-    `block-deep-chains [json]` have only the `default` baseline (reported,
-    not enforced) on every model, and their new sizes were measured on a
-    development host only. A perf-baselines run is to record them and
-    show the doubling check passing on the Xeon 6975P-C and 6973P-C.
+    on the Intel Xeon 6973P-C. Perf-baselines run 51316299393 on c5bf5c9d
+    recorded the baselines of `nested-subscripts`, `nested-subscripts
+    [json]` and `block-deep-chains [json]` on the AMD EPYC 7763, 9V45 and
+    9V74 and the Intel Xeon 6975P-C and Platinum 8573C, and all three
+    shapes were within the doubling limit on each (`block-deep-chains
+    [json]` 2.08 to 2.47 per doubling, `nested-subscripts [json]` 1.95 to
+    2.43). The run used no 6973P-C runner, where `block-deep-chains
+    [json]` failed the doubling check before #576, so on that model the
+    three shapes still have only the `default` baseline (reported, not
+    enforced).
+  - Two shards of that run failed Testing 11, on code the failing phases
+    share with the baselines' runs. On the EPYC 9V45, `emit-c-knr-params`
+    checking grew by 2.74 per doubling from 102400 to 204800 after three
+    retries; it grows by 2.16 to 2.40 there on the other five shards, and
+    by 2.15 to 2.39 per doubling up to 819200 on a development host whatever
+    the number of definitions (8 to 128), so it is not quadratic. On the
+    Xeon 6975P-C, `block-chains [json]`, `decls-block-chains` and
+    `emit-c-block-chains` serialisation took 1.36 to 1.39 times, and
+    `emit-c-typedef-pointers` checking 1.26 times, their baselines, which
+    come from one 6975P-C job of run 51273216484 on 020ab8f0 (no
+    serialiser or checker source changed since); the other four models
+    took 0.83 to 1.08 times theirs for the three serialisations, and
+    earlier 6975P-C baselines were 8.63 to 8.79 units for
+    `emit-c-block-chains` serialisation (8.83 now, 6.44 in that job).
+    These 6975P-C entries are unchanged pending a decision.
 
 ## Available
 
