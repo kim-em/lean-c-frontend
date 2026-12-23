@@ -6699,10 +6699,13 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     ps := Array.emptyWithCapacity names.size
     for h : i in [0:names.size] do
       let (n, p) := names[i]
-      let dn := (declared[first[i]?.getD i]?).join
+      let k := first[i]?.getD i
+      let dn := (declared[k]?).join
       let (ty, reg) ← match dn with
         | some (_, reg, adj, _) =>
-          if ← isVMM adj.ty then used := vmBounds adj.ty ++ used
+          -- (Once per name: not again for a repeated parameter.)
+          if k == i then
+            if ← isVMM adj.ty then used := vmBounds adj.ty ++ used
           pure (adj, reg)
         | none =>
           discard <| permerror .implicitInt p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
