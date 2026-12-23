@@ -286,10 +286,10 @@ rcrun() {
         pflags=(-std=gnu17 -DSQLITE_THREADSAFE=0);;
       cts) d="$rc/c-testsuite-$CTS/tests/single-exec"; files=$(cfiles "$d")
         pflags=(-std=gnu17);;
-      # The C files of libc.a and the generic ones that x86_64's replace,
-      # with musl's flags (C99).
+      # The C files of libc.a, the generic ones that x86_64's replace and
+      # oldmalloc's (as tests/realcode/musl.sh), with musl's flags (C99).
       musl) d="$rc/musl/musl-1.2.5"
-        files=$( (musl_sources "$d"; musl_replaced "$d") | grep '\.c$')
+        files=$( (musl_sources "$d"; musl_replaced "$d"; musl_unselected "$d") | grep '\.c$')
         [ "$(echo "$files" | wc -l)" -gt 1000 ] || { echo "FAIL: only some of musl's files"; fail=1; }
         musl_flags "$WORK/musl-gen"; pflags=(-std=c99 "${musl_flags[@]}");;
     esac

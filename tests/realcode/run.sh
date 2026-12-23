@@ -212,12 +212,12 @@ else fail=1; fi
 # fetched, never committed). Exclusions, each with its reason:
 #   00144  `p = i ? 0 : (const void *)0;` discards a qualifier, a constraint
 #          violation (C11 6.5.16.1p1) that PLAN.md makes an error;
-#   00210  the `stdcall` attribute changes the ABI (rejected by PLAN.md);
-#   00216  initialises a flexible array member, a GNU extension not
-#          supported.
+#   00210  the `stdcall` attribute changes the ABI (rejected by PLAN.md).
 # The staged oracle hashes them too, as c-testsuite-excluded (#502).
+# (00216, which initialises flexible array members of static objects, is
+# not excluded: PLAN.md accepts that GNU extension since #214, #582.)
 CTS=5c7275656d751de0e68b2d340a95b5681858ed07
-cts_excluded=(00144.c 00210.c 00216.c)
+cts_excluded=(00144.c 00210.c)
 if staged_skipped c-testsuite && staged_skipped c-testsuite-excluded; then :
 elif fetch "c-testsuite-$CTS.tar.gz" "https://github.com/c-testsuite/c-testsuite/archive/$CTS.tar.gz" \
     010008bf4b5671f947ae7e8d693a1c959a4a4d795fa7227c0abb1f95de45f7e7; then

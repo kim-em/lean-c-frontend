@@ -138,7 +138,7 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   inside an initialiser, which must give `fidelity.expected` with each
   preprocessor; and `tests/LeanCFrontendTests/Fidelity.lean`) and on every
   translation unit of the real code (`tests/realcode/run.sh`, `musl.sh`
-  and `valkey.sh`, every c-testsuite program but 00144, 00210 and 00216
+  and `valkey.sh`, every c-testsuite program but 00144 and 00210
   included); every successful run must print one valid report, and each
   preprocessor must check and re-parse some nodes in each suite. The structural round trip passes, and so does
   the `sqlite3.c` budget. Of Testing 11's per-phase limits, the doubling
@@ -233,9 +233,10 @@ Not yet complete, and what remains for each:
   bytes identical, and each build decompressing the other's); Lua's test
   suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
   hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
-  and the 217 c-testsuite programs (00162 and 00207, the variable length
-  arrays, included again, and 00204, which computes on `long double`, since
-  milestone 15) print their `.expected` output and exit with 0.
+  and the 218 c-testsuite programs (00162 and 00207, the variable length
+  arrays, included again, 00204, which computes on `long double`, since
+  milestone 15, and 00216, the static initialisers of flexible array
+  members PLAN.md accepts, since #582) print their `.expected` output and exit with 0.
   musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
   its Makefile selects, 1282 (and `crt/crt1.c`) go through the same checks
   with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
@@ -249,7 +250,10 @@ Not yet complete, and what remains for each:
   `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
   1 and exactly the errors its reasons account for. The 48 generic C files
   that x86_64 files replace are elaborated too, as an inventory outside
-  libc.a: all 48 go through the checks. The 33 libc exclusions: the 22
+  libc.a: all 48 go through the checks; so do the 3 of
+  `src/malloc/oldmalloc/`, the malloc its Makefile builds instead of
+  mallocng with `MALLOC_DIR=oldmalloc`, kept out of libc.a, which has one
+  malloc (#582). The 33 libc exclusions: the 22
   complex `*l` functions (`long double _Complex`, whose values stay
   rejected), 8 x87 asm constraints (`src/math/x86_64/*l.c`), and three
   GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
@@ -327,17 +331,6 @@ Not yet complete, and what remains for each:
   `block-deep-chains [json]` (a cache step on the 6973P-C), both
   reshaped by #576.
   What remains (PLAN.md, milestone 7):
-  - c-testsuite's 00216 is excluded as initialising a flexible array
-    member, "a GNU extension not supported" (`tests/realcode/run.sh`),
-    but PLAN.md, *Accepted language*, supports static initialisers of a
-    flexible array member since #214 (#261), and 00216 elaborates,
-    round-trips and prints its `.expected` output; its exclusion is to be
-    removed (and its staged oracle entries moved from
-    `c-testsuite-excluded` to `c-testsuite`).
-  - musl's three `src/malloc/oldmalloc/*.c` files are neither elaborated
-    (`musl_select` in `tests/realcode/musl-setup.sh` takes `src/*/` and
-    `src/malloc/mallocng/` only) nor listed as excluded, though Testing 9
-    asks for every C file in `src/`.
   - Valkey's Tcl suite runs 28 units; the reason given for leaving out
     others covers only units that listen on other addresses, so the rest
     (`unit/aofrw` and the like) are left out without a reason: run them,
