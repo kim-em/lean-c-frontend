@@ -741,6 +741,12 @@ declare, instead.
   provenance (docs/AST.md, *Declaration provenance*) likewise has no file
   hashes, and its system-header context comes from the line markers
   (`origin` `marker`).
+- GCC stops with a fatal error when the file that `__has_include` or
+  `__has_include_next` finds exists but cannot be read (permission
+  denied), as for `#include`. The built-in preprocessor does not read a
+  file to answer them, so it answers 1, and goes on answering 1 after a
+  `__has_embed` of the file failed to read it (#595); `#include` of the
+  file is a fatal error.
 
 ## Feature queries
 

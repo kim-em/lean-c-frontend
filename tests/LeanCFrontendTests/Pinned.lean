@@ -374,6 +374,17 @@ def runs : List TestCase :=
      match r.env.files.get? "inc/q.h" with
      | some e => return if !e.readable && e.contents.isEmpty then none else some "its bytes are in the environment"
      | none => return some "not in the environment",
+   -- #594: `__has_include_next` in the main file searches its directory,
+   -- and the record says so; the replay agrees.
+   ioCheck "__has_include_next in the main file is recorded as a search of its directory" do
+     let m ← tree [("src/main.c", "#if !__has_include_next(\"here.h\")\n#error\n#endif\nint v;\n"),
+       ("src/here.h", "\n")]
+     let l ← loadM m
+     let some r := (← run l "main.c").toOption | return some "no run"
+     if !(r.result matches .ok _) then return some "not elaborated"
+     let q := Event.query (.find "__has_include_next" "here.h" true (some "src/") 0 (some "src/here.h"))
+     if !r.record.events.contains q then return some s!"{repr r.record.events}"
+     return (← replay l r.record),
    ioCheck "a FIFO is not a file, and is never opened" do
      let m ← tree [("src/main.c", "#if __has_include(<f.h>)\n#error\n#endif\nint v;\n")]
      let dir := (System.FilePath.mk m).parent.get!

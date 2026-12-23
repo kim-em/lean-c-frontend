@@ -58,6 +58,24 @@ def run (src : String) (s : Setup := {}) : IO Result := do
       return r
     finally IO.Process.setCurrentDir cwd
 
+/-- Run the preprocessor on `src` as `main.c` on a host that serves
+`files` from memory (a path with its contents, none for a file that exists
+but cannot be read), with the search list `dirs`. Returns the result and
+the file queries the host was told of (`Host.onQuery`), in order. -/
+def runQueries (src : String) (files : List (String × Option String))
+    (dialect : Dialect := Dialect.default) (dirs : Array SearchDir := #[]) :
+    IO (Result × Array FileQuery) := do
+  let ref ← IO.mkRef (#[] : Array FileQuery)
+  let entry (p : String) := files.lookup p
+  let host : Host IO.RealWorld :=
+    { readFile := fun p => pure ((entry p).bind id |>.map String.toUTF8),
+      fileExists := fun p => pure (entry p).isSome,
+      realPath := pure, timestamp := fun _ => pure unknownTimestamp,
+      onQuery := fun q => ref.modify (·.push q) }
+  let cfg : Config := { dialect, target := Target.x86_64_linux, dirs, collect := true }
+  let (r, _) ← runCore host cfg [] #[] #[] "main.c" (some src.toUTF8)
+  return (r, ← ref.get)
+
 /-- The spellings of tokens, as the built-in lexer splits `text`. -/
 def split (text : String) : List String :=
   (lexText text { trigraphs := false, c23 := true, sfile := 0 }).1.toList.map (·.text)
@@ -964,6 +982,52 @@ def inclusion : List TestCase := [
     { files := [("one/sub/a.h", "#include \"b.h\"\n"),
                 ("one/sub/b.h", "#include_next \"b.h\"\nsub\n"), ("one/b.h", "top\n")],
       dirs := [("one", false)] },
+  -- #594: in the main file `__has_include_next` is `__has_include`, as
+  -- `#include_next` is `#include` there: it looks in the main file's
+  -- directory (GCC, without a warning). An angled name is not looked for
+  -- there.
+  pp "__has_include_next in the main file looks in its directory"
+    "#if __has_include_next(\"here.h\")\nfound\n#endif\n#if __has_include_next(<here.h>)\nangled\n#endif"
+    "found" { files := [("here.h", "")] },
+  -- Elsewhere it still skips the includer's directory, as `#include_next`.
+  pp "__has_include_next in a header skips the includer's directory" "#include \"sub/a.h\""
+    "missing" { files := [("sub/a.h", "#if __has_include_next(\"b.h\")\nfound\n#else\nmissing\n#endif\n"),
+                          ("sub/b.h", "")] },
+  { name := "__has_include_next in the main file reports the search of its directory", run := do
+      let (r, qs) ← runQueries "#if __has_include_next(\"here.h\")\nfound\n#endif" [("here.h", some "")]
+      if !r.ok || texts r != ["found"] || !r.diagnostics.isEmpty then
+        return some s!"ok {r.ok}, {texts r}, {ids r}"
+      if qs != #[.find "__has_include_next" "here.h" true (some "") 0 (some "here.h")] then
+        return some s!"{repr qs}"
+      return none },
+  -- #595: a file that exists but cannot be read is found by `__has_include`
+  -- before and after a `__has_embed` failed to read it, and the queries
+  -- reported say so.
+  { name := "a failed read does not change whether __has_include finds a file", run := do
+      let src := "#if __has_include(\"u.h\")\nbefore\n#endif\n#if __has_embed(\"u.h\")\nembed\n#endif\n\
+        #if __has_include(\"u.h\")\nafter\n#endif"
+      let (r, qs) ← runQueries src [("u.h", none)] (dialect := ⟨.c23, false⟩)
+      if !r.ok || texts r != ["before", "after"] then return some s!"ok {r.ok}, {texts r}, {ids r}"
+      let find (op : String) : FileQuery := .find op "u.h" true (some "") 0 (some "u.h")
+      if qs != #[find "__has_include", find "__has_embed", .embed "__has_embed" "u.h" none true (some 0),
+          find "__has_include"] then
+        return some s!"{repr qs}"
+      return none },
+  -- The same on the disk, where permissions allow it (not as root).
+  { name := "a failed read on the disk does not change whether __has_include finds a file", run := do
+      let src := "#if __has_include(\"u.h\")\nbefore\n#endif\n#if __has_embed(\"u.h\")\nembed\n#endif\n\
+        #if __has_include(\"u.h\")\nafter\n#endif"
+      let r? ← IO.FS.withTempDir fun dir => do
+        let u := dir / "u.h"
+        IO.FS.writeFile u "int y;\n"
+        let _ ← IO.Process.output { cmd := "chmod", args := #["000", u.toString] }
+        if (← (try some <$> IO.FS.readFile u catch _ => pure none)).isSome then return none
+        let cfg : Config := { dialect := ⟨.c23, false⟩, target := Target.x86_64_linux, collect := true }
+        let main := (dir / "main.c").toString
+        let (r, _) ← runCore (ioHost (fun _ => none) none) cfg [] #[] #[] main (some src.toUTF8)
+        return some r
+      let some r := r? | return none
+      return if r.ok && texts r == ["before", "after"] then none else some s!"ok {r.ok}, {texts r}, {ids r}" },
   diags "not found" "#include <nonexistent-header.h>\nafter" ["cpp.include-not-found"],
   diags "include depth" "#include \"main.c\"" ["cpp.include-depth"] { limits := { maxIncludeDepth := 20 } },
   custom "system headers are marked" "#include <s.h>\nu" (fun r =>
