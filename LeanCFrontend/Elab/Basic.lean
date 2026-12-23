@@ -2591,31 +2591,42 @@ def noteAtomicContaining (id : CompositeId) : ElabM Unit := do
   if c.members.any fun m => containsAtomic s m.type.ty then
     modify fun s => { s with atomicContaining := s.atomicContaining.insert id }
 
+/-- The index of a standard integer kind in `IntKind.all` (0 for a `bits`
+kind, which is not one). -/
+def _root_.LeanCFrontend.IntKind.stdIdx : IntKind → Nat
+  | .bool => 0
+  | .char => 1
+  | .schar => 2
+  | .uchar => 3
+  | .short => 4
+  | .ushort => 5
+  | .int => 6
+  | .uint => 7
+  | .long => 8
+  | .ulong => 9
+  | .llong => 10
+  | .ullong => 11
+  | .int128 => 12
+  | .uint128 => 13
+  | .bits .. => 0
+
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
   | .int k => some k
   | .enum id => s.enums[id]?.map (·.compatible)
   | _ => none
 
+/-- `some k` for each standard integer kind `k`, by `IntKind.stdIdx`. -/
+def intKindSomeTable : Array (Option IntKind) :=
+  #[some .bool, some .char, some .schar, some .uchar, some .short, some .ushort, some .int,
+    some .uint, some .long, some .ulong, some .llong, some .ullong, some .int128, some .uint128]
+
 /-- `intKindOf?`, whose value for each standard kind is a constant of the
-compiled program rather than made at each call (`intKindOf?_eq_intKindOfC?`,
-ledger 72). -/
+compiled program (`intKindSomeTable`) rather than made at each call
+(`intKindOf?_eq_intKindOfC?`, ledger 72). -/
 def intKindOfC? (s : State) : CType → Option IntKind
-  | .int .bool => some .bool
-  | .int .char => some .char
-  | .int .schar => some .schar
-  | .int .uchar => some .uchar
-  | .int .short => some .short
-  | .int .ushort => some .ushort
-  | .int .int => some .int
-  | .int .uint => some .uint
-  | .int .long => some .long
-  | .int .ulong => some .ulong
-  | .int .llong => some .llong
-  | .int .ullong => some .ullong
-  | .int .int128 => some .int128
-  | .int .uint128 => some .uint128
-  | .int k => some k
+  | .int (.bits sg w) => some (.bits sg w)
+  | .int k => intKindSomeTable[k.stdIdx]!
   | .enum id => s.enums[id]?.map (·.compatible)
   | _ => none
 
@@ -2682,7 +2693,7 @@ is rejected (`unsupported.long-double`); so is a `long double` value
 format (`Target.longDoubleValues`: binary64, binary128 or x87 extended), where it is
 accepted, and reported as
 `profile.long-double` when the profile rejects the class. -/
-def requireLongDouble (pos : SrcPos) (ty : CType)
+def requireLongDoubleOf (pos : SrcPos) (ty : CType)
     (msg : String := "long double values are not supported") : ElabM Unit := do
   if ty == .complex .longDouble then
     failUnsupported pos .longDouble "unsupported.long-double" "long double _Complex values are not supported"
@@ -2690,30 +2701,34 @@ def requireLongDouble (pos : SrcPos) (ty : CType)
     if (← target).longDoubleValues then profileCheck pos .longDouble
     else failUnsupported pos .longDouble "unsupported.long-double" msg
 
+/-- `requireLongDoubleOf`, at each call only a test of the type's
+constructors but for a `long double` type, the only one it checks (ledger
+72). -/
+@[inline] def requireLongDouble (pos : SrcPos) (ty : CType)
+    (msg : String := "long double values are not supported") : ElabM Unit :=
+  match ty with
+  | .float .longDouble | .complex .longDouble => requireLongDoubleOf pos ty msg
+  | _ => pure ()
+
 def intType (k : IntKind) : QualType := .ofType (.int k)
 
+/-- `intType` of each standard kind, by `IntKind.stdIdx`. -/
+def intTypeTable : Array QualType :=
+  #[.ofType (.int .bool), .ofType (.int .char), .ofType (.int .schar), .ofType (.int .uchar),
+    .ofType (.int .short), .ofType (.int .ushort), .ofType (.int .int), .ofType (.int .uint),
+    .ofType (.int .long), .ofType (.int .ulong), .ofType (.int .llong), .ofType (.int .ullong),
+    .ofType (.int .int128), .ofType (.int .uint128)]
+
 /-- `intType`, whose value for each standard kind is a constant of the
-compiled program rather than made at each call (`intType_eq_intTypeC`,
-ledger 72). -/
+compiled program (`intTypeTable`) rather than made at each call
+(`intType_eq_intTypeC`, ledger 72). -/
 def intTypeC : IntKind → QualType
-  | .bool => .ofType (.int .bool)
-  | .char => .ofType (.int .char)
-  | .schar => .ofType (.int .schar)
-  | .uchar => .ofType (.int .uchar)
-  | .short => .ofType (.int .short)
-  | .ushort => .ofType (.int .ushort)
-  | .int => .ofType (.int .int)
-  | .uint => .ofType (.int .uint)
-  | .long => .ofType (.int .long)
-  | .ulong => .ofType (.int .ulong)
-  | .llong => .ofType (.int .llong)
-  | .ullong => .ofType (.int .ullong)
-  | .int128 => .ofType (.int .int128)
-  | .uint128 => .ofType (.int .uint128)
-  | k => .ofType (.int k)
+  | .bits sg w => .ofType (.int (.bits sg w))
+  | k => intTypeTable[k.stdIdx]!
 
 @[csimp] theorem intType_eq_intTypeC : @intType = @intTypeC := by
   funext k; cases k <;> rfl
+
 def sizeTType : ElabM QualType := return intType (← target).sizeT
 
 /-- The integer promotion of an integer kind (C11 6.3.1.1p2). -/

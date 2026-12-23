@@ -305,6 +305,19 @@ def unqualC (q : QualType) : QualType :=
   funext q
   rcases q with ⟨t, ⟨c, v, r, a, m⟩, w⟩
   cases c <;> cases v <;> cases r <;> cases m <;> cases w <;> cases a <;> rfl
+
+/-- `withWritten`, which compiles to `q` itself when neither `q` nor `n`
+names a typedef (`withWritten_eq_withWrittenC`; `q.unqual.withWritten
+q.written` of an unqualified type then makes no value, ledger 72). -/
+def withWrittenC (q : QualType) (n : Option String) : QualType :=
+  match q, n with
+  | .mk _ _ none, none => q
+  | .mk t qs _, n => .mk t qs n
+
+@[csimp] theorem withWritten_eq_withWrittenC : @withWritten = @withWrittenC := by
+  funext q n
+  rcases q with ⟨t, qs, w⟩
+  cases w <;> cases n <;> rfl
 end QualType
 
 mutual
