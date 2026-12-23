@@ -1808,21 +1808,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- silently and without counting their arguments, once their C23 syntax
   -- is checked (black-box tests: `__attribute__((packed)) struct S {...};`
   -- does not pack `S`; #376 review).
-  let processRun (as : Array Syntax.Attribute) : ElabM AttrInfo := do
-    if !(declOnly && site == .decl) then return ← processAttrs H site as
-    let x86 ← targetX86
-    let mut keep := #[]
-    for a in as do
-      let .mk l ns name args std := a
-      if !std || ns == some "gnu" || ns == some "__gnu__" then
-        if std then
-          if let some m := c23AttrSyntaxError? (some "gnu") name args x86 then
-            error l.pos "attr.bad-argument" m
-        -- But for `assume`'s arguments, which GCC 14 types there too
-        -- (without counting them; #520).
-        if normAttrName name == "assume" then keepAssumeArgs H args
-      else keep := keep.push a
-    processAttrs H site keep
+  let processRun (as : Array Syntax.Attribute) : ElabM AttrInfo := specAttrRun H declOnly site as
   for s in specs do
     if s matches .attr _ then
       if !prevAttr then runStarts := runStarts.push attrList.size
@@ -1856,34 +1842,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       if a then atomicQual := some l
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
-    | .alignasType l tn =>
-      -- Only the alignment is used: the bounds of a variable length array
-      -- type name here are not evaluated (GCC 14 evaluates none, as a
-      -- black box), and the objects typing made in them are declared all
-      -- the same (`dropped`, #509). The type name is kept as written, as
-      -- `_Alignof` of it (C11 6.7.5p3), with its bounds
-      -- (`ConstSite.alignasType`, #508).
-      let pending0 := (← get).pendingBounds
-      let n0 ← vmSizeCount
-      let t ← elabTypeName H tn
-      let bs := (← get).pendingBounds.extract pending0.size (← get).pendingBounds.size
-      let erased := (← get).vmSizeExprs != n0
-      modify fun s => { s with pendingBounds := pending0 }
-      for (_, x, _) in bs do dropped x
-      match qualAlign? (← get) t with
-      | some al =>
-        alignas := some (max al (alignas.getD 0))
-        let .mk tl _ _ := tn
-        let x : AExpr := .mk (.alignofType t al erased) (← sizeTType) .rvalue tl.pos (.ofPair tl.first tl.last)
-        let x : AExpr := if bs.isEmpty then x else
-          .mk (.unevaluatedBounds (bs.map fun (n, y, _) => (n, y)) x) x.ty x.cat x.loc x.span
-        keepConst .alignasType x al
-      | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
-    | .alignasExpr l e =>
-      let v ← keptConstInt H .alignas e "the alignment"
-      if v < 0 || (v > 0 && !isPow2 v.toNat) then
-        error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
-      else alignas := some (max v.toNat (alignas.getD 0))
+    | .alignasType l tn => alignas ← alignasTypeSpec H l tn alignas
+    | .alignasExpr l e => alignas ← alignasExprSpec H l e alignas
     | .attr a => attrList := attrList.push a
   if prevAttr then
     runInfos := runInfos.push (← processRun (attrList.extract (runStarts.back?.getD 0) attrList.size))
@@ -1913,6 +1873,123 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     fail pos "decl.invalid-type-spec" "'__auto_type' with another type specifier"
   if autoType && !(site matches .decl) then
     fail pos "decl.auto-type" "'__auto_type' outside a data declaration"
+  -- (Without attributes, none of them: `specsAttrs` of no runs.)
+  let (attrs, typeMayAlias) ← if runInfos.isEmpty then pure ({}, none) else specsAttrs runInfos typeAttrs
+  if autoType then
+    if let some p := typeMayAlias then
+      fail p "unsupported.attribute" "attribute 'may_alias' after '__auto_type' is not supported"
+    -- The qualifiers apply to the inferred type (`autoTypeOf`).
+    return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
+             autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
+  let base ← baseType bases other pos
+  let base ← match atomicQual with
+    | some l =>
+      -- The type the qualifier makes atomic, as written, with its typedef
+      -- name (`TypedSource.WrittenPart.atomicBase`, #518).
+      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
+      makeAtomic base l.pos
+    | none => pure base
+  let ty ← qualifyShared base q
+  -- An atomic structure or union formed here (not a typedef name or
+  -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
+  let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
+  checkRestrict ty pos
+  -- The modes of C23 attributes after the type specifiers appertain to the
+  -- type they specify (C23 6.7.2p5), so they apply to it before any
+  -- declarator derives from it (GCC 14: `int [[gnu::mode(QI)]] a[2]` is a
+  -- `signed char [2]`, `int [[gnu::mode(QI)]] *` a `signed char *`; #351
+  -- review). `declModes` applies the others after.
+  let ty ← applyMode ty attrs.typeModes
+  let ty ← applyMayAlias ty typeMayAlias
+  let attrs := { attrs with typeModes := #[] }
+  -- A typedef name is a use of the typedef only, the type it names is not
+  -- (GCC 14: no warning for `TS t;` after `typedef struct S TS;` with `S`
+  -- deprecated); a structure, union or enumeration specifier or `typeof`
+  -- is a use of the type's tag.
+  let typedefName := specs.findSome? fun
+    | .type (.typedefName l n) => some (n, l.pos)
+    | _ => none
+  let typeDeprecated ← match typedefName with
+    | some (n, _) =>
+      match ← lookupOrdinaryDepth n with
+      | some (depth, b@(.typedef _)) => ordinaryDeprecation? n depth b
+      | _ => pure none
+    | none =>
+      if other.isEmpty then pure none
+      else match base.ty with
+        | .atomic b _ _ => typeDeprecation? b
+        | b => typeDeprecation? b
+  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos,
+           typeDeprecated }
+
+/-- A run of attributes among declaration specifiers (`elabSpecs`). In a
+declaration that declares nothing but a tag (`__attribute__((x)) struct
+T;`), GCC 14 ignores the GNU attributes of the specifiers, silently and
+without counting their arguments, once their C23 syntax is checked
+(black-box tests: `__attribute__((packed)) struct S {...};` does not pack
+`S`; #376 review). -/
+@[noinline] partial def specAttrRun (H : Hooks) (declOnly : Bool) (site : AttrSite)
+    (as : Array Syntax.Attribute) : ElabM AttrInfo := do
+  if !(declOnly && site == .decl) then return ← processAttrs H site as
+  let x86 ← targetX86
+  let mut keep := #[]
+  for a in as do
+    let .mk l ns name args std := a
+    if !std || ns == some "gnu" || ns == some "__gnu__" then
+      if std then
+        if let some m := c23AttrSyntaxError? (some "gnu") name args x86 then
+          error l.pos "attr.bad-argument" m
+      -- But for `assume`'s arguments, which GCC 14 types there too
+      -- (without counting them; #520).
+      if normAttrName name == "assume" then keepAssumeArgs H args
+    else keep := keep.push a
+  processAttrs H site keep
+
+/-- `_Alignas` of a type name among declaration specifiers (`elabSpecs`),
+with the alignment so far. Only the alignment is used: the bounds of a
+variable length array type name here are not evaluated (GCC 14 evaluates
+none, as a black box), and the objects typing made in them are declared
+all the same (`dropped`, #509). The type name is kept as written, as
+`_Alignof` of it (C11 6.7.5p3), with its bounds (`ConstSite.alignasType`,
+#508). -/
+@[noinline] partial def alignasTypeSpec (H : Hooks) (l : Loc) (tn : TypeName) (alignas : Option Nat) :
+    ElabM (Option Nat) := do
+  let pending0 := (← get).pendingBounds
+  let n0 ← vmSizeCount
+  let t ← elabTypeName H tn
+  let bs := (← get).pendingBounds.extract pending0.size (← get).pendingBounds.size
+  let erased := (← get).vmSizeExprs != n0
+  modify fun s => { s with pendingBounds := pending0 }
+  for (_, x, _) in bs do dropped x
+  match qualAlign? (← get) t with
+  | some al =>
+    let .mk tl _ _ := tn
+    let x : AExpr := .mk (.alignofType t al erased) (← sizeTType) .rvalue tl.pos (.ofPair tl.first tl.last)
+    let x : AExpr := if bs.isEmpty then x else
+      .mk (.unevaluatedBounds (bs.map fun (n, y, _) => (n, y)) x) x.ty x.cat x.loc x.span
+    keepConst .alignasType x al
+    return some (max al (alignas.getD 0))
+  | none =>
+    error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
+    return alignas
+
+/-- `_Alignas` of an expression among declaration specifiers (`elabSpecs`),
+with the alignment so far. -/
+@[noinline] partial def alignasExprSpec (H : Hooks) (l : Loc) (e : Syntax.Expr) (alignas : Option Nat) :
+    ElabM (Option Nat) := do
+  let v ← keptConstInt H .alignas e "the alignment"
+  if v < 0 || (v > 0 && !isPow2 v.toNat) then
+    error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
+    return alignas
+  else return some (max v.toNat (alignas.getD 0))
+
+/-- The attributes of declaration specifiers, from their runs `runInfos`
+(`elabSpecs`), with the position of a C23 `may_alias` after the type
+specifiers, which appertains to the type they specify. `typeAttrs` are
+where the C23 attributes after a specifier other than an attribute were
+written. -/
+@[noinline] partial def specsAttrs (runInfos : Array AttrInfo) (typeAttrs : Array SrcPos) :
+    ElabM (AttrInfo × Option SrcPos) := do
   -- On a typedef GCC takes the alignment of the first run of attributes
   -- with one (the last `aligned` in it), whatever the declarator has
   -- (`AttrInfo.lastAligned`).
@@ -1973,52 +2050,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
                              modes := modes.filter (!typeAttrs.contains ·.2.2.pos),
                              typeModes := modes.filter (typeAttrs.contains ·.2.2.pos),
                              noreturns := gnuNr ++ c23Nr }
-  if autoType then
-    if let some p := typeMayAlias then
-      fail p "unsupported.attribute" "attribute 'may_alias' after '__auto_type' is not supported"
-    -- The qualifiers apply to the inferred type (`autoTypeOf`).
-    return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
-             autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
-  let base ← baseType bases other pos
-  let base ← match atomicQual with
-    | some l =>
-      -- The type the qualifier makes atomic, as written, with its typedef
-      -- name (`TypedSource.WrittenPart.atomicBase`, #518).
-      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
-      makeAtomic base l.pos
-    | none => pure base
-  let ty ← qualifyShared base q
-  -- An atomic structure or union formed here (not a typedef name or
-  -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
-  let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
-  checkRestrict ty pos
-  -- The modes of C23 attributes after the type specifiers appertain to the
-  -- type they specify (C23 6.7.2p5), so they apply to it before any
-  -- declarator derives from it (GCC 14: `int [[gnu::mode(QI)]] a[2]` is a
-  -- `signed char [2]`, `int [[gnu::mode(QI)]] *` a `signed char *`; #351
-  -- review). `declModes` applies the others after.
-  let ty ← applyMode ty attrs.typeModes
-  let ty ← applyMayAlias ty typeMayAlias
-  let attrs := { attrs with typeModes := #[] }
-  -- A typedef name is a use of the typedef only, the type it names is not
-  -- (GCC 14: no warning for `TS t;` after `typedef struct S TS;` with `S`
-  -- deprecated); a structure, union or enumeration specifier or `typeof`
-  -- is a use of the type's tag.
-  let typedefName := specs.findSome? fun
-    | .type (.typedefName l n) => some (n, l.pos)
-    | _ => none
-  let typeDeprecated ← match typedefName with
-    | some (n, _) =>
-      match ← lookupOrdinaryDepth n with
-      | some (depth, b@(.typedef _)) => ordinaryDeprecation? n depth b
-      | _ => pure none
-    | none =>
-      if other.isEmpty then pure none
-      else match base.ty with
-        | .atomic b _ _ => typeDeprecation? b
-        | b => typeDeprecation? b
-  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos,
-           typeDeprecated }
+  return (attrs, typeMayAlias)
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
 partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
