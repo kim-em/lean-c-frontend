@@ -314,26 +314,49 @@ Not yet complete, and what remains for each:
   discards a qualifier, a constraint violation and so an error,
   *Diagnostics*) and 00210 (`stdcall`, an ABI attribute, *Accepted
   language*).
-  The performance targets (Testing 11) are met in nightly run
-  51273216484 on 020ab8f0, whose `nightly` job passed: `sqlite3.c` in
-  1.56 s, 12.5 calibration units against 15.75 (2 s on the median CI
-  runner, decision 92a), peak 396 MB, and 2.06 s, 16.4 units against
-  23.6, with `--emit=json`; every shape within the doubling limit, on an
-  Intel Xeon Platinum 8573C, which then had no baseline of its own. Its
-  perf-baselines shards (AMD EPYC 7763 and 9V74, Intel Xeon 6975P-C,
-  6973P-C and Platinum 8573C) exceeded their baselines only on entries
-  held for ledger 72, all 23 re-recorded from that run as decision 94b
-  directs (#575), and the doubling limit only on `nested-subscripts`
-  (too short to judge on fast runners) and `block-deep-chains [json]`
-  (a cache step on the 6973P-C), both reshaped by #576, whose new sizes
-  have only the `default` baseline until the next perf-baselines run.
-  What remains: c-testsuite's 00216 is excluded as initialising a
-  flexible array member, "a GNU extension not supported"
-  (`tests/realcode/run.sh`), but PLAN.md, *Accepted language*, supports
-  static initialisers of a flexible array member since #214 (#261), and
-  00216 elaborates, round-trips and prints its `.expected` output; its
-  exclusion is to be removed (and its staged oracle entries moved from
-  `c-testsuite-excluded` to `c-testsuite`).
+  The `sqlite3.c` budget is met in nightly run 51273216484 on 020ab8f0,
+  whose `nightly` job passed: 1.56 s, 12.5 calibration units against
+  15.75 (2 s on the median CI runner, decision 92a), peak 396 MB, and
+  2.06 s, 16.4 units against 23.6, with `--emit=json`. Every shape was
+  within the doubling limit there, on an Intel Xeon Platinum 8573C, which
+  then had no baseline of its own. Its perf-baselines shards (AMD EPYC
+  7763 and 9V74, Intel Xeon 6975P-C, 6973P-C and Platinum 8573C) exceeded
+  their baselines only on entries held for ledger 72, all 23 re-recorded
+  from that run as decision 94b directs (#575), and the doubling limit
+  only on `nested-subscripts` (too short to judge on fast runners) and
+  `block-deep-chains [json]` (a cache step on the 6973P-C), both
+  reshaped by #576.
+  What remains (PLAN.md, milestone 7):
+  - c-testsuite's 00216 is excluded as initialising a flexible array
+    member, "a GNU extension not supported" (`tests/realcode/run.sh`),
+    but PLAN.md, *Accepted language*, supports static initialisers of a
+    flexible array member since #214 (#261), and 00216 elaborates,
+    round-trips and prints its `.expected` output; its exclusion is to be
+    removed (and its staged oracle entries moved from
+    `c-testsuite-excluded` to `c-testsuite`).
+  - musl's three `src/malloc/oldmalloc/*.c` files are neither elaborated
+    (`musl_select` in `tests/realcode/musl-setup.sh` takes `src/*/` and
+    `src/malloc/mallocng/` only) nor listed as excluded, though Testing 9
+    asks for every C file in `src/`.
+  - Valkey's Tcl suite runs 28 units; the reason given for leaving out
+    others covers only units that listen on other addresses, so the rest
+    (`unit/aofrw` and the like) are left out without a reason: run them,
+    or list each with its reason.
+  - Testing 11's checks on #576's reshaped shapes are not yet confirmed
+    on CI runners: `nested-subscripts`, `nested-subscripts [json]` and
+    `block-deep-chains [json]` have only the `default` baseline (reported,
+    not enforced) on every model, and their new sizes were measured on a
+    development host only. A perf-baselines run is to record them and
+    show the doubling check passing on the Xeon 6975P-C and 6973P-C.
+  - Recovery (PLAN.md, *Diagnostics*: later diagnostics genuine): after
+    `for (int i = ; i < 2; i++) {}` the parser resumes at the header's
+    first `;` and reports a spurious "expected ';' after expression,
+    found ')'"; and a lexing error drops its token, so `int n = 08;`
+    gives a spurious `parse.expected-expression` after `lex.bad-number`.
+  - The macro-expansion chain (PLAN.md, *Diagnostics*, machine-readable
+    output): a lexing error in a macro's expansion (`#define BAD 08`,
+    `int n = BAD;`) has an empty `expansion` with the built-in
+    preprocessor.
 
 ## Available
 
