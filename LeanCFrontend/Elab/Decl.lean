@@ -287,9 +287,11 @@ def typeFull (opts : Options) (systemFiles : Std.HashSet String) (tu : Translati
     else match (elabTranslationUnit tu).run st with
     | .ok _ s => s
     | .error _ s => s
-  let typedefs := st.ordinary.toArray.filterMap fun (n, _) =>
-    match st.ordinary.findAt? 0 n with
-    | some (.typedef t) => some (n, t)
+  -- (`findAt? 0 n` of each name's own bindings, without looking it up
+  -- again, ledger 72.)
+  let typedefs := st.ordinary.toArray.filterMap fun (n, l) =>
+    match l.dropWhile (·.1 > 0) with
+    | (0, .typedef t) :: _ => some (n, t)
     | _ => none
   let p : TypedSource.Program :=
     { target := opts.target, composites := st.composites, enums := st.enums,

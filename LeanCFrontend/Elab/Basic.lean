@@ -115,15 +115,21 @@ abbrev ScopedMap (β : Type) := Std.HashMap String (List (Nat × β))
 namespace ScopedMap
 
 def find? (m : ScopedMap β) (name : String) : Option β :=
-  match m[name]? with
-  | some ((_, b) :: _) => some b
-  | _ => none
+  -- (`getD`, not `get?`: no option is made for the list, ledger 72.)
+  match m.getD name [] with
+  | (_, b) :: _ => some b
+  | [] => none
+
+/-- The innermost binding of `name`, with the depth of the scope that
+made it. -/
+def findDepth? (m : ScopedMap β) (name : String) : Option (Nat × β) :=
+  (m.getD name []).head?
 
 /-- The binding made by the scope at `depth`, if any. Only the bindings of
 deeper scopes are passed over, so this takes constant time for the innermost
 scope. -/
 def findAt? (m : ScopedMap β) (depth : Nat) (name : String) : Option β :=
-  match (m[name]?.getD []).dropWhile (·.1 > depth) with
+  match (m.getD name []).dropWhile (·.1 > depth) with
   | (d, b) :: _ => if d == depth then some b else none
   | [] => none
 
@@ -131,7 +137,7 @@ def findAt? (m : ScopedMap β) (depth : Nat) (name : String) : Option β :=
 it has one. Returns whether it had none. Takes constant time when `depth` is
 at least as deep as every binding of `name`. -/
 def bind (m : ScopedMap β) (depth : Nat) (name : String) (b : β) : ScopedMap β × Bool :=
-  let l := m[name]?.getD []
+  let l := m.getD name []
   let (inner, outer) := l.span (·.1 > depth)
   match outer with
   | (d, _) :: rest =>
@@ -141,7 +147,7 @@ def bind (m : ScopedMap β) (depth : Nat) (name : String) (b : β) : ScopedMap �
 
 /-- Remove the binding of `name` made by the scope at `depth`. -/
 def unbind (m : ScopedMap β) (depth : Nat) (name : String) : ScopedMap β :=
-  let (inner, outer) := (m[name]?.getD []).span (·.1 > depth)
+  let (inner, outer) := (m.getD name []).span (·.1 > depth)
   let outer := match outer with
     | (d, _) :: rest => if d == depth then rest else outer
     | [] => []
@@ -1042,7 +1048,7 @@ def permerrorIsError (n : WarningName) (pos : SrcPos) : ElabM Bool := do
 
 /-- The binding of `name`, with the depth of the scope that binds it. -/
 def lookupOrdinaryDepth (name : String) : ElabM (Option (Nat × OrdBinding)) :=
-  return (← get).ordinary[name]?.bind (·.head?)
+  return (← get).ordinary.findDepth? name
 
 /-- Warn at `pos` about a use of the deprecated entity `info`, as GCC 14's
 -Wdeprecated-declarations (`warn.deprecated`), which the warning options
@@ -1468,14 +1474,18 @@ def dialect : ElabM Dialect := return (← get).dialect
 def isC23 : ElabM Bool := return (← get).dialect.std == .c23
 def isGnu : ElabM Bool := return (← get).dialect.gnu
 
-/-- Record that an identifier denoting global `idx` (or function `idx`) is
-used (`State.extUses`). Whether it has external linkage is decided at the
-end of the translation unit, from its final declaration. -/
-def noteUse (isFunction : Bool) (idx : Nat) : ElabM Unit := do
-  let k := s!"\x00{if isFunction then "f" else "g"}{idx}"
+/-- Record the use of the global or function whose key (`linkKey`) is `k`
+(`noteUse`). -/
+def noteUseKey (k : String) : ElabM Unit :=
   -- (Unchanged when already there: a set a snapshot shares is then not
   -- copied.)
   modify fun s => if s.extUses.contains k then s else { s with extUses := s.extUses.insert k }
+
+/-- Record that an identifier denoting global `idx` (or function `idx`) is
+used (`State.extUses`). Whether it has external linkage is decided at the
+end of the translation unit, from its final declaration. -/
+def noteUse (isFunction : Bool) (idx : Nat) : ElabM Unit :=
+  noteUseKey (linkKey isFunction idx)
 
 /-- Add the uses `u` (`State.extUses`). -/
 def mergeUses (u : Std.HashSet String) : ElabM Unit :=
@@ -1624,15 +1634,22 @@ def linkedDecl (name : String) : ElabM (Option OrdBinding × Bool) := do
   | some b@(.function _) => return (some b, false)
   | _ => return (st.linked[name]?, true)
 
+/-- The type of the declaration with linkage `b` of `name` that the scope
+at `depth` records (`Scope.linkedTypes`), if any. -/
+def State.linkedTypeAt? (s : State) (depth : Nat) (name : String) (b : OrdBinding) : Option QualType :=
+  match s.scopes[depth]?.bind (·.linkedTypes[name]?) with
+  | some (b', t) => if b' == b then some t else none
+  | none => none
+
 /-- The type of the declaration with linkage `b` that `name` denotes in
 the scope that binds it visibly (`Scope.linkedTypes`), if recorded. -/
 def visibleLinkedType? (name : String) (b : OrdBinding) : ElabM (Option QualType) := do
   let s ← get
-  let some (d, b') := (s.ordinary[name]?.bind (·.head?)) | return none
+  let some (d, b') := s.ordinary.findDepth? name | return none
   if b' != b then return none
-  match (s.scopes[d]?.bind (·.linkedTypes[name]?)) with
-  | some (b'', t) => return if b'' == b then some t else none
-  | none => return none
+  return s.linkedTypeAt? d name b
+
+
 
 /-- Record `t` as the type of the declaration with linkage `b` of `name`
 in the scope at `depth` (`Scope.linkedTypes`). -/
@@ -1651,7 +1668,7 @@ def setLinkedType (name : String) (b : OrdBinding) (t : QualType) : ElabM Unit :
 denote that function there. -/
 def visibleResultAlign? (name : String) (idx : Nat) : ElabM (Option Nat) := do
   let s ← get
-  let some (d, .function idx') := (s.ordinary[name]?.bind (·.head?)) | return none
+  let some (d, .function idx') := s.ordinary.findDepth? name | return none
   if idx' != idx then return none
   return (s.scopes[d]?.bind (·.resultAligns[name]?)).join
 
@@ -2514,7 +2531,27 @@ def recordArray (e : QualType) (len : ArrayLen) (c : CType) (hc : c = .array e l
 /-- `qualLayout` in the current state. -/
 def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
 
-def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
+/-- Whether `t` is complete in `s`: `(typeLayout s t).isSome`
+(`State.complete_eq`), without making the layout for the types whose
+completeness their constructor or their table entry tells (ledger 72). -/
+def State.complete (s : State) : CType → Bool
+  | .void | .function _ => false
+  | .int _ | .float _ | .complex _ | .pointer _ | .nullptr => true
+  | .enum id => match s.enums[id]? with
+    | some e => e.complete
+    | none => false
+  | .composite id => match s.composites[id]? with
+    | some c => c.complete
+    | none => false
+  | t => (typeLayout s t).isSome
+
+theorem State.complete_eq (s : State) (t : CType) : s.complete t = (typeLayout s t).isSome := by
+  cases t <;> simp only [State.complete, typeLayout, TypedSource.layoutWith] <;>
+    first
+    | rfl
+    | (split <;> simp_all <;> split <;> simp_all)
+
+def isComplete (t : CType) : ElabM Bool := return (← get).complete t
 
 /-- Whether a type is a structure with a flexible array member, or a union
 with such a member (through unions). Each composite's answer is computed
@@ -2554,11 +2591,49 @@ def noteAtomicContaining (id : CompositeId) : ElabM Unit := do
   if c.members.any fun m => containsAtomic s m.type.ty then
     modify fun s => { s with atomicContaining := s.atomicContaining.insert id }
 
+/-- The index of a standard integer kind in `IntKind.all` (0 for a `bits`
+kind, which is not one). -/
+def _root_.LeanCFrontend.IntKind.stdIdx : IntKind → Nat
+  | .bool => 0
+  | .char => 1
+  | .schar => 2
+  | .uchar => 3
+  | .short => 4
+  | .ushort => 5
+  | .int => 6
+  | .uint => 7
+  | .long => 8
+  | .ulong => 9
+  | .llong => 10
+  | .ullong => 11
+  | .int128 => 12
+  | .uint128 => 13
+  | .bits .. => 0
+
 /-- The integer kind of an integer or enumerated type. -/
 def intKindOf? (s : State) : CType → Option IntKind
   | .int k => some k
   | .enum id => s.enums[id]?.map (·.compatible)
   | _ => none
+
+/-- `some k` for each standard integer kind `k`, by `IntKind.stdIdx`. -/
+def intKindSomeTable : Array (Option IntKind) :=
+  #[some .bool, some .char, some .schar, some .uchar, some .short, some .ushort, some .int,
+    some .uint, some .long, some .ulong, some .llong, some .ullong, some .int128, some .uint128]
+
+/-- `intKindOf?`, whose value for each standard kind is a constant of the
+compiled program (`intKindSomeTable`) rather than made at each call
+(`intKindOf?_eq_intKindOfC?`, ledger 72). -/
+def intKindOfC? (s : State) : CType → Option IntKind
+  | .int (.bits sg w) => some (.bits sg w)
+  | .int k => intKindSomeTable[k.stdIdx]!
+  | .enum id => s.enums[id]?.map (·.compatible)
+  | _ => none
+
+@[csimp] theorem intKindOf?_eq_intKindOfC? : @intKindOf? = @intKindOfC? := by
+  funext s t
+  cases t <;> try rfl
+  next k => cases k <;> rfl
 
 def _root_.LeanCFrontend.Ast.CType.isInteger : CType → Bool
   | .int _ | .enum _ => true
@@ -2618,7 +2693,7 @@ is rejected (`unsupported.long-double`); so is a `long double` value
 format (`Target.longDoubleValues`: binary64, binary128 or x87 extended), where it is
 accepted, and reported as
 `profile.long-double` when the profile rejects the class. -/
-def requireLongDouble (pos : SrcPos) (ty : CType)
+def requireLongDoubleOf (pos : SrcPos) (ty : CType)
     (msg : String := "long double values are not supported") : ElabM Unit := do
   if ty == .complex .longDouble then
     failUnsupported pos .longDouble "unsupported.long-double" "long double _Complex values are not supported"
@@ -2626,7 +2701,34 @@ def requireLongDouble (pos : SrcPos) (ty : CType)
     if (← target).longDoubleValues then profileCheck pos .longDouble
     else failUnsupported pos .longDouble "unsupported.long-double" msg
 
+/-- `requireLongDoubleOf`, at each call only a test of the type's
+constructors but for a `long double` type, the only one it checks (ledger
+72). -/
+@[inline] def requireLongDouble (pos : SrcPos) (ty : CType)
+    (msg : String := "long double values are not supported") : ElabM Unit :=
+  match ty with
+  | .float .longDouble | .complex .longDouble => requireLongDoubleOf pos ty msg
+  | _ => pure ()
+
 def intType (k : IntKind) : QualType := .ofType (.int k)
+
+/-- `intType` of each standard kind, by `IntKind.stdIdx`. -/
+def intTypeTable : Array QualType :=
+  #[.ofType (.int .bool), .ofType (.int .char), .ofType (.int .schar), .ofType (.int .uchar),
+    .ofType (.int .short), .ofType (.int .ushort), .ofType (.int .int), .ofType (.int .uint),
+    .ofType (.int .long), .ofType (.int .ulong), .ofType (.int .llong), .ofType (.int .ullong),
+    .ofType (.int .int128), .ofType (.int .uint128)]
+
+/-- `intType`, whose value for each standard kind is a constant of the
+compiled program (`intTypeTable`) rather than made at each call
+(`intType_eq_intTypeC`, ledger 72). -/
+def intTypeC : IntKind → QualType
+  | .bits sg w => .ofType (.int (.bits sg w))
+  | k => intTypeTable[k.stdIdx]!
+
+@[csimp] theorem intType_eq_intTypeC : @intType = @intTypeC := by
+  funext k; cases k <;> rfl
+
 def sizeTType : ElabM QualType := return intType (← target).sizeT
 
 /-- The integer promotion of an integer kind (C11 6.3.1.1p2). -/

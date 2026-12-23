@@ -135,14 +135,18 @@ def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
   | x => x
 
 mutual
-partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
-  -- (A constant is kept as it is, not rebuilt.)
-  | e@(.mk (.intConst _) ..) | e@(.mk (.floatConst _) ..) => e
-  | .mk n@(.var (.global s none)) ty cat loc sp =>
-    match f.retarget s with
-    | some v => .mk (.var v) ty .lvalue loc sp
-    | none => .mk (node f n) ty cat loc sp
-  | .mk n ty cat loc sp => .mk (node f n) ty cat loc sp
+partial def expr (f : Renaming) (e : TypedSource.Expr) : TypedSource.Expr :=
+  -- The node is rebuilt in one place, from its fields, so that the
+  -- compiler updates an unshared node in place rather than freeing it and
+  -- making another (ledger 72). A reference retargeted (`node`) is an
+  -- lvalue, from one lookup of its owner.
+  match e with
+  | .mk n ty cat loc sp =>
+    match n with
+    | .var (.global s none) => match f.retarget s with
+      | some v => .mk (.var v) ty .lvalue loc sp
+      | none => .mk (.var (.global (f.sym s) none)) ty cat loc sp
+    | _ => .mk (node f n) ty cat loc sp
 
 partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e ls => .paren (expr f e) ls
@@ -170,6 +174,10 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .atomicCompound o l r a => .atomicCompound o (expr f l) (r.map (expr f)) (atomic f a)
   | .atomicOp a => .atomicOp (atomic f a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
+  | .var (.global s none) =>
+    match f.retarget s with
+    | some v => .var v
+    | none => .var (.global (f.sym s) none)
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | .labelAddr fn l => .labelAddr (f.sym fn) l
@@ -410,7 +418,11 @@ def resolveSymbols : ElabM Unit := do
       match oi.init.firstKey? with
       | some k => if freeKeys.contains k then acc.insert i else acc
       | Option.none => acc
-  let refs := referencedKeys (← get).typedInits functions free
+  -- Only the symbols that several entities share read which are
+  -- referenced (`symbolAttrsOf`, below): a program with none, almost
+  -- every one, does not walk its bodies and initialisers for them.
+  let shared := order.any fun sym => groups[sym]?.any fun g => g.members.size ≥ 2
+  let refs ← if shared then pure (referencedKeys (← get).typedInits functions free) else pure {}
   -- The C names used in the sense of C11 6.9p5 (`State.extUses`), for the
   -- attributes of a symbol that none of its names refers to.
   let uses := (← get).extUses

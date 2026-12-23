@@ -394,7 +394,8 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return TypedSource.fillE e.span (atomicOpE (.load f (addrOfE e) size (.const .seqCst) tmp) vt e.loc)
   | ty =>
     if e.cat == .lvalue then
-      requireLongDouble e.loc ty
+      -- (Only a `long double` type has something to check.)
+      if ty matches .float .longDouble | .complex .longDouble then requireLongDouble e.loc ty
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
       -- The value of a named constant of arithmetic or `nullptr_t` type (a
@@ -420,13 +421,18 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
         -- A constant whose folding had a free floating result: its
-        -- initialiser, left for the run (`FnCtx.freeConstants`).
-        if let some (n, p) := localMemberPath e then
-          if let some leaves := s.fn.bind (·.freeConstants[n]?) then
-            match leaves.find? (·.1 == p) with
-            | some (_, .mk node _ _ loc span) => return folded (.mk node vt .rvalue loc span)
-            | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
-        let n? : Option ExprNode := match namedConstantT s e with
+        -- initialiser, left for the run (`FnCtx.freeConstants`). (Looked
+        -- up only in a function that has one.)
+        if s.fn.any (!·.freeConstants.isEmpty) then
+          if let some (n, p) := localMemberPath e then
+            if let some leaves := s.fn.bind (·.freeConstants[n]?) then
+              match leaves.find? (·.1 == p) with
+              | some (_, .mk node _ _ loc span) => return folded (.mk node vt .rvalue loc span)
+              | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
+        -- (No named constant to look up, in almost every program, when
+        -- none is recorded.)
+        let noConstants := s.constants.isEmpty && s.fn.all (·.constants.isEmpty)
+        let n? : Option ExprNode := if noConstants then none else match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some (TypedSource.ExprNode.ofAst n)
@@ -511,16 +517,27 @@ def promotedKind? (s : State) (e : AExpr) : Option IntKind :=
   | some k => some k
   | none => (intKindOf? s e.ty.ty).map (promoteKind s.target)
 
+/-- Whether `t` is the integer type of kind `k`: `t.same (.int k)`
+(`CType.isIntOf_eq`), without making `.int k` (ledger 72). -/
+def _root_.LeanCFrontend.Ast.CType.isIntOf (t : CType) (k : IntKind) : Bool :=
+  match t with
+  | .int k' => k' == k
+  | _ => false
+
+theorem _root_.LeanCFrontend.Ast.CType.isIntOf_eq (t : CType) (k : IntKind) :
+    t.isIntOf k = t.same (.int k) := by
+  cases t <;> rfl
+
 /-- Integer promotion of an rvalue (C11 6.3.1.1p2). -/
 def promote (e : AExpr) : ElabM AExpr := do
   let s ← get
   if let some k := bitFieldPromotion s e then
-    if e.ty.ty.same (.int k) then return e
+    if e.ty.ty.isIntOf k then return e
     return conv .intPromotion e (intType k)
   match intKindOf? s e.ty.ty with
   | some k =>
     let p := promoteKind s.target k
-    if e.ty.ty.same (.int p) then return e
+    if e.ty.ty.isIntOf p then return e
     return conv .intPromotion e (intType p)
   | none => return e
 
@@ -880,7 +897,7 @@ def defaultArgPromote (e : AExpr) : ElabM AExpr := do
       -- GCC passes a value of a bit-field's type of its width
       -- (`IntKind.bits`) as one of the standard type that carries it.
       if p.isBits then return conv .defaultArgPromotion (← promote e) (intType p.carrier)
-      if e.ty.ty.same (.int p) then return e
+      if e.ty.ty.isIntOf p then return e
       return conv .defaultArgPromotion e (intType p)
     | none => return e
 
@@ -938,8 +955,9 @@ partial def findMember (id : CompositeId) (name : String) : ElabM (Option (List 
   let c ← getComposite id
   for h : i in [0:c.members.size] do
     let m := c.members[i]
-    if m.name == some name then return some [(id, i)]
-    if m.name.isNone then
+    match m.name with
+    | some n => if n == name then return some [(id, i)]
+    | none =>
       if let .composite cid := m.type.ty then
         if let some p ← findMember cid name then return some ((id, i) :: p)
   return none
