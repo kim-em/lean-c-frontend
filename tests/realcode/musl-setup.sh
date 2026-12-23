@@ -15,6 +15,14 @@
 #   x86_64 subdirectories replacing the generic ones of the same name.
 # musl_replaced M: the generic C files that the x86_64 files replace (not
 #   in libc.a, but elaborated all the same).
+# musl_unselected M: the C files of src/ that no MALLOC_DIR selects for
+#   libc.a: src/malloc/oldmalloc/*.c. musl's Makefile builds one malloc,
+#   src/malloc/$(MALLOC_DIR), mallocng by default, into libc.a; oldmalloc
+#   (MALLOC_DIR=oldmalloc) defines the same external symbols as mallocng
+#   (__libc_malloc_impl, __libc_realloc and __libc_free, which src/malloc's
+#   malloc, realloc and free call, aligned_alloc, malloc_usable_size and
+#   others), so it is elaborated, round-tripped and compiled, but not in
+#   libc.a.
 musl_gen() {
   local M=$1 gen=$2
   mkdir -p "$gen/obj/include/bits" "$gen/obj/src/internal" || return 1
@@ -42,10 +50,12 @@ musl_flags() {
               -Isrc/internal "-I$1/obj/include" -Iinclude)
 }
 
-# (musl_select M MODE: MODE `libc` or `replaced`.)
+# (musl_select M MODE: MODE `libc` or `replaced`; `unselected` is
+# musl_unselected's.)
 musl_select() {
   (cd "$1" && shopt -s nullglob && {
     local d f r base=() arch=()
+    [ "$2" = unselected ] && { printf '%s\n' src/malloc/oldmalloc/*.c; return; }
     for d in src/*/ src/malloc/mallocng/; do base+=("$d"*.c); arch+=("$d"x86_64/*.[csS]); done
     declare -A repl
     for f in "${arch[@]}"; do r=${f/\/x86_64\//\/}; repl[${r%.*}]=1; done
@@ -58,3 +68,4 @@ musl_select() {
 }
 musl_sources() { musl_select "$1" libc; }
 musl_replaced() { musl_select "$1" replaced; }
+musl_unselected() { musl_select "$1" unselected; }

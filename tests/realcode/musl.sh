@@ -24,7 +24,10 @@
 #    reasons account for (excluded.py), so that no exclusion hides
 #    another error.
 #    The generic C files that x86_64's replace go through the same checks
-#    (with the same exclusions), but are not part of either library.
+#    (with the same exclusions), but are not part of either library; so do
+#    the files of src/malloc/oldmalloc/, the malloc that musl's Makefile
+#    builds instead of mallocng with MALLOC_DIR=oldmalloc: libc.a has one
+#    malloc, and the two define the same external symbols.
 # 3. Two static libraries are built: the --emit=c one, from the objects of
 #    the --emit=c output, the excluded files compiled by GCC from the
 #    original, and the .s files assembled by GCC unchanged; and the
@@ -256,29 +259,38 @@ mapfile -t ssrc < <(printf '%s\n' "${all[@]}" | grep -v '\.c$')
 # The generic C files that the x86_64 files replace: elaborated and
 # compiled as the others, but not in libc.a.
 mapfile -t generic < <(musl_replaced "$M")
-# musl 1.2.5 for x86_64: 1315 C files and 30 assembly files, and 48
-# generic files they replace.
-if [ ${#csrc[@]} != 1315 ] || [ ${#ssrc[@]} != 30 ] || [ ${#generic[@]} != 48 ]; then
-  echo "FAIL musl: ${#csrc[@]} C and ${#ssrc[@]} assembly sources and ${#generic[@]} replaced ones (expected 1315, 30 and 48)"; exit 1
+# The other malloc, src/malloc/oldmalloc/*.c: elaborated and compiled as the
+# others, but not in libc.a, which has mallocng's __libc_malloc_impl,
+# __libc_free, aligned_alloc and the rest that oldmalloc defines too (musl
+# builds one MALLOC_DIR).
+mapfile -t unselected < <(musl_unselected "$M")
+# musl 1.2.5 for x86_64: 1315 C files and 30 assembly files, 48 generic
+# files they replace, and 3 of oldmalloc.
+if [ ${#csrc[@]} != 1315 ] || [ ${#ssrc[@]} != 30 ] || [ ${#generic[@]} != 48 ] || [ ${#unselected[@]} != 3 ]; then
+  echo "FAIL musl: ${#csrc[@]} C and ${#ssrc[@]} assembly sources, ${#generic[@]} replaced ones and ${#unselected[@]} of oldmalloc (expected 1315, 30, 48 and 3)"; exit 1
 fi
 
 # The exclusions: `FILE REASON[,REASON...]` lines (the reasons are defined in
 # the file).
 mapfile -t excluded < <(awk '!/^#/ && NF == 2 && $1 != "reason" { print $1 }' "$EXCL")
-declare -A is_src is_generic is_excl
+declare -A is_src is_generic is_unsel is_excl
 for f in "${csrc[@]}"; do is_src[$f]=1; done
 for f in "${generic[@]}"; do is_generic[$f]=1; done
+for f in "${unselected[@]}"; do is_unsel[$f]=1; done
 for f in "${excluded[@]}"; do
   is_excl[$f]=1
-  [ -n "${is_src[$f]:-}${is_generic[$f]:-}" ] || { echo "FAIL musl: excluded file $f is not a source"; fail=1; }
+  [ -n "${is_src[$f]:-}${is_generic[$f]:-}${is_unsel[$f]:-}" ] || { echo "FAIL musl: excluded file $f is not a source"; fail=1; }
 done
-included=(); excl_libc=(); generic_in=()
+included=(); excl_libc=(); generic_in=(); unsel_in=()
 for f in "${csrc[@]}"; do if [ -n "${is_excl[$f]:-}" ]; then excl_libc+=("$f"); else included+=("$f"); fi; done
 for f in "${generic[@]}"; do [ -n "${is_excl[$f]:-}" ] || generic_in+=("$f"); done
+for f in "${unselected[@]}"; do [ -n "${is_excl[$f]:-}" ] || unsel_in+=("$f"); done
 o="$work/musl"
 mkdir -p "$o/ref"
 
-units musl "$M" "$o" c99 lib "${flags[@]}" -- "${included[@]}"
+# (oldmalloc's objects are made, in $o/src/malloc/oldmalloc, but only
+# included's go into libc.a, below.)
+units musl "$M" "$o" c99 lib "${flags[@]}" -- "${included[@]}" "${unsel_in[@]}"
 musl_ok=$units_ok
 units musl-crt "$M" "$o" c99 lib "${flags[@]}" -DCRT -- crt/crt1.c
 [ $units_ok = 1 ] || musl_ok=0
