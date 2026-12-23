@@ -2847,6 +2847,162 @@ partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : A
   let r ← directDecl H t dd site pre.2 ownDef
   return r.addNoreturns onDecl
 
+/-- `directDecl` for a parenthesised declarator (`ai`, `pas` and `dp` from
+its `DirectPre.paren`), out of line as the rarer case (ledger 72). -/
+@[noinline] partial def directDeclParen (H : Hooks) (t : QualType) (l : Loc) (d : Declarator)
+    (site : AttrSite) (ai : AttrInfo) (pas : Array AttrInfo) (dp : DirectPre) (ownDef : Bool) :
+    ElabM Declared := do
+  -- The parentheses, which only group the declarator: the type does not
+  -- keep them (`TypedSource.WrittenPart.parens`, #524).
+  keepWritten (.parens #[.ofPair l.first l.last])
+  -- A `mode` at the start of a parenthesised declarator applies to the
+  -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
+  -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
+  -- [2]))` is 2; #351 review).
+  let t ← applyMode t ai.modes
+  -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
+  -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
+  let t ← applyMayAlias t ai.mayAlias
+  -- An `aligned` there (#543; GCC 14 and 11, black-box tests) applies to
+  -- the declared entity when the parentheses hold just its name
+  -- (`int (__attribute__((aligned(32))) x);`, also in more parentheses),
+  -- but not to a function, which GCC leaves as it was (`void
+  -- (__attribute__((aligned(32))) g)(void);` gives `__alignof__ (g)` 1, and
+  -- an `aligned (4)` elsewhere on it 4); otherwise it applies to the type
+  -- the declarator derives from, as a typedef's does (`parenAlignedType`:
+  -- `int (__attribute__((aligned(32))) *p)` is a pointer to an `int`
+  -- aligned to 32, `__alignof__ (p)` 8).
+  let named := match d with | .mk ptrs dd' => ptrs.isEmpty && isDirectName dd'
+  let (t, ai) ← if named then
+      if t.ty matches .function _ then pure (t, { ai with aligned := none, lastAligned := none })
+      else pure (t, ai)
+    else match ai.lastAligned with
+      | some al => pure (← parenAlignedType t al l.pos, { ai with aligned := none, lastAligned := none })
+      | none => pure (t, ai)
+  let r ← declaratorWith H t d site (pas, dp) ownDef
+  if startsWithPointer d then
+    -- The attributes there appertain to a type: GCC ignores those of a
+    -- declaration, with a warning (`int (__attribute__((weak)) *p);`
+    -- declares a `p` that is not weak; #543). Before a function or an
+    -- array declarator they apply to the declaration (`void
+    -- (__attribute__((weak)) g(void));` declares a weak `g`).
+    warnDeclAttrsOnType ai l.pos
+    warnTypeNoreturns ai.noreturns
+    return r
+  let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
+  if (match d with | .mk _ dd' => hasSuffixAttrs dd') then
+    warnTypeNoreturns ai.noreturns
+    return r
+  return r.addNoreturns ai.noreturns
+
+/-- `directDecl` for an array declarator (`innerPre`, `sizeX` and `arrAttrs`
+from its `DirectPre.array`), out of line as the rarer case (ledger 72). -/
+@[noinline] partial def directDeclArray (H : Hooks) (t : QualType) (l : Loc) (inner : DirectDecl)
+    (qs : Array TypeQual) (isStatic : Bool) (size : ArraySize) (site : AttrSite)
+    (innerPre : DirectPre) (sizeX : Option AExpr) (arrAttrs : AttrInfo) (ownDef : Bool) :
+    ElabM Declared := do
+  -- Attributes after the brackets appertain to the array type.
+  warnTypeNoreturns arrAttrs.noreturns
+  if arrAttrs.aligned.isSome then
+    fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
+  if let some p := arrAttrs.mayAlias then
+    fail p "unsupported.attribute" "attribute 'may_alias' on an array type is not supported"
+  let pos := l.pos
+  match t.ty with
+  | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
+  | .atomic base _ al =>
+    -- GCC lays out an array of an atomic structure or union whose atomic
+    -- type is more aligned than the non-atomic one with the non-atomic
+    -- alignment (its elements are then not aligned as their type), and
+    -- differently by version for a typedef'd element type.
+    if ((← layoutOf? base).map (·.align)).getD al < al then
+      fail pos "unsupported.atomic-array-alignment"
+        "an array of an atomic type more aligned than its non-atomic type is not supported"
+  | _ => pure ()
+  match ← qualLayoutOf? t with
+  | none =>
+    if !t.ty.isVLA then
+      fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+  | some l =>
+    -- Only an aligned typedef can make the size not a multiple of the
+    -- alignment; GCC rejects arrays of it.
+    if l.size > 0 && l.align > l.size then
+      fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
+    if l.size % l.align != 0 then
+      fail pos "decl.array-alignment" "size of array element is not a multiple of its alignment"
+  -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
+  -- containing one) is not an array element; GNU C allows it.
+  if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then
+    error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
+  let len ← match size with
+    | .none => pure ArrayLen.incomplete
+    | .star sl =>
+      profileCheck pos .vla "[*]"
+      modify fun s => { s with starUses := s.starUses.push pos }
+      -- `[*]` only in a function prototype (6.7.6.2p4).
+      if (← currentScopeKind) != .prototype then
+        fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
+      -- The `*` as written, which the adjustment of a parameter's own
+      -- array drops (`TypedSource.WrittenPart.star`, #514).
+      keepWritten (.star sl.pos (.ofPair sl.first sl.last))
+      pure ArrayLen.unspecified
+    | .expr _ =>
+      let x ← match sizeX with
+        | some x => pure x
+        | none => fail pos "internal.declarator" "internal error: an array size not typed"
+      if !x.ty.ty.isInteger then
+        fail pos "decl.array-size-type" "size of array has non-integer type"
+      let s ← get
+      match (evalIntConstExpr s x.toAstConst).run false with
+      | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
+      | .ok (_, true) =>
+        -- GCC does not treat a size whose evaluation overflows as an
+        -- integer constant expression: the array is variably modified,
+        -- an error at file scope.
+        fail pos "decl.array-size-overflow"
+          "integer overflow in the array size, so it is not an integer constant expression"
+      | .ok (v, false) =>
+        -- The size gives its value only (`dropped`).
+        dropped x
+        recordFold x v
+        keepConst .arrayBound x v
+        if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
+        if v == 0 && !(← gnuOk pos) then
+          error pos "decl.array-size-zero" "zero-size array"
+        pure (ArrayLen.fixed v.toNat)
+      | .error _ => variableBound x pos
+  -- A variable length array declarator as written, which the type does
+  -- not keep (a parameter's is adjusted to a pointer), with its span
+  -- (`TypedSource.WrittenPart.vlaDeclarator`, #530).
+  match len with
+  | .variable u => keepWritten (.vlaDeclarator (some u) l.pos (.ofPair l.first l.last))
+  | .unspecified => keepWritten (.vlaDeclarator none l.pos (.ofPair l.first l.last))
+  | _ => pure ()
+  -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
+  -- limit), so neither may an array type.
+  if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then
+    let tg ← target
+    if n * el.size > tg.intMax tg.ptrdiffT then
+      fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+  -- Nor may its length, when the element is a variable length array
+  -- (GCC: "size of array is too large"), so that the length, which a
+  -- parameter declared as an array keeps (`Ast.OuterBound`), is a
+  -- constant `--emit=c` can print.
+  if let .fixed n := len then
+    let tg ← target
+    if n > tg.intMax tg.ptrdiffT then
+      fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+  let (aq, aa) := quals qs
+  let outer := isDirectName inner
+  if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
+    error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
+  let a := CType.array t len
+  recordArray t len a rfl
+  let r ← directDecl H (.ofType a) inner site innerPre ownDef
+  return if outer then
+    { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
+  else r
+
 partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite)
     (pre : DirectPre) (ownDef : Bool := false) : ElabM Declared := do
   match dd, pre with
@@ -2854,150 +3010,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     return { name := some (n, l.pos), type := t, attrs := ai, nameNoreturns := ai.noreturns.size }
   | .abstract, _ => return { name := none, type := t }
   | .paren l _ d, .paren ai pas dp =>
-    -- The parentheses, which only group the declarator: the type does not
-    -- keep them (`TypedSource.WrittenPart.parens`, #524).
-    keepWritten (.parens #[.ofPair l.first l.last])
-    -- A `mode` at the start of a parenthesised declarator applies to the
-    -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
-    -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
-    -- [2]))` is 2; #351 review).
-    let t ← applyMode t ai.modes
-    -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
-    -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
-    let t ← applyMayAlias t ai.mayAlias
-    -- An `aligned` there (#543; GCC 14 and 11, black-box tests) applies to
-    -- the declared entity when the parentheses hold just its name
-    -- (`int (__attribute__((aligned(32))) x);`, also in more parentheses),
-    -- but not to a function, which GCC leaves as it was (`void
-    -- (__attribute__((aligned(32))) g)(void);` gives `__alignof__ (g)` 1, and
-    -- an `aligned (4)` elsewhere on it 4); otherwise it applies to the type
-    -- the declarator derives from, as a typedef's does (`parenAlignedType`:
-    -- `int (__attribute__((aligned(32))) *p)` is a pointer to an `int`
-    -- aligned to 32, `__alignof__ (p)` 8).
-    let named := match d with | .mk ptrs dd' => ptrs.isEmpty && isDirectName dd'
-    let (t, ai) ← if named then
-        if t.ty matches .function _ then pure (t, { ai with aligned := none, lastAligned := none })
-        else pure (t, ai)
-      else match ai.lastAligned with
-        | some al => pure (← parenAlignedType t al l.pos, { ai with aligned := none, lastAligned := none })
-        | none => pure (t, ai)
-    let r ← declaratorWith H t d site (pas, dp) ownDef
-    if startsWithPointer d then
-      -- The attributes there appertain to a type: GCC ignores those of a
-      -- declaration, with a warning (`int (__attribute__((weak)) *p);`
-      -- declares a `p` that is not weak; #543). Before a function or an
-      -- array declarator they apply to the declaration (`void
-      -- (__attribute__((weak)) g(void));` declares a weak `g`).
-      warnDeclAttrsOnType ai l.pos
-      warnTypeNoreturns ai.noreturns
-      return r
-    let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
-    if (match d with | .mk _ dd' => hasSuffixAttrs dd') then
-      warnTypeNoreturns ai.noreturns
-      return r
-    return r.addNoreturns ai.noreturns
+    directDeclParen H t l d site ai pas dp ownDef
   | .array l inner qs isStatic size _, .array innerPre sizeX arrAttrs =>
-    -- Attributes after the brackets appertain to the array type.
-    warnTypeNoreturns arrAttrs.noreturns
-    if arrAttrs.aligned.isSome then
-      fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
-    if let some p := arrAttrs.mayAlias then
-      fail p "unsupported.attribute" "attribute 'may_alias' on an array type is not supported"
-    let pos := l.pos
-    match t.ty with
-    | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
-    | .atomic base _ al =>
-      -- GCC lays out an array of an atomic structure or union whose atomic
-      -- type is more aligned than the non-atomic one with the non-atomic
-      -- alignment (its elements are then not aligned as their type), and
-      -- differently by version for a typedef'd element type.
-      if ((← layoutOf? base).map (·.align)).getD al < al then
-        fail pos "unsupported.atomic-array-alignment"
-          "an array of an atomic type more aligned than its non-atomic type is not supported"
-    | _ => pure ()
-    match ← qualLayoutOf? t with
-    | none =>
-      if !t.ty.isVLA then
-        fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
-    | some l =>
-      -- Only an aligned typedef can make the size not a multiple of the
-      -- alignment; GCC rejects arrays of it.
-      if l.size > 0 && l.align > l.size then
-        fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
-      if l.size % l.align != 0 then
-        fail pos "decl.array-alignment" "size of array element is not a multiple of its alignment"
-    -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
-    -- containing one) is not an array element; GNU C allows it.
-    if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then
-      error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
-    let len ← match size with
-      | .none => pure ArrayLen.incomplete
-      | .star sl =>
-        profileCheck pos .vla "[*]"
-        modify fun s => { s with starUses := s.starUses.push pos }
-        -- `[*]` only in a function prototype (6.7.6.2p4).
-        if (← currentScopeKind) != .prototype then
-          fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
-        -- The `*` as written, which the adjustment of a parameter's own
-        -- array drops (`TypedSource.WrittenPart.star`, #514).
-        keepWritten (.star sl.pos (.ofPair sl.first sl.last))
-        pure ArrayLen.unspecified
-      | .expr _ =>
-        let x ← match sizeX with
-          | some x => pure x
-          | none => fail pos "internal.declarator" "internal error: an array size not typed"
-        if !x.ty.ty.isInteger then
-          fail pos "decl.array-size-type" "size of array has non-integer type"
-        let s ← get
-        match (evalIntConstExpr s x.toAstConst).run false with
-        | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
-        | .ok (_, true) =>
-          -- GCC does not treat a size whose evaluation overflows as an
-          -- integer constant expression: the array is variably modified,
-          -- an error at file scope.
-          fail pos "decl.array-size-overflow"
-            "integer overflow in the array size, so it is not an integer constant expression"
-        | .ok (v, false) =>
-          -- The size gives its value only (`dropped`).
-          dropped x
-          recordFold x v
-          keepConst .arrayBound x v
-          if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
-          if v == 0 && !(← gnuOk pos) then
-            error pos "decl.array-size-zero" "zero-size array"
-          pure (ArrayLen.fixed v.toNat)
-        | .error _ => variableBound x pos
-    -- A variable length array declarator as written, which the type does
-    -- not keep (a parameter's is adjusted to a pointer), with its span
-    -- (`TypedSource.WrittenPart.vlaDeclarator`, #530).
-    match len with
-    | .variable u => keepWritten (.vlaDeclarator (some u) l.pos (.ofPair l.first l.last))
-    | .unspecified => keepWritten (.vlaDeclarator none l.pos (.ofPair l.first l.last))
-    | _ => pure ()
-    -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
-    -- limit), so neither may an array type.
-    if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then
-      let tg ← target
-      if n * el.size > tg.intMax tg.ptrdiffT then
-        fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
-    -- Nor may its length, when the element is a variable length array
-    -- (GCC: "size of array is too large"), so that the length, which a
-    -- parameter declared as an array keeps (`Ast.OuterBound`), is a
-    -- constant `--emit=c` can print.
-    if let .fixed n := len then
-      let tg ← target
-      if n > tg.intMax tg.ptrdiffT then
-        fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
-    let (aq, aa) := quals qs
-    let outer := isDirectName inner
-    if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
-      error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
-    let a := CType.array t len
-    recordArray t len a rfl
-    let r ← directDecl H (.ofType a) inner site innerPre ownDef
-    return if outer then
-      { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
-    else r
+    directDeclArray H t l inner qs isStatic size site innerPre sizeX arrAttrs ownDef
   | .func l inner ps _, .func innerPre ai =>
     let pos := l.pos
     match t.ty with
