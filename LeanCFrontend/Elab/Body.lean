@@ -243,14 +243,14 @@ def libCallE (n name : String) (ft : FunType) (xs : Array AExpr) (pos : SrcPos) 
 declarators it elaborates (`variableBound`), in order. -/
 def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) := do
   let saved := (← get).pendingBounds
-  modify fun s => { s with pendingBounds := #[] }
+  modify (·.setPendingBounds #[])
   try
     let r ← x
     let bs := (← get).pendingBounds
-    modify fun s => { s with pendingBounds := saved }
+    modify (·.setPendingBounds saved)
     return (r, bs)
   catch e =>
-    modify fun s => { s with pendingBounds := saved }
+    modify (·.setPendingBounds saved)
     throw e
 
 

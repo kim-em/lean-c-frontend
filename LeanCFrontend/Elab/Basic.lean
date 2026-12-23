@@ -997,6 +997,8 @@ decrement for each of the state's fields, which is most of the code of
 small hot functions (ledger 72). A setter updates the state in place. -/
 
 @[noinline] def State.setPragmas (s : State) (v : Array Ast.Pragma) : State := { s with pragmas := v }
+@[noinline] def State.setPendingBounds (s : State) (v : Array (String × TypedSource.Expr × SrcPos)) : State :=
+  { s with pendingBounds := v }
 @[noinline] def State.setPendingDeprecation (s : State) (v : Option (String × SrcPos × Option (Option String))) :
     State := { s with pendingDeprecation := v }
 
@@ -1163,7 +1165,7 @@ def checkDeprecatedMember (id : Nat) (name : String) (pos : SrcPos) : ElabM Unit
 /-! ## Elaboration profiles -/
 
 /-- Whether the elaboration profile rejects `f`. -/
-def rejects (f : ProfileFeature) : ElabM Bool := return (← get).opts.profile.rejects f
+@[inline] def rejects (f : ProfileFeature) : ElabM Bool := return (← get).opts.profile.rejects f
 
 /-- Report a use of the rejected class `f` at `pos` (`profile.NAME`), once per
 class in each system header. -/
@@ -1196,7 +1198,7 @@ def failUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : Elab
   fail pos id msg
 
 /-- Whether `pos` is in a system header. -/
-def inSystemHeader (pos : SrcPos) : ElabM Bool := return (← get).systemFiles.contains pos.file
+@[inline] def inSystemHeader (pos : SrcPos) : ElabM Bool := return (← get).systemFiles.contains pos.file
 
 /-- Reject an assembler name (asm label) written at `pos` on a declaration
 if the profile rejects `asm-label` (`ProfileFeature.asmLabel`), unless the
@@ -1522,10 +1524,10 @@ that each change the action makes to an array the state holds copies it
 unit with many `sizeof` type names, #524). -/
 @[noinline] def vmSizeCount : ElabM Nat := return (← get).vmSizeExprs
 
-def target : ElabM Target := return (← get).target
-def dialect : ElabM Dialect := return (← get).dialect
-def isC23 : ElabM Bool := return (← get).dialect.std == .c23
-def isGnu : ElabM Bool := return (← get).dialect.gnu
+@[inline] def target : ElabM Target := return (← get).target
+@[inline] def dialect : ElabM Dialect := return (← get).dialect
+@[inline] def isC23 : ElabM Bool := return (← get).dialect.std == .c23
+@[inline] def isGnu : ElabM Bool := return (← get).dialect.gnu
 
 /-- Record the use of the global or function whose key (`linkKey`) is `k`
 (`noteUse`). -/
@@ -1649,21 +1651,21 @@ def withScope (k : ScopeKind) (x : ElabM α) (block : Nat := 0) : ElabM α := do
     popScopesTo (n - 1)
     throw e
 
-def atFileScope : ElabM Bool := return (← get).scopes.size == 1
+@[inline] def atFileScope : ElabM Bool := return (← get).scopes.size == 1
 
 /-- Whether some open scope is a block: what is declared now is inside a
 function body. -/
 def inFunctionScope : ElabM Bool := return (← get).scopes.any (·.kind == .block)
 
-def currentScopeKind : ElabM ScopeKind := do
+@[inline] def currentScopeKind : ElabM ScopeKind := do
   let s ← get
   return (s.scopes.back?.map (·.kind)).getD .file
 
-def lookupOrdinary (name : String) : ElabM (Option OrdBinding) :=
+@[inline] def lookupOrdinary (name : String) : ElabM (Option OrdBinding) :=
   return (← get).ordinary.find? name
 
 /-- The binding of `name` in the innermost scope only. -/
-def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
+@[inline] def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
   let s ← get
   return s.ordinary.findAt? (s.scopes.size - 1) name
 
@@ -1758,7 +1760,7 @@ def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :
       { sc with ordinaryNames := sc.ordinaryNames.push name } }
     else s
 
-def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
+@[inline] def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
   bindOrdinaryIn ((← get).scopes.size - 1) name b
 
 def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit :=
@@ -1914,7 +1916,7 @@ def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
 
 /-! ## Function context -/
 
-def getFn : ElabM (Option FnCtx) := return (← get).fn
+@[inline] def getFn : ElabM (Option FnCtx) := return (← get).fn
 
 def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
   modify fun s => { s with fn := s.fn.map f }
@@ -2328,7 +2330,7 @@ def withoutInitFlex {α} (x : ElabM α) : ElabM α := do
 
 /-! ## Tables -/
 
-def getComposite (id : CompositeId) : ElabM Composite := do
+@[inline] def getComposite (id : CompositeId) : ElabM Composite := do
   return (← get).composites[id]!
 
 /-- Replace a composite-table entry, keeping where it was declared. -/
@@ -2570,7 +2572,7 @@ alignment the target gives it. `none` for an incomplete base. -/
 def atomicOf? (s : State) (base : CType) : Option CType :=
   (typeLayout s base).map fun l => .atomic base l.size (s.target.atomicAlign l.size l.align)
 
-def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
+@[inline] def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
 
 /-- Record the array type `c` a declarator forms, `.array e len`, in the
 memo of array types (`State.chains`), from its element's entry: constant
@@ -2582,7 +2584,7 @@ def recordArray (e : QualType) (len : ArrayLen) (c : CType) (hc : c = .array e l
     { s with chains := TypeMemo.ChainMemo.record M e len c hc }
 
 /-- `qualLayout` in the current state. -/
-def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
+@[inline] def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
 
 /-- Whether `t` is complete in `s`: `(typeLayout s t).isSome`
 (`State.complete_eq`), without making the layout for the types whose
@@ -2604,7 +2606,7 @@ theorem State.complete_eq (s : State) (t : CType) : s.complete t = (typeLayout s
     | rfl
     | (split <;> simp_all <;> split <;> simp_all)
 
-def isComplete (t : CType) : ElabM Bool := return (← get).complete t
+@[inline] def isComplete (t : CType) : ElabM Bool := return (← get).complete t
 
 /-- Whether a type is a structure with a flexible array member, or a union
 with such a member (through unions). Each composite's answer is computed
@@ -2782,7 +2784,7 @@ def intTypeC : IntKind → QualType
 @[csimp] theorem intType_eq_intTypeC : @intType = @intTypeC := by
   funext k; cases k <;> rfl
 
-def sizeTType : ElabM QualType := return intType (← target).sizeT
+@[inline] def sizeTType : ElabM QualType := return intType (← target).sizeT
 
 /-- The integer promotion of an integer kind (C11 6.3.1.1p2). -/
 def promoteKind (t : Target) (k : IntKind) : IntKind :=
