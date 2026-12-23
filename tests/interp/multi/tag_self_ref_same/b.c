@@ -1,0 +1,12 @@
+struct N { int v; struct N *next; };
+struct L { struct N *head; long n; };
+struct P;
+struct Q { struct P *p; int w; };
+struct P { struct Q *q; int v; };
+static struct N n3 = {5, 0};
+static struct N n2 = {4, &n3};
+static struct N n1 = {1, &n2};
+struct L list = {&n1, 2};
+extern struct P pp;
+static struct Q qq = {&pp, 5};
+struct P pp = {&qq, 2};

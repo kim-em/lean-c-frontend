@@ -54,9 +54,14 @@ compiler core links objects itself.
 - The composite and enum tables are merged (`linkTables`). A complete
   structure or union of a later unit is identified with an earlier unit's
   entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
-  both untagged), and the same members, of the same types, at the same
-  offsets; a composite contained by value is compared with its members,
-  one reached through a pointer by its tag. Whether a union is transparent
+  both untagged), and the same members, of compatible types, at the same
+  offsets, recursively: a composite contained by value or reached through
+  a pointer is compared with its members, unless it is tagged and
+  incomplete in one of the units, when its tag suffices (`crossCompat`,
+  which assumes a pair of composites met again compatible, so that a
+  structure with a pointer to itself is compared once; `compositeKey`
+  first narrows the candidates, comparing those reached through pointers
+  by their tags only). Whether a union is transparent
   (GCC's `transparent_union`) does not take part: it changes how arguments
   convert in the units that declare it so, not the type (GCC links such
   units, with `-flto -Werror=lto-type-mismatch` too), and the linked union is
@@ -306,11 +311,14 @@ def fixAtomics (p : Program) : Program :=
 
 def qualKey (q : QualType) : String := s!"{q.quals.const}{q.quals.volatile}{q.quals.restrict}"
 
-/-- A key for the compatibility of types across units (C11 6.2.7p1): a
-composite contained by value is compared with its members, recursively; one
-reached through a pointer by its tag (it may be incomplete in one unit), or
-by its members when it is untagged. An enum is compared by its tag (or
-values) and compatible type. -/
+/-- A key for the compatibility of types across units (C11 6.2.7p1), which
+equal compatible types have: a composite contained by value is compared
+with its members, recursively; one reached through a pointer by its tag (it
+may be incomplete in one unit), or by its members when it is untagged. An
+enum is compared by its tag (or values) and compatible type. Two complete
+composites reached through pointers may have the same tag and different
+members, so `linkTables` checks the candidates of the same key with
+`crossCompat`. -/
 partial def typeKey (p : Program) (visiting : List Nat) (byValue : Bool) : CType → String
   | .pointer q => s!"*{qualKey q}{typeKey p visiting false q.ty}"
   | .array e n => s!"[{reprStr n}]{qualKey e}{typeKey p visiting byValue e.ty}"
@@ -342,6 +350,79 @@ def compositeKey (p : Program) (id : Nat) : String :=
   match p.composites[id]? with
   | some c => s!"{c.isUnion}|{c.tag.getD ""}|" ++ typeKey.membersKey p [id] c
   | none => ""
+
+/-- The pairs of composites of two units (by the pair of units) whose
+compatibility (`crossCompat`) is settled: those found compatible, and those
+found incompatible. -/
+structure CompatMemo where
+  proven : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
+  failed : Std.HashSet (Nat × Nat × Nat × Nat) := {}
+
+/-- The compatibility of types of two different units `pu` and `pv` (C11
+6.2.7p1), the check that `compositeKey`'s key only approximates: two
+structures or unions of the same kind and tag (or both untagged) whose
+members, in order, have the same names, offsets, widths and qualifiers and
+compatible types, those reached through pointers included; a tagged one
+incomplete in either unit is compatible with any of its tag. The check is
+coinductive: a pair of composites met again while it is being compared
+(a structure with a pointer to itself) is assumed compatible (`assumed`),
+so that a recursive type terminates; the check of a pair succeeds when no
+mismatch is found under those assumptions, which then all hold. A pair of
+`known` (`crossCompatMemo`: proven compatible already) is not compared
+again. -/
+partial def crossCompat (pu pv : Program) (known : Std.HashSet (Nat × Nat)) (a b : CType) : StateM (Std.HashSet (Nat × Nat)) Bool :=
+  match a, b with
+  | .pointer q, .pointer q' => if qualKey q != qualKey q' then pure false else crossCompat pu pv known q.ty q'.ty
+  | .array e n, .array e' n' =>
+    if reprStr n != reprStr n' || qualKey e != qualKey e' then pure false else crossCompat pu pv known e.ty e'.ty
+  | .function (.mk r ps v pr), .function (.mk r' ps' v' pr') => do
+    if ps.length != ps'.length || v != v' || pr != pr' then return false
+    if !(← crossCompat pu pv known r.ty r'.ty) then return false
+    for (x, y) in ps.zip ps' do
+      if !(← crossCompat pu pv known x.ty y.ty) then return false
+    return true
+  | .composite i, .composite j => do
+    let (some c, some d) := (pu.composites[i]?, pv.composites[j]?) | return false
+    if c.isUnion != d.isUnion || c.tag != d.tag then return false
+    if c.tag.isSome && (!c.complete || !d.complete) then return true
+    if known.contains (i, j) || (← get).contains (i, j) then return true
+    modify (·.insert (i, j))
+    if c.size != d.size || c.align != d.align || c.members.size != d.members.size then return false
+    for (m, n) in c.members.zip d.members do
+      if m.name != n.name || qualKey m.type != qualKey n.type || m.offset != n.offset ||
+          m.bitField.map (·.width) != n.bitField.map (·.width) then return false
+      if !(← crossCompat pu pv known m.type.ty n.type.ty) then return false
+    return true
+  | .enum i, .enum j =>
+    let k (p : Program) (id : Nat) : String := match p.enums[id]? with
+      | some e => e.tag.getD (reprStr e.enumerators)
+      | none => "?"
+    pure (k pu i == k pv j)
+  | .atomic x _ _, .atomic y _ _ => crossCompat pu pv known x y
+  | .pointer _, _ | .array .., _ | .function _, _ | .composite _, _ | .enum _, _ | .atomic .., _ => pure false
+  | _, .pointer _ | _, .array .. | _, .function _ | _, .composite _ | _, .enum _ | _, .atomic .. => pure false
+  | x, y => pure (reprStr x == reprStr y)
+
+/-- Whether composite `i` of unit `u` and composite `j` of unit `v` are
+compatible (`crossCompat`), through the memo of the pairs already settled.
+The check starts from the pairs of the two units already proven compatible,
+so that no pair is compared twice in the link; on success every pair
+assumed along the way is compatible too, and on failure the pair is not. -/
+def crossCompatMemo (units : Array Program) (memo : CompatMemo) (u i v j : Nat) : Bool × CompatMemo :=
+  let ⟨proven, failed⟩ := memo
+  let known := (proven[(u, v)]?).getD {}
+  if known.contains (i, j) then (true, ⟨proven, failed⟩)
+  else if failed.contains (u, i, v, j) then (false, ⟨proven, failed⟩)
+  else
+    match units[u]?, units[v]? with
+    | some pu, some pv =>
+      let (ok, assumed) := (crossCompat pu pv known (.composite i) (.composite j)).run {}
+      if ok then
+        -- (Erased first, so that `known` is extended in place.)
+        let proven := proven.erase (u, v)
+        (true, ⟨proven.insert (u, v) (assumed.fold (·.insert ·) known), failed⟩)
+      else (false, ⟨proven, failed.insert (u, i, v, j)⟩)
+    | _, _ => (false, ⟨proven, failed⟩)
 
 /-- The key of an enum with its enumerators. -/
 def enumKey (e : EnumInfo) : String :=
@@ -392,6 +473,9 @@ def linkTables (units : Array Program) :
   let mut cslots : Array (Array Slot) := #[]
   let mut csrc : Array (Nat × Nat) := #[(0, 0)]
   let mut byKey : Std.HashMap String (Array Nat) := {}
+  -- The units' definitions that share each entry, as (unit, entry).
+  let mut sharers : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  let mut memo : CompatMemo := {}
   let mut esrc : Array (Nat × Nat) := #[]
   let mut eslots : Array (Array Slot) := #[]
   let mut ebyKey : Std.HashMap String (Array Nat) := {}
@@ -404,14 +488,28 @@ def linkTables (units : Array Program) :
       let c := p.composites[i]!
       if !c.complete && c.tag.isSome && !c.inFunction then slots := slots.push .pending; continue
       let key := compositeKey p i
-      let reuse := if c.inFunction || !c.complete then none
-        else ((byKey[key]?).getD #[]).find? (!claimed.contains ·)
+      -- The first unclaimed entry of the same key whose every definition
+      -- so far is compatible with this one (`crossCompat`: the key compares
+      -- the composites reached through pointers by their tags only).
+      let mut reuse := none
+      if !c.inFunction && c.complete then
+        for g in (byKey[key]?).getD #[] do
+          if claimed.contains g then continue
+          let mut ok := true
+          for (v, j) in (sharers[g]?).getD #[] do
+            let (r, m) := crossCompatMemo units memo v j u i
+            memo := m
+            if !r then ok := false; break
+          if ok then reuse := some g; break
       match reuse with
-      | some g => claimed := claimed.insert g; slots := slots.push (.shared g)
+      | some g =>
+        claimed := claimed.insert g; slots := slots.push (.shared g)
+        sharers := sharers.insert g (((sharers[g]?).getD #[]).push (u, i))
       | none =>
         let g := csrc.size
         csrc := csrc.push (u, i)
         slots := slots.push (.fresh g)
+        sharers := sharers.insert g #[(u, i)]
         if c.complete && !c.inFunction then newKeys := newKeys.push (key, g)
     -- A unit's own entries become candidates for later units only.
     for (k, g) in newKeys do byKey := byKey.insert k (((byKey[k]?).getD #[]).push g)
