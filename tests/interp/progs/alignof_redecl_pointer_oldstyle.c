@@ -46,7 +46,7 @@ static long g3() { return 1; }
 static long *g4(int);
 static L *g4(x) int x; { return x ? &xx : 0; }
 
-void k(void) { struct __attribute__((hot(({ extern long x; 1; })))) T *t; (void)t; }
+void k(void) { struct __attribute__((hot(({ extern long x; 1; })))) T *t = 0; (void)t; }
 long x = 5;
 
 int main(void) {

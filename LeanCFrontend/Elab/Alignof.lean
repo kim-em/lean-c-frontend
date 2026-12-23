@@ -271,76 +271,308 @@ partial def gccEffects (st : State) (e : AExpr) : Option Bool :=
       | none => none
   | _ => some true
 
+/-- The width and signedness of the integer type `t` on the target (an
+enumerated type's are those of its compatible type), if it is one, but for
+the type of a bit-field of a width no standard type has. -/
+def intInfo? (s : State) (t : CType) : Option (Nat × Bool) :=
+  match intKindOf? s t with
+  | some (.bits ..) | none => none
+  | some k => some (s.target.intWidth k, s.target.isSigned k)
+
+/-- Whether `t` is an unsigned integer type as wide as a pointer
+(`unsigned long`, `unsigned long long`, `size_t`): the type GCC computes
+the offset of a pointer addition in, which it does not convert. -/
+def sizeLike? (s : State) (t : CType) : Option Bool :=
+  (intInfo? s t).map fun (w, sg) => !sg && w == 8 * s.target.pointer.size
+
+/-- The integer conversions at the top of `e` (through parentheses and
+`_Generic` selections), from the innermost, each as its kind and the types
+of its operand and its result, and the expression below them. -/
+partial def intConvs (e : AExpr) (acc : List (ConvKind × CType × CType) := []) :
+    List (ConvKind × CType × CType) × AExpr :=
+  let e := (stripParens e).unparen
+  match e.rawNode with
+  | .conv k x _ _ _ =>
+    if !(k matches .lvalue) && x.ty.ty.isInteger && e.ty.ty.isInteger then
+      intConvs x ((k, x.ty.ty, e.ty.ty) :: acc)
+    else (acc, e)
+  | _ => (acc, e)
+
+/-- Whether every side effect of the integer expression `e`, as GCC counts
+them, is one no folding of GCC moves out of it (`offsetHoists`): the value of
+an object, an increment, a compound assignment, a call, a statement
+expression, `sizeof` of a variable length array, and integer conversions,
+arithmetic and comparisons of these, with no operand of the arithmetic an
+integer constant expression of value 0 (`i++ * 2`, not `i++ * 0`); not a
+comma expression, an assignment or a conditional. -/
+partial def offsetInert (st : State) (e : AExpr) : Bool :=
+  if !hasSideEffects e (gcc := true) then true else
+  let ice (x : AExpr) : Option Int := ((evalIntConstExpr st x.toAstConst).run false).toOption.map (·.1)
+  match (stripParens e).unparen.rawNode with
+  | .conv .lvalue .. | .incDec .. | .compoundAssign .. | .call .. | .stmtExpr .. | .stmtExprValue ..
+  | .vlaSizeof .. | .vlaSizeofExpr .. => true
+  | .conv _ x _ _ _ | .unary _ _ x => x.ty.ty.isInteger && offsetInert st x
+  | .arith _ _ a b _ => ice a != some 0 && ice b != some 0 && offsetInert st a && offsetInert st b
+  | .cmp _ _ a b _ | .logAnd a b => offsetInert st a && offsetInert st b
+  | _ => false
+
+/-- Whether the integer expression `e` has no conditional and no logical
+operator, through conversions and arithmetic (`offsetHoists`). -/
+partial def shortCircuitFree (e : AExpr) : Bool :=
+  match (stripParens e).unparen.rawNode with
+  | .cond .. | .logAnd .. | .logOr .. => false
+  | .conv .lvalue .. => true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => shortCircuitFree x
+  | .arith _ _ a b _ | .cmp _ _ a b _ => shortCircuitFree a && shortCircuitFree b
+  | _ => true
+
+/-- An offset with side effects that GCC 14 folds to a comma expression,
+moving them out of the pointer addition, when a conversion or the product
+by the size of the pointer's target reaches it (`offsetHoists`). -/
+inductive ZeroForm where
+  /-- `a & 0`, with `a` having side effects. -/
+  | and (a : AExpr)
+  /-- `a * 0` or `0 * a`, with `a` having side effects. -/
+  | mul (a : AExpr)
+  /-- An assignment of an integer constant expression, of value `v`, not to
+  a bit-field. -/
+  | assign (v : Int)
+
+/-- Whether `e`, below its integer conversions, is a comparison or a logical
+operator, whose value GCC computes in a type of its own (`p + ((i++ == 1) &
+0UL)` is 8, `p + ((i++ == 1) & 0)` 1; Codex review). -/
+def compareLike (e : AExpr) : Bool :=
+  (intConvs e).2.rawNode matches .cmp .. | .logNot .. | .logAnd .. | .logOr ..
+
+/-- For `a & 0` (`ZeroForm.and`) in an unsigned type as wide as a pointer:
+whether `a`, below its integer conversions, has a type as wide as a
+pointer, and each of the conversions converts to one (`(unsigned long){0}
+& 0`, `ul++ & 0`, `(long){0} & 0UL` and `(unsigned long){0} & 0LL` are 8
+for `long *p`, `(int){0} & 0UL` and `(unsigned){0} & 0UL` 1); `none` for
+an operand GCC might fold (`offsetInert`) and below the conversions of a
+type other than a standard integer type. -/
+def andSourceSizeLike (st : State) (a : AExpr) : Option Bool :=
+  if !offsetInert st a then none else
+  let (cs, b) := intConvs a
+  if !(b.ty.ty matches .int _) || compareLike b then none else
+  let ws := (b.ty.ty :: cs.map (·.2.2)).map fun t => (intInfo? st t).map (·.1)
+  if ws.any (· == none) then none else some (ws.all (· == some (8 * st.target.pointer.size)))
+
+/-- `offsetHoists` for an offset `c` of the form `z` under the integer
+conversions `convs` (from the innermost), in a pointer addition whose
+target has the size `sz` (`none` for a variable length array). GCC 14 (and
+15, on both targets) converts the offset to the unsigned type as wide as a
+pointer and multiplies it by `sz`, folding as it goes (C17 6.3.1.8,
+6.5.10: the arithmetic is in the type the operands are converted to); the
+values are for `long *p` (black-box tests, #555):
+- `a & 0` and an assignment of a constant are moved out by the first
+  conversion that changes the type, the operand's (a cast, a promotion; or
+  the final one to the type of the offset's computation), but are not
+  when it is to `_Bool` (`p + (_Bool)(i = 0)` and `p + (long)(_Bool)((int){0}
+  & 0)` are 8; refused for a mask whose operand is converted and an
+  assignment narrower than `int`: `p + (_Bool)((short){0} & 0)` is 1), nor
+  when the offset already has that type, unsigned and as wide as a
+  pointer, and so does the operand of `&` (`andSourceSizeLike`): `p +
+  ((unsigned long){0} & 0)`, `p + (ul = 0)`, `p + (sizeof (vla) & 0)` are 8
+  (2 for `short *p`), where `p + ((long){0} & 0)`, `p + ((int){0} & 0)`, `p +
+  ((__int128){0} & 0)`, `p + (l = 0)`, `p + (long)((unsigned long){0} & 0)`
+  and `p + (unsigned long long)((unsigned long){0} & 0)` are 1. Below a
+  cast to the type the operand has, when that type is such a type, it is
+  refused: GCC tells `size_t` from `unsigned long` there (`p +
+  (size_t)((size_t){0} & 0)` is 1, `p + (unsigned long)((unsigned long){0} &
+  0)` 8). The kept mask needs its operand `offsetInert`;
+- `a * 0` is moved out by a conversion to `_Bool` or to a type narrower
+  than its operand's (`p + (char)((int){0} * 0)`; refused after a widening
+  one: `p + (int)(long)((int){0} * 0)` is 1, `p + (int)(long)((unsigned){0}
+  * 0)` 8), or by the product when it is computed in a type at least as
+  wide as a pointer, for an operand that is `offsetInert` and not itself
+  arithmetic (`p + (l++ * 0)`, `p + ((unsigned long){0} * 0)`, `p +
+  ((int){0} * 0UL)`, `p + (unsigned __int128)((long){0} * 0)` are 1, `p +
+  (((long){0} * 2) * 0)` 8, `p + (((unsigned long){0} * 2) * 0)` 1), but
+  not in a narrower one, converted to a wider one or not (`p + i++ * 0`
+  and `p + (unsigned long)((int){0} * 0)` are 8).
+Where the size of the target is 1, there is no product: an offset that
+would be kept is moved out, as before, and one that the product would
+move out is kept (GCC's alignments are the same either way there, and
+`ptrWalk` refuses such an offset beside another addition). -/
+def zeroHoists (st : State) (sz : Option Nat) (convs : List (ConvKind × CType × CType)) (c : AExpr)
+    (z : ZeroForm) : Option Bool :=
+  let ptrBits := 8 * st.target.pointer.size
+  match z with
+  | .mul a =>
+    -- (The product moves out only side effects of an operand that is not
+    -- itself arithmetic: `p + (((long){0} * 2) * 0)` is 8, `p + (((unsigned
+    -- long){0} * 2) * 0)` 1.)
+    let atom : Bool := offsetInert st a && !((intConvs a).2.rawNode matches .arith .. | .unary ..)
+    let rec go (widened : Bool) : List (ConvKind × CType × CType) → Option Bool
+      | [] =>
+        match intInfo? st c.ty.ty with
+        | none => none
+        | some (w, _) =>
+          if w < ptrBits then some false
+          else if !atom || sz.isNone then none
+          else if sz == some 1 then some false else some true
+      | (k, f, t) :: r =>
+        if k matches .toBool then some true else
+        match intInfo? st f, intInfo? st t with
+        | some (wf, _), some (wt, _) =>
+          if wt < wf then (if widened then none else some true) else go (widened || wt > wf) r
+        | _, _ => none
+    go false convs
+  | _ =>
+    -- (`amb`: below a cast to the type of its operand, an unsigned type as
+    -- wide as a pointer, which GCC may tell from it.)
+    let rec go' (amb : Bool) : List (ConvKind × CType × CType) → Option Bool
+      | [] =>
+        if amb then none else
+        match sizeLike? st c.ty.ty with
+        | none => none
+        | some false => some true
+        | some true =>
+          let src : Option Bool := match z with
+            | .and a => andSourceSizeLike st a
+            | _ => some true
+          match src, sz with
+          | none, _ | _, none => none
+          | some false, _ | _, some 1 => some true
+          | some true, some _ => some false
+      | (k, f, t) :: r =>
+        if k matches .toBool then
+          -- (Not through a promotion: `p + (_Bool)((short){0} & 0)` is 1.)
+          if amb then none else
+          match z with
+          | .and a =>
+            -- (Nor a comparison: `p + (_Bool)((i++ < 1) & 0)` is 1; Codex
+            -- review.)
+            if (intConvs a).1.isEmpty && !(compareLike a) then some false else none
+          -- (An assignment of another value is moved out: `p + (_Bool)(i =
+          -- 1)` is 1; Codex review.)
+          | .assign v =>
+            if (intInfo? st f).any (·.1 ≥ st.target.intWidth .int) then some (v != 0) else none
+          | .mul _ => none
+        else if f == t then
+          match sizeLike? st f with
+          | some false => go' amb r
+          | some true => go' true r
+          | none => none
+        else some true
+    go' false convs
+
 /-- Whether GCC 14 moves a side effect of the integer offset `e` of a
 pointer addition out of the addition, as a comma expression around it,
 which makes the alignment of what the pointer points to 1, as for `(f (),
-p)` (black-box tests, #458; `ptrAlignAt`): `some true` for a comma
-expression whose left operand has side effects (`p + (i++, 0)`, `p + (f (),
-i)`; or whose right operand is one, `(0, (i++, 0))`), an assignment of an
-integer constant expression (`p + (i = 0)`; not `p + (i = j)`; `none` for
-another value of a type other than an integer type, `p + (i = 3.0)`,
-which GCC moves out), and a conditional whose condition has side effects and whose arms are
-the same integer constant (`p + (i++ ? 0 : 0)`), each converted or not;
-`some false` for an offset without side effects, the value of an object
-(`vi`, a volatile one), an increment, a compound assignment, a call, a
-statement expression, and a product, quotient, left shift, inclusive or,
-negation, complement or `&&` of operands with side effects (`p + i++ * 0`
-is 8 for `long *p`); `none` for the other operators with operands that have
-side effects, which GCC folds in ways the frontend does not follow (`p +
-((i++, 0) + 1)` and `p + (i++ & 0)` are 1, `p + (1 + (i++, 0))` and `p +
-(i++ & 1)` are 8). An offset whose only side effects are those GCC alone
-counts (a compound literal, `sizeof` of a variable length array) is not
-moved out, but for a comma expression and a conditional as above and `l &
-0` with `l` a compound literal read (`p + ((int){0} & 0)` is 1): `p +
-sizeof (vla)`, `p + ((int){0} + 1)`, `p + ((int){0} == 0)` are 8, and the
-other `&` of them is `none` (`p + (sizeof (vla) & 0)` and `p + (0 &
-(int){0})` are 8, `p + ((sizeof (vla) & 0) + 1)` is 1; Codex review). -/
-partial def offsetHoists (st : State) (e : AExpr) : Option Bool :=
+p)` (black-box tests, #458; `ptrAlignAt`), with `sz` the size of the
+pointer's target (`none` for a variable length array) and `outer` the
+integer conversions above `e` (from the innermost): `some true` for a
+comma expression whose left operand has side effects (`p + (i++, 0)`, `p +
+(f (), i)`; or whose right operand is one, `(0, (i++, 0))`), and a
+conditional whose condition has side effects and whose arms are the same
+integer constant (`p + (i++ ? 0 : 0)`), each converted or not, in any
+type; for `a & 0`, `a * 0` and an assignment of a constant, as the types
+of the operands and the conversions above them say (`zeroHoists`, #555:
+`p + (i = 0)`, `p + (i++ & 0)` and `p + ((long){0} * 0)` are 1, `p + (ul =
+0)`, `p + ((unsigned long){0} & 0)` and `p + i++ * 0` are 8; `none` for
+another value of a type other than an integer type assigned, `p + (i =
+3.0)`, which GCC moves out); `some false` for an offset without side
+effects, the value of an object (`vi`, a volatile one), an increment, a
+compound assignment, a call, a statement expression, an assignment of
+another value, a product, quotient, left shift, inclusive or, negation,
+complement or `&&` of operands whose side effects no folding moves out
+(`offsetInert`), and, of other operands, not converted, `&&`, an inclusive
+or or a complement in a type as wide as a pointer or narrower, and a
+product, quotient, left shift or negation in a narrower type (`p + ((i++,
+0) * 2)`, `p + -(i = 0)`, `p + ((int){0} & 0) * 2`, `p + ((l = 0) | 0)`, `p
++ ~((long){0} & 0)` are 8, but `p + ((l = 0) * 2)`, `p + -((long){0} & 0)`
+and `p + (char)((i = 0) * 2)` are 1); `none` for the other operators with
+operands that have side effects, which GCC folds in ways the frontend does
+not follow (`p + ((i++, 0) + 1)` is 1, `p + (1 + (i++, 0))` and `p + (i++
+& 1)` are 8). An offset whose only side effects are those GCC alone counts
+(a compound literal, `sizeof` of a variable length array) is not moved
+out, but for the forms above: `p + sizeof (vla)`, `p + ((int){0} + 1)`, `p
++ ((int){0} == 0)` and `p + ((int){0} & 1)` are 8, and arithmetic with an
+operand that GCC may fold is `none` (`p + ((sizeof (vla) & 0) + 1)` and `p +
+(0 & (__int128){0})` are 1, `p + (((unsigned long){0} & 0) + 0)` and `p +
+(0 & (int){0})` 8; Codex review). -/
+partial def offsetHoistsIn (st : State) (sz : Option Nat) (outer : List (ConvKind × CType × CType))
+    (e : AExpr) : Option Bool :=
   if !hasSideEffects e (gcc := true) then some false else
   let plain := hasSideEffects e
   let ice (x : AExpr) : Option Int := ((evalIntConstExpr st x.toAstConst).run false).toOption.map (·.1)
-  let litRead (x : AExpr) : Bool := match (stripParens x).unparen.rawNode with
-    | .conv .lvalue y _ _ _ => (stripParens y).unparen.rawNode matches .compoundLit .. || staticLit y
-    | _ => false
-  match (stripParens e).unparen.rawNode with
+  let effects (x : AExpr) : Bool := hasSideEffects x (gcc := true)
+  let (own, c) := intConvs e
+  let convs := own ++ outer
+  let narrow : Bool := (intInfo? st c.ty.ty).any (·.1 < 8 * st.target.pointer.size)
+  let ptrWide : Bool := (intInfo? st c.ty.ty).any (·.1 == 8 * st.target.pointer.size)
+  -- The operand of a mask or a product by 0: its side effects as GCC counts
+  -- them (`gccEffects`: none for a call of a `const` function, which GCC
+  -- folds away with the operation, `p + (cf () & 0)` being 8), and `none`
+  -- for one with a conditional or a logical operator, whose arms GCC may
+  -- discard (`p + ((0 ? i++ : 0) & 0)` is 8; Codex review).
+  let zeroOp (a : AExpr) (z : ZeroForm) : Option Bool :=
+    if !shortCircuitFree a then none else
+    match gccEffects st a with
+    | some true => zeroHoists st sz convs c z
+    | some false => some false
+    | none => none
+  let zero : Option (Option Bool) := match c.rawNode with
+    | .arith .bitAnd _ a b _ => if ice b == some 0 && effects a then some (zeroOp a (.and a)) else none
+    | .arith .mul _ a b _ =>
+      if ice b == some 0 && effects a then some (zeroOp a (.mul a))
+      else if ice a == some 0 && effects b then some (zeroOp b (.mul b)) else none
+    | .assign l r =>
+      if (stripParens l).unparen.rawNode matches .bitField .. then none
+      else (ice r).map fun v => zeroHoists st sz convs c (.assign v)
+    | _ => none
+  match zero with
+  | some r => r
+  | none =>
+  match c.rawNode with
   | .conv .lvalue .. => some false
-  | .conv _ x _ _ _ => offsetHoists st x
+  -- A conversion from a type other than an integer type.
+  | .conv _ x _ _ _ => offsetHoistsIn st sz [] x
   | .comma l r =>
     match gccEffects st l with
     | some true => some true
-    | some false => offsetHoists st r
+    | some false => offsetHoistsIn st sz convs r
     | none => none
   -- (A store to a bit-field is not moved out: `p + (s.f = 1)` is 8.)
   | .assign l r =>
     if (stripParens l).unparen.rawNode matches .bitField .. then some false
-    else if (ice r).isSome then some true
     else if (match (stripParens r).unparen.rawNode with
         | .conv _ x _ _ _ => !x.ty.ty.isInteger
         | _ => !r.ty.ty.isInteger) then none
     else some false
-  | .cond c a b =>
-    if gccEffects st c != some false then
-      if gccEffects st c == none then none else
+  | .cond c' a b =>
+    if gccEffects st c' != some false then
+      if gccEffects st c' == none then none else
       match ice a, ice b with
       | some u, some v => if u == v then some true else some false
       | _, _ => none
-    else if offsetHoists st a == some false && offsetHoists st b == some false then some false
+    else if offsetHoistsIn st sz convs a == some false && offsetHoistsIn st sz convs b == some false then
+      some false
     else none
   | .incDec .. | .compoundAssign .. | .call .. | .stmtExpr .. | .stmtExprValue .. => some false
-  | .arith .mul .. | .arith .div .. | .arith .shl .. | .arith .bitOr .. | .unary .. | .logAnd .. =>
-    some false
+  | .arith .mul _ a b _ | .arith .div _ a b _ | .arith .shl _ a b _ | .arith .bitOr _ a b _ =>
+    if offsetInert st a && offsetInert st b then some false
+    else if convs.isEmpty && (narrow || ((c.rawNode matches .arith .bitOr ..) && ptrWide)) then some false
+    else none
+  | .unary op _ x =>
+    if offsetInert st x then some false
+    else if convs.isEmpty && (narrow || (op == .bitNot && ptrWide)) then some false else none
+  | .logAnd a b =>
+    if offsetInert st a && offsetInert st b then some false
+    else if convs.isEmpty then some false else none
   -- Side effects only GCC counts (`hasSideEffects`' `gcc`): those of a
   -- compound literal or of `sizeof` of a variable length array.
   | .vlaSizeof .. | .vlaSizeofExpr .. => if plain then none else some false
-  | .arith .bitAnd _ a b _ =>
-    if plain then none
-    else if ice b == some 0 && litRead a then some true
-    else none
-  | .arith _ _ a b _ | .cmp _ _ a b _ =>
-    if plain then none
-    else if offsetHoists st a == some false && offsetHoists st b == some false then some false
-    else none
+  -- (Not `0 & (__int128){0}`, which is 1, where `0 & (int){0}` is 8.)
+  | .arith .. | .cmp .. => if plain then none else if offsetInert st c then some false else none
   | _ => none
+
+/-- `offsetHoistsIn` for the offset `e` of a pointer addition whose target
+has the size `sz` (`none` for a variable length array). -/
+def offsetHoists (st : State) (sz : Option Nat) (e : AExpr) : Option Bool :=
+  offsetHoistsIn st sz [] e
 
 /-- Whether the pointer `b` is, or may be, one GCC makes a comma expression
 whose left operand has side effects (#541): such a comma expression (or
@@ -352,15 +584,17 @@ effects (`p += (i = 0)`, `ptrAlignAt`), either converted (`(long *)`,
 an arm, whose folding the frontend does not follow (`&(c ? (i++, p) :
 q)[0]` and `&(1 ? (i++, p) : q)[0]` are 1); of a conditional whose
 condition is an integer constant expression, only the arm it selects
-counts (`&(0 ? (i++, p) : q)[0]` is 8; Codex review). `opensSubscript`
-then leaves each value. -/
+counts (`&(0 ? (i++, p) : q)[0]` is 8; Codex review). An offset kept in
+place only because GCC does not convert it counts (`offsetHoists` without
+the size of the target: `&(p + (ul = 0))[1]` is 1; #555), as GCC merges it
+with the subscript's addition. `opensSubscript` then leaves each value. -/
 partial def effectsMoved (s : State) (b : AExpr) : Bool :=
   let ice (x : AExpr) : Option Int := ((evalIntConstExpr s x.toAstConst).run false).toOption.map (·.1)
   match (stripParens b).unparen.rawNode with
   | .comma l r => gccEffects s l != some false || effectsMoved s r
   | .ptrCompoundAssign _ o .. | .vmPtrCompoundAssign _ o .. => gccEffects s o != some false
   | .conv k x _ _ _ => !(k matches .lvalue) && effectsMoved s x
-  | .ptrAdd q i _ _ | .vmPtrAdd q i _ _ => effectsMoved s q || offsetHoists s i != some false
+  | .ptrAdd q i _ _ | .vmPtrAdd q i _ _ => effectsMoved s q || offsetHoists s none i != some false
   | .cond c x y =>
     match ice c with
     | some v => effectsMoved s (if v != 0 then x else y)
@@ -370,15 +604,18 @@ partial def effectsMoved (s : State) (b : AExpr) : Bool :=
 /-- Whether the address of the subscript of a pointer whose pointer operand
 is `q` (a `ptrAdd`) is taken as the pointer plus the index (#458): when the
 index has a side effect GCC moves out of the addition, or may have one
-(`offsetHoists`), or is a comma expression (`offsetComma`), or the pointer
-is a comma expression (`&(0, a)[0]` is 1). Otherwise it is the address of
+(`offsetHoists`, without the size of the target, so that an index kept
+in place only because GCC does not convert it opens the subscript,
+whose addition GCC may merge with another: `&p[ul = 0] + 1` is 1; #555),
+or is a comma expression (`offsetComma`), or the pointer is a comma
+expression (`&(0, a)[0]` is 1). Otherwise it is the address of
 an object of the element's type, whatever the pointer (`&(p++)[i]` and
 `&(c ? p : q)[i]` are 8 for `long *p, *q`), but where GCC makes the
 pointer a comma expression with side effects (`effectsMoved`). -/
 def opensSubscript (s : State) (q : AExpr) : Bool :=
   match (stripParens q).unparen.rawNode with
   | .ptrAdd b i _ _ =>
-    offsetHoists s i != some false || offsetComma i ||
+    offsetHoists s none i != some false || offsetComma i ||
       (stripParens b).unparen.rawNode matches .comma .. || effectsMoved s b
   | _ => false
 
@@ -425,7 +662,29 @@ partial def ptrWalk (s : State) (p : AExpr) (acc : Array (PtrStep × AExpr) := #
         -- one GCC folds, `offsetComma`; nor is one GCC moves a side effect
         -- out of, `offsetHoists`.)
         let comma := offsetComma i
-        let hoists := offsetHoists s i
+        let hoists := offsetHoists s (some sz) i
+        -- An offset kept in place only because GCC does not convert it, or
+        -- because the target's size is 1 (`zeroHoists`: `p + ((unsigned
+        -- long){0} & 0)` and `p + (ul = 0)` are 8), may be moved out when
+        -- GCC merges the addition with another one beside it, which is
+        -- refused, but for one of 0 (`p + (ul = 0) + 1`, `p + i + (ul = 0)`,
+        -- `&p[ul = 0] + 1` and `&(p + 1)[ul = 0]` are 1, `p + (ul = 0) - 1`
+        -- and `p + (ul = 0) + 0` 8; #555). Additions of 0 between are looked
+        -- through (`p + (ul = 0) + 0 + 1` is 1; Codex review), and one below
+        -- is refused whatever its offset.
+        let hoists :=
+          if hoists != some false || offsetHoists s none i != none then hoists else
+          let parent := match (acc.toList.reverse.dropWhile
+              (·.1 matches .amp false | .add (some 0) _ _)).head? with
+            | some (.add .., _) => true
+            | _ => false
+          let child : Bool := match (stripParens q).unparen.rawNode with
+            | .ptrAdd .. | .vmPtrAdd .. => true
+            | .addrOf x => match (stripParens x).unparen.rawNode with
+              | .deref r _ => ((stripParens r).unparen.rawNode matches .ptrAdd .. | .vmPtrAdd ..)
+              | _ => false
+            | _ => false
+          if parent || child then none else hoists
         let bytes := if comma then none else match (evalIntConstExpr s i.toAstConst).run false with
           | .ok (v, _) => some ((if sub then -v else v) * sz % 2 ^ 64)
           | .error _ => none
