@@ -122,12 +122,12 @@ the same (`Syntax.errorConstant`, #583), and so is `1\u00e9`, one pp-number
 with an invalid suffix, as in GCC (#591; the lexer used to split it in two,
 which then had no range). -/
 def joinRanges : List TestCase :=
-  let both := ppViewOf "int a = 08; int b = 1\\u00e9;\n"
+  let both := ppViewOf "int a = 08; int b = 1\\u00e9 + 1\\u00ee+2;\n"
   let first := ppViewOf "int a = 08; int c;\n"
   [checkEq "every token's range is its own spelling"
      (both.map fun (t, r, _) => (t, r))
      [("int", "int"), ("a", "a"), ("=", "="), ("0", "08"), (";", ";"), ("int", "int"), ("b", "b"),
-      ("=", "="), ("0", "1\\u00e9"), (";", ";")],
+      ("=", "="), ("0", "1\\u00e9"), ("+", "+"), ("0", "1\\u00ee+2"), (";", ";")],
    checkEq "a rejected constant has its range, and leaves the other tokens theirs"
      (first.map fun (t, r, _) => (t, r))
      [("int", "int"), ("a", "a"), ("=", "="), ("0", "08"), (";", ";"), ("int", "int"), ("c", "c"),

@@ -184,7 +184,7 @@ def validUcn (cp : Nat) : Bool :=
 /-- The length of the universal character name at `i` in `bs` (`\u` and 4
 hex digits, or `\U` and 8), or 0 if there is none there. -/
 def ucnLen (bs : ByteArray) (i : Nat) : Nat :=
-  let get (k : Nat) : UInt8 := bs.get! k
+  let get (k : Nat) : UInt8 := if k < bs.size then bs.get! k else 0
   if get i != 92 then 0 else
   let len := if get (i + 1) == 117 then 4 else if get (i + 1) == 85 then 8 else 0
   if len > 0 && i + 2 + len ≤ bs.size && (List.range len).all (fun t => isHexDigit (get (i + 2 + t)))
@@ -241,12 +241,14 @@ def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKin
     match parseIntSuffix suf with
     | some (u, l) => pure (.int { value, base, unsigned := u, long := l })
     | none =>
-      if suf == "wb" || suf == "WB" || suf == "uwb" || suf == "UWB" || suf == "wbu" ||
+      -- A universal character name is never part of a suffix (`0x1\u00e9`).
+      if suf.contains '\\' then
+        throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
+      else if suf == "wb" || suf == "WB" || suf == "uwb" || suf == "UWB" || suf == "wbu" ||
           suf == "WBU" || suf == "uWB" || suf == "Uwb" || suf == "wbU" || suf == "WBu" then
         throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
-      else if !suf.contains '\\' && (suf == "i" || suf == "j" || suf.endsWith "i" ||
-          suf.endsWith "j" || suf.startsWith "i" || suf.startsWith "j") then
-        -- (Not with a universal character name, `1\u00e9i`: GCC's invalid suffix.)
+      else if suf == "i" || suf == "j" || suf.endsWith "i" || suf.endsWith "j" ||
+          suf.startsWith "i" || suf.startsWith "j" then
         throw ("unsupported.complex", s!"integer imaginary constant '{s}' is not supported")
       else
         throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
@@ -330,7 +332,11 @@ where
         match parseIntSuffix suf with
         | some (u, l) => pure (.int { value := v, base, unsigned := u, long := l })
         | none =>
-          if !suf.contains '\\' && (suf.contains 'i' || suf.contains 'j') then
+          -- A universal character name is never part of a suffix: GCC's
+          -- invalid suffix for `1\u00e9i` and `1wb\u00e9` too.
+          if suf.contains '\\' then
+            throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
+          else if suf.contains 'i' || suf.contains 'j' then
             throw ("unsupported.complex", s!"integer imaginary constant '{s}' is not supported")
           else if suf.toLower.startsWith "wb" || suf.toLower.startsWith "uwb" then
             throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
@@ -945,10 +951,12 @@ where
             else
               elems := elems.push (if v < 0x80 then .unit v else .codePoint v)
               j := j + 2 + len
-          else if st.sysHeader && j + 1 < n && e != 10 && e < 0x80 then
+          else if st.sysHeader && j + 1 < n && e != 10 && e < 0x80 && e != 111 && e != 78 then
             -- An unknown escape in a system header: GCC 14 gives no
             -- diagnostic there (elsewhere it warns, in every dialect) and
-            -- takes the character itself.
+            -- takes the character itself. Not `\o` and `\N`, which GCC 14
+            -- reads as delimited escapes (`\o{101}`), which the lexer does
+            -- not support, and rejects malformed even in a system header.
             elems := elems.push (.unit e.toNat)
             j := j + 2
           else

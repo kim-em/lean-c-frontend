@@ -898,6 +898,15 @@ def phases : List TestCase := [
        ("1_a", .number), ("0x1e+2", .number), ("1", .number), ("+", .punct), ("2", .number),
        (".", .punct), ("e", .ident), ("1.e-x", .number)]
     if got == want then none else some s!"{repr got}",
+  -- As in GCC 14 (#591): a universal character name continues a pp-number,
+  -- and a sign after one whose last hex digit is `e` does too (GCC leaves
+  -- `ID` unexpanded in `1\u00ee+ID`); not after `\u00e9`.
+  custom "pp-numbers with universal character names" "1\\u00e9 1\\u00ee+2 1\\U000000EE-x 1\\u00e9+2" fun r =>
+    let got := r.tokens.toList.map fun t => (t.text, t.kind)
+    let want : List (String × TK) :=
+      [("1\\u00e9", .number), ("1\\u00ee+2", .number), ("1\\U000000EE-x", .number),
+       ("1\\u00e9", .number), ("+", .punct), ("2", .number)]
+    if got == want then none else some s!"{repr got}",
   -- C11 6.4.3: `\u00E9`, `\U000000E9` and `é` are the same identifier; the
   -- spelling is kept for `#` and the output, as GCC does.
   pp "universal character names in macro names"

@@ -408,7 +408,14 @@ partial def numberEnd (bs : ByteArray) (c23 : Bool) (i : Nat) : Nat :=
   else if isIdContB x || x == 46 then numberEnd bs c23 (i + 1)
   else if x == 92 then
     match ucnEnd? bs i with
-    | some j => numberEnd bs c23 j
+    | some j =>
+      -- As in GCC 14, a sign after a universal character name whose last
+      -- hex digit is `e` or `E` continues the pp-number (`1\u00ee+2` is
+      -- one), as the lexer reads it (`Syntax.lex`).
+      let l := rawAt bs (j - 1)
+      let y := rawAt bs j
+      if (l == 101 || l == 69) && (y == 43 || y == 45) && j < bs.size then numberEnd bs c23 (j + 1)
+      else numberEnd bs c23 j
     | none => i
   else if x == 39 && c23 && i + 1 < bs.size && isIdContB (rawAt bs (i + 1)) then
     numberEnd bs c23 (i + 2)

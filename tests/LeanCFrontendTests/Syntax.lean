@@ -118,6 +118,10 @@ def lexerTests : List TestCase :=
      ((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n'\\q' \"\\ \"").1.toList.map (·.kind)
        |>.take 2, (lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n'\\q' \"\\ \"").2.size)
      ([.char { pfx := .none, elems := #[.unit 113] }, .str { pfx := .none, elems := #[.unit 32] }], 0),
+   -- Not `\o` and `\N`, which GCC 14 reads as delimited escapes (#591).
+   checkEq "\\o and \\N in a system header"
+     (((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n\"\\o{101}\" '\\N'").2.map (·.id)).toList)
+     ["lex.bad-escape", "lex.bad-escape"],
    -- A universal character name continues a pp-number, as in GCC (#591):
    -- one token, an invalid suffix, and for one that is not valid in an
    -- identifier, also that error.
@@ -131,6 +135,16 @@ def lexerTests : List TestCase :=
      ["lex.bad-ucn", "lex.bad-suffix", "lex.bad-suffix", "lex.bad-suffix"],
    checkEq "an incomplete universal character name ends the pp-number"
      ((kinds Dialect.default "1\\u12").length) 2,
+   -- As GCC 14 (#591): a sign after a universal character name ending in
+   -- `e` continues the pp-number; a suffix with one is never a `_BitInt`
+   -- or imaginary suffix; and a backslash at the end of the text after a
+   -- number is a stray character.
+   checkEq "1\\u00ee+2 is one constant" ((kinds Dialect.default "1\\u00ee+2").length) 1,
+   checkEq "1wb\\u00e9, 0x1\\u00e9 and 0x1wb\\u00e9"
+     (((lex Dialect.default "t.c" "1wb\\u00e9 0x1\\u00e9 0x1wb\\u00e9").2.map (·.id)).toList)
+     ["lex.bad-suffix", "lex.bad-suffix", "lex.bad-suffix"],
+   checkEq "a number then a backslash at the end"
+     (((lex Dialect.default "t.c" "1\\").2.map (·.id)).toList) ["lex.stray-character"],
    checkEq "u8 char c17" (errId "u8'a'" c17) (some "lex.u8-char"),
    checkEq "u8 char c23" (one "u8'a'" c23) (some (.char { pfx := .utf8, elems := #[.unit 97] })),
    checkEq "empty char" (errId "''") (some "lex.empty-char"),
