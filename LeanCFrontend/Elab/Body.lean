@@ -5501,6 +5501,8 @@ of the attributes with an argument in error, and of those with an argument
 that is the integer constant 0 (`keepAttrArgsFailing`). -/
 partial def assumeArgsFailing (attrs : Array Syntax.Attribute) (onNull ignored : Bool) :
     ElabM (Array Nat × Array Nat) := do
+  -- (Nothing to type without attributes, as on almost every statement.)
+  if attrs.isEmpty then return (#[], #[])
   let x86 ← targetX86
   let mut xs : Array (String × Nat × ElabM AExpr) := #[]
   -- (The index in `attrs` of the attribute of each of `xs`.)
@@ -6777,9 +6779,15 @@ automatic object past its initialisation (C11 6.8.6.1 allows this; the
 object's value is then indeterminate). -/
 partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM Unit := do
   let some c ← getFn | return
+  -- (A jump is a `goto` or a `case` or `default` label, which each record
+  -- one: without them, nothing to walk, ledger 72.)
+  if c.gotos.isEmpty && c.caseLabels.isEmpty then return
   let j := collectJumps body
-  let names : Std.HashMap String String :=
-    c.locals.foldl (fun m v => m.insert v.name (if v.source.isEmpty then v.name else v.source)) {}
+  -- The name of each object as written, looked up only for a warning: the
+  -- last of `c.locals` with its unique name.
+  let nameOf (x : String) : String := match c.locals.findRev? (·.name == x) with
+    | some v => if v.source.isEmpty then v.name else v.source
+    | none => x
   -- `goto`s, in source order, against their labels: those `collectJumps`
   -- reads, which are not in a statement expression, are those of
   -- `c.gotos` outside one, in the same order.
@@ -6793,13 +6801,13 @@ partial def warnJumpsPastInit (_pos : SrcPos) (body : TypedSource.Stmt) : ElabM 
     let some to := j.labels[lbl]? | continue
     let pos := gotoPos[k]?.getD _pos
     for x in skippedInits j from_ to do
-      warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{names.getD x x}'"
+      warn pos "stmt.jump-past-init" s!"jump to label '{lbl}' skips the initialization of '{nameOf x}'"
   -- `case` and `default` labels, against their `switch`.
   for h : k in [0:j.cases.size] do
     let (from_, to) := j.cases[k]
     let pos := c.caseLabels[k]?.getD _pos
     for x in skippedInits j from_ to do
-      warn pos "stmt.jump-past-init" s!"switch jumps into the scope of '{names.getD x x}', skipping its initialization"
+      warn pos "stmt.jump-past-init" s!"switch jumps into the scope of '{nameOf x}', skipping its initialization"
 
 -- The jump-past-initialisation analysis: positions are paths of (block,
 -- index) pairs from the function body.
