@@ -243,14 +243,14 @@ def libCallE (n name : String) (ft : FunType) (xs : Array AExpr) (pos : SrcPos) 
 declarators it elaborates (`variableBound`), in order. -/
 def withBounds (x : ElabM α) : ElabM (α × Array (String × AExpr × SrcPos)) := do
   let saved := (← get).pendingBounds
-  modify fun s => { s with pendingBounds := #[] }
+  modify (·.setPendingBounds #[])
   try
     let r ← x
     let bs := (← get).pendingBounds
-    modify fun s => { s with pendingBounds := saved }
+    modify (·.setPendingBounds saved)
     return (r, bs)
   catch e =>
-    modify fun s => { s with pendingBounds := saved }
+    modify (·.setPendingBounds saved)
     throw e
 
 
@@ -4837,22 +4837,93 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let asmLabel := asmLabel'.map (·.2)
   -- (The assembler name as written, which the symbol or the register
   -- holds, `TypedSource.WrittenPart.text`, #524.)
-  if let some (ml, lit) := asmLabel' then
-    keepWritten (.text "asm" 0 (strLitText lit) ml.pos (.ofPair ml.first ml.last))
+  if let some (ml, lit) := asmLabel' then keepAsmLabel ml lit
   -- Outside a function definition, the declarator owns the symbols
   -- generated in it (`State.declOwner`, `State.owner`; the first of its
   -- declaration is already the owner, `elabExternal`).
   if (← get).definition.isNone then
-    if let some n := declaratorName decl then
-      modify fun st =>
-        if st.declOwnerFirst then { st with declOwnerFirst := false }
-        else let (o, st) := st.owner n init.isSome; { st with declOwner := some o }
+    if let some n := declaratorName decl then noteDeclOwner n init.isSome
   -- Attributes before the declarator apply to the declared entity, as
   -- those after it do (GCC manual, "Attribute Syntax"). Each is processed
   -- in source order, as what it declares is visible to what follows.
   let la ← processAttrs H .decl lead
   let (d, db) ← withBounds (declarator H s.type decl .decl)
   let (d, pre) ← if s.autoType then autoTypeOf s decl d init l.pos else pure (d, none)
+  let (d, a) ← declAttrs H s la attrs0 d l.pos
+  let some (name, pos) := d.name
+    | fail l.pos "decl.no-name" "declaration without a name"
+  declDeprecation s la attrs0 name pos a
+  declChecks s a d pos
+  if s.storage == some .typedef then
+    return ← declTypedef s a d db init name pos l shared
+  match d.type.ty with
+  | .function ft => declFunctionName s a d decl init asmLabel name pos ft
+  | _ =>
+  if s.isInline || s.noreturn || (s.storage == some .register && s.alignas.isSome) then
+    objectSpecChecks s name pos
+  let file ← atFileScope
+  -- GCC rejects `section` on a block-scope object that is not `static`,
+  -- `extern` and `constexpr` ones included: "section attribute cannot be
+  -- specified for local variables" (also when an assembler name makes the
+  -- object another one's, lean-c-frontend#153).
+  if !file && s.storage != some .static && a.sectionName.isSome then
+    failLocalSection name pos
+  if s.constexpr then
+    return ← constexprObject s d.type a name pos (declTokens decl) (asmName asmLabel) init pre
+  if file || s.storage == some .extern then
+    return ← declLinkedObject H s a d decl init pre asmLabel name pos file
+  -- A local explicit register variable (GCC manual, *Local Register
+  -- Variables*).
+  let asmReg ← match asmLabel with
+    | none => pure none
+    | some lit => localAsmRegister s a d name pos lit
+  if s.threadLocal && s.storage != some .static then
+    failThreadLocalBlock name pos
+  let a ← tlsModelCheck s a pos
+  if (← lookupOrdinaryHere name).isSome then
+    failRedefinition name pos
+  if (← isVMM d.type.ty) then
+    if s.storage == some .static then
+      return ← declStaticVM s a d decl db init pre name pos
+  if d.type.ty.isVLA then
+    return ← declVLAObject s a d db init name pos
+  let bstmts ← declBounds db pos
+  -- An array of unknown size that a braced list completes (C11 6.7.9p22)
+  -- is in scope from the end of its declarator (6.2.1p7) with its
+  -- incomplete type, which it has until the end of its initialiser; the
+  -- list is typed once (`unboundedFor?`), the object then completed. A
+  -- string completes it first.
+  let incompleteAt := !(← isComplete d.type.ty)
+  let sized := (init.bind (unboundedFor? d.type)).isSome
+  let t ← if sized then pure d.type else completeFromInit H d.type init pos
+  if t.ty.isVoid then failVoidObject name pos
+  if !sized && (← layoutOf? t.ty).isNone then
+    failIncompleteObject name pos
+  let align ← objectAlign t s a pos incompleteAt
+  if s.storage == some .static then
+    return ← declBlockStatic s a t decl init pre name pos sized incompleteAt align
+  declAutomatic s a t init pre name pos sized incompleteAt align asmReg bstmts
+
+/-- The assembler name of a declarator as written (`declOne`). -/
+@[noinline] partial def keepAsmLabel (ml : Syntax.Loc) (lit : StrLit) : ElabM Unit :=
+  keepWritten (.text "asm" 0 (strLitText lit) ml.pos (.ofPair ml.first ml.last))
+
+/-- Outside a function definition, the declarator named `n` owns the
+symbols generated in it (`declOne`). -/
+@[noinline] partial def noteDeclOwner (n : String) (hasInit : Bool) : ElabM Unit :=
+  modify fun st =>
+    if st.declOwnerFirst then { st with declOwnerFirst := false }
+    else let (o, st) := st.owner n hasInit; { st with declOwner := some o }
+
+/-- The attributes of a declarator `d` (`declOne`): those of the specifiers
+`s`, those before the declarator (`la`), the declarator's and those after it
+(`attrs0`), merged in GCC's order, and the declarator's type with their
+`mode` and `may_alias`. -/
+@[noinline] partial def declAttrs (H : Hooks) (s : Specs) (la : AttrInfo) (attrs0 : Array Syntax.Attribute)
+    (d : Declared) (lpos : SrcPos) : ElabM (Declared × AttrInfo) := do
+  -- (Without attributes, what follows gives none and leaves the type as it
+  -- is: no `mode`, no `may_alias`.)
+  if attrs0.isEmpty && la.isEmpty && s.attrs.isEmpty && d.attrs.isEmpty then return (d, {})
   -- `common` and `nocommon`: GCC takes the declarator's and those after
   -- it first, then those before the declarator, then the specifiers'; the
   -- first wins, and a later conflicting one is ignored with a warning.
@@ -4871,7 +4942,7 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
     | some x, some y =>
       if x != y then
         let nm (b : Bool) := if b then "common" else "nocommon"
-        warn l.pos "attr.ignored" s!"ignoring attribute '{nm y}' because it conflicts with attribute '{nm x}'"
+        warn lpos "attr.ignored" s!"ignoring attribute '{nm y}' because it conflicts with attribute '{nm x}'"
     | none, some y => common := some y
     | _, _ => pure ()
   let a := { a0 with common }
@@ -4881,19 +4952,25 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   let a := { a with lastAligned := s.attrs.lastAligned <|> la.lastAligned <|> a.lastAligned }
   let d := { d with type := ← applyMode d.type (declModes s.attrs d.attrs a0 la) }
   let d := { d with type := ← applyMayAlias d.type (declMayAlias s.attrs d.attrs a0 la) }
-  let some (name, pos) := d.name
-    | fail l.pos "decl.no-name" "declaration without a name"
-  -- The declarator is a use of a deprecated typedef name or tag in the
-  -- specifiers, unless the declaration is deprecated itself by an
-  -- attribute among the specifiers, before the declarator or after it
-  -- (GCC 14; not by a C23 one after the identifier). What it declares is
-  -- deprecated from where its name is bound (`State.pendingDeprecation`).
+  return (d, a)
+
+/-- The declarator is a use of a deprecated typedef name or tag in the
+specifiers, unless the declaration is deprecated itself by an attribute
+among the specifiers, before the declarator or after it (GCC 14; not by a
+C23 one after the identifier). What it declares is deprecated from where
+its name is bound (`State.pendingDeprecation`). -/
+@[noinline] partial def declDeprecation (s : Specs) (la : AttrInfo) (attrs0 : Array Syntax.Attribute)
+    (name : String) (pos : SrcPos) (a : AttrInfo) : ElabM Unit := do
   let isDeprecatedAttr (x : Syntax.Attribute) : Bool :=
     let .mk _ ns n _ std := x
     normAttrName n == "deprecated" && (!std || ns.isNone || ns == some "gnu" || ns == some "__gnu__")
   if s.attrs.deprecated.isNone && la.deprecated.isNone && !attrs0.any isDeprecatedAttr then
     warnSpecDeprecated s pos
-  modify fun st => { st with pendingDeprecation := some (name, pos, a.deprecated.map (·.1)) }
+  modify (·.setPendingDeprecation (some (name, pos, a.deprecated.map (·.1))))
+
+/-- The checks of a declarator's attributes that do not depend on what it
+declares (`declOne`). -/
+@[noinline] partial def declChecks (s : Specs) (a : AttrInfo) (d : Declared) (pos : SrcPos) : ElabM Unit := do
   -- `common` and `nocommon` apply to objects only (GCC warns, and ignores
   -- them, on a typedef or a function).
   if let some c := a.common then
@@ -4906,255 +4983,274 @@ partial def declOne (s : Specs) (idecl : InitDeclarator) (shared : Bool := false
   if let some tp := a.transparentUnion then
     if s.storage != some .typedef then
       fail tp "unsupported.attribute" "attribute 'transparent_union' is only supported on a union definition or a typedef (GCC ignores it here)"
-  if s.storage == some .typedef then
-    if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
-    -- GCC: "section attribute not allowed for" a typedef (#140).
-    if a.sectionName.isSome then
-      error pos "attr.section-not-allowed" s!"section attribute not allowed for '{name}'"
-    if s.isInline || s.noreturn then
-      error pos "decl.typedef-specifier" "function specifier in a typedef"
-    if s.alignas.isSome then error pos "decl.typedef-alignas" "_Alignas in a typedef"
-    let mut d := d
-    if let some al := a.lastAligned then
-      -- GCC gives the typedef'd type the alignment without changing its
-      -- size (the last `aligned` wins, and it may lower the alignment of
-      -- an aligned typedef's type to the type's own). The type records it
-      -- as `Quals.align` (docs/AST.md, *Aligned types*). An anonymous
-      -- structure or union that only this declarator names (glibc's
-      -- `__pthread_unwind_buf_t`, defined in this declaration) gets the
-      -- alignment itself instead, as before `Quals.align`.
-      let some natural := (← layoutOf? d.type.ty).map (·.align)
-        | fail pos "unsupported.attribute" "attribute 'aligned' on a typedef of an incomplete or variably modified type is not supported"
-      if al < natural then
-        fail pos "unsupported.attribute"
-          s!"attribute 'aligned' on a typedef lowering the alignment of '{← showType d.type}' to {al} is not supported"
-      let legacy ← match d.type.ty with
-        | .composite id =>
-          let c ← getComposite id
-          if !shared && c.tag.isNone && c.complete && d.type.quals.align == 0 then
-            if al > c.align then setComposite id { c with align := al }
-            pure true
-          else pure false
-        | _ => pure false
-      if !legacy then
-        d := { d with type := d.type.withAlign (if al == natural then 0 else al) }
-    if let some tp := a.transparentUnion then
-      -- GCC makes the typedef's type a copy of the union that is
-      -- transparent. For an untagged union that the declaration defines
-      -- and that only this declarator names (glibc's `__SOCKADDR_ARG`),
-      -- that is the union itself, which is made transparent; any other
-      -- union keeps its type, which the copy is incompatible with, and is
-      -- not supported.
-      match d.type.ty with
+
+/-- A typedef declarator (`declOne`). -/
+@[noinline] partial def declTypedef (s : Specs) (a : AttrInfo) (d : Declared) (db : Array (String × AExpr × SrcPos))
+    (init : Option Initializer) (name : String) (pos : SrcPos) (l : Syntax.Loc) (shared : Bool) :
+    ElabM (Array TypedSource.Stmt) := do
+  if init.isSome then fail pos "decl.typedef-init" s!"typedef '{name}' is initialized"
+  -- GCC: "section attribute not allowed for" a typedef (#140).
+  if a.sectionName.isSome then
+    error pos "attr.section-not-allowed" s!"section attribute not allowed for '{name}'"
+  if s.isInline || s.noreturn then
+    error pos "decl.typedef-specifier" "function specifier in a typedef"
+  if s.alignas.isSome then error pos "decl.typedef-alignas" "_Alignas in a typedef"
+  let mut d := d
+  if let some al := a.lastAligned then
+    -- GCC gives the typedef'd type the alignment without changing its
+    -- size (the last `aligned` wins, and it may lower the alignment of
+    -- an aligned typedef's type to the type's own). The type records it
+    -- as `Quals.align` (docs/AST.md, *Aligned types*). An anonymous
+    -- structure or union that only this declarator names (glibc's
+    -- `__pthread_unwind_buf_t`, defined in this declaration) gets the
+    -- alignment itself instead, as before `Quals.align`.
+    let some natural := (← layoutOf? d.type.ty).map (·.align)
+      | fail pos "unsupported.attribute" "attribute 'aligned' on a typedef of an incomplete or variably modified type is not supported"
+    if al < natural then
+      fail pos "unsupported.attribute"
+        s!"attribute 'aligned' on a typedef lowering the alignment of '{← showType d.type}' to {al} is not supported"
+    let legacy ← match d.type.ty with
       | .composite id =>
         let c ← getComposite id
-        if shared || c.tag.isSome || !c.complete then
-          fail tp "unsupported.attribute"
-            "attribute 'transparent_union' on a typedef is only supported for an untagged union that the declaration defines, with no other declarator"
-        if !c.isUnion then
-          fail tp "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
-        makeTransparent id tp
-      | _ => fail tp "unsupported.attribute" "attribute 'transparent_union' on a typedef of a type that is not a union"
-    if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
-    match ← lookupOrdinaryHere name with
-    | some (.typedef old) =>
-      -- GCC accepts a redefinition whose type differs only in the
-      -- alignments of aligned typedefs (at any depth). The name keeps its
-      -- type, with the larger of the two alignments at the top (a plain
-      -- redefinition keeps an aligned typedef's alignment; GCC 11).
-      -- So does it one that differs only in `may_alias` (at any depth); the
-      -- name keeps its first type (GCC 14: after `typedef double D;
-      -- typedef double D __attribute__((may_alias));`, `D` is not
-      -- `may_alias`, and the other way round it is).
-      if !old.dropAlign.dropMayAlias.same d.type.dropAlign.dropMayAlias then
-        fail pos "decl.typedef-redefinition" s!"conflicting types for typedef '{name}'"
-      if d.type.quals.align > old.quals.align then
-        bindOrdinary name (.typedef (old.withAlign d.type.quals.align))
-      -- C11 6.7p3 allows the redefinition; C99 6.7p3 does not, and GCC
-      -- accepts it in C99 as an extension.
-      if !(← c11Ok pos) then
-        error pos "dialect.c11-typedef-redefinition"
-          s!"ISO C99 does not allow the redefinition of typedef '{name}' (it requires -std=c11, a GNU dialect or '__extension__')"
-      -- C11 6.7p3: only a typedef name of a type that is not variably
-      -- modified may be redefined.
-      if (← isVMM old.ty) then
-        fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
-    | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
-    | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
-    -- The type as written (the name's type has the name as its spelling,
-    -- and a redefinition keeps the first's), with its typedef names (#514).
-    keepWritten (.typeName (some name) d.type pos (spanOf l))
-    modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
-    if d.type.quals.mayAlias then
-      -- (Also when a redefinition keeps the name's first type: the name
-      -- is then only refused in more `typeof` operands than it need be.)
-      modify fun st => { st with mayAliasTypedefs := st.mayAliasTypedefs.insert name }
-    -- A variably modified typedef's bounds are evaluated here, once
-    -- (6.7.8p3).
-    let out ← declBounds db pos
-    -- One that sets no bound (`typedef Row Alias;`) leaves no statement,
-    -- but its scope begins here all the same: no jump may enter it
-    -- (6.8.6.1p1, 6.8.4.2p2; #150).
-    if db.all (·.1.isEmpty) && (← getFn).isSome && (← isVMM d.type.ty) then
-      pushLive (← freshName "__vm_typedef") false
-    -- The declaration as written, in a body (`TypedSource.Stmt.typedef`).
-    if (← getFn).isSome then return out.push (.typedef name d.type)
-    return out
-  -- C11 6.7.6.2p2: an identifier of variably modified type has no
-  -- linkage.
-  let vmLinkage : ElabM Unit :=
-    fail pos "decl.vm-linkage" s!"'{name}' has a variably modified type and linkage"
-  match d.type.ty with
-  | .function ft =>
-    if (← isVMM d.type.ty) then vmLinkage
-    if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
-    if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
-    if asmLabel.isSome then asmLabelCheck pos
-    let idx ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
-      (resultAlign := d.resultAlign)
-    -- Declared with a qualified function type (`const FT f;`): the
-    -- qualifiers, merged with those of its other declarations
-    -- (`FunctionDecl.typeQuals`, #384).
-    let q : Quals := { const := d.type.quals.const, volatile := d.type.quals.volatile }
-    if !q.isNone then
-      let st0 ← get
-      if let some f := st0.functions[idx]? then
-        let new := f.typeQuals.union q
-        -- (A change counts as a table edit, for a probe to tell that it
-        -- declared something, `compoundAsList?`.)
-        if new != f.typeQuals then
-          modify fun st => { st with functions := st.functions.set! idx { f with typeQuals := new },
-                                     tableEdits := st.tableEdits + 1 }
-    return #[]
-  | _ =>
+        if !shared && c.tag.isNone && c.complete && d.type.quals.align == 0 then
+          if al > c.align then setComposite id { c with align := al }
+          pure true
+        else pure false
+      | _ => pure false
+    if !legacy then
+      d := { d with type := d.type.withAlign (if al == natural then 0 else al) }
+  if let some tp := a.transparentUnion then
+    -- GCC makes the typedef's type a copy of the union that is
+    -- transparent. For an untagged union that the declaration defines
+    -- and that only this declarator names (glibc's `__SOCKADDR_ARG`),
+    -- that is the union itself, which is made transparent; any other
+    -- union keeps its type, which the copy is incompatible with, and is
+    -- not supported.
+    match d.type.ty with
+    | .composite id =>
+      let c ← getComposite id
+      if shared || c.tag.isSome || !c.complete then
+        fail tp "unsupported.attribute"
+          "attribute 'transparent_union' on a typedef is only supported for an untagged union that the declaration defines, with no other declarator"
+      if !c.isUnion then
+        fail tp "unsupported.attribute" "attribute 'transparent_union' on a structure (GCC ignores it there)"
+      makeTransparent id tp
+    | _ => fail tp "unsupported.attribute" "attribute 'transparent_union' on a typedef of a type that is not a union"
+  if s.constexpr then fail pos "decl.constexpr-storage" "'constexpr' used with 'typedef'"
+  match ← lookupOrdinaryHere name with
+  | some (.typedef old) =>
+    -- GCC accepts a redefinition whose type differs only in the
+    -- alignments of aligned typedefs (at any depth). The name keeps its
+    -- type, with the larger of the two alignments at the top (a plain
+    -- redefinition keeps an aligned typedef's alignment; GCC 11).
+    -- So does it one that differs only in `may_alias` (at any depth); the
+    -- name keeps its first type (GCC 14: after `typedef double D;
+    -- typedef double D __attribute__((may_alias));`, `D` is not
+    -- `may_alias`, and the other way round it is).
+    if !old.dropAlign.dropMayAlias.same d.type.dropAlign.dropMayAlias then
+      fail pos "decl.typedef-redefinition" s!"conflicting types for typedef '{name}'"
+    if d.type.quals.align > old.quals.align then
+      bindOrdinary name (.typedef (old.withAlign d.type.quals.align))
+    -- C11 6.7p3 allows the redefinition; C99 6.7p3 does not, and GCC
+    -- accepts it in C99 as an extension.
+    if !(← c11Ok pos) then
+      error pos "dialect.c11-typedef-redefinition"
+        s!"ISO C99 does not allow the redefinition of typedef '{name}' (it requires -std=c11, a GNU dialect or '__extension__')"
+    -- C11 6.7p3: only a typedef name of a type that is not variably
+    -- modified may be redefined.
+    if (← isVMM old.ty) then
+      fail pos "decl.typedef-redefinition" s!"redefinition of typedef '{name}' of variably modified type"
+  | some _ => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
+  | none => bindOrdinary name (.typedef (d.type.withWritten (some name)))
+  -- The type as written (the name's type has the name as its spelling,
+  -- and a redefinition keeps the first's), with its typedef names (#514).
+  keepWritten (.typeName (some name) d.type pos (spanOf l))
+  modify fun st => { st with adjustedNames := withAdjusted st.adjustedNames name d.type }
+  if d.type.quals.mayAlias then
+    -- (Also when a redefinition keeps the name's first type: the name
+    -- is then only refused in more `typeof` operands than it need be.)
+    modify fun st => { st with mayAliasTypedefs := st.mayAliasTypedefs.insert name }
+  -- A variably modified typedef's bounds are evaluated here, once
+  -- (6.7.8p3).
+  let out ← declBounds db pos
+  -- One that sets no bound (`typedef Row Alias;`) leaves no statement,
+  -- but its scope begins here all the same: no jump may enter it
+  -- (6.8.6.1p1, 6.8.4.2p2; #150).
+  if db.all (·.1.isEmpty) && (← getFn).isSome && (← isVMM d.type.ty) then
+    pushLive (← freshName "__vm_typedef") false
+  -- The declaration as written, in a body (`TypedSource.Stmt.typedef`).
+  if (← getFn).isSome then return out.push (.typedef name d.type)
+  return out
+
+/-- C11 6.7.6.2p2: an identifier of variably modified type has no
+linkage. -/
+@[noinline] partial def failVMLinkage (name : String) (pos : SrcPos) : ElabM Unit :=
+  fail pos "decl.vm-linkage" s!"'{name}' has a variably modified type and linkage"
+
+/-- A declarator of a function (`declOne`). -/
+@[noinline] partial def declFunctionName (s : Specs) (a : AttrInfo) (d : Declared) (decl : Declarator)
+    (init : Option Initializer) (asmLabel : Option StrLit) (name : String) (pos : SrcPos) (ft : FunType) :
+    ElabM (Array TypedSource.Stmt) := do
+  if (← isVMM d.type.ty) then failVMLinkage name pos
+  if s.constexpr then fail pos "decl.constexpr-function" s!"function '{name}' declared constexpr"
+  if init.isSome then fail pos "decl.function-init" s!"function '{name}' is initialized like a variable"
+  if asmLabel.isSome then asmLabelCheck pos
+  let idx ← declareFunction name pos (declTokens decl) ft s a (asmName asmLabel) false d.type.written
+    (resultAlign := d.resultAlign)
+  -- Declared with a qualified function type (`const FT f;`): the
+  -- qualifiers, merged with those of its other declarations
+  -- (`FunctionDecl.typeQuals`, #384).
+  let q : Quals := { const := d.type.quals.const, volatile := d.type.quals.volatile }
+  if !q.isNone then
+    let st0 ← get
+    if let some f := st0.functions[idx]? then
+      let new := f.typeQuals.union q
+      -- (A change counts as a table edit, for a probe to tell that it
+      -- declared something, `compoundAsList?`.)
+      if new != f.typeQuals then
+        modify fun st => { st with functions := st.functions.set! idx { f with typeQuals := new },
+                                   tableEdits := st.tableEdits + 1 }
+  return #[]
+
+/-- The checks of an object's function specifiers and alignment specifier
+(`declOne`). -/
+@[noinline] partial def objectSpecChecks (s : Specs) (name : String) (pos : SrcPos) : ElabM Unit := do
   if s.isInline || s.noreturn then
     error pos "decl.object-function-specifier" s!"function specifier on variable '{name}'"
   -- No alignment specifier, `_Alignas(0)` included, on a `register`
   -- declaration (C11 6.7.5p2).
   if s.storage == some .register && s.alignas.isSome then
     error pos "decl.alignas-register" s!"alignment specified for 'register' object '{name}'"
-  let file ← atFileScope
-  -- GCC rejects `section` on a block-scope object that is not `static`,
-  -- `extern` and `constexpr` ones included: "section attribute cannot be
-  -- specified for local variables" (also when an assembler name makes the
-  -- object another one's, lean-c-frontend#153).
-  if !file && s.storage != some .static && a.sectionName.isSome then
-    fail pos "attr.section-not-allowed" s!"section attribute cannot be specified for the local variable '{name}'"
-  if s.constexpr then
-    return ← constexprObject s d.type a name pos (declTokens decl) (asmName asmLabel) init pre
+
+@[noinline] partial def failLocalSection (name : String) (pos : SrcPos) : ElabM Unit :=
+  fail pos "attr.section-not-allowed" s!"section attribute cannot be specified for the local variable '{name}'"
+
+@[noinline] partial def failThreadLocalBlock (name : String) (pos : SrcPos) : ElabM Unit :=
+  fail pos "decl.thread-local-block" s!"'_Thread_local' on the block-scope object '{name}', which is neither static nor extern"
+
+@[noinline] partial def failRedefinition (name : String) (pos : SrcPos) : ElabM Unit :=
+  fail pos "decl.redeclared" s!"redefinition of '{name}'"
+
+@[noinline] partial def failVoidObject (name : String) (pos : SrcPos) : ElabM Unit :=
+  fail pos "decl.void-object" s!"variable '{name}' declared void"
+
+@[noinline] partial def failIncompleteObject (name : String) (pos : SrcPos) : ElabM Unit :=
+  fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
+
+/-- An object declared at file scope or `extern` (`declOne`). -/
+@[noinline] partial def declLinkedObject (H : Hooks) (s : Specs) (a : AttrInfo) (d : Declared) (decl : Declarator)
+    (init : Option Initializer) (pre : Option AExpr) (asmLabel : Option StrLit) (name : String) (pos : SrcPos)
+    (file : Bool) : ElabM (Array TypedSource.Stmt) := do
   if file && s.storage == some .register && asmLabel.isSome then
     failUnsupported pos .registerVariable "unsupported.global-register" s!"the global register variable '{name}' is not supported (GCC manual, Global Register Variables)"
-  if file || s.storage == some .extern then
-    if (← isVMM d.type.ty) then vmLinkage
-    if asmLabel.isSome then asmLabelCheck pos
-    let idx ← declareObject H name pos (declTokens decl) d.type s a (asmName asmLabel) init
-    if let some i := init then
-      if file then
-        let g := (← get).globals[idx]!
-        let (t, oi) ← elabStaticInitSized g.type i pos pre (flexOK := true)
-        let align ← if sameQualType t g.type then pure g.align else pure (max g.align (← objectAlign t s a pos (incompleteAt := true)))
-        let ro := isReadOnlyObject (← get) t
-        modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
-                                   typedInits := st.typedInits.insert idx oi }
-        -- Completed in this scope too, after its initialiser
-        -- (`Scope.linkedTypes`).
-        if let some v ← visibleLinkedType? name (.global idx) then
-          let st ← get
-          -- (The object's own type, as such, when the declaration gave the
-          -- object its type here.)
-          setLinkedType name (.global idx)
-            (if sameQualType v g.type || !compatibleQual st v t then t else compositeQual st v t)
-    return #[]
-  -- A local explicit register variable (GCC manual, *Local Register
-  -- Variables*). GCC ignores the label, with a warning, on an automatic
-  -- object not declared `register`, and makes it the symbol of a static one.
-  let asmReg ← match asmLabel with
-    | none => pure none
-    | some lit =>
-      if s.storage != some .register then
-        failAsmLabel pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}', which is not declared 'register' (an explicit register variable)"
-      -- Rejected by the profile, it is elaborated as a plain `register`
-      -- object, without its register (whose checks would only add
-      -- errors).
-      if ← rejects .registerVariable then
-        profileError pos .registerVariable
-        pure none
-      else
-        let label ← asmText pos "the register name of an explicit register variable" lit
-        pure (some (← regVarRegister s a name pos d.type label))
-  if s.threadLocal && s.storage != some .static then
-    fail pos "decl.thread-local-block" s!"'_Thread_local' on the block-scope object '{name}', which is neither static nor extern"
-  let a ← tlsModelCheck s a pos
-  if (← lookupOrdinaryHere name).isSome then
-    fail pos "decl.redeclared" s!"redefinition of '{name}'"
-  if (← isVMM d.type.ty) && s.storage == some .static then
-    if d.type.ty.isVLA then
-      fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
-    -- A static object of variably modified type, such as a pointer to a
-    -- variable length array (6.7.6.2p2 allows it in a block): its bounds
-    -- are set each time the declaration is reached; the lifted global has
-    -- a type without them, compatible with every value they take: the
-    -- variable length arrays incomplete (`staticVMType?`), or where that
-    -- is no type (`int (*)[n][m]`) of unspecified size, `[*]`.
-    let gt := (staticVMType? d.type.ty).getD (eraseBoundsT d.type.ty)
-    return ← staticVMObject s a name pos (declTokens decl) d.type gt db init pre
+  if (← isVMM d.type.ty) then failVMLinkage name pos
+  if asmLabel.isSome then asmLabelCheck pos
+  let idx ← declareObject H name pos (declTokens decl) d.type s a (asmName asmLabel) init
+  if let some i := init then
+    if file then
+      let g := (← get).globals[idx]!
+      let (t, oi) ← elabStaticInitSized g.type i pos pre (flexOK := true)
+      let align ← if sameQualType t g.type then pure g.align else pure (max g.align (← objectAlign t s a pos (incompleteAt := true)))
+      let ro := isReadOnlyObject (← get) t
+      modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
+                                 typedInits := st.typedInits.insert idx oi }
+      -- Completed in this scope too, after its initialiser
+      -- (`Scope.linkedTypes`).
+      if let some v ← visibleLinkedType? name (.global idx) then
+        let st ← get
+        -- (The object's own type, as such, when the declaration gave the
+        -- object its type here.)
+        setLinkedType name (.global idx)
+          (if sameQualType v g.type || !compatibleQual st v t then t else compositeQual st v t)
+  return #[]
+
+/-- The register of a block-scope object declared with an assembler name
+`lit` (GCC manual, *Local Register Variables*). GCC ignores the label, with
+a warning, on an automatic object not declared `register`, and makes it
+the symbol of a static one. -/
+@[noinline] partial def localAsmRegister (s : Specs) (a : AttrInfo) (d : Declared) (name : String) (pos : SrcPos)
+    (lit : StrLit) : ElabM (Option String) := do
+  if s.storage != some .register then
+    failAsmLabel pos "unsupported.asm-label" s!"assembler name on the block-scope object '{name}', which is not declared 'register' (an explicit register variable)"
+  -- Rejected by the profile, it is elaborated as a plain `register`
+  -- object, without its register (whose checks would only add
+  -- errors).
+  if ← rejects .registerVariable then
+    profileError pos .registerVariable
+    pure none
+  else
+    let label ← asmText pos "the register name of an explicit register variable" lit
+    pure (some (← regVarRegister s a name pos d.type label))
+
+/-- A block-scope `static` object of variably modified type (`declOne`). -/
+@[noinline] partial def declStaticVM (s : Specs) (a : AttrInfo) (d : Declared) (decl : Declarator)
+    (db : Array (String × AExpr × SrcPos)) (init : Option Initializer) (pre : Option AExpr)
+    (name : String) (pos : SrcPos) : ElabM (Array TypedSource.Stmt) := do
   if d.type.ty.isVLA then
-    -- A variable length array object (6.7.6.2p4), allocated when the
-    -- declaration is reached (6.2.4p7). It has no initialiser (6.7.9p3).
-    if init.isSome then
-      fail pos "init.vla" s!"variable-sized object '{name}' may not be initialized"
-    let t := d.type
-    let bstmts ← declBounds db pos
-    let elemSize ← vlaElemSize t pos
-    let align ← objectAlign t s a pos
-    let un ← uniqueLocal name
-    let v : Ast.LocalVar :=
-      { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
-        notRegisterable := s.alignas.isSome }
-    -- (Not in its block's list: `vlaAlloc` and `vlaFree` manage it.)
-    let d ← addLocal v (inBlock := false)
-    if s.storage == some .register then
-      modifyFn fun c => { c with registers := c.registers.insert un }
-    bindOrdinary name (.local un t)
-    pushLive un true
-    return (bstmts.push (.declare d)).push (.vlaObject un t elemSize align pos)
+    fail pos "decl.vla-static" s!"storage size of '{name}' isn't constant"
+  -- A static object of variably modified type, such as a pointer to a
+  -- variable length array (6.7.6.2p2 allows it in a block): its bounds
+  -- are set each time the declaration is reached; the lifted global has
+  -- a type without them, compatible with every value they take: the
+  -- variable length arrays incomplete (`staticVMType?`), or where that
+  -- is no type (`int (*)[n][m]`) of unspecified size, `[*]`.
+  let gt := (staticVMType? d.type.ty).getD (eraseBoundsT d.type.ty)
+  staticVMObject s a name pos (declTokens decl) d.type gt db init pre
+
+/-- A variable length array object (6.7.6.2p4), allocated when the
+declaration is reached (6.2.4p7). It has no initialiser (6.7.9p3). -/
+@[noinline] partial def declVLAObject (s : Specs) (a : AttrInfo) (d : Declared)
+    (db : Array (String × AExpr × SrcPos)) (init : Option Initializer) (name : String) (pos : SrcPos) :
+    ElabM (Array TypedSource.Stmt) := do
+  if init.isSome then
+    fail pos "init.vla" s!"variable-sized object '{name}' may not be initialized"
+  let t := d.type
   let bstmts ← declBounds db pos
-  -- An array of unknown size that a braced list completes (C11 6.7.9p22)
-  -- is in scope from the end of its declarator (6.2.1p7) with its
-  -- incomplete type, which it has until the end of its initialiser; the
-  -- list is typed once (`unboundedFor?`), the object then completed. A
-  -- string completes it first.
-  let incompleteAt := !(← isComplete d.type.ty)
-  let sized := (init.bind (unboundedFor? d.type)).isSome
-  let t ← if sized then pure d.type else completeFromInit H d.type init pos
-  if t.ty.isVoid then fail pos "decl.void-object" s!"variable '{name}' declared void"
-  if !sized && (← layoutOf? t.ty).isNone then
-    fail pos "decl.incomplete-object" s!"storage size of '{name}' isn't known"
-  let align ← objectAlign t s a pos incompleteAt
-  if s.storage == some .static then
-    -- A block-scope static object is lifted to a global with a fresh name.
-    let sym ← freshOwned name
-    let dl ← declaredAt (declTokens decl) <| withAlignSpecs
-      { loc := pos, scope := .block, status := .definition, storage := .static, spelling := .ofObject t } s a
-    let idx := (← get).globals.size
-    let g : Ast.GlobalVar :=
-      { name, symbol := sym, type := t, linkage := .none, status := .definition,
-        threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
-        attrs := symbolAttrs a, loc := pos, declLocs := #[dl] }
-    modify fun st => { st with globals := st.globals.push g }
-    addSymbol sym (.global idx)
-    bindOrdinary name (.global idx)
-    -- Without an initialiser, it is zero.
-    let (t, oi) ← match init with
-      | some i => elabStaticInitSized t i pos pre (flexOK := true)
-      | none => pure (t, { init := .none })
-    let align ← if sized then objectAlign t s a pos incompleteAt else pure align
-    let ro := isReadOnlyObject (← get) t
-    modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
-                               typedInits := st.typedInits.insert idx oi }
-    return #[]
-  -- An automatic object. Its scope begins at the end of its declarator, so
-  -- the initialiser can refer to it (6.2.1p7).
+  let elemSize ← vlaElemSize t pos
+  let align ← objectAlign t s a pos
+  let un ← uniqueLocal name
+  let v : Ast.LocalVar :=
+    { name := un, source := name, type := t, align, explicitAlign := explicitAlignOf s a, loc := pos,
+      notRegisterable := s.alignas.isSome }
+  -- (Not in its block's list: `vlaAlloc` and `vlaFree` manage it.)
+  let d ← addLocal v (inBlock := false)
+  if s.storage == some .register then
+    modifyFn fun c => { c with registers := c.registers.insert un }
+  bindOrdinary name (.local un t)
+  pushLive un true
+  return (bstmts.push (.declare d)).push (.vlaObject un t elemSize align pos)
+
+/-- A block-scope static object, lifted to a global with a fresh name
+(`declOne`). -/
+@[noinline] partial def declBlockStatic (s : Specs) (a : AttrInfo) (t : QualType) (decl : Declarator)
+    (init : Option Initializer) (pre : Option AExpr) (name : String) (pos : SrcPos) (sized incompleteAt : Bool)
+    (align : Nat) : ElabM (Array TypedSource.Stmt) := do
+  let sym ← freshOwned name
+  let dl ← declaredAt (declTokens decl) <| withAlignSpecs
+    { loc := pos, scope := .block, status := .definition, storage := .static, spelling := .ofObject t } s a
+  let idx := (← get).globals.size
+  let g : Ast.GlobalVar :=
+    { name, symbol := sym, type := t, linkage := .none, status := .definition,
+      threadLocal := s.threadLocal, tlsModel := a.tlsModel, align, explicitAlign := explicitAlignOf s a,
+      attrs := symbolAttrs a, loc := pos, declLocs := #[dl] }
+  modify fun st => { st with globals := st.globals.push g }
+  addSymbol sym (.global idx)
+  bindOrdinary name (.global idx)
+  -- Without an initialiser, it is zero.
+  let (t, oi) ← match init with
+    | some i => elabStaticInitSized t i pos pre (flexOK := true)
+    | none => pure (t, { init := .none })
+  let align ← if sized then objectAlign t s a pos incompleteAt else pure align
+  let ro := isReadOnlyObject (← get) t
+  modify fun st => { st with globals := st.globals.modify idx ({ · with type := t, align, readOnly := ro }),
+                             typedInits := st.typedInits.insert idx oi }
+  return #[]
+
+/-- An automatic object (`declOne`). Its scope begins at the end of its
+declarator, so the initialiser can refer to it (6.2.1p7). -/
+@[noinline] partial def declAutomatic (s : Specs) (a : AttrInfo) (t : QualType) (init : Option Initializer)
+    (pre : Option AExpr) (name : String) (pos : SrcPos) (sized incompleteAt : Bool) (align : Nat)
+    (asmReg : Option String) (bstmts : Array TypedSource.Stmt) : ElabM (Array TypedSource.Stmt) := do
   let un ← uniqueLocal name
   -- An alignment specifier, `_Alignas(0)` included, makes it an object
   -- that could not be declared `register` (C17 6.7.5p2).
@@ -6908,7 +7004,7 @@ taken out. -/
 partial def takePragmasSince (n : Nat) : ElabM (Array Ast.Pragma) := do
   let ps := (← get).pragmas
   if ps.size ≤ n then return #[]
-  modify fun s => { s with pragmas := ps.extract 0 n }
+  modify (·.setPragmas (ps.extract 0 n))
   return ps.extract n ps.size
 
 end

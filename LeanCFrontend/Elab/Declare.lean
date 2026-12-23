@@ -983,6 +983,170 @@ def gccMergeFun (f g : FunType) : FunType :=
   | .mk (.function h) _ _ => h
   | _ => (gccMergeFM default f g).1.2.1
 
+/-- `declareFunction` for a redeclaration of the function `idx`, the prior
+declaration of `name` with linkage (`hidden` when another declaration hides
+it), out of line as the rarer case (ledger 72). `dl` is this declaration's
+place, `externOrNonInline` and `gnuDef` as `declareFunction` computes
+them. -/
+@[noinline] def redeclareFunction (name : String) (pos : SrcPos) (ft : FunType) (s : Specs)
+    (a : AttrInfo) (asmLabel : Option String) (isDefinition isAlias hidden : Bool)
+    (externOrNonInline : Bool) (gnuDef : Option Bool) (dl : Ast.DeclLoc) (resultAlign : Option Nat)
+    (idx : Nat) : ElabM Nat := do
+  let st ← get
+  let f := st.functions[idx]!
+  if s.storage == some .static && f.linkage == .external then
+    error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
+  -- With no declaration of `name` with linkage visible (a local object
+  -- hides the function), the declaration has external linkage
+  -- (6.2.2p4, p5), unlike the hidden one (6.2.2p7).
+  if hidden && s.storage != some .static && f.linkage == .internal then
+    error pos "decl.linkage-conflict" s!"function '{name}' previously declared 'static' redeclared 'extern'"
+  -- After an old-style definition whose parameters GCC forgets, the
+  -- later declarations must agree with each other (#389).
+  let forgotten := st.krForgotten[idx]?
+  let against := forgotten.getD f.type
+  if !compatibleFun st against ft then
+    if transparentParamsDiffer st (.function against) (.function ft) then
+      fail pos "unsupported.transparent-union"
+        s!"'{name}' is declared with a parameter of a member's type where another declaration has the transparent union, or the reverse (GCC accepts it; not supported)"
+    fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
+  -- After an old-style definition of a built-in that keeps its own
+  -- prototype for the later declarations (`oldStyleBuiltin`).
+  if ft.prototyped && st.krBuiltinProto.contains idx then
+    fail pos "unsupported.builtin"
+      s!"a prototype for '{name}' after its old-style definition, which GCC 14 checks against its built-in function's prototype, is not supported"
+  -- A prototype after a K&R definition must agree with its parameters.
+  if let some promoted := st.krDefs[idx]? then
+    if ft.prototyped && !protoMatchesKr st ft promoted then
+      fail pos "decl.conflicting-types" s!"prototype for '{name}' does not match its old-style definition"
+  let aux := st.funAux[idx]?.getD {}
+  let (noreturn, noreturnFirst) ←
+    resolveNoreturn name ft s a aux.noreturnFirst aux.builtinRival aux.builtinUnknown
+  -- GCC requires the `inline` declarations to agree on `gnu_inline`.
+  if s.isInline then
+    if let some g := aux.gnuInline then
+      if g != a.gnuInline then
+        fail pos "decl.gnu-inline-mismatch"
+          s!"'gnu_inline' is on some inline declarations of '{name}' but not on this one"
+  -- A label on a later declaration renames an earlier unlabelled one, as
+  -- in GCC (glibc relies on this).
+  -- A label that conflicts with one an earlier declaration gave
+  -- explicitly (even one equal to the C name) is ignored with a warning,
+  -- as in GCC, which keeps the first.
+  let symbol ← match asmLabel with
+    | some l =>
+      if aux.asmLabeled && l != f.symbol then
+        warn pos "decl.asm-label-conflict"
+          s!"assembler name '{l}' for '{name}' ignored: it conflicts with the earlier '{f.symbol}'"
+        pure f.symbol
+      else pure l
+    | none => pure f.symbol
+  renameSymbol (.function idx) f.symbol symbol
+  linkName name (.function idx)
+  let st ← get
+  -- With `gnu_inline`, an `extern inline` body is only for inlining, so a
+  -- later definition that emits the symbol may follow it (GCC manual,
+  -- "Common Function Attributes"); it then decides the definition kind.
+  let replacesInlineOnly := isDefinition && aux.defined && aux.gnuDef == some false &&
+    gnuDef != some false && !isAlias
+  if isDefinition && aux.defined && !replacesInlineOnly then
+    fail pos "decl.redefinition" s!"redefinition of '{name}'"
+  -- (As for an object, `declareObject`: the calls before it have the
+  -- earlier result type.)
+  if (← get).mayAliasSeen && addsMayAlias f.type.ret ft.ret then
+    fail pos "unsupported.attribute"
+      s!"a redeclaration of '{name}' that makes its result type 'may_alias' is not supported"
+  let f' : FunctionDecl :=
+   { f with
+    symbol,
+    -- The typedef names are the definition's, else the first
+    -- declaration's (the first prototype's, for the parameters). (The
+    -- definition's type, after one whose parameters GCC forgets.)
+    type := match forgotten with
+      -- A definition that replaces a `gnu_inline` one has its own type.
+      | some c => if replacesInlineOnly then respellFun (compositeFun st c ft) ft else f.type
+      | none => respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
+    isInline := f.isInline || s.isInline,
+    noreturn := f.noreturn || noreturn,
+    alwaysInline := f.alwaysInline || a.alwaysInline,
+    noinline := f.noinline || a.noinline,
+    attrs := ← mergeSymbolAttrs pos name f.attrs (symbolAttrs a),
+    align := maxAlign f.align a.aligned,
+    loc := if isDefinition then pos else f.loc,
+    -- `FunctionDecl.outputLoc`: the first declaration that is the
+    -- definition or has a section.
+    outputLoc :=
+      let place := if aux.defined || f.attrs.sectionName.isSome then some (f.outputLoc.getD f.loc)
+        else if isDefinition || (symbolAttrs a).sectionName.isSome then some pos else none
+      place.filter (· != if isDefinition then pos else f.loc),
+    declLocs := f.declLocs.push dl }
+  let aux' : FunAux :=
+    { externOrNonInline := aux.externOrNonInline || externOrNonInline,
+      defined := aux.defined || isDefinition,
+      gnuDef := if replacesInlineOnly then gnuDef else gnuDef <|> aux.gnuDef,
+      gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none),
+      asmLabeled := aux.asmLabeled || asmLabel.isSome, noreturnFirst,
+      builtinRival := aux.builtinRival, builtinUnknown := aux.builtinUnknown }
+  modify fun st =>
+    { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
+              redeclarations := st.redeclarations + 1,
+              krForgotten := match forgotten with
+                | some c =>
+                  if replacesInlineOnly then st.krForgotten.erase idx
+                  else st.krForgotten.insert idx (compositeFun st c ft)
+                | none => st.krForgotten }
+  -- Its type here: the composite with the visible declaration's, if it
+  -- has linkage, and else its own (C11 6.2.7p4).
+  -- As for an object (`declareObject`, `gccMergeQ`), GCC keeps this
+  -- declaration's aligned types for a function with internal linkage,
+  -- the visible one's for one with external linkage (`static L *f
+  -- (void); static long *f (void);` gives `__alignof__ (*f ())` 8;
+  -- #550), and the visible one's too for an old-style definition, one
+  -- without a prototype (`static L *f (void); static long *f () { ...
+  -- }` gives 16, as does `static L *f (); static long *f () { ... }`;
+  -- Codex review of #550).
+  let latest := f.linkage == .internal && !(isDefinition && !ft.prototyped)
+  let here : FunType ← if hidden then pure ft else do
+    let pv := match ← visibleLinkedType? name (.function idx) with
+      | some (.mk (.function pt) _ _) => pt
+      | _ => f.type
+    if latest then pure (respellFun (gccMergeFun ft pv) ft)
+    else pure (respellFun (gccMergeFun pv ft) (if isDefinition then ft else pv))
+  -- The alignment of a call's value: for a function with external
+  -- linkage, the visible prior declaration's, as GCC keeps its result
+  -- type (`L f (void); long f (void);` gives 16 for `typedef long L
+  -- __attribute__((aligned(16)))`, `long f (void); L f (void);` 8), and
+  -- else this one's (a block-scope `L f (void);` that is not visible
+  -- gives a later `long f (void);` nothing); for one with internal
+  -- linkage, this one's, as GCC keeps the latest result type there
+  -- (`static L f (void); static long f (void);` gives 8; #548), but
+  -- for an old-style definition (`latest`: `static L f (void); static
+  -- long f () { ... }` gives 16).
+  -- Where the two result types are pointer types that differ, GCC makes
+  -- a pointer type of its own, without an alignment (`gccMergeQ`: `P f
+  -- (void); long *f (void);` gives 8, `P f (void); P f (void);` 32,
+  -- with `typedef long *P __attribute__((aligned(32)))`; Codex review
+  -- of #550); the function type does not keep the result's alignment,
+  -- so the two are the same only with the same one too (after `static
+  -- long *f (void); static P f (void);`, a third `static P f (void);`
+  -- gives 8).
+  let prior? ← if hidden then pure none else visibleLinkedType? name (.function idx)
+  let alignHere ← match prior? with
+    | some (.mk (.function pt) _ _) =>
+      if pt.ret.ty.isPointer && ft.ret.ty.isPointer then
+        let before ← visibleResultAlign? name idx
+        pure (if (compQM default pt.ret ft.ret).1.2.2 && before == resultAlign then resultAlign
+          else some 0)
+      else if latest then pure resultAlign
+      else visibleResultAlign? name idx
+    | some _ => if latest then pure resultAlign else visibleResultAlign? name idx
+    | none => pure resultAlign
+  if (← lookupOrdinaryHere name) != some (.function idx) then
+    bindOrdinary name (.function idx)
+  setLinkedType name (.function idx) (.ofType (.function here))
+  setResultAlign name alignHere
+  return idx
+
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
 of function type (`F f;`). `resultAlign` is the alignment of its result
@@ -1046,159 +1210,8 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
     else none
   match prior with
   | some (.function idx) =>
-    let f := st.functions[idx]!
-    if s.storage == some .static && f.linkage == .external then
-      error pos "decl.linkage-conflict" s!"static declaration of '{name}' follows non-static declaration"
-    -- With no declaration of `name` with linkage visible (a local object
-    -- hides the function), the declaration has external linkage
-    -- (6.2.2p4, p5), unlike the hidden one (6.2.2p7).
-    if hidden && s.storage != some .static && f.linkage == .internal then
-      error pos "decl.linkage-conflict" s!"function '{name}' previously declared 'static' redeclared 'extern'"
-    -- After an old-style definition whose parameters GCC forgets, the
-    -- later declarations must agree with each other (#389).
-    let forgotten := st.krForgotten[idx]?
-    let against := forgotten.getD f.type
-    if !compatibleFun st against ft then
-      if transparentParamsDiffer st (.function against) (.function ft) then
-        fail pos "unsupported.transparent-union"
-          s!"'{name}' is declared with a parameter of a member's type where another declaration has the transparent union, or the reverse (GCC accepts it; not supported)"
-      fail pos "decl.conflicting-types" s!"conflicting types for '{name}'"
-    -- After an old-style definition of a built-in that keeps its own
-    -- prototype for the later declarations (`oldStyleBuiltin`).
-    if ft.prototyped && st.krBuiltinProto.contains idx then
-      fail pos "unsupported.builtin"
-        s!"a prototype for '{name}' after its old-style definition, which GCC 14 checks against its built-in function's prototype, is not supported"
-    -- A prototype after a K&R definition must agree with its parameters.
-    if let some promoted := st.krDefs[idx]? then
-      if ft.prototyped && !protoMatchesKr st ft promoted then
-        fail pos "decl.conflicting-types" s!"prototype for '{name}' does not match its old-style definition"
-    let aux := st.funAux[idx]?.getD {}
-    let (noreturn, noreturnFirst) ←
-      resolveNoreturn name ft s a aux.noreturnFirst aux.builtinRival aux.builtinUnknown
-    -- GCC requires the `inline` declarations to agree on `gnu_inline`.
-    if s.isInline then
-      if let some g := aux.gnuInline then
-        if g != a.gnuInline then
-          fail pos "decl.gnu-inline-mismatch"
-            s!"'gnu_inline' is on some inline declarations of '{name}' but not on this one"
-    -- A label on a later declaration renames an earlier unlabelled one, as
-    -- in GCC (glibc relies on this).
-    -- A label that conflicts with one an earlier declaration gave
-    -- explicitly (even one equal to the C name) is ignored with a warning,
-    -- as in GCC, which keeps the first.
-    let symbol ← match asmLabel with
-      | some l =>
-        if aux.asmLabeled && l != f.symbol then
-          warn pos "decl.asm-label-conflict"
-            s!"assembler name '{l}' for '{name}' ignored: it conflicts with the earlier '{f.symbol}'"
-          pure f.symbol
-        else pure l
-      | none => pure f.symbol
-    renameSymbol (.function idx) f.symbol symbol
-    linkName name (.function idx)
-    let st ← get
-    -- With `gnu_inline`, an `extern inline` body is only for inlining, so a
-    -- later definition that emits the symbol may follow it (GCC manual,
-    -- "Common Function Attributes"); it then decides the definition kind.
-    let replacesInlineOnly := isDefinition && aux.defined && aux.gnuDef == some false &&
-      gnuDef != some false && !isAlias
-    if isDefinition && aux.defined && !replacesInlineOnly then
-      fail pos "decl.redefinition" s!"redefinition of '{name}'"
-    -- (As for an object, `declareObject`: the calls before it have the
-    -- earlier result type.)
-    if (← get).mayAliasSeen && addsMayAlias f.type.ret ft.ret then
-      fail pos "unsupported.attribute"
-        s!"a redeclaration of '{name}' that makes its result type 'may_alias' is not supported"
-    let f' : FunctionDecl :=
-     { f with
-      symbol,
-      -- The typedef names are the definition's, else the first
-      -- declaration's (the first prototype's, for the parameters). (The
-      -- definition's type, after one whose parameters GCC forgets.)
-      type := match forgotten with
-        -- A definition that replaces a `gnu_inline` one has its own type.
-        | some c => if replacesInlineOnly then respellFun (compositeFun st c ft) ft else f.type
-        | none => respellFun (compositeFun st f.type ft) (if isDefinition then ft else f.type),
-      isInline := f.isInline || s.isInline,
-      noreturn := f.noreturn || noreturn,
-      alwaysInline := f.alwaysInline || a.alwaysInline,
-      noinline := f.noinline || a.noinline,
-      attrs := ← mergeSymbolAttrs pos name f.attrs (symbolAttrs a),
-      align := maxAlign f.align a.aligned,
-      loc := if isDefinition then pos else f.loc,
-      -- `FunctionDecl.outputLoc`: the first declaration that is the
-      -- definition or has a section.
-      outputLoc :=
-        let place := if aux.defined || f.attrs.sectionName.isSome then some (f.outputLoc.getD f.loc)
-          else if isDefinition || (symbolAttrs a).sectionName.isSome then some pos else none
-        place.filter (· != if isDefinition then pos else f.loc),
-      declLocs := f.declLocs.push dl }
-    let aux' : FunAux :=
-      { externOrNonInline := aux.externOrNonInline || externOrNonInline,
-        defined := aux.defined || isDefinition,
-        gnuDef := if replacesInlineOnly then gnuDef else gnuDef <|> aux.gnuDef,
-        gnuInline := aux.gnuInline <|> (if s.isInline then some a.gnuInline else none),
-        asmLabeled := aux.asmLabeled || asmLabel.isSome, noreturnFirst,
-        builtinRival := aux.builtinRival, builtinUnknown := aux.builtinUnknown }
-    modify fun st =>
-      { st with functions := st.functions.set! idx f', funAux := st.funAux.insert idx aux',
-                redeclarations := st.redeclarations + 1,
-                krForgotten := match forgotten with
-                  | some c =>
-                    if replacesInlineOnly then st.krForgotten.erase idx
-                    else st.krForgotten.insert idx (compositeFun st c ft)
-                  | none => st.krForgotten }
-    -- Its type here: the composite with the visible declaration's, if it
-    -- has linkage, and else its own (C11 6.2.7p4).
-    -- As for an object (`declareObject`, `gccMergeQ`), GCC keeps this
-    -- declaration's aligned types for a function with internal linkage,
-    -- the visible one's for one with external linkage (`static L *f
-    -- (void); static long *f (void);` gives `__alignof__ (*f ())` 8;
-    -- #550), and the visible one's too for an old-style definition, one
-    -- without a prototype (`static L *f (void); static long *f () { ...
-    -- }` gives 16, as does `static L *f (); static long *f () { ... }`;
-    -- Codex review of #550).
-    let latest := f.linkage == .internal && !(isDefinition && !ft.prototyped)
-    let here : FunType ← if hidden then pure ft else do
-      let pv := match ← visibleLinkedType? name (.function idx) with
-        | some (.mk (.function pt) _ _) => pt
-        | _ => f.type
-      if latest then pure (respellFun (gccMergeFun ft pv) ft)
-      else pure (respellFun (gccMergeFun pv ft) (if isDefinition then ft else pv))
-    -- The alignment of a call's value: for a function with external
-    -- linkage, the visible prior declaration's, as GCC keeps its result
-    -- type (`L f (void); long f (void);` gives 16 for `typedef long L
-    -- __attribute__((aligned(16)))`, `long f (void); L f (void);` 8), and
-    -- else this one's (a block-scope `L f (void);` that is not visible
-    -- gives a later `long f (void);` nothing); for one with internal
-    -- linkage, this one's, as GCC keeps the latest result type there
-    -- (`static L f (void); static long f (void);` gives 8; #548), but
-    -- for an old-style definition (`latest`: `static L f (void); static
-    -- long f () { ... }` gives 16).
-    -- Where the two result types are pointer types that differ, GCC makes
-    -- a pointer type of its own, without an alignment (`gccMergeQ`: `P f
-    -- (void); long *f (void);` gives 8, `P f (void); P f (void);` 32,
-    -- with `typedef long *P __attribute__((aligned(32)))`; Codex review
-    -- of #550); the function type does not keep the result's alignment,
-    -- so the two are the same only with the same one too (after `static
-    -- long *f (void); static P f (void);`, a third `static P f (void);`
-    -- gives 8).
-    let prior? ← if hidden then pure none else visibleLinkedType? name (.function idx)
-    let alignHere ← match prior? with
-      | some (.mk (.function pt) _ _) =>
-        if pt.ret.ty.isPointer && ft.ret.ty.isPointer then
-          let before ← visibleResultAlign? name idx
-          pure (if (compQM default pt.ret ft.ret).1.2.2 && before == resultAlign then resultAlign
-            else some 0)
-        else if latest then pure resultAlign
-        else visibleResultAlign? name idx
-      | some _ => if latest then pure resultAlign else visibleResultAlign? name idx
-      | none => pure resultAlign
-    if (← lookupOrdinaryHere name) != some (.function idx) then
-      bindOrdinary name (.function idx)
-    setLinkedType name (.function idx) (.ofType (.function here))
-    setResultAlign name alignHere
-    return idx
+    redeclareFunction name pos ft s a asmLabel isDefinition isAlias hidden externOrNonInline gnuDef dl
+      resultAlign idx
   | some (.global _) => fail pos "decl.redeclared" s!"'{name}' redeclared as a different kind of symbol"
   | _ =>
     if let some b ← lookupOrdinaryHere name then

@@ -549,6 +549,43 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   deprecated := mergeDeprecated a.deprecated b.deprecated
   mayAlias := a.mayAlias <|> b.mayAlias
 
+/-- Whether `a` has no attributes: every field its default (ledger 72: most
+declarations have none, and need no merging, `AttrInfo.isEmpty_eq`). -/
+@[noinline] def AttrInfo.isEmpty (a : AttrInfo) : Bool :=
+  a.aligned.isNone && a.lastAligned.isNone && !a.packed && a.noreturns.isEmpty &&
+  a.sectionName.isNone && a.sectionPos.isNone && a.aliasOf.isNone && !a.weak &&
+  a.visibility.isNone && !a.used && !a.alwaysInline && !a.noinline && !a.gnuInline &&
+  a.tlsModel.isNone && a.modes.isEmpty && a.typeModes.isEmpty && a.common.isNone &&
+  a.transparentUnion.isNone && a.ownSection.isNone && a.deprecated.isNone && a.mayAlias.isNone
+
+theorem AttrInfo.isEmpty_eq {a : AttrInfo} (h : a.isEmpty = true) : a = {} := by
+  cases a
+  simp only [AttrInfo.isEmpty, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true',
+    Array.isEmpty_iff] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩,
+    h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20⟩, h21⟩ := h
+  subst_vars
+  rfl
+
+theorem AttrInfo.merge_empty (a : AttrInfo) : a.merge {} = a := by
+  cases a with
+  | mk aligned lastAligned packed noreturns sectionName sectionPos aliasOf weak visibility used
+      alwaysInline noinline gnuInline tlsModel modes typeModes common transparentUnion ownSection
+      deprecated mayAlias =>
+    cases aligned <;> cases deprecated <;>
+      simp [AttrInfo.merge, mergeDeprecated] <;> rfl
+
+/-- `AttrInfo.merge`, with nothing to do when `b` is empty. -/
+def AttrInfo.mergeFast (a b : AttrInfo) : AttrInfo :=
+  if b.isEmpty then a else a.merge b
+
+@[csimp] theorem AttrInfo.merge_eq_mergeFast : @AttrInfo.merge = @AttrInfo.mergeFast := by
+  funext a b
+  unfold AttrInfo.mergeFast
+  split
+  · next h => rw [AttrInfo.isEmpty_eq h, AttrInfo.merge_empty]
+  · rfl
+
 /-- Whether the attributes have a `noreturn` (GNU or standard). -/
 def AttrInfo.noreturn (a : AttrInfo) : Bool :=
   a.noreturns.any fun x => !(x.kind matches .rival ..)
@@ -1808,21 +1845,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
   -- silently and without counting their arguments, once their C23 syntax
   -- is checked (black-box tests: `__attribute__((packed)) struct S {...};`
   -- does not pack `S`; #376 review).
-  let processRun (as : Array Syntax.Attribute) : ElabM AttrInfo := do
-    if !(declOnly && site == .decl) then return ← processAttrs H site as
-    let x86 ← targetX86
-    let mut keep := #[]
-    for a in as do
-      let .mk l ns name args std := a
-      if !std || ns == some "gnu" || ns == some "__gnu__" then
-        if std then
-          if let some m := c23AttrSyntaxError? (some "gnu") name args x86 then
-            error l.pos "attr.bad-argument" m
-        -- But for `assume`'s arguments, which GCC 14 types there too
-        -- (without counting them; #520).
-        if normAttrName name == "assume" then keepAssumeArgs H args
-      else keep := keep.push a
-    processAttrs H site keep
+  let processRun (as : Array Syntax.Attribute) : ElabM AttrInfo := specAttrRun H declOnly site as
   for s in specs do
     if s matches .attr _ then
       if !prevAttr then runStarts := runStarts.push attrList.size
@@ -1856,34 +1879,8 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
       if a then atomicQual := some l
     | .func _ .inline => isInline := true
     | .func _ .noreturn => noreturn := true
-    | .alignasType l tn =>
-      -- Only the alignment is used: the bounds of a variable length array
-      -- type name here are not evaluated (GCC 14 evaluates none, as a
-      -- black box), and the objects typing made in them are declared all
-      -- the same (`dropped`, #509). The type name is kept as written, as
-      -- `_Alignof` of it (C11 6.7.5p3), with its bounds
-      -- (`ConstSite.alignasType`, #508).
-      let pending0 := (← get).pendingBounds
-      let n0 ← vmSizeCount
-      let t ← elabTypeName H tn
-      let bs := (← get).pendingBounds.extract pending0.size (← get).pendingBounds.size
-      let erased := (← get).vmSizeExprs != n0
-      modify fun s => { s with pendingBounds := pending0 }
-      for (_, x, _) in bs do dropped x
-      match qualAlign? (← get) t with
-      | some al =>
-        alignas := some (max al (alignas.getD 0))
-        let .mk tl _ _ := tn
-        let x : AExpr := .mk (.alignofType t al erased) (← sizeTType) .rvalue tl.pos (.ofPair tl.first tl.last)
-        let x : AExpr := if bs.isEmpty then x else
-          .mk (.unevaluatedBounds (bs.map fun (n, y, _) => (n, y)) x) x.ty x.cat x.loc x.span
-        keepConst .alignasType x al
-      | none => error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
-    | .alignasExpr l e =>
-      let v ← keptConstInt H .alignas e "the alignment"
-      if v < 0 || (v > 0 && !isPow2 v.toNat) then
-        error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
-      else alignas := some (max v.toNat (alignas.getD 0))
+    | .alignasType l tn => alignas ← alignasTypeSpec H l tn alignas
+    | .alignasExpr l e => alignas ← alignasExprSpec H l e alignas
     | .attr a => attrList := attrList.push a
   if prevAttr then
     runInfos := runInfos.push (← processRun (attrList.extract (runStarts.back?.getD 0) attrList.size))
@@ -1913,6 +1910,123 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
     fail pos "decl.invalid-type-spec" "'__auto_type' with another type specifier"
   if autoType && !(site matches .decl) then
     fail pos "decl.auto-type" "'__auto_type' outside a data declaration"
+  -- (Without attributes, none of them: `specsAttrs` of no runs.)
+  let (attrs, typeMayAlias) ← if runInfos.isEmpty then pure ({}, none) else specsAttrs runInfos typeAttrs
+  if autoType then
+    if let some p := typeMayAlias then
+      fail p "unsupported.attribute" "attribute 'may_alias' after '__auto_type' is not supported"
+    -- The qualifiers apply to the inferred type (`autoTypeOf`).
+    return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
+             autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
+  let base ← baseType bases other pos
+  let base ← match atomicQual with
+    | some l =>
+      -- The type the qualifier makes atomic, as written, with its typedef
+      -- name (`TypedSource.WrittenPart.atomicBase`, #518).
+      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
+      makeAtomic base l.pos
+    | none => pure base
+  let ty ← qualifyShared base q
+  -- An atomic structure or union formed here (not a typedef name or
+  -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
+  let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
+  checkRestrict ty pos
+  -- The modes of C23 attributes after the type specifiers appertain to the
+  -- type they specify (C23 6.7.2p5), so they apply to it before any
+  -- declarator derives from it (GCC 14: `int [[gnu::mode(QI)]] a[2]` is a
+  -- `signed char [2]`, `int [[gnu::mode(QI)]] *` a `signed char *`; #351
+  -- review). `declModes` applies the others after.
+  let ty ← applyMode ty attrs.typeModes
+  let ty ← applyMayAlias ty typeMayAlias
+  let attrs := { attrs with typeModes := #[] }
+  -- A typedef name is a use of the typedef only, the type it names is not
+  -- (GCC 14: no warning for `TS t;` after `typedef struct S TS;` with `S`
+  -- deprecated); a structure, union or enumeration specifier or `typeof`
+  -- is a use of the type's tag.
+  let typedefName := specs.findSome? fun
+    | .type (.typedefName l n) => some (n, l.pos)
+    | _ => none
+  let typeDeprecated ← match typedefName with
+    | some (n, _) =>
+      match ← lookupOrdinaryDepth n with
+      | some (depth, b@(.typedef _)) => ordinaryDeprecation? n depth b
+      | _ => pure none
+    | none =>
+      if other.isEmpty then pure none
+      else match base.ty with
+        | .atomic b _ _ => typeDeprecation? b
+        | b => typeDeprecation? b
+  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos,
+           typeDeprecated }
+
+/-- A run of attributes among declaration specifiers (`elabSpecs`). In a
+declaration that declares nothing but a tag (`__attribute__((x)) struct
+T;`), GCC 14 ignores the GNU attributes of the specifiers, silently and
+without counting their arguments, once their C23 syntax is checked
+(black-box tests: `__attribute__((packed)) struct S {...};` does not pack
+`S`; #376 review). -/
+@[noinline] partial def specAttrRun (H : Hooks) (declOnly : Bool) (site : AttrSite)
+    (as : Array Syntax.Attribute) : ElabM AttrInfo := do
+  if !(declOnly && site == .decl) then return ← processAttrs H site as
+  let x86 ← targetX86
+  let mut keep := #[]
+  for a in as do
+    let .mk l ns name args std := a
+    if !std || ns == some "gnu" || ns == some "__gnu__" then
+      if std then
+        if let some m := c23AttrSyntaxError? (some "gnu") name args x86 then
+          error l.pos "attr.bad-argument" m
+      -- But for `assume`'s arguments, which GCC 14 types there too
+      -- (without counting them; #520).
+      if normAttrName name == "assume" then keepAssumeArgs H args
+    else keep := keep.push a
+  processAttrs H site keep
+
+/-- `_Alignas` of a type name among declaration specifiers (`elabSpecs`),
+with the alignment so far. Only the alignment is used: the bounds of a
+variable length array type name here are not evaluated (GCC 14 evaluates
+none, as a black box), and the objects typing made in them are declared
+all the same (`dropped`, #509). The type name is kept as written, as
+`_Alignof` of it (C11 6.7.5p3), with its bounds (`ConstSite.alignasType`,
+#508). -/
+@[noinline] partial def alignasTypeSpec (H : Hooks) (l : Loc) (tn : TypeName) (alignas : Option Nat) :
+    ElabM (Option Nat) := do
+  let pending0 := (← get).pendingBounds
+  let n0 ← vmSizeCount
+  let t ← elabTypeName H tn
+  let bs := (← get).pendingBounds.extract pending0.size (← get).pendingBounds.size
+  let erased := (← get).vmSizeExprs != n0
+  modify fun s => { s with pendingBounds := pending0 }
+  for (_, x, _) in bs do dropped x
+  match qualAlign? (← get) t with
+  | some al =>
+    let .mk tl _ _ := tn
+    let x : AExpr := .mk (.alignofType t al erased) (← sizeTType) .rvalue tl.pos (.ofPair tl.first tl.last)
+    let x : AExpr := if bs.isEmpty then x else
+      .mk (.unevaluatedBounds (bs.map fun (n, y, _) => (n, y)) x) x.ty x.cat x.loc x.span
+    keepConst .alignasType x al
+    return some (max al (alignas.getD 0))
+  | none =>
+    error l.pos "decl.alignas-incomplete" "_Alignas of an incomplete type"
+    return alignas
+
+/-- `_Alignas` of an expression among declaration specifiers (`elabSpecs`),
+with the alignment so far. -/
+@[noinline] partial def alignasExprSpec (H : Hooks) (l : Loc) (e : Syntax.Expr) (alignas : Option Nat) :
+    ElabM (Option Nat) := do
+  let v ← keptConstInt H .alignas e "the alignment"
+  if v < 0 || (v > 0 && !isPow2 v.toNat) then
+    error l.pos "decl.bad-alignment" "requested alignment is not a power of 2"
+    return alignas
+  else return some (max v.toNat (alignas.getD 0))
+
+/-- The attributes of declaration specifiers, from their runs `runInfos`
+(`elabSpecs`), with the position of a C23 `may_alias` after the type
+specifiers, which appertains to the type they specify. `typeAttrs` are
+where the C23 attributes after a specifier other than an attribute were
+written. -/
+@[noinline] partial def specsAttrs (runInfos : Array AttrInfo) (typeAttrs : Array SrcPos) :
+    ElabM (AttrInfo × Option SrcPos) := do
   -- On a typedef GCC takes the alignment of the first run of attributes
   -- with one (the last `aligned` in it), whatever the declarator has
   -- (`AttrInfo.lastAligned`).
@@ -1973,52 +2087,7 @@ partial def elabSpecs (H : Hooks) (specs : Array DeclSpec) (pos : SrcPos) (declO
                              modes := modes.filter (!typeAttrs.contains ·.2.2.pos),
                              typeModes := modes.filter (typeAttrs.contains ·.2.2.pos),
                              noreturns := gnuNr ++ c23Nr }
-  if autoType then
-    if let some p := typeMayAlias then
-      fail p "unsupported.attribute" "attribute 'may_alias' after '__auto_type' is not supported"
-    -- The qualifiers apply to the inferred type (`autoTypeOf`).
-    return { storage, threadLocal, constexpr, isInline, noreturn, type := intType .int, autoType,
-             autoQuals := q, autoAtomic := atomicQual, alignas, attrs, pos }
-  let base ← baseType bases other pos
-  let base ← match atomicQual with
-    | some l =>
-      -- The type the qualifier makes atomic, as written, with its typedef
-      -- name (`TypedSource.WrittenPart.atomicBase`, #518).
-      keepWritten (.atomicBase base l.pos (.ofPair l.first l.last))
-      makeAtomic base l.pos
-    | none => pure base
-  let ty ← qualifyShared base q
-  -- An atomic structure or union formed here (not a typedef name or
-  -- `typeof` taken as it is) is the variant GCC keeps for its qualifiers.
-  let ty ← if atomicQual.isSome || !q.isNone || other.isEmpty then atomicVariant ty true pos else pure ty
-  checkRestrict ty pos
-  -- The modes of C23 attributes after the type specifiers appertain to the
-  -- type they specify (C23 6.7.2p5), so they apply to it before any
-  -- declarator derives from it (GCC 14: `int [[gnu::mode(QI)]] a[2]` is a
-  -- `signed char [2]`, `int [[gnu::mode(QI)]] *` a `signed char *`; #351
-  -- review). `declModes` applies the others after.
-  let ty ← applyMode ty attrs.typeModes
-  let ty ← applyMayAlias ty typeMayAlias
-  let attrs := { attrs with typeModes := #[] }
-  -- A typedef name is a use of the typedef only, the type it names is not
-  -- (GCC 14: no warning for `TS t;` after `typedef struct S TS;` with `S`
-  -- deprecated); a structure, union or enumeration specifier or `typeof`
-  -- is a use of the type's tag.
-  let typedefName := specs.findSome? fun
-    | .type (.typedefName l n) => some (n, l.pos)
-    | _ => none
-  let typeDeprecated ← match typedefName with
-    | some (n, _) =>
-      match ← lookupOrdinaryDepth n with
-      | some (depth, b@(.typedef _)) => ordinaryDeprecation? n depth b
-      | _ => pure none
-    | none =>
-      if other.isEmpty then pure none
-      else match base.ty with
-        | .atomic b _ _ => typeDeprecation? b
-        | b => typeDeprecation? b
-  return { storage, threadLocal, constexpr, isInline, noreturn, type := ty, autoType, alignas, attrs, pos,
-           typeDeprecated }
+  return (attrs, typeMayAlias)
 
 /-- The type denoted by a list of type specifiers (C11 6.7.2p2). -/
 partial def baseType (bases : Array (BaseTypeSpec × SrcPos)) (other : Array QualType)
@@ -2778,6 +2847,162 @@ partial def declaratorWith (H : Hooks) (t : QualType) (d : Declarator) (site : A
   let r ← directDecl H t dd site pre.2 ownDef
   return r.addNoreturns onDecl
 
+/-- `directDecl` for a parenthesised declarator (`ai`, `pas` and `dp` from
+its `DirectPre.paren`), out of line as the rarer case (ledger 72). -/
+@[noinline] partial def directDeclParen (H : Hooks) (t : QualType) (l : Loc) (d : Declarator)
+    (site : AttrSite) (ai : AttrInfo) (pas : Array AttrInfo) (dp : DirectPre) (ownDef : Bool) :
+    ElabM Declared := do
+  -- The parentheses, which only group the declarator: the type does not
+  -- keep them (`TypedSource.WrittenPart.parens`, #524).
+  keepWritten (.parens #[.ofPair l.first l.last])
+  -- A `mode` at the start of a parenthesised declarator applies to the
+  -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
+  -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
+  -- [2]))` is 2; #351 review).
+  let t ← applyMode t ai.modes
+  -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
+  -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
+  let t ← applyMayAlias t ai.mayAlias
+  -- An `aligned` there (#543; GCC 14 and 11, black-box tests) applies to
+  -- the declared entity when the parentheses hold just its name
+  -- (`int (__attribute__((aligned(32))) x);`, also in more parentheses),
+  -- but not to a function, which GCC leaves as it was (`void
+  -- (__attribute__((aligned(32))) g)(void);` gives `__alignof__ (g)` 1, and
+  -- an `aligned (4)` elsewhere on it 4); otherwise it applies to the type
+  -- the declarator derives from, as a typedef's does (`parenAlignedType`:
+  -- `int (__attribute__((aligned(32))) *p)` is a pointer to an `int`
+  -- aligned to 32, `__alignof__ (p)` 8).
+  let named := match d with | .mk ptrs dd' => ptrs.isEmpty && isDirectName dd'
+  let (t, ai) ← if named then
+      if t.ty matches .function _ then pure (t, { ai with aligned := none, lastAligned := none })
+      else pure (t, ai)
+    else match ai.lastAligned with
+      | some al => pure (← parenAlignedType t al l.pos, { ai with aligned := none, lastAligned := none })
+      | none => pure (t, ai)
+  let r ← declaratorWith H t d site (pas, dp) ownDef
+  if startsWithPointer d then
+    -- The attributes there appertain to a type: GCC ignores those of a
+    -- declaration, with a warning (`int (__attribute__((weak)) *p);`
+    -- declares a `p` that is not weak; #543). Before a function or an
+    -- array declarator they apply to the declaration (`void
+    -- (__attribute__((weak)) g(void));` declares a weak `g`).
+    warnDeclAttrsOnType ai l.pos
+    warnTypeNoreturns ai.noreturns
+    return r
+  let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
+  if (match d with | .mk _ dd' => hasSuffixAttrs dd') then
+    warnTypeNoreturns ai.noreturns
+    return r
+  return r.addNoreturns ai.noreturns
+
+/-- `directDecl` for an array declarator (`innerPre`, `sizeX` and `arrAttrs`
+from its `DirectPre.array`), out of line as the rarer case (ledger 72). -/
+@[noinline] partial def directDeclArray (H : Hooks) (t : QualType) (l : Loc) (inner : DirectDecl)
+    (qs : Array TypeQual) (isStatic : Bool) (size : ArraySize) (site : AttrSite)
+    (innerPre : DirectPre) (sizeX : Option AExpr) (arrAttrs : AttrInfo) (ownDef : Bool) :
+    ElabM Declared := do
+  -- Attributes after the brackets appertain to the array type.
+  warnTypeNoreturns arrAttrs.noreturns
+  if arrAttrs.aligned.isSome then
+    fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
+  if let some p := arrAttrs.mayAlias then
+    fail p "unsupported.attribute" "attribute 'may_alias' on an array type is not supported"
+  let pos := l.pos
+  match t.ty with
+  | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
+  | .atomic base _ al =>
+    -- GCC lays out an array of an atomic structure or union whose atomic
+    -- type is more aligned than the non-atomic one with the non-atomic
+    -- alignment (its elements are then not aligned as their type), and
+    -- differently by version for a typedef'd element type.
+    if ((← layoutOf? base).map (·.align)).getD al < al then
+      fail pos "unsupported.atomic-array-alignment"
+        "an array of an atomic type more aligned than its non-atomic type is not supported"
+  | _ => pure ()
+  match ← qualLayoutOf? t with
+  | none =>
+    if !t.ty.isVLA then
+      fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
+  | some l =>
+    -- Only an aligned typedef can make the size not a multiple of the
+    -- alignment; GCC rejects arrays of it.
+    if l.size > 0 && l.align > l.size then
+      fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
+    if l.size % l.align != 0 then
+      fail pos "decl.array-alignment" "size of array element is not a multiple of its alignment"
+  -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
+  -- containing one) is not an array element; GNU C allows it.
+  if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then
+    error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
+  let len ← match size with
+    | .none => pure ArrayLen.incomplete
+    | .star sl =>
+      profileCheck pos .vla "[*]"
+      modify fun s => { s with starUses := s.starUses.push pos }
+      -- `[*]` only in a function prototype (6.7.6.2p4).
+      if (← currentScopeKind) != .prototype then
+        fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
+      -- The `*` as written, which the adjustment of a parameter's own
+      -- array drops (`TypedSource.WrittenPart.star`, #514).
+      keepWritten (.star sl.pos (.ofPair sl.first sl.last))
+      pure ArrayLen.unspecified
+    | .expr _ =>
+      let x ← match sizeX with
+        | some x => pure x
+        | none => fail pos "internal.declarator" "internal error: an array size not typed"
+      if !x.ty.ty.isInteger then
+        fail pos "decl.array-size-type" "size of array has non-integer type"
+      let s ← get
+      match (evalIntConstExpr s x.toAstConst).run false with
+      | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
+      | .ok (_, true) =>
+        -- GCC does not treat a size whose evaluation overflows as an
+        -- integer constant expression: the array is variably modified,
+        -- an error at file scope.
+        fail pos "decl.array-size-overflow"
+          "integer overflow in the array size, so it is not an integer constant expression"
+      | .ok (v, false) =>
+        -- The size gives its value only (`dropped`).
+        dropped x
+        recordFold x v
+        keepConst .arrayBound x v
+        if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
+        if v == 0 && !(← gnuOk pos) then
+          error pos "decl.array-size-zero" "zero-size array"
+        pure (ArrayLen.fixed v.toNat)
+      | .error _ => variableBound x pos
+  -- A variable length array declarator as written, which the type does
+  -- not keep (a parameter's is adjusted to a pointer), with its span
+  -- (`TypedSource.WrittenPart.vlaDeclarator`, #530).
+  match len with
+  | .variable u => keepWritten (.vlaDeclarator (some u) l.pos (.ofPair l.first l.last))
+  | .unspecified => keepWritten (.vlaDeclarator none l.pos (.ofPair l.first l.last))
+  | _ => pure ()
+  -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
+  -- limit), so neither may an array type.
+  if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then
+    let tg ← target
+    if n * el.size > tg.intMax tg.ptrdiffT then
+      fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+  -- Nor may its length, when the element is a variable length array
+  -- (GCC: "size of array is too large"), so that the length, which a
+  -- parameter declared as an array keeps (`Ast.OuterBound`), is a
+  -- constant `--emit=c` can print.
+  if let .fixed n := len then
+    let tg ← target
+    if n > tg.intMax tg.ptrdiffT then
+      fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
+  let (aq, aa) := quals qs
+  let outer := isDirectName inner
+  if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
+    error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
+  let a := CType.array t len
+  recordArray t len a rfl
+  let r ← directDecl H (.ofType a) inner site innerPre ownDef
+  return if outer then
+    { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
+  else r
+
 partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : AttrSite)
     (pre : DirectPre) (ownDef : Bool := false) : ElabM Declared := do
   match dd, pre with
@@ -2785,150 +3010,9 @@ partial def directDecl (H : Hooks) (t : QualType) (dd : DirectDecl) (site : Attr
     return { name := some (n, l.pos), type := t, attrs := ai, nameNoreturns := ai.noreturns.size }
   | .abstract, _ => return { name := none, type := t }
   | .paren l _ d, .paren ai pas dp =>
-    -- The parentheses, which only group the declarator: the type does not
-    -- keep them (`TypedSource.WrittenPart.parens`, #524).
-    keepWritten (.parens #[.ofPair l.first l.last])
-    -- A `mode` at the start of a parenthesised declarator applies to the
-    -- type the declarator derives from (GCC 14: `int (__attribute__((mode(QI)))
-    -- *p)` is a `signed char *`, and `sizeof(int (__attribute__((mode(QI)))
-    -- [2]))` is 2; #351 review).
-    let t ← applyMode t ai.modes
-    -- So does a `may_alias` there (GCC 14: `double (__attribute__((may_alias))
-    -- *p)` is a pointer to a `may_alias` `double`, which `--emit=c` prints).
-    let t ← applyMayAlias t ai.mayAlias
-    -- An `aligned` there (#543; GCC 14 and 11, black-box tests) applies to
-    -- the declared entity when the parentheses hold just its name
-    -- (`int (__attribute__((aligned(32))) x);`, also in more parentheses),
-    -- but not to a function, which GCC leaves as it was (`void
-    -- (__attribute__((aligned(32))) g)(void);` gives `__alignof__ (g)` 1, and
-    -- an `aligned (4)` elsewhere on it 4); otherwise it applies to the type
-    -- the declarator derives from, as a typedef's does (`parenAlignedType`:
-    -- `int (__attribute__((aligned(32))) *p)` is a pointer to an `int`
-    -- aligned to 32, `__alignof__ (p)` 8).
-    let named := match d with | .mk ptrs dd' => ptrs.isEmpty && isDirectName dd'
-    let (t, ai) ← if named then
-        if t.ty matches .function _ then pure (t, { ai with aligned := none, lastAligned := none })
-        else pure (t, ai)
-      else match ai.lastAligned with
-        | some al => pure (← parenAlignedType t al l.pos, { ai with aligned := none, lastAligned := none })
-        | none => pure (t, ai)
-    let r ← declaratorWith H t d site (pas, dp) ownDef
-    if startsWithPointer d then
-      -- The attributes there appertain to a type: GCC ignores those of a
-      -- declaration, with a warning (`int (__attribute__((weak)) *p);`
-      -- declares a `p` that is not weak; #543). Before a function or an
-      -- array declarator they apply to the declaration (`void
-      -- (__attribute__((weak)) g(void));` declares a weak `g`).
-      warnDeclAttrsOnType ai l.pos
-      warnTypeNoreturns ai.noreturns
-      return r
-    let r := { r with attrs := r.attrs.merge { ai with modes := #[], noreturns := #[], mayAlias := none } }
-    if (match d with | .mk _ dd' => hasSuffixAttrs dd') then
-      warnTypeNoreturns ai.noreturns
-      return r
-    return r.addNoreturns ai.noreturns
+    directDeclParen H t l d site ai pas dp ownDef
   | .array l inner qs isStatic size _, .array innerPre sizeX arrAttrs =>
-    -- Attributes after the brackets appertain to the array type.
-    warnTypeNoreturns arrAttrs.noreturns
-    if arrAttrs.aligned.isSome then
-      fail l.pos "unsupported.attribute" "attribute 'aligned' is not supported here"
-    if let some p := arrAttrs.mayAlias then
-      fail p "unsupported.attribute" "attribute 'may_alias' on an array type is not supported"
-    let pos := l.pos
-    match t.ty with
-    | .function _ => fail pos "decl.array-of-functions" "declaration of an array of functions"
-    | .atomic base _ al =>
-      -- GCC lays out an array of an atomic structure or union whose atomic
-      -- type is more aligned than the non-atomic one with the non-atomic
-      -- alignment (its elements are then not aligned as their type), and
-      -- differently by version for a typedef'd element type.
-      if ((← layoutOf? base).map (·.align)).getD al < al then
-        fail pos "unsupported.atomic-array-alignment"
-          "an array of an atomic type more aligned than its non-atomic type is not supported"
-    | _ => pure ()
-    match ← qualLayoutOf? t with
-    | none =>
-      if !t.ty.isVLA then
-        fail pos "decl.array-incomplete-element" s!"array type has incomplete element type '{← showType t}'"
-    | some l =>
-      -- Only an aligned typedef can make the size not a multiple of the
-      -- alignment; GCC rejects arrays of it.
-      if l.size > 0 && l.align > l.size then
-        fail pos "decl.array-alignment" "alignment of array elements is greater than element size"
-      if l.size % l.align != 0 then
-        fail pos "decl.array-alignment" "size of array element is not a multiple of its alignment"
-    -- C11 6.7.2.1p3: a structure with a flexible array member (or a union
-    -- containing one) is not an array element; GNU C allows it.
-    if (← containsFlexibleArray t.ty) && !(← gnuOk pos) then
-      error pos "decl.flexible-array-element" "array of a structure with a flexible array member"
-    let len ← match size with
-      | .none => pure ArrayLen.incomplete
-      | .star sl =>
-        profileCheck pos .vla "[*]"
-        modify fun s => { s with starUses := s.starUses.push pos }
-        -- `[*]` only in a function prototype (6.7.6.2p4).
-        if (← currentScopeKind) != .prototype then
-          fail pos "decl.vla-star" "'[*]' not allowed in other than function prototype scope"
-        -- The `*` as written, which the adjustment of a parameter's own
-        -- array drops (`TypedSource.WrittenPart.star`, #514).
-        keepWritten (.star sl.pos (.ofPair sl.first sl.last))
-        pure ArrayLen.unspecified
-      | .expr _ =>
-        let x ← match sizeX with
-          | some x => pure x
-          | none => fail pos "internal.declarator" "internal error: an array size not typed"
-        if !x.ty.ty.isInteger then
-          fail pos "decl.array-size-type" "size of array has non-integer type"
-        let s ← get
-        match (evalIntConstExpr s x.toAstConst).run false with
-        | .error (.divByZero p) => fail p "const.div-by-zero" "division by zero in the array size"
-        | .ok (_, true) =>
-          -- GCC does not treat a size whose evaluation overflows as an
-          -- integer constant expression: the array is variably modified,
-          -- an error at file scope.
-          fail pos "decl.array-size-overflow"
-            "integer overflow in the array size, so it is not an integer constant expression"
-        | .ok (v, false) =>
-          -- The size gives its value only (`dropped`).
-          dropped x
-          recordFold x v
-          keepConst .arrayBound x v
-          if v < 0 then fail pos "decl.array-size-negative" "size of array is negative"
-          if v == 0 && !(← gnuOk pos) then
-            error pos "decl.array-size-zero" "zero-size array"
-          pure (ArrayLen.fixed v.toNat)
-        | .error _ => variableBound x pos
-    -- A variable length array declarator as written, which the type does
-    -- not keep (a parameter's is adjusted to a pointer), with its span
-    -- (`TypedSource.WrittenPart.vlaDeclarator`, #530).
-    match len with
-    | .variable u => keepWritten (.vlaDeclarator (some u) l.pos (.ofPair l.first l.last))
-    | .unspecified => keepWritten (.vlaDeclarator none l.pos (.ofPair l.first l.last))
-    | _ => pure ()
-    -- No object may be larger than the target's largest `ptrdiff_t` (GCC's
-    -- limit), so neither may an array type.
-    if let (.fixed n, some el) := (len, ← layoutOf? t.ty) then
-      let tg ← target
-      if n * el.size > tg.intMax tg.ptrdiffT then
-        fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
-    -- Nor may its length, when the element is a variable length array
-    -- (GCC: "size of array is too large"), so that the length, which a
-    -- parameter declared as an array keeps (`Ast.OuterBound`), is a
-    -- constant `--emit=c` can print.
-    if let .fixed n := len then
-      let tg ← target
-      if n > tg.intMax tg.ptrdiffT then
-        fail pos "decl.array-too-large" "size of array exceeds the maximum object size"
-    let (aq, aa) := quals qs
-    let outer := isDirectName inner
-    if (!aq.isNone || aa || isStatic) && !(outer && site == .param) then
-      error pos "decl.array-qualifier" "qualifiers or 'static' in an array declarator outside a parameter"
-    let a := CType.array t len
-    recordArray t len a rfl
-    let r ← directDecl H (.ofType a) inner site innerPre ownDef
-    return if outer then
-      { r with arrayQuals := aq, arrayAtomic := if aa then some pos else none, arrayStatic := isStatic }
-    else r
+    directDeclArray H t l inner qs isStatic size site innerPre sizeX arrAttrs ownDef
   | .func l inner ps _, .func innerPre ai =>
     let pos := l.pos
     match t.ty with

@@ -173,8 +173,8 @@ structure SwitchCtx where
   live : List (String × Bool) := []
   deriving Inhabited
 
-/-- The function definition whose body is being elaborated. -/
-structure FnCtx where
+/-- The parts of `FnCtx` about the function itself. -/
+structure FnSig where
   name : String
   ret : QualType
   variadic : Bool
@@ -191,6 +191,16 @@ structure FnCtx where
   index, `static`, and the bound (`Ast.Param.outerBound`; linked on
   entry when the body's entry sets them). -/
   outerLinks : Array (Nat × Bool × String) := #[]
+  /-- The symbol of the function's `__func__` array, once referred to. -/
+  funcName : Option String := none
+  /-- The function's index among the translation unit's functions: its
+  symbol is `linkKey true index` until the symbols are settled, for the
+  label addresses (`&&label`) it takes. -/
+  index : Nat := 0
+  deriving Inhabited
+
+/-- The parts of `FnCtx` about the function's automatic objects and blocks. -/
+structure FnLocals where
   /-- Every automatic object of the function other than its parameters. -/
   locals : Array LocalVar := #[]
   /-- Unique names already given to the function's objects. -/
@@ -200,21 +210,6 @@ structure FnCtx where
   /-- The explicit register variables (`LocalVar.asmRegister`), with their
   registers. -/
   asmRegs : Std.HashMap String String := {}
-  /-- Labels defined so far. -/
-  labels : Std.HashMap String SrcPos := {}
-  /-- `goto` targets, checked at the end of the body. -/
-  gotos : Array (String × SrcPos) := #[]
-  /-- The statement expressions open at this point, innermost first, and
-  the number opened so far: a jump may leave a statement expression but
-  not enter one (GCC manual, "Statement Exprs"). -/
-  stmtExprs : List Nat := []
-  nextStmtExpr : Nat := 0
-  /-- The statement expressions enclosing each label and each `goto` (in
-  the order of `gotos`). -/
-  labelStmtExprs : Std.HashMap String (List Nat) := {}
-  gotoStmtExprs : Array (List Nat) := #[]
-  /-- The positions of the `case` and `default` labels, in order. -/
-  caseLabels : Array SrcPos := #[]
   /-- For each enclosing block, innermost last, the objects whose lifetime
   it bounds, by their declarations (`TypedSource.LocalDecl`). -/
   blocks : Array (Array TypedSource.LocalDecl) := #[]
@@ -231,6 +226,44 @@ structure FnCtx where
   their indices (`TypedSource.LocalDecl.index`). -/
   dropped : Std.HashMap Nat (Array TypedSource.LocalDecl) := {}
   droppedIdx : Std.HashSet Nat := {}
+  /-- The block-scope static objects of variably modified type, by global
+  index: their declared types. The global's own type has the variable
+  length arrays incomplete (`staticVMType?`); a reference to the object is
+  to its declared type, `*(T *)&g`. -/
+  staticViews : Std.HashMap Nat QualType := {}
+  deriving Inhabited
+
+/-- The parts of `FnCtx` about labels, jumps and statement expressions. -/
+structure FnJumps where
+  /-- Labels defined so far. -/
+  labels : Std.HashMap String SrcPos := {}
+  /-- `goto` targets, checked at the end of the body. -/
+  gotos : Array (String × SrcPos) := #[]
+  /-- The statement expressions open at this point, innermost first, and
+  the number opened so far: a jump may leave a statement expression but
+  not enter one (GCC manual, "Statement Exprs"). -/
+  stmtExprs : List Nat := []
+  nextStmtExpr : Nat := 0
+  /-- The statement expressions enclosing each label and each `goto` (in
+  the order of `gotos`). -/
+  labelStmtExprs : Std.HashMap String (List Nat) := {}
+  gotoStmtExprs : Array (List Nat) := #[]
+  /-- The positions of the `case` and `default` labels, in order. -/
+  caseLabels : Array SrcPos := #[]
+  /-- `vmLive` at each label, and at each `goto` (in the order of
+  `gotos`). -/
+  labelLives : Std.HashMap String (List (String × Bool)) := {}
+  gotoLives : Array (List (String × Bool)) := #[]
+  /-- The labels whose address (`&&label`) the body takes, with where:
+  checked at the end of the body. -/
+  labelAddrs : Array (String × SrcPos) := #[]
+  /-- The computed `goto`s (`goto *e`) of the body. -/
+  computedGotos : Array SrcPos := #[]
+  deriving Inhabited
+
+/-- The parts of `FnCtx` about the statements being elaborated: loops,
+`switch` statements, initialisers and constants. -/
+structure FnFlow where
   /-- Whether an initialiser list is being typed (`Elab.initList`), and
   whether one of its initialisers replaced another. -/
   initDepth : Nat := 0
@@ -252,32 +285,17 @@ structure FnCtx where
   with the expression each holds and its declaration (`Elab/Body.lean`,
   `shareRangeValue`). -/
   rangeTemps : Std.HashMap String (TypedSource.Expr × TypedSource.LocalDecl) := {}
-  /-- The symbol of the function's `__func__` array, once referred to. -/
-  funcName : Option String := none
+  deriving Inhabited
+
+/-- The function definition whose body is being elaborated. Its fields are in
+parent structures, so that each change copies few fields (as `State`'s). -/
+structure FnCtx extends FnSig, FnLocals, FnJumps, FnFlow where
   /-- The variably modified declarations whose scope the current point is
   in, innermost first: the hidden bounds (`false`) and the variable length
   array objects (`true`), as `docs/AST.md` (*Variably modified types*)
   defines the scope of each, for the jump rules (C11 6.8.6.1p1, 6.8.4.2p2;
   lowering frees the arrays a jump leaves). -/
   vmLive : List (String × Bool) := []
-  /-- The block-scope static objects of variably modified type, by global
-  index: their declared types. The global's own type has the variable
-  length arrays incomplete (`staticVMType?`); a reference to the object is
-  to its declared type, `*(T *)&g`. -/
-  staticViews : Std.HashMap Nat QualType := {}
-  /-- `vmLive` at each label, and at each `goto` (in the order of
-  `gotos`). -/
-  labelLives : Std.HashMap String (List (String × Bool)) := {}
-  gotoLives : Array (List (String × Bool)) := #[]
-  /-- The function's index among the translation unit's functions: its
-  symbol is `linkKey true index` until the symbols are settled, for the
-  label addresses (`&&label`) it takes. -/
-  index : Nat := 0
-  /-- The labels whose address (`&&label`) the body takes, with where:
-  checked at the end of the body. -/
-  labelAddrs : Array (String × SrcPos) := #[]
-  /-- The computed `goto`s (`goto *e`) of the body. -/
-  computedGotos : Array SrcPos := #[]
   /-- Whether the body has a variably modified declaration (`pushLive`):
   a computed `goto` is then refused (`docs/AST.md`, *Labels as values*). -/
   hasVM : Bool := false
@@ -769,17 +787,11 @@ structure StateInits where
   inConstexprInit : Bool := false
   deriving Inhabited
 
-/-- The state of elaboration. The fields changed while most declarations and
-expressions are elaborated are its own; the others are in the parent
-structures, so that each change of the state copies fewer fields (#539). -/
-structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
+/-- The parts of the elaboration `State` that are the program's tables: its
+types, objects, functions, strings and symbols. -/
+structure StateTables where
   composites : Array Composite := #[]
   enums : Array EnumInfo := #[]
-  /-- Innermost last; index 0 is file scope. -/
-  scopes : Array Scope := #[{ kind := .file }]
-  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
-  ordinary : ScopedMap OrdBinding := {}
-  tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
   functions : Array TypedSource.FunctionDecl := #[]
   strings : Array StringData := #[]
@@ -804,8 +816,16 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   `State.discarding` may erase, so that it need not go through every name
   of the translation unit (#408); `none` outside every such operand. -/
   linkedObjects : Option (Array String) := none
-  diags : Array Diagnostic := #[]
-  errors : Nat := 0
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` about scopes and bindings, and the
+declaration being elaborated. -/
+structure StateScopes where
+  /-- Innermost last; index 0 is file scope. -/
+  scopes : Array Scope := #[{ kind := .file }]
+  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
+  ordinary : ScopedMap OrdBinding := {}
+  tags : ScopedMap TagBinding := {}
   /-- The generated names (issue #405): for each role (the base of the
   name, `x`, `__compound_literal`, `__vla_bound`, and whether it is in
   code checked but not evaluated, `sourceDepth`), the next number of the
@@ -832,13 +852,20 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   `sN`, `freshLocalSlot`, `freshOwned`), and what it makes goes to
   `sourceOnly`. -/
   sourceDepth : Nat := 0
-  /-- Whether the statement expression about to be elaborated is an `asm`
-  output or memory operand (through parentheses), whose lvalue GCC takes
-  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
-  asmStmtExprOperand : Bool := false
-  /-- What `typedOnly` kept of the expressions it typed
-  (`TypedSource.Program.sourceOnly`). -/
-  sourceOnly : TypedSource.SourceOnly := {}
+  /-- What the declarations' scopes and provenance come from
+  (`DeclScopes`, `declaredAt`). -/
+  declScopes : DeclScopes := {}
+  /-- The entities declared `deprecated` (#473). -/
+  deprecations : Deprecations := {}
+  /-- The name, position and deprecation (`noteDeclaration`) of the
+  ordinary declaration being elaborated, until it binds the name
+  (`bindOrdinaryIn`) or ends. -/
+  pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` used in function bodies and the
+declarations in them. -/
+structure StateBody where
   /-- Per function (by index), what its declarations so far say
   (`FunAux`). -/
   funAux : Std.HashMap Nat FunAux := {}
@@ -846,8 +873,6 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   `__builtin_va_arg_pack_len`, with the first use: each must end up an
   inline definition only (`finish`). -/
   vaArgPackUses : Array (String × String × SrcPos) := #[]
-  /-- The function definition being elaborated, if any. -/
-  fn : Option FnCtx := none
   /-- The values of the `constexpr` objects with static storage, by
   reference key (`linkKey`) (C23 6.7.1); they are named constants in
   constant expressions (6.6). -/
@@ -882,6 +907,33 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   of the entities with external linkage become `usedExternals`
   (`resolveSymbols`). -/
   extUses : Std.HashSet String := {}
+  /-- The automatic objects of the current function, by unique name, that
+  could not have been declared `register` because the source takes their
+  address (`LocalVar.notRegisterable`, `noteAddress`). Kept by every
+  rollback of work that is checked but not evaluated
+  (`State.withDiagnosticsOf`): an address taken in an unevaluated operand
+  is taken all the same (C17 6.5.3.2p1 holds there too). -/
+  addrTaken : Std.HashSet String := {}
+  /-- While a static initialiser of a structure with a flexible array
+  member is resolved (`elabStaticInit`): the structure's composite and its
+  members with that member as an array long enough for any initialiser.
+  Only the initialiser's own traversal (`aggKind`) sees them; expressions
+  inside it are elaborated without them (`withoutInitFlex`), so that they
+  see the member's declared, incomplete type. -/
+  initFlex : Option (Nat × Array Member) := none
+  /-- In a static initialiser, which has no automatic objects: a
+  block-scope static of variably modified type is referred to as the global
+  it is lifted to, without the bounds of its declared type
+  (`FnCtx.staticViews`). Only its address can be used there. -/
+  inStaticInit : Bool := false
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` that the typed tree keeps beside the
+program: what was written and what typing dropped. -/
+structure StateTyped where
+  /-- What `typedOnly` kept of the expressions it typed
+  (`TypedSource.Program.sourceOnly`). -/
+  sourceOnly : TypedSource.SourceOnly := {}
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
   `TypedSource.Program.typeofOperands`): each entry is reserved before its
@@ -905,47 +957,50 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
   definition's own parameters may not have anywhere (6.7.6.2p4). -/
   starUses : Array SrcPos := #[]
+  /-- Whether the statement expression about to be elaborated is an `asm`
+  output or memory operand (through parentheses), whose lvalue GCC takes
+  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
+  asmStmtExprOperand : Bool := false
   /-- In the type name of a `sizeof` or `_Alignof` at file scope, whose
   variably modified types are allowed when their bounds are not evaluated:
   `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
   vmTypeName : Bool := false
-  /-- In a static initialiser, which has no automatic objects: a
-  block-scope static of variably modified type is referred to as the global
-  it is lifted to, without the bounds of its declared type
-  (`FnCtx.staticViews`). Only its address can be used there. -/
-  inStaticInit : Bool := false
-  /-- While a static initialiser of a structure with a flexible array
-  member is resolved (`elabStaticInit`): the structure's composite and its
-  members with that member as an array long enough for any initialiser.
-  Only the initialiser's own traversal (`aggKind`) sees them; expressions
-  inside it are elaborated without them (`withoutInitFlex`), so that they
-  see the member's declared, incomplete type. -/
-  initFlex : Option (Nat × Array Member) := none
-  /-- The automatic objects of the current function, by unique name, that
-  could not have been declared `register` because the source takes their
-  address (`LocalVar.notRegisterable`, `noteAddress`). Kept by every
-  rollback of work that is checked but not evaluated
-  (`State.withDiagnosticsOf`): an address taken in an unevaluated operand
-  is taken all the same (C17 6.5.3.2p1 holds there too). -/
-  addrTaken : Std.HashSet String := {}
   /-- The prototype scopes open, innermost first (`ProtoParams`). -/
   protoParams : List ProtoParams := []
+  deriving Inhabited
+
+/-- The state of elaboration. Its fields are in parent structures, 25
+fields at most each, so that each change of the state copies few
+fields (#539). Where the compiler cannot update a structure in place (a
+change written where its fields are read before it), it increments and
+decrements the reference count of each of its fields, so this keeps the
+code of each change small too: with 44 fields of its own, the state's
+changes were most of the code of the hot elaboration functions (ledger 72). -/
+structure State extends StateConfig, StateLinkage, StateDecls, StateInits, StateTables, StateScopes,
+    StateBody, StateTyped where
+  diags : Array Diagnostic := #[]
+  errors : Nat := 0
+  /-- The function definition being elaborated, if any. -/
+  fn : Option FnCtx := none
   /-- The nodes of types decided variably modified or not (`isVMM`). -/
   nonVM : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
   /-- The array types formed by declarators, with their `chainInfo`
   (`TypeMemo.ChainMemo`, `recordArray`), for `typeLayout` and
   `checkRestrict` (issue #239). -/
   chains : Squash TypeMemo.ChainMemo := Squash.mk .empty
-  /-- What the declarations' scopes and provenance come from
-  (`DeclScopes`, `declaredAt`). -/
-  declScopes : DeclScopes := {}
-  /-- The entities declared `deprecated` (#473). -/
-  deprecations : Deprecations := {}
-  /-- The name, position and deprecation (`noteDeclaration`) of the
-  ordinary declaration being elaborated, until it binds the name
-  (`bindOrdinaryIn`) or ends. -/
-  pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
   deriving Inhabited
+
+/-! Setters of single fields of the state, not inlined: an update of one
+field written inline (`modify fun s => { s with f := v }`) compiles, where
+the state's fields are read before it, to a reference count increment and
+decrement for each of the state's fields, which is most of the code of
+small hot functions (ledger 72). A setter updates the state in place. -/
+
+@[noinline] def State.setPragmas (s : State) (v : Array Ast.Pragma) : State := { s with pragmas := v }
+@[noinline] def State.setPendingBounds (s : State) (v : Array (String × TypedSource.Expr × SrcPos)) : State :=
+  { s with pendingBounds := v }
+@[noinline] def State.setPendingDeprecation (s : State) (v : Option (String × SrcPos × Option (Option String))) :
+    State := { s with pendingDeprecation := v }
 
 /-- `noteDeclaration`, for the entity `b` that `name` is bound to at `depth`. -/
 def State.noteDeprecation (s : State) (name : String) (depth : Nat) (b : OrdBinding)
@@ -1110,7 +1165,7 @@ def checkDeprecatedMember (id : Nat) (name : String) (pos : SrcPos) : ElabM Unit
 /-! ## Elaboration profiles -/
 
 /-- Whether the elaboration profile rejects `f`. -/
-def rejects (f : ProfileFeature) : ElabM Bool := return (← get).opts.profile.rejects f
+@[inline] def rejects (f : ProfileFeature) : ElabM Bool := return (← get).opts.profile.rejects f
 
 /-- Report a use of the rejected class `f` at `pos` (`profile.NAME`), once per
 class in each system header. -/
@@ -1143,7 +1198,7 @@ def failUnsupported (pos : SrcPos) (f : ProfileFeature) (id msg : String) : Elab
   fail pos id msg
 
 /-- Whether `pos` is in a system header. -/
-def inSystemHeader (pos : SrcPos) : ElabM Bool := return (← get).systemFiles.contains pos.file
+@[inline] def inSystemHeader (pos : SrcPos) : ElabM Bool := return (← get).systemFiles.contains pos.file
 
 /-- Reject an assembler name (asm label) written at `pos` on a declaration
 if the profile rejects `asm-label` (`ProfileFeature.asmLabel`), unless the
@@ -1469,10 +1524,10 @@ that each change the action makes to an array the state holds copies it
 unit with many `sizeof` type names, #524). -/
 @[noinline] def vmSizeCount : ElabM Nat := return (← get).vmSizeExprs
 
-def target : ElabM Target := return (← get).target
-def dialect : ElabM Dialect := return (← get).dialect
-def isC23 : ElabM Bool := return (← get).dialect.std == .c23
-def isGnu : ElabM Bool := return (← get).dialect.gnu
+@[inline] def target : ElabM Target := return (← get).target
+@[inline] def dialect : ElabM Dialect := return (← get).dialect
+@[inline] def isC23 : ElabM Bool := return (← get).dialect.std == .c23
+@[inline] def isGnu : ElabM Bool := return (← get).dialect.gnu
 
 /-- Record the use of the global or function whose key (`linkKey`) is `k`
 (`noteUse`). -/
@@ -1596,21 +1651,21 @@ def withScope (k : ScopeKind) (x : ElabM α) (block : Nat := 0) : ElabM α := do
     popScopesTo (n - 1)
     throw e
 
-def atFileScope : ElabM Bool := return (← get).scopes.size == 1
+@[inline] def atFileScope : ElabM Bool := return (← get).scopes.size == 1
 
 /-- Whether some open scope is a block: what is declared now is inside a
 function body. -/
 def inFunctionScope : ElabM Bool := return (← get).scopes.any (·.kind == .block)
 
-def currentScopeKind : ElabM ScopeKind := do
+@[inline] def currentScopeKind : ElabM ScopeKind := do
   let s ← get
   return (s.scopes.back?.map (·.kind)).getD .file
 
-def lookupOrdinary (name : String) : ElabM (Option OrdBinding) :=
+@[inline] def lookupOrdinary (name : String) : ElabM (Option OrdBinding) :=
   return (← get).ordinary.find? name
 
 /-- The binding of `name` in the innermost scope only. -/
-def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
+@[inline] def lookupOrdinaryHere (name : String) : ElabM (Option OrdBinding) := do
   let s ← get
   return s.ordinary.findAt? (s.scopes.size - 1) name
 
@@ -1705,7 +1760,7 @@ def bindOrdinaryIn (depth : Nat) (name : String) (b : OrdBinding) : ElabM Unit :
       { sc with ordinaryNames := sc.ordinaryNames.push name } }
     else s
 
-def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
+@[inline] def bindOrdinary (name : String) (b : OrdBinding) : ElabM Unit := do
   bindOrdinaryIn ((← get).scopes.size - 1) name b
 
 def bindOrdinaryAtFile (name : String) (b : OrdBinding) : ElabM Unit :=
@@ -1861,7 +1916,7 @@ def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
 
 /-! ## Function context -/
 
-def getFn : ElabM (Option FnCtx) := return (← get).fn
+@[inline] def getFn : ElabM (Option FnCtx) := return (← get).fn
 
 def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
   modify fun s => { s with fn := s.fn.map f }
@@ -2275,7 +2330,7 @@ def withoutInitFlex {α} (x : ElabM α) : ElabM α := do
 
 /-! ## Tables -/
 
-def getComposite (id : CompositeId) : ElabM Composite := do
+@[inline] def getComposite (id : CompositeId) : ElabM Composite := do
   return (← get).composites[id]!
 
 /-- Replace a composite-table entry, keeping where it was declared. -/
@@ -2517,7 +2572,7 @@ alignment the target gives it. `none` for an incomplete base. -/
 def atomicOf? (s : State) (base : CType) : Option CType :=
   (typeLayout s base).map fun l => .atomic base l.size (s.target.atomicAlign l.size l.align)
 
-def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
+@[inline] def layoutOf? (t : CType) : ElabM (Option ScalarLayout) := return typeLayout (← get) t
 
 /-- Record the array type `c` a declarator forms, `.array e len`, in the
 memo of array types (`State.chains`), from its element's entry: constant
@@ -2529,7 +2584,7 @@ def recordArray (e : QualType) (len : ArrayLen) (c : CType) (hc : c = .array e l
     { s with chains := TypeMemo.ChainMemo.record M e len c hc }
 
 /-- `qualLayout` in the current state. -/
-def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
+@[inline] def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
 
 /-- Whether `t` is complete in `s`: `(typeLayout s t).isSome`
 (`State.complete_eq`), without making the layout for the types whose
@@ -2551,7 +2606,7 @@ theorem State.complete_eq (s : State) (t : CType) : s.complete t = (typeLayout s
     | rfl
     | (split <;> simp_all <;> split <;> simp_all)
 
-def isComplete (t : CType) : ElabM Bool := return (← get).complete t
+@[inline] def isComplete (t : CType) : ElabM Bool := return (← get).complete t
 
 /-- Whether a type is a structure with a flexible array member, or a union
 with such a member (through unions). Each composite's answer is computed
@@ -2729,7 +2784,7 @@ def intTypeC : IntKind → QualType
 @[csimp] theorem intType_eq_intTypeC : @intType = @intTypeC := by
   funext k; cases k <;> rfl
 
-def sizeTType : ElabM QualType := return intType (← target).sizeT
+@[inline] def sizeTType : ElabM QualType := return intType (← target).sizeT
 
 /-- The integer promotion of an integer kind (C11 6.3.1.1p2). -/
 def promoteKind (t : Target) (k : IntKind) : IntKind :=
