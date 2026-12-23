@@ -146,6 +146,7 @@
 # 19 entries re-recorded with the #583 branch binary: a rejected constant or literal is still a token, so each output differs from the recorded one only by the follow-on parse.expected-expression after the lexer's error, which is gone
 # 4 entries added (newer than the oracle) with the #583 branch binary: the recovery fixtures of #583
 # issue-594 branch binary: tests/elab/ok/cpp-has-include-next-main.c added (#594)
+# issue-591 branch binary: tests/elab/fail/recovery-ucn-suffix.c, tests/elab/fail/gnu-escape-paren-c17.c and tests/elab/ok/gnu-escapes-extension.c added (#591)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -817,6 +818,7 @@ tests/elab/fail/generic-unselected-redeclared.c b6614c0bf85229d3d3c23599cf8369a9
 tests/elab/fail/generic-unselected-redefinition.c c423c8318d7f21b8376fade82f84f7475a0136680225c07c2bb883e0acf51e24
 tests/elab/fail/generic-unselected.c 2e87de22b1d26567d48da803286a2955cf42a0b6abaec4efdea70795908de3c9
 tests/elab/fail/generic-vm-type.c 3731c4453444a9a9b5b581f0ee8624aba9ec3107b135f5097eb90727d900a3eb
+tests/elab/fail/gnu-escape-paren-c17.c 711e5ccca4aa8fcb7e9a1d645848e7fa7effc5640ab083a0209242b832e9439b
 tests/elab/fail/gnu-inline-mismatch-later.c d2b98667b1d834760e51f810f155355c7126785fec6db0741fd30e9747d6a3da
 tests/elab/fail/gnu-inline-mismatch.c 9d8014cd32bc25bff23b01f781e9eda1288ceba12111c78fb49d948500b837f2
 tests/elab/fail/gnu-inline-twice.c 964e3ce26b843d5cbf1374ec8e3fba4cddcb46b2acc661fe0418caa5e79f34c1
@@ -979,6 +981,7 @@ tests/elab/fail/recovery-bad-number-macro.c c945aa8ffaa937051e7bbb247d636326f388
 tests/elab/fail/recovery-bad-number.c ed49f421c8ee90b2b15807d8de23292978967323300926fdb6b55e498263ae1e
 tests/elab/fail/recovery-for-header.c 603d5c2e1ee247114ca5adde637fa0b5999410321a40d0e7054766642d51a727
 tests/elab/fail/recovery-typedef-shadow.c b6b96e5983985a8d01fa7509f991c27b0d559e3296a6c6f418ff34584ca49dc7
+tests/elab/fail/recovery-ucn-suffix.c 355936d2162767ff82516c4325750f87d33dcf07f31e089f9fc65e4652dcbad9
 tests/elab/fail/redeclared-kind.c 4311c4f1c839f642602a560cd0de1005b2282e5f693f28b644355d2c7d1a4a07
 tests/elab/fail/redefinition-function.c 40986ccb057cbef20b7cc52cb6844f3127e83062778c10e5f2154b7072ffb1dd
 tests/elab/fail/redefinition-object.c e853bf454851cafaaa1ed5c6e295b19a760b568aeac3f22b83b054bb010792c8
@@ -1425,6 +1428,9 @@ tests/elab/ok/extern-hidden.c@-std=gnu17,--target=x86_64-linux-ldbl64 6a25cecf42
 tests/elab/ok/flexible-init.c f08ece4d5a65f3ef77a0b7045ffe6760222376e4a055c02f84163efcfea4195b
 tests/elab/ok/flexible-init.c@-std=gnu17,--erase-enums f08ece4d5a65f3ef77a0b7045ffe6760222376e4a055c02f84163efcfea4195b
 tests/elab/ok/flexible-init.c@-std=gnu17,--target=x86_64-linux-ldbl64 9c8d857974fadaf4a04be9dbdd1ab66aad0debdf7e6b1b715fecaf8e364dbe47
+tests/elab/ok/gnu-escapes-extension.c 9d0542a34105b7bd0da7cdc0b73bc231ac5903f857dc5170a4e66d87696bea11
+tests/elab/ok/gnu-escapes-extension.c@-std=c17,--erase-enums 9d0542a34105b7bd0da7cdc0b73bc231ac5903f857dc5170a4e66d87696bea11
+tests/elab/ok/gnu-escapes-extension.c@-std=c17,--target=x86_64-linux-ldbl64 6b2c6c5880b5efbb8e561bda1be04333f2ba72145d09c4f366746171e034225b
 tests/elab/ok/gnu-inline-redefinition.c 1f5c4b502615938fcb1298a0e27d268ed56076fdf207755cbcf091a0f806acb4
 tests/elab/ok/gnu-inline-redefinition.c@-std=gnu17,--erase-enums 1f5c4b502615938fcb1298a0e27d268ed56076fdf207755cbcf091a0f806acb4
 tests/elab/ok/gnu-inline-redefinition.c@-std=gnu17,--target=x86_64-linux-ldbl64 2a59786b79c2273389a257ae88cd40e14fdfa8f594ca0f1b6047e8350e524cc8

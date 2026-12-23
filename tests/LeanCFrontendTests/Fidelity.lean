@@ -116,18 +116,18 @@ def pasteRanges : List TestCase :=
      ((ppViewOf "int n = NUM;\n" #[.define "NUM=1##2"]).find? (·.1 == "12") |>.map (·.2))
      (some ("NUM", .pasted, true))]
 
-/-- Where the lexer reads the text differently from the preprocessor, the
-tokens concerned have no range, and no other token gets a wrong one. The
-lexer splits `1\u00e9` (one pp-number) in two, so the numbers of tokens
-differ; `08` (no constant) is an error, and a token with its range all the
-same (`Syntax.errorConstant`, #583). -/
+/-- A constant the lexer rejects is still the preprocessor's one token, with
+its range: `08` (no constant) is an error, and a token with its range all
+the same (`Syntax.errorConstant`, #583), and so is `1\u00e9`, one pp-number
+with an invalid suffix, as in GCC (#591; the lexer used to split it in two,
+which then had no range). -/
 def joinRanges : List TestCase :=
   let both := ppViewOf "int a = 08; int b = 1\\u00e9;\n"
   let first := ppViewOf "int a = 08; int c;\n"
-  [checkEq "every token's range is its own spelling, or there is none"
+  [checkEq "every token's range is its own spelling"
      (both.map fun (t, r, _) => (t, r))
      [("int", "int"), ("a", "a"), ("=", "="), ("0", "08"), (";", ";"), ("int", "int"), ("b", "b"),
-      ("=", "="), ("1", "-"), ("é", "-"), (";", ";")],
+      ("=", "="), ("0", "1\\u00e9"), (";", ";")],
    checkEq "a rejected constant has its range, and leaves the other tokens theirs"
      (first.map fun (t, r, _) => (t, r))
      [("int", "int"), ("a", "a"), ("=", "="), ("0", "08"), (";", ";"), ("int", "int"), ("c", "c"),
@@ -501,10 +501,10 @@ def lexDiagnostics : List TestCase :=
      (view "#define Q '\\q'\nint c = Q;\n")
      [("lex.bad-escape", 2, 9, ["Q"], ["in expansion of macro 'Q'"])],
    checkEq "a bad universal character name inside a macro's pp-number"
-     -- (The lexer reads `1\u0001`, one pp-number, as two tokens.)
+     -- (`1\u0001` is one pp-number, with an invalid suffix too, as in GCC.)
      (((view "#define BAD 1\\u0001\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map
        fun (i, l, c, e, _) => (i, l, c, e))
-     [("lex.bad-ucn", 2, 9, ["BAD"])],
+     [("lex.bad-ucn", 2, 9, ["BAD"]), ("lex.bad-suffix", 2, 9, ["BAD"])],
    checkEq "a bad number in a macro's argument"
      ((view "#define F(x) x\nint n = F(08);\n").map fun (i, l, _, e, _) => (i, l, e))
      [("lex.bad-number", 2, ["F"])],
