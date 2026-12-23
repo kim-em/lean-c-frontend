@@ -4921,6 +4921,9 @@ symbols generated in it (`declOne`). -/
 `mode` and `may_alias`. -/
 @[noinline] partial def declAttrs (H : Hooks) (s : Specs) (la : AttrInfo) (attrs0 : Array Syntax.Attribute)
     (d : Declared) (lpos : SrcPos) : ElabM (Declared × AttrInfo) := do
+  -- (Without attributes, what follows gives none and leaves the type as it
+  -- is: no `mode`, no `may_alias`.)
+  if attrs0.isEmpty && la.isEmpty && s.attrs.isEmpty && d.attrs.isEmpty then return (d, {})
   -- `common` and `nocommon`: GCC takes the declarator's and those after
   -- it first, then those before the declarator, then the specifiers'; the
   -- first wins, and a later conflicting one is ignored with a warning.

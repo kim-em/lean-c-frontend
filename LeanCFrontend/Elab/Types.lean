@@ -549,6 +549,43 @@ def AttrInfo.merge (a b : AttrInfo) : AttrInfo where
   deprecated := mergeDeprecated a.deprecated b.deprecated
   mayAlias := a.mayAlias <|> b.mayAlias
 
+/-- Whether `a` has no attributes: every field its default (ledger 72: most
+declarations have none, and need no merging, `AttrInfo.isEmpty_eq`). -/
+@[noinline] def AttrInfo.isEmpty (a : AttrInfo) : Bool :=
+  a.aligned.isNone && a.lastAligned.isNone && !a.packed && a.noreturns.isEmpty &&
+  a.sectionName.isNone && a.sectionPos.isNone && a.aliasOf.isNone && !a.weak &&
+  a.visibility.isNone && !a.used && !a.alwaysInline && !a.noinline && !a.gnuInline &&
+  a.tlsModel.isNone && a.modes.isEmpty && a.typeModes.isEmpty && a.common.isNone &&
+  a.transparentUnion.isNone && a.ownSection.isNone && a.deprecated.isNone && a.mayAlias.isNone
+
+theorem AttrInfo.isEmpty_eq {a : AttrInfo} (h : a.isEmpty = true) : a = {} := by
+  cases a
+  simp only [AttrInfo.isEmpty, Bool.and_eq_true, Option.isNone_iff_eq_none, Bool.not_eq_true',
+    Array.isEmpty_iff] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, h13⟩, h14⟩,
+    h15⟩, h16⟩, h17⟩, h18⟩, h19⟩, h20⟩, h21⟩ := h
+  subst_vars
+  rfl
+
+theorem AttrInfo.merge_empty (a : AttrInfo) : a.merge {} = a := by
+  cases a with
+  | mk aligned lastAligned packed noreturns sectionName sectionPos aliasOf weak visibility used
+      alwaysInline noinline gnuInline tlsModel modes typeModes common transparentUnion ownSection
+      deprecated mayAlias =>
+    cases aligned <;> cases deprecated <;>
+      simp [AttrInfo.merge, mergeDeprecated] <;> rfl
+
+/-- `AttrInfo.merge`, with nothing to do when `b` is empty. -/
+def AttrInfo.mergeFast (a b : AttrInfo) : AttrInfo :=
+  if b.isEmpty then a else a.merge b
+
+@[csimp] theorem AttrInfo.merge_eq_mergeFast : @AttrInfo.merge = @AttrInfo.mergeFast := by
+  funext a b
+  unfold AttrInfo.mergeFast
+  split
+  · next h => rw [AttrInfo.isEmpty_eq h, AttrInfo.merge_empty]
+  · rfl
+
 /-- Whether the attributes have a `noreturn` (GNU or standard). -/
 def AttrInfo.noreturn (a : AttrInfo) : Bool :=
   a.noreturns.any fun x => !(x.kind matches .rival ..)
