@@ -506,6 +506,11 @@ def lexDiagnostics : List TestCase :=
      (view "const char *s =   \"ab\\q\" \"\\x\";\n#define S \"cd\\q\"\nconst char *t = S;\n")
      [("lex.bad-escape", 1, 22, [], []), ("lex.bad-escape", 1, 27, [], []),
       ("lex.bad-escape", 3, 17, ["S"], ["in expansion of macro 'S'"])],
+   -- After a splice in the literal, whose place the text no longer gives,
+   -- at the literal.
+   checkEq "a bad escape after a splice in a literal"
+     (view "const char *s = \"a\\\n\\q\";\n")
+     [("lex.bad-escape", 1, 17, [], [])],
    checkEq "a bad universal character name inside a macro's pp-number"
      -- (`1\u0001` is one pp-number, with an invalid suffix too, as in GCC.)
      (((view "#define BAD 1\\u0001\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map

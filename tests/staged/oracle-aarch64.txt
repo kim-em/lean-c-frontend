@@ -1335,10 +1335,10 @@ tests/elab/ok/constexpr.c 93d5d9930b78075eb58bc9c06a6d91e5285430bcc7d9a302598de5
 tests/elab/ok/constexpr.c@-std=c23,--erase-enums 528f76fbf0834061bccbd2f10906637a8a12b4f4d11db3064130aea13490012d
 tests/elab/ok/cpp-has-include-next-main.c 8b42cae993d5e082c8bf4bb03511b0c15baa7916e42651bcd1946a5e8e624de7
 tests/elab/ok/cpp-has-include-next-main.c@-std=gnu17,--erase-enums 8b42cae993d5e082c8bf4bb03511b0c15baa7916e42651bcd1946a5e8e624de7
-tests/elab/ok/delimited-escapes-extension.c a246036eb6185c6b5411fb746c37e50bb92ba283f70cce259f3964a2bf13bc71
-tests/elab/ok/delimited-escapes-extension.c@-std=c17,--erase-enums a246036eb6185c6b5411fb746c37e50bb92ba283f70cce259f3964a2bf13bc71
-tests/elab/ok/delimited-escapes.c fc3e9ec98f2e7ce50c003418190646746c51f3704d55eb3a2a31cd76e2895602
-tests/elab/ok/delimited-escapes.c@-std=gnu17,--erase-enums fc3e9ec98f2e7ce50c003418190646746c51f3704d55eb3a2a31cd76e2895602
+tests/elab/ok/delimited-escapes-extension.c 19eae0e620321223cde7d368769728a1669f51f9eeca6ddc01c5a34499ef9b87
+tests/elab/ok/delimited-escapes-extension.c@-std=c17,--erase-enums 19eae0e620321223cde7d368769728a1669f51f9eeca6ddc01c5a34499ef9b87
+tests/elab/ok/delimited-escapes.c 9da26c94b29af1caa87b53af77232c995b1f8637a43b3d49a156c2e9d075a39c
+tests/elab/ok/delimited-escapes.c@-std=gnu17,--erase-enums 9da26c94b29af1caa87b53af77232c995b1f8637a43b3d49a156c2e9d075a39c
 tests/elab/ok/emitc-unprototyped-refs.c b6d89136fdb66cbd26ee0e2e5d1d785abfed3ebd4b63340148371ed04faa7a32
 tests/elab/ok/emitc-unprototyped-refs.c@-std=gnu17,--erase-enums b6d89136fdb66cbd26ee0e2e5d1d785abfed3ebd4b63340148371ed04faa7a32
 tests/elab/ok/enum-const-paren.c d45993f1052970c9d7536e0e327472d4ceac2cd36ed7e81b030d1fe469e3f972

@@ -1269,10 +1269,14 @@ apply across them), and then the main file.
   the delimited `\u{E9}` (also in a pp-number, `1\u{e9}`; an empty or
   unterminated one is not part of the token), and a named universal
   character (`a\N{LATIN SMALL LETTER E WITH ACUTE}`) is part of an
-  identifier and refused (`unsupported.named-escape`) where the line is
-  lexed outside a skipped group; in the ISO dialects GCC 14 reads `\u{`
-  and `\N{` there as a `\` and an identifier, and so does the
-  preprocessor. pp-numbers follow 6.4.8, with C23 digit separators
+  identifier and refused (`unsupported.named-escape`); in the ISO dialects
+  GCC 14 reads `\u{` and `\N{` there as a `\` and an identifier, and so
+  does the preprocessor. A universal character name that is not valid in
+  an identifier (`\u0041`, `\u{41}`) is an error (`lex.bad-ucn`), as in
+  GCC 14, before it can name a macro. Both are errors wherever the
+  identifier is lexed: a line that is not skipped (also an unused macro
+  definition), a directive in a skipped group, `_Pragma`'s operand and a
+  `-D` option (#600). pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
   as for the frontend's lexer). `::` is one punctuator in C23 dialects. The
   encoding prefixes are `L`, `u`, `U` and `u8` (on character constants only

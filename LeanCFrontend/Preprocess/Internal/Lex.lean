@@ -570,6 +570,22 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
           { id := "unsupported.named-escape", line := l + 1, col := col, warning := false,
             msg := s!"the named universal character in the identifier '{t.text}' is not supported" }
         let acc := if named then { acc with diags := acc.diags.push nd } else acc
+        -- One that is not valid in an identifier (`\u0041`, `\u{41}`) is an
+        -- error, as in GCC 14, also in an unused macro definition, before
+        -- it can name a macro (`Tok.name` would read it as `A`).
+        let bad := if !ucn then none else (List.range (d - i)).findSome? fun k =>
+          let len := Syntax.ucnLen bs (i + k) cfg.gnu
+          if len == 0 then none else
+          match Syntax.ucnValue? bs (i + k) len with
+          | some v => if Syntax.validUcn v then none else some (bytesToString (bs.extract (i + k) (i + k + len)))
+          | none => none
+        let acc := match bad with
+          | some sp =>
+            let bd : LexDiag :=
+              { id := "lex.bad-ucn", line := l + 1, col := col, warning := false,
+                msg := s!"{sp} is not a valid universal character in an identifier" }
+            { acc with diags := acc.diags.push bd }
+          | none => acc
         go d l false { acc with toks := toks.push t }
       | _, some qi =>
         -- Character constants and string literals (possibly after a prefix).

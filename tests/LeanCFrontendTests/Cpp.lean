@@ -928,6 +928,20 @@ def phases : List TestCase := [
     "#if 0\na\\N{LATIN SMALL LETTER E WITH ACUTE}\n#endif\n" [],
   diags "a named universal character is no identifier's in c17"
     "a\\N{LATIN SMALL LETTER E WITH ACUTE}\n" [] { dialect := ⟨.c17, false⟩ },
+  -- One that is not valid in an identifier is an error where it is lexed,
+  -- as in GCC 14, before it names a macro (`\u{41}` is no `A`), and so is a
+  -- named one where the identifier is read: a skipped group's directive
+  -- (whose `#elif` may be evaluated), `_Pragma`'s operand (before `GCC
+  -- poison` acts on it) and `-D` (#600).
+  fails "a universal character name not valid in a macro name"
+    "#define \\u{41} 7\n#define \\u0042 8\nint x = A + B;" ["lex.bad-ucn", "lex.bad-ucn"],
+  fails "a named universal character in an #elif after #if 0"
+    "#define aé 1\n#if 0\n#elif !defined(a\\N{LATIN SMALL LETTER E WITH ACUTE})\nno\n#endif"
+    ["unsupported.named-escape"],
+  fails "a named universal character in _Pragma's operand"
+    "_Pragma(\"GCC poison a\\\\N{LATIN SMALL LETTER E WITH ACUTE}\") int aé;" ["unsupported.named-escape"],
+  fails "a named universal character in -D" "int x;" ["unsupported.named-escape"]
+    { userMacros := #[.define "a\\N{LATIN SMALL LETTER E WITH ACUTE}=1"] },
   -- C11 6.4.3: `\u00E9`, `\U000000E9` and `é` are the same identifier; the
   -- spelling is kept for `#` and the output, as GCC does.
   pp "universal character names in macro names"

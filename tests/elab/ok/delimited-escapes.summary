@@ -6,9 +6,4 @@ object w: int, external linkage, definition, align 4
   data: int4 4660
 object u: unsigned int, external linkage, definition, align 4
   data: int4 128512
-object aé: int, external linkage, definition, align 4
-  data: int4 1
-object p: int *, external linkage, definition, align 8
-  data: addr aé+0
-object q: int *, external linkage, definition, align 8
-  data: addr aé+0
+function f: int (void), external linkage, external definition

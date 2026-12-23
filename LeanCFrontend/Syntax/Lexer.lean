@@ -218,13 +218,15 @@ def ucnLen (bs : ByteArray) (i : Nat) (gnu : Bool := false) : Nat :=
   then len + 2 else 0
 
 /-- The code point of the universal character name of length `len` at `i`
-in `bs` (`ucnLen`), or `none` for a named one, `\N{...}`. -/
+in `bs` (`ucnLen`), or `none` for a named one, `\N{...}`. A value above
+U+10FFFF is 0x110000 (a delimited one has any number of digits: so the
+work stays linear in them). -/
 def ucnValue? (bs : ByteArray) (i len : Nat) : Option Nat := Id.run do
   let get (k : Nat) : UInt8 := if k < bs.size then bs.get! k else 0
   if get (i + 1) == 78 then return none
   let (a, b) := if get (i + 2) == 123 then (i + 3, i + len - 1) else (i + 2, i + len)
   let mut v := 0
-  for k in [a:b] do v := v * 16 + hexVal (get k)
+  for k in [a:b] do v := min (v * 16 + hexVal (get k)) 0x110000
   return some v
 
 /-- Parse the suffix of an integer constant (C11 6.4.4.1). -/
@@ -1006,10 +1008,13 @@ where
             let digit (b : UInt8) := if e == 111 then b ≥ 48 && b ≤ 55 else isHexDigit b
             let mut v := 0
             let mut k := j + 3
+            let ucn := e == 117
             while k < n && digit (get k) do
               v := v * (if e == 111 then 8 else 16) + hexVal (get k)
+              -- (A universal character name above U+10FFFF is invalid
+              -- whatever its digits: the work stays linear in them.)
+              if ucn then v := min v 0x110000
               k := k + 1
-            let ucn := e == 117
             let what := if ucn then "lex.bad-ucn" else "lex.bad-escape"
             if get k != 125 || k ≥ n then
               st := errAt st j what

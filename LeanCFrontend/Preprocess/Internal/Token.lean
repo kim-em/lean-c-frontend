@@ -129,7 +129,7 @@ def ucnName (s : String) : String := Id.run do
       let mut v := 0
       while j < cs.size do
         match hex cs[j]! with
-        | some h => v := v * 16 + h; j := j + 1
+        | some h => v := min (v * 16 + h) 0x110000; j := j + 1
         | none => break
       if j > i + 3 && j < cs.size && cs[j]! == '}' then
         o := o.push (Char.ofNat v)
