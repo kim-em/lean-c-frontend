@@ -293,6 +293,18 @@ def unqual (q : QualType) : QualType := .mk q.ty {} none
 def withWritten (q : QualType) (n : Option String) : QualType := .mk q.ty q.quals n
 /-- The type with the alignment `n` of an aligned typedef (`Quals.align`). -/
 def withAlign (q : QualType) (n : Nat) : QualType := q.withQuals { q.quals with align := n }
+
+/-- `unqual`, which compiles to `q` itself when `q` is unqualified and names
+no typedef (`unqual_eq_unqualC`): no new value is made (ledger 72). -/
+def unqualC (q : QualType) : QualType :=
+  match q with
+  | .mk _ { const := false, volatile := false, restrict := false, align := 0, mayAlias := false } none => q
+  | .mk t _ _ => .mk t {} none
+
+@[csimp] theorem unqual_eq_unqualC : @unqual = @unqualC := by
+  funext q
+  rcases q with ⟨t, ⟨c, v, r, a, m⟩, w⟩
+  cases c <;> cases v <;> cases r <;> cases m <;> cases w <;> cases a <;> rfl
 end QualType
 
 mutual

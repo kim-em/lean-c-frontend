@@ -1193,24 +1193,32 @@ partial def complexPart (pos : SrcPos) (imag : Bool) (x : Syntax.Expr) : ElabM A
     return mkE (.realImag true r) r.ty r.cat pos
 
 partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
+  -- (One lookup of the binding, for the deprecation, the binding and its
+  -- type in its scope: `checkDeprecatedUse`, `lookupOrdinary`,
+  -- `visibleLinkedType?`; ledger 72.)
+  let s0 ← get
+  let found := s0.ordinary.findDepth? n
   -- Every use of a deprecated entity, evaluated or not (GCC 14).
-  checkDeprecatedUse n pos
-  match ← lookupOrdinary n with
-  | some (.enumConst v ty) => return mkE (.enumConst n v) ty .rvalue pos
-  | some (.local name ty) => return mkE (.var (.local name)) ty .lvalue pos
-  | some (.global idx) =>
-    noteUse false idx
-    let (r, ty) ← globalRef idx
+  if !s0.deprecations.noOrdinary then
+    if let some (depth, b) := found then
+      if let some info ← ordinaryDeprecation? n depth b then warnDeprecated pos info
+  match found with
+  | some (_, .enumConst v ty) => return mkE (.enumConst n v) ty .rvalue pos
+  | some (_, .local name ty) => return mkE (.var (.local name)) ty .lvalue pos
+  | some (depth, .global idx) =>
+    let k := linkKey false idx
+    noteUseKey k
+    let st ← get
     -- With its type in the scope of the declaration (`Scope.linkedTypes`).
-    let ty := (← visibleLinkedType? n (.global idx)).getD ty
-    let g := mkE (.var r) ty .lvalue pos
+    let ty := (st.linkedTypeAt? depth n (.global idx)).getD st.globals[idx]!.type
+    let g := mkE (.var (.global k)) ty .lvalue pos
     -- A block-scope static object of variably modified type, as declared.
     if let some vt := (← getFn).bind (·.staticViews[idx]?) then
       if (← get).inStaticInit then return g
       let a := mkE (.addrOf g) (.ofType (.pointer ty)) .rvalue pos
       return mkE (.deref (conv .pointerToPointer a (.ofType (.pointer vt))) false) vt .lvalue pos
     return g
-  | some (.function idx) =>
+  | some (depth, .function idx) =>
     -- GCC 14 gives a use the built-in's prototype (`oldStyleBuiltin`).
     if (← get).krBuiltinProto.contains idx then
       fail pos "unsupported.builtin"
@@ -1224,17 +1232,19 @@ partial def identifier (pos : SrcPos) (n : String) : ElabM AExpr := do
     if builtinSpelling st.opts n && (st.functions[idx]?.map (·.linkage)) == some .external then
       fail pos "unsupported.builtin-redeclaration"
         s!"a use of '{n}', declared as a function with external linkage, is not supported (GCC 14 calls the built-in function '{n}' or the declared one, depending on the declaration and the optimisation level)"
-    noteUse true idx
+    let k := linkKey true idx
+    noteUseKey k
     if n == "alloca" then
       if (← allocaFunction? idx).isSome then
         fail pos "unsupported.builtin"
           "a use of 'alloca' other than a call (GCC compiles it as a reference to an external 'alloca', which glibc does not define, or folds it to the builtin, depending on the optimisation level)"
-    match ← visibleLinkedType? n (.function idx) with
-    | some t =>
-      let (r, _) ← functionRef idx
-      return mkE (.var r) t .lvalue pos
-    | none => functionDesignator idx pos
-  | some (.typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
+    -- (`visibleLinkedType?`, by the binding found: `functionRef`, or else
+    -- `functionDesignator`.)
+    let st ← get
+    match st.linkedTypeAt? depth n (.function idx) with
+    | some t => return mkE (.var (.global k)) t .lvalue pos
+    | none => return mkE (.var (.global k)) (.ofType (.function st.functions[idx]!.type)) .lvalue pos
+  | some (_, .typedef _) => fail pos "expr.typedef" s!"unexpected type name '{n}'"
   | none =>
     -- `__func__` (C11 6.4.2.2), and GCC's older spellings.
     if let some c ← getFn then
