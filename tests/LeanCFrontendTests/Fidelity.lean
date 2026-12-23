@@ -118,18 +118,20 @@ def pasteRanges : List TestCase :=
 
 /-- Where the lexer reads the text differently from the preprocessor, the
 tokens concerned have no range, and no other token gets a wrong one. The
-lexer drops `08` (no constant) and splits `1\u00e9` (one pp-number) in
-two, so the numbers of tokens agree. -/
+lexer splits `1\u00e9` (one pp-number) in two, so the numbers of tokens
+differ; `08` (no constant) is an error, and a token with its range all the
+same (`Syntax.errorConstant`, #583). -/
 def joinRanges : List TestCase :=
   let both := ppViewOf "int a = 08; int b = 1\\u00e9;\n"
   let first := ppViewOf "int a = 08; int c;\n"
   [checkEq "every token's range is its own spelling, or there is none"
      (both.map fun (t, r, _) => (t, r))
-     [("int", "int"), ("a", "a"), ("=", "="), (";", ";"), ("int", "int"), ("b", "b"), ("=", "="),
-      ("1", "-"), ("é", "-"), (";", ";")],
-   checkEq "a dropped constant leaves the other tokens their ranges"
+     [("int", "int"), ("a", "a"), ("=", "="), ("0", "08"), (";", ";"), ("int", "int"), ("b", "b"),
+      ("=", "="), ("1", "-"), ("é", "-"), (";", ";")],
+   checkEq "a rejected constant has its range, and leaves the other tokens theirs"
      (first.map fun (t, r, _) => (t, r))
-     [("int", "int"), ("a", "a"), ("=", "="), (";", ";"), ("int", "int"), ("c", "c"), (";", ";")]]
+     [("int", "int"), ("a", "a"), ("=", "="), ("0", "08"), (";", ";"), ("int", "int"), ("c", "c"),
+      (";", ";")]]
 
 /-- With `--cpp=external`-style text there is no spelling range. -/
 def noSpellingFromText : List TestCase :=
@@ -469,6 +471,46 @@ def lineDiagnostics : List TestCase :=
      check "... and its token has an invocation"
        ((q.toks.filter (·.kind matches .int ..)).all fun t => (q.origins.outermost? t).isSome)]
 
+/-- A lexer diagnostic about a token produced by macro replacement has the
+token's column and its expansion chain, as a parser diagnostic there has
+(#583), whether or not the lexer made a token of it (a stray character is
+dropped). -/
+def lexDiagnostics : List TestCase :=
+  let view (src : String) : List (String × Nat × Nat × List String × List String) :=
+    match ppParsed src with
+    | none => [("does not preprocess", 0, 0, [], [])]
+    | some q => (q.diags.filter (·.severity == .error)).toList.map fun d =>
+      (d.id, (d.range.map (·.start.line)).getD 0, (d.range.map (·.start.col)).getD 0,
+       d.expansion.map (·.macro), d.notes.map (·.message))
+  [checkEq "a bad number from a macro, alone, with its chain"
+     (view "#define BAD 08\nint n = BAD;\n")
+     [("lex.bad-number", 2, 9, ["BAD"], ["in expansion of macro 'BAD'"])],
+   checkEq "at the macro's column, not the expanded text's"
+     (view "#define BAD   08\nint n =    BAD;\n")
+     [("lex.bad-number", 2, 12, ["BAD"], ["in expansion of macro 'BAD'"])],
+   checkEq "through two macros"
+     (view "#define N 1abc\n#define M N\nint n = M;\n")
+     [("lex.bad-suffix", 3, 9, ["N", "M"], ["in expansion of macro 'N'", "in expansion of macro 'M'"])],
+   checkEq "a stray character from a macro, which makes no token"
+     (view "#define AT @\nint n AT;\n")
+     [("lex.stray-character", 2, 7, ["AT"], ["in expansion of macro 'AT'"])],
+   checkEq "an empty character constant from a macro"
+     (view "#define E ''\nint c = E;\n")
+     [("lex.empty-char", 2, 9, ["E"], ["in expansion of macro 'E'"])],
+   checkEq "a bad escape from a macro"
+     (view "#define Q '\\q'\nint c = Q;\n")
+     [("lex.bad-escape", 2, 9, ["Q"], ["in expansion of macro 'Q'"])],
+   checkEq "a bad universal character name inside a macro's pp-number"
+     -- (The lexer reads `1\u0001`, one pp-number, as two tokens.)
+     (((view "#define BAD 1\\u0001\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map
+       fun (i, l, c, e, _) => (i, l, c, e))
+     [("lex.bad-ucn", 2, 9, ["BAD"])],
+   checkEq "a bad number in a macro's argument"
+     ((view "#define F(x) x\nint n = F(08);\n").map fun (i, l, _, e, _) => (i, l, e))
+     [("lex.bad-number", 2, ["F"])],
+   checkEq "a bad number written directly has no chain"
+     (view "int n = 08;\n") [("lex.bad-number", 1, 9, [], [])]]
+
 /-- A node whose one range has a directive inside it is not exact. -/
 def directiveInside : List TestCase :=
   let src := "int f(void) { return 1 +\n#define Y 2\n 3; }\n"
@@ -618,7 +660,7 @@ def suites : List (String × List TestCase) :=
    ("fidelity: node spans",
      spans ++ nestedSpans ++ attrSpans ++ pragmaSpans ++ extensionSpans ++ eofSpan ++ suffixSpans),
    ("fidelity: invocations, pragmas and source pieces",
-     pieceTests ++ pragmaTests ++ lineDiagnostics ++ directiveInside ++ reconTests ++ reviewTests),
+     pieceTests ++ pragmaTests ++ lineDiagnostics ++ lexDiagnostics ++ directiveInside ++ reconTests ++ reviewTests),
    ("fidelity: round trip", roundTrip),
    ("fidelity: the elaborator ignores paren", elabIgnoresParen)]
 

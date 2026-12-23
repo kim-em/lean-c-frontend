@@ -171,21 +171,40 @@ the text is lexed again, as the external preprocessor's is, so that both
 give the parser the same tokens, and the provenance of each output token
 is joined to the token lexed at its place in the text (its offset and
 length, `InternalCpp.Provenance.outs`). Where the lexer reads the text
-differently from the preprocessor (a pp-number that is no constant is
-dropped with an error; `1é` is one pp-number but two tokens), the tokens
-concerned get no provenance, and the others are unaffected. -/
+differently from the preprocessor (`1é` is one pp-number but two tokens),
+the tokens concerned get no provenance, and the others are unaffected. (A
+pp-number that is no constant is an error, and a token all the same,
+`Syntax.errorConstant`, joined to its output token.) A lexer diagnostic
+about an output token, whether or not the lexer made a token of it (a
+stray character), has that token's column and expansion chain
+(`Syntax.LexDiag.pp`). -/
 def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalCpp.Provenance) :
     Array Syntax.Token × Array Syntax.LexDiag × Option TokenOrigins := Id.run do
   let some prov := prov? |
     let (toks, lexDiags) := Syntax.lex d name text
     return (toks, lexDiags, none)
   let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs
+  -- A diagnostic inside an output token (`LexDiag.pp`, not at its start):
+  -- at the column of the outermost macro name for a token produced by
+  -- macro replacement, as every diagnostic there, and at its place in the
+  -- token's spelling otherwise.
+  let lexDiags := lexDiags.map fun ld => Id.run do
+    if ld.pp == 0 then return ld
+    let k := ld.pp - 1
+    let first := prov.outs[k]! / 16777216
+    let col := prov.cols[k]?.getD 0
+    if first == ld.start || col == 0 then return ld
+    let col := if prov.exps[k]! != 0 then col else col + (ld.start - first)
+    return { ld with pos := { ld.pos with col } }
   let byPos := Thunk.mk fun _ => Id.run do
     let mut byPos : Std.HashMap (String × Nat) Nat := {}
     for t in toks do
       -- A pragma token gets no expansion notes, as before it had a provenance.
       if t.pp != 0 && prov.exps[t.pp - 1]! != 0 && !(t.kind matches .pragma _) then
         byPos := byPos.insert (t.pos.file, t.pos.offset) (t.pp - 1)
+    for ld in lexDiags do
+      if ld.pp != 0 && prov.exps[ld.pp - 1]! != 0 then
+        byPos := byPos.insert (ld.pos.file, ld.pos.offset) (ld.pp - 1)
     return byPos
   return (toks, lexDiags, some (TokenOrigins.ofProvenance prov byPos))
 

@@ -106,7 +106,24 @@ structure LexDiag where
   pos : SrcPos
   id : String
   message : String
+  /-- The byte offset in the text the lexer read of the token (or other
+  construct) the diagnostic is about. -/
+  start : Nat := 0
+  /-- With the built-in preprocessor: 1 + the index of the preprocessor's
+  output token that `start` is in, as `Token.pp` (whether or not the lexer
+  made a token of it: a stray character is dropped; or one of that start:
+  `1\u0001` is one pp-number), so that the diagnostic gets that token's
+  expansion chain, and its column if it starts there
+  (`Frontend.lexPreprocessed` gives the others theirs); 0 otherwise. -/
+  pp : Nat := 0
   deriving Repr, Inhabited
+
+/-- The token that stands for a constant the lexer rejects (an invalid
+pp-number, `08`, `1abc`), so that the parser sees an operand where one was
+written and gives no follow-on error ("expected an expression"); the
+diagnostic makes the unit fail, so its value is never used. GCC also goes
+on with a constant there. -/
+def errorConstant : TokKind := .int { value := 0, base := .decimal, unsigned := false, long := .none }
 
 private def isDigit (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
 private def isAlpha (b : UInt8) : Bool := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122)
@@ -433,7 +450,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     let push (st : LexState) (k : TokKind) (stop : Nat) : LexState :=
       { st with tokens := st.tokens.push { kind := k, pos, start := here, stop, sysHeader := st.sysHeader, sysFile := st.sysFile } }
     let err (st : LexState) (id msg : String) : LexState :=
-      { st with diags := st.diags.push { pos, id, message := msg } }
+      { st with diags := st.diags.push { pos, id, message := msg, start := here } }
     if !st.content then st := { st with content := true }
     -- Directive lines: line markers, `#pragma`, `#ident`. The preprocessor
     -- writes these at column 1; a `#` elsewhere (for example one produced
@@ -568,8 +585,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
     if isIdStart b || (b == 92 && (get (i + 1) == 117 || get (i + 1) == 85)) then
       let mut j := i
       let mut name : ByteArray := .empty
-      let mut ok := true
-      while j < n && ok && (isIdCont (get j) || (get j == 92 && (get (j + 1) == 117 || get (j + 1) == 85))) do
+      while j < n && (isIdCont (get j) || (get j == 92 && (get (j + 1) == 117 || get (j + 1) == 85))) do
         let c := get j
         if c == 92 then
           -- A universal character name.
@@ -580,8 +596,17 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
             let h := get (j + 2 + t)
             if isHexDigit h then v := v * 16 + hexVal h else good := false
           if !good || !validUcn v then
+            -- Reported, and kept as written (its hex digits too), so the
+            -- rest is the same identifier, as in GCC (#583): `a\u0001b` is
+            -- one, and `\u0001` alone is one.
             st := err st "lex.bad-ucn" "invalid universal character name in identifier"
-            ok := false
+            name := name.push c |>.push (get (j + 1))
+            j := j + 2
+            let mut t := 0
+            while t < len && isHexDigit (get j) do
+              name := name.push (get j)
+              j := j + 1
+              t := t + 1
           else
             for x in encodeUtf8 v do name := name.push x
             j := j + 2 + len
@@ -592,7 +617,8 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
             j := j + len
           | none =>
             st := err st "lex.bad-utf8" "invalid UTF-8 in identifier"
-            ok := false
+            name := name.push 63
+            j := j + 1
         else
           name := name.push c
           j := j + 1
@@ -656,6 +682,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         !digitSeparatorsValid (String.fromUTF8? (bs.extract i j) |>.getD "").toList)
       if badSep then
         st := err st "lex.digit-separator" s!"invalid digit separator in '{s}' (C23 only, between digits)"
+        st := push st errorConstant j
       else
         match parsePPNumber d s with
         | .ok k =>
@@ -675,7 +702,9 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
               let t : Token := { kind := k, pos, start := here, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly := g }
               st := { st with tokens := st.tokens.push t }
           | _ => st := push st k j
-        | .error (id, msg) => st := err st id msg
+        | .error (id, msg) =>
+          st := err st id msg
+          st := push st errorConstant j
       i := j
       continue
     -- Punctuators, longest match first.
@@ -751,7 +780,8 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'" else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
-  if !outs.isEmpty then st := { st with tokens := withCols cols outs st.tokens }
+  if !outs.isEmpty then
+    st := { st with tokens := withCols cols outs st.tokens, diags := diagCols cols outs st.diags }
   -- A last line of white space alone, without a newline, is blank too.
   let base := if !st.content && st.lineStart < i then st.base + (i - st.lineStart) else st.base
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - base }
@@ -776,6 +806,27 @@ where
         toks := toks.set! i { t with pp := k + 1 }
         k := k + 1
     return toks
+  /-- Join the diagnostics to the preprocessor's output tokens they are in
+  (both are in text order), as `withCols` joins the tokens: a diagnostic
+  in an output token gets `LexDiag.pp`, and, at its start, its column. -/
+  diagCols (cols outs : Array Nat) (ds : Array LexDiag) : Array LexDiag := Id.run do
+    let mut ds := ds
+    let mut k := 0
+    for i in [0:ds.size] do
+      let d := ds[i]!
+      -- Past the output tokens that start before the diagnostic and end
+      -- at or before it.
+      while k < outs.size && outs[k]! / 16777216 < d.start &&
+          outs[k]! / 16777216 + outs[k]! % 16777216 ≤ d.start do
+        k := k + 1
+      if k < outs.size then
+        let first := outs[k]! / 16777216
+        if first == d.start then
+          let col := cols[k]?.getD 0
+          let d := if col != 0 && col != d.pos.col then { d with pos := { d.pos with col } } else d
+          ds := ds.set! i { d with pp := k + 1 }
+        else if first < d.start then ds := ds.set! i { d with pp := k + 1 }
+    return ds
   /-- The element for a source byte below 0x80, shared rather than allocated
   for each occurrence. -/
   asciiUnit (c : UInt8) : StrElem := asciiUnits[c.toNat]!
@@ -789,7 +840,7 @@ where
     let isChar := q == 39
     let mut st := st
     let err (st : LexState) (id msg : String) : LexState :=
-      { st with diags := st.diags.push { pos, id, message := msg } }
+      { st with diags := st.diags.push { pos, id, message := msg, start } }
     if isChar && pfx == .utf8 && d.std != .c23 then
       st := err st "lex.u8-char" "'u8' character constants require C23"
     let mut j := i + 1
@@ -884,10 +935,13 @@ where
       st := err st (if isChar then "lex.unterminated-char" else "lex.unterminated-string")
         (if isChar then "missing terminating ' character" else "missing terminating \" character")
       return (st, j)
-    if bad then return (st, j)
+    -- A literal with an error is still a token, as in GCC, so that the
+    -- parser gives no follow-on error where it was written (its value is
+    -- never used: the diagnostic makes the unit fail). An unterminated one
+    -- is not: GCC too takes the rest of the line for it.
     if isChar && elems.isEmpty then
-      st := err st "lex.empty-char" "empty character constant"
-      return (st, j)
+      if !bad then st := err st "lex.empty-char" "empty character constant"
+      elems := elems.push (.unit 0)
     let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
     let gnuOnly := if gnuEscape then
         some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")

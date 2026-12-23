@@ -400,6 +400,13 @@ expect cpp-internal-json-notes 1 '"notes":[{"message":"in an argument of macro '
 grep -q '"end":{"file":"paste.c","line":' err.txt || { fail=1; echo "FAIL cpp-internal-json-end"; cat err.txt; }
 grep -q "in expansion of macro 'outer'\",\"range\":{\"start\":{\"file\":\"paste.c\",\"line\":3,\"col\":1}" err.txt || { fail=1; echo "FAIL cpp-internal-json-chain"; cat err.txt; }
 grep -q '"expansion":\[{"macro":"cat","range":{"start":{"file":"paste.c","line":2,"col":15},[^]]*},{"macro":"outer","range":{"start":{"file":"paste.c","line":3,"col":1}' err.txt || { fail=1; echo "FAIL cpp-internal-json-expansion"; cat err.txt; }
+# A lexing error in a macro's expansion has the macro's column and its
+# expansion chain, and is the only error: the rejected constant is still an
+# operand (#583).
+printf '#define BAD   08\n#define WRAP BAD\nint n =  WRAP;\n' > badnum.c
+expect cpp-internal-json-lex-chain 1 '"id":"lex.bad-number"' - -- --cpp=internal --diagnostics=json badnum.c
+grep -q '"id":"lex.bad-number",.*"range":{"start":{"file":"badnum.c","line":3,"col":10}.*"expansion":\[{"macro":"BAD","range":{"start":{"file":"badnum.c","line":2,"col":14},[^]]*},{"macro":"WRAP","range":{"start":{"file":"badnum.c","line":3,"col":10}' err.txt || { fail=1; echo "FAIL cpp-internal-json-lex-chain-expansion"; cat err.txt; }
+[ "$(grep -c '"severity":"error"' err.txt)" = 1 ] || { fail=1; echo "FAIL cpp-internal-json-lex-chain-alone"; cat err.txt; }
 expect cpp-internal-undef 0 "" - -- --cpp=internal -U__GNUC__ nognuc.c
 expect cpp-internal-pre-include 0 "" - -- --cpp=internal -include pre.h pre.c
 expect cpp-internal-include-dir 0 "" - -- --cpp=internal -Iinc useinc.c
