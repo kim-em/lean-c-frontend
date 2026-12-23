@@ -1,7 +1,8 @@
 # The lines of Valkey 8.1.13's Tcl tests that could open a listener (the
 # regular expression LRE of valkey.sh: a `bind`, `socket -server`, `-myaddr`,
 # minimal.conf, a server started by hand, 0.0.0.0, `hostname -I`), in the
-# extracted copy as valkey.sh changes it, each reviewed as loopback only.
+# extracted copy as valkey.sh changes it, each reviewed as listening on
+# 127.0.0.1 only, or on nothing.
 # valkey.sh checks that the lines found in the units it runs, tests/support,
 # tests/helpers and tests/test_helper.tcl are exactly those listed here for
 # those files (each `FILE: TEXT`, TEXT without its indentation); lines of an
@@ -19,17 +20,11 @@ integration/replication.tcl: set listener [socket -server [list fake_primary_acc
 unit/introspection.tcl: catch {socket -server dummy_accept -myaddr 127.0.0.1 $used_port} e
 
 # A server's client address is the first of its `bind` (127.0.0.1 from
-# default.conf, unless a test's overrides bind loopback addresses, below).
+# default.conf; no unit run overrides it).
 support/server.tcl: if {[dict exists $config bind]} { set host [lindex [dict get $config bind] 0] }
 
 # The non-loopback address of the one test skipped (TCL_SKIPPED), a client.
 support/util.tcl: catch { set addrlist [exec hostname -I] }
-
-# Servers bound to the loopback addresses 127.0.0.1 and ::1 (run only where
-# ::1 exists, TCL_NEEDS_IPV6).
-unit/cluster/announce-client-ip.tcl: start_cluster 2 2 {tags {external:skip cluster ipv6} overrides {cluster-replica-no-failover yes bind {127.0.0.1 ::1}}} {
-unit/cluster/announce-client-ip.tcl: start_cluster 1 0 {tags {external:skip cluster} overrides {cluster-replica-no-failover yes bind {127.0.0.1 ::1}}} {
-unit/cluster/announce-client-ip.tcl: start_cluster 1 0 {tags {external:skip cluster ipv6} overrides {cluster-replica-no-failover yes bind {127.0.0.1 ::1}}} {
 
 # Servers from minimal.conf, which valkey.sh binds to 127.0.0.1.
 unit/introspection.tcl: start_server {config "minimal.conf"} {

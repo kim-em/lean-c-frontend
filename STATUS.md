@@ -300,20 +300,18 @@ Not yet complete, and what remains for each:
   valkey-benchmark runs. Valkey's own Tcl test suite runs every unit of
   its `all_tests` (the 134 files of `tests/unit`, `unit/type`,
   `unit/cluster` and `integration`) but those excluded in `valkey.sh`,
-  each with its reason, with the `--emit=c` build: 131 units, 4222 tests,
-  pass (130 and 4196 where the run has no IPv6 loopback address, as in a
-  Docker container without IPv6, which leaves out
-  `unit/cluster/announce-client-ip`, whose servers bind `::1` too). The
-  three excluded everywhere: `unit/networking` binds every interface,
-  `unit/tls` needs TLS (not built) and `integration/cross-version-replication`
-  needs another server version; one test of `unit/introspection` that
-  connects from a non-loopback address is skipped. Every server and
-  client is on loopback: the extracted copy's `minimal.conf` and Tcl
-  listeners are bound to 127.0.0.1, every line of the units that could
-  open a listener is checked against those reviewed in
-  `tests/realcode/valkey-tcl-listeners.txt`, `valkey-listen.py` fails the
-  run if one of its processes listens on another address, and the suite
-  runs in a network namespace where it can. A unit that fails is run
+  each with its reason, with the `--emit=c` build: 130 units, about 4200
+  tests, pass. The four excluded: `unit/networking` binds every
+  interface, `unit/cluster/announce-client-ip` binds `::1` as well as
+  127.0.0.1, `unit/tls` needs TLS (not built) and
+  `integration/cross-version-replication` needs another server version;
+  one test of `unit/introspection` that connects from a non-loopback
+  address is skipped. Every server and client is on 127.0.0.1: the
+  extracted copy's `minimal.conf` and Tcl listeners are bound to it,
+  every line of the units that could open a listener is checked against
+  those reviewed in `tests/realcode/valkey-tcl-listeners.txt`,
+  `valkey-listen.py` fails the run if anything of it listens on another
+  address, and the suite runs in a network namespace where it can. A unit that fails is run
   again once, and, if it fails again, with the reference build too; only
   a failure on the second run counts (#584). The nightly workflow
   installs tcl; locally without `tclsh` the suite is skipped with a note.
