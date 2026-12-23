@@ -334,20 +334,30 @@ def Src.origEnd (s : Src) (l stop : Nat) : Nat :=
     let l := s.lineFrom l p
     p - s.lineStarts[l]! + s.origStarts[l]! + 1
 
-/-- The physical line (1-based) at which GCC goes on after the end of the
-file when a line marker with flag 2 returned past its includer (#538,
-#556): the first physical line of the file's last logical line (C17
-5.1.1.2p1, phase 2), unless that line contains a splice or ends in CR LF;
-then the line after its last physical line. (A last line of `k` physical
-lines that starts on line `p` gives `p + k` in that case: with a splice,
-whether or not the file ends in a new-line.) -/
-def Src.endLine (s : Src) : Nat := Id.run do
+/-- The file's last logical line (C17 5.1.1.2p1, phase 2), for where GCC
+goes on after the end of the file when a line marker with flag 2 returned
+past its includer (#538, #556): the physical line (1-based) where it starts,
+and the line GCC goes on at, which is that line, unless the logical line
+contains a splice or ends in CR LF; then the line after its last physical
+line. (A last line of `k` physical lines that starts on line `p` gives
+`p + k` in that case: with a splice, whether or not the file ends in a
+new-line, and for a last line made of splices only, which phase 2 leaves
+empty.) -/
+def Src.lastLine (s : Src) : Nat × Nat := Id.run do
   let b := s.buf
   let n := b.size
   let lf := n > 0 && rawAt b (n - 1) == 10
   let crlf := lf && n > 1 && rawAt b (n - 2) == 13
-  -- The last logical line is the buffer from `start` to `e` (its line
-  -- ending excluded): splices are already removed from the buffer.
+  -- The physical lines that start at the end of the buffer: after a final
+  -- line ending, the line after it, and the lines of a last logical line
+  -- made only of splices, which start where those splices were.
+  let mut z := 0
+  while z < s.lineStarts.size && s.lineStarts[s.lineStarts.size - 1 - z]! == n do z := z + 1
+  if lf && z ≥ 2 then
+    let p := s.lineStarts.size - z + 1
+    return (p, p + z)
+  -- Otherwise the last logical line is the buffer from `start` to `e` (its
+  -- line ending excluded): splices are already removed from the buffer.
   let e := if lf then n - 1 else n
   let mut start := e
   while start > 0 && rawAt b (start - 1) != 10 do start := start - 1
@@ -359,7 +369,7 @@ def Src.endLine (s : Src) : Nat := Id.run do
     if s.lineStarts[l - 1]! ≤ e then k := k + 1
     l := l - 1
   let p := l + 1
-  return if k > 1 || crlf then p + max k 1 else p
+  return (p, if k > 1 || crlf then p + max k 1 else p)
 
 /-- The 1-based byte column of buffer index `p` on physical line index `l`. -/
 @[inline] def Src.col (s : Src) (l p : Nat) : Nat :=
@@ -474,7 +484,10 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
     let ch := rawAt bs i
     if ch == 10 then
       { toks := acc.toks, diags := acc.diags, unterminated := acc.unterminated,
-        next := { pos := i + 1, line := s.lineFrom l (i + 1) + 1 } }
+        -- The next physical line is the one after the line of the line
+        -- ending, even when a splice at its start makes the physical line
+        -- after it start at the same place (`Src.lineStarts`).
+        next := { pos := i + 1, line := s.lineFrom l i + 2 } }
     else if isHSpaceB ch then go (i + 1) l true acc
     else if ch == 47 && rawAt bs (i + 1) == 42 && i + 1 < n then
       match blockCommentEnd bs i with
@@ -566,7 +579,7 @@ partial def skipLine (s : Src) (lp : LexPos) : LexPos × Bool × Option (Nat × 
   let rec go (i : Nat) (first : Bool) : LexPos × Bool × Option (Nat × Nat) :=
     if i ≥ n then ({ pos := n, line := s.lineFrom (lp.line - 1) n + 1 }, false, none) else
     let ch := rawAt bs i
-    if ch == 10 then ({ pos := i + 1, line := s.lineFrom (lp.line - 1) (i + 1) + 1 }, false, none)
+    if ch == 10 then ({ pos := i + 1, line := s.lineFrom (lp.line - 1) i + 2 }, false, none)
     else if isHSpaceB ch then go (i + 1) first
     else if ch == 47 && rawAt bs (i + 1) == 42 && i + 1 < n then
       match blockCommentEnd bs i with

@@ -896,6 +896,15 @@ partial def checkPoisoned (ts : Array Tok) : PPM ω Unit := do
 partial def setLp (lp : LexPos) : PPM ω Unit :=
   modify fun st => { st with files := st.files.modify (st.files.size - 1) fun f => { f with lp } }
 
+/-- Enter a file included from `i` (an `#include`, `-include` or a line
+marker with flag 1), in the chain of presumed includers (`Includer`): below
+GCC's depth 0 (`Cold.endsPastChain`), the file has no includer to return
+to, and the depth goes up by one (#558). -/
+partial def pushIncluder (i : Includer) : PPM ω Unit :=
+  modify fun st =>
+    if st.cold.endsPastChain > 0 then { st with cold.endsPastChain := st.cold.endsPastChain - 1 }
+    else { st with cold.includers := st.includers.push i }
+
 /-- Leave the current file at its end. -/
 partial def popFile : PPM ω Unit := do
   let st ← get
@@ -925,8 +934,11 @@ partial def popFile : PPM ω Unit := do
       | none =>
         -- The last line, as GCC counts it (#538, #556): the first line of
         -- the last logical line, or the line after it when that has a
-        -- splice or ends in CR LF (`Src.endLine`).
-        let line := (Int.ofNat (max f.src.endLine f.mapLine) + f.delta).toNat
+        -- splice or ends in CR LF (`Src.lastLine`); the line after the last
+        -- line marker when that marker is the last logical line (or after
+        -- it), which a splice in the marker does not move.
+        let (first, last) := f.src.lastLine
+        let line := (Int.ofNat (if first < f.mapLine then f.mapLine else last) + f.delta).toNat
         ({ g with fid := f.fid, sys := f.sys, mapLine := g.lp.line,
                   delta := Int.ofNat line - Int.ofNat g.lp.line }, false)
     modify fun st => { st with files := st.files.set! (st.files.size - 1) g,
@@ -1093,6 +1105,12 @@ partial def expandFirst (ts : Array Tok) (at_ : Tok) : PPM ω (Option Tok × Arr
   set { st with ctxs := st.ctxs.extract 0 n0, active, pending := savedPending,
                 cold.nesting := st.nesting - 1 }
   return (t?, rest)
+
+/-- Run `x` with `_Pragma` kept as an identifier (`Cold.keepPragma`): in
+the operands of a directive that GCC does not carry it out in. -/
+partial def keepingPragma (x : PPM ω α) : PPM ω α := do
+  modify fun st => { st with cold.keepPragma := st.cold.keepPragma + 1 }
+  try x finally modify fun st => { st with cold.keepPragma := st.cold.keepPragma - 1 }
 
 /-- Push a replacement as a context. -/
 partial def pushExpansion (m : Macro) (ts : Array Tok) (trail : Bool) (name : Tok) : PPM ω Unit := do
@@ -1393,7 +1411,7 @@ partial def headerName (ts : Array Tok) (at_ : Tok) : PPM ω (Option (String × 
   if h.kind == .header && h.nonUtf8 then refuse h
   if h.kind == .header then
     return some ((h.text.drop 1).dropEnd 1 |>.toString, h.text.startsWith "\"", ts.extract 1 ts.size)
-  let (es, _) ← expandList ts at_
+  let (es, _) ← keepingPragma (expandList ts at_)
   let some e := es[0]? | return none
   if e.kind == .string && e.nonUtf8 then refuse e
   if e.kind == .string && e.text.startsWith "\"" then
@@ -1483,6 +1501,10 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
     -- kept, and carried out where the argument is rescanned (GCC: once for
     -- each use of the parameter).
     if st.argPrescan > 0 then return some { t with painted := false }
+    -- In the operands of `#if`, `#include`, `#line` and line markers GCC
+    -- keeps `_Pragma` as it is (an invalid file name, header name or
+    -- expression), and does not carry it out.
+    if st.cold.keepPragma > 0 then return some t
     pragmaOperator t
     return none
   | .hasInclude | .hasIncludeNext | .hasEmbed =>
@@ -1871,7 +1893,7 @@ partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
 partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
   modify fun st => { st with inIf := true }
   let r ← try
-      let (es, _) ← expandList rest d
+      let (es, _) ← keepingPragma (expandList rest d)
       pure es
     finally
       modify fun st => { st with inIf := false }
@@ -1904,13 +1926,17 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
   -- `# 42 SRC() 1`); the rest of that replacement is dropped, and the
   -- flags are the tokens after what it read, as GCC does.
   let rest ← if marker then do
-      let (name, flags) ← expandFirst (ts.extract 2 ts.size) d
+      let (name, flags) ← keepingPragma (expandFirst (ts.extract 2 ts.size) d)
       pure (#[ts[1]!] ++ name.toArray ++ flags)
-    else (·.1) <$> expandList (ts.extract 2 ts.size) d
+    else (·.1) <$> keepingPragma (expandList (ts.extract 2 ts.size) d)
+  -- As GCC, an operand from a macro's replacement is reported at the
+  -- macro name, in the directive's file.
+  let atUse (t : Tok) : Tok := if t.exp == 0 then t else
+    { t with sfile := t.pfile, sline := t.pline, col := t.pcol, exp := 0, sys := d.sys, text := "" }
   let some n := rest[0]? |
     err "cpp.line" "unexpected end of #line directive" (some d); return
   if n.kind != .number || !n.text.all Char.isDigit then
-    err "cpp.line" s!"\"{n.text}\" after #line is not a positive integer" (some n)
+    err "cpp.line" s!"\"{n.text}\" after #line is not a positive integer" (some (atUse n))
     return
   let v := n.text.toNat!
   if v > 2147483647 then warn "cpp.line" "line number out of range" (some n)
@@ -1968,7 +1994,7 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
       else if rest.size > 2 then
         warn "cpp.extra-tokens" "extra tokens at end of #line directive" (some rest[2]!)
     else
-      err "cpp.line" s!"invalid filename \"{s.text}\"" (some s)
+      err "cpp.line" s!"invalid filename \"{s.text}\"" (some (atUse s))
       return
   let fid? ← match fname, fbytes with
     | some f, some bytes =>
@@ -1983,6 +2009,14 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
       else some <$> internName f
     | some f, none => some <$> internName f
     | none, _ => pure none
+  -- An empty file name, in a line marker with flag 1, is `<stdin>`, and
+  -- with flag 2 names the presumed includer, whichever it is (GCC 14 and
+  -- 15); without a flag it is the empty name.
+  let fid? ← if !marker || fname != some "" then pure fid? else
+    match enters with
+    | some (true, _) => some <$> internName "<stdin>"
+    | some (false, _) => pure (((← get).includers.back?.map (·.fid)).orElse fun _ => fid?)
+    | none => pure fid?
   -- Flag 1 enters a presumed file included from the line after the marker;
   -- flag 2 returns to the presumed includer, and is ignored, as GCC does,
   -- unless it names that includer's file (#538: GCC goes on in the file it
@@ -1992,7 +2026,7 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
     let f := st.files.back!
     if enter then
       let i : Includer := { fid := f.fid, sys := f.sys, line := (Int.ofNat f.lp.line + f.delta).toNat }
-      modify fun st => { st with cold.includers := st.includers.push i }
+      pushIncluder i
     else if (st.includers.back?.map (·.fid)) == fid? then
       modify fun st => { st with cold.includers := st.includers.pop }
       -- Returning to `<command-line>`, a `-include` file's includer, GCC
@@ -2283,10 +2317,10 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
   -- The includer, in the chain of presumed includers (`Includer`): that
   -- of a `-include` file is given (`<command-line>`).
   if let some i := includer then
-    modify fun st => { st with cold.includers := st.includers.push i }
+    pushIncluder i
   else if let some g := st.files.back? then
     let i : Includer := { fid := g.fid, sys := g.sys, line := (Int.ofNat g.lp.line + g.delta).toNat }
-    modify fun st => { st with cold.includers := st.includers.push i }
+    pushIncluder i
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys, tr.nextInst := inst + 1,
                              tr.trackIncls := if st.cfg.track then

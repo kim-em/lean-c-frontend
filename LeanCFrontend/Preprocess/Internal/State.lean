@@ -321,10 +321,17 @@ structure Cold (ω : Type) where
   /-- The presumed includers of the text being read, innermost last
   (`Includer`). -/
   includers : Array Includer := #[]
-  /-- The ends of included files reached with an empty chain of presumed
-  includers (after a line marker with flag 2 returned past the includer):
-  GCC's `__INCLUDE_LEVEL__` counts each as a return, below 0 too (#558). -/
+  /-- How far GCC's include depth is below the chain of presumed includers
+  (#558): the end of an included file reached with an empty chain (after a
+  line marker with flag 2 returned past the includer) adds one, as GCC
+  counts it a return, below 0 too; and entering a file (`#include` or a line
+  marker with flag 1) while it is not 0 takes one off instead of extending
+  the chain, as such a file has no includer in GCC to return to. -/
   endsPastChain : Nat := 0
+  /-- Inside the operands of a directive that GCC does not carry `_Pragma`
+  out in (`#if`, `#include`, `#line` and line markers): a `_Pragma` is kept
+  as an identifier. -/
+  keepPragma : Nat := 0
   deriving Inhabited
 
 /-- The provenance being recorded (`St.tr`, with `Config.track`), apart

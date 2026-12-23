@@ -1306,6 +1306,15 @@ or the line after the last physical line of that logical line when it
 contains a splice (with or without a final new-line) or ends in CR LF (as
 GCC 14 and 15 count them, #556): `int \`, `d;` and a final new-line on
 lines 45 and 46 go on at line 47, `int d;` and a final new-line at line 45.
+A last line made only of splices, which phase 2 leaves empty, counts as
+spliced; when the last logical line is the line marker itself, the includer
+goes on at the line it names, a splice in it aside. An empty file name in a
+line marker with flag 2 names the presumed includer, whatever its name, and
+with flag 1 is `<stdin>` (without a flag it is the empty name). In the
+operands of a line marker, `#line`, `#if` and `#elif`, `#include` (and the
+directives and operators that read a header name) `_Pragma` is not carried
+out, as GCC does not: it stays an identifier, an invalid file name, header
+name or expression.
 `#assert` and `#unassert` are
 rejected (`unsupported.cpp-assert`). A `#` line in a skipped group is not
 looked at beyond its directive name.
@@ -1377,7 +1386,9 @@ time, as GCC writes it), `__COUNTER__`, `__INCLUDE_LEVEL__` (as GCC 13 to
 15: the depth of the chain of presumed includers, which line markers with
 flags 1 and 2 change too, #558; the end of an included file after a line
 marker with flag 2 returned past its includer counts as one more return,
-and a depth below 0 is written as an `unsigned int`, 4294967295 for -1),
+and a depth below 0 is written as an `unsigned int`, 4294967295 for -1;
+below depth 0, a file entered by `#include` or a line marker with flag 1
+has no includer to return to, and the depth goes up by one),
 `__BASE_FILE__`, `__FILE_NAME__`, `_Pragma`, `defined`, `__has_include`,
 `__has_include_next`, `__has_embed`, `__has_attribute`,
 `__has_c_attribute`, `__has_cpp_attribute` (always 0), `__has_builtin`,

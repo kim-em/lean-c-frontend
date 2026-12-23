@@ -443,6 +443,44 @@ def builtins : List TestCase := [
     "#include \"ec.h\"\nint m;\n"
     [("q", "ec.h", 2, false), ("d", "main.c", 45, false), ("m", "main.c", 45, false)]
     (s := { files := [("ec.h", "int \\\nq;\n# 45 \"main.c\" 2\nint d;\n")] }),
+  -- (Codex review) A line marker that is the file's last logical line goes
+  -- on at the line it names, a splice in it aside; a last line made of
+  -- splices only is a spliced last line; and a line after a line ending
+  -- that starts with a splice is the next physical line.
+  located "line marker: the end of a file whose last line is a spliced line marker"
+    "#include \"f1.h\"\nint m;\n" [("q", "f1.h", 1, false), ("m", "main.c", 45, false)]
+    (s := { files := [("f1.h", "int q;\n# 45 \"main.c\" 2 \\\n")] }),
+  located "line marker: the end of a file whose last line is made of splices only"
+    "#include \"f2.h\"\nint m;\n" [("k", "main.c", 45, false), ("m", "main.c", 48, false)]
+    (s := { files := [("f2.h", "# 45 \"main.c\" 2\nint k;\n\\\n")] }),
+  located "line marker: the end of a file whose line after the marker is made of splices only"
+    "#include \"f3.h\"\nint m;\n" [("m", "main.c", 47, false)]
+    (s := { files := [("f3.h", "# 45 \"main.c\" 2\n\\\n")] }),
+  located "line marker: a line that starts with a splice after a line marker"
+    "# 45 \"main.c\"\n\\\nint x;\nint y;\n" [("x", "main.c", 46, false), ("y", "main.c", 47, false)],
+  -- (Codex review) An empty file name with flag 2 names the presumed
+  -- includer, and with flag 1 is `<stdin>`.
+  located "line marker: flag 2 with an empty file name returns to the includer"
+    "# 1 \"v.h\" 1\nint a;\n# 2 \"\" 2\nint b;\n" [("a", "v.h", 1, false), ("b", "main.c", 2, false)],
+  located "line marker: flag 1 with an empty file name enters <stdin>"
+    "# 1 \"v.h\" 1\n# 2 \"\" 1\nint b;\n# 3 \"\" 2\nint c;\n"
+    [("b", "<stdin>", 2, false), ("c", "v.h", 3, false)],
+  located "line marker: flag 2 with an empty file name and no includer is ignored"
+    "int a;\n# 7 \"\" 2\nint b;\n" [("a", "main.c", 1, false), ("b", "main.c", 3, false)]
+    ["cpp.line"],
+  pp "__INCLUDE_LEVEL__ after flag 2 with an empty file name"
+    "# 1 \"v.h\" 1\n__INCLUDE_LEVEL__\n# 2 \"\" 2\n__INCLUDE_LEVEL__\n" "1 0",
+  -- (Codex review) `_Pragma` is not carried out in the operands of a line
+  -- marker, `#line`, `#if` or `#include`, as GCC does not.
+  fails "line marker: _Pragma in a file name"
+    "#define F() _Pragma(\"once\") \"v.h\"\n# 42 F() 1\nint b;\n" ["cpp.line"],
+  fails "#line: _Pragma in a file name"
+    "#define F _Pragma(\"message(\\\"hi\\\")\") \"v.h\"\n#line 42 F\nint b;\n" ["cpp.line"],
+  fails "#if: _Pragma in the expression"
+    "#define F _Pragma(\"message(\\\"hi\\\")\") 1\n#if F\n#endif\n" ["cpp.if-syntax"],
+  fails "#include: _Pragma in the header name"
+    "#define H _Pragma(\"message(\\\"hi\\\")\") \"a.h\"\n#include H\n" ["cpp.include-syntax"]
+    (s := { files := [("a.h", "int a;\n")] }),
   -- A line marker's file name is the first token of the replacement of
   -- what follows the number: a function-like macro's invocation is read
   -- whole, the rest of its replacement is dropped, and the flags are the
@@ -491,6 +529,17 @@ def builtins : List TestCase := [
     "#include \"io.h\"\n__INCLUDE_LEVEL__\n#include \"ip.h\"\n" "1 0 4294967295 0"
     (s := { files := [("io.h", "__INCLUDE_LEVEL__\n# 30 \"main.c\" 2\n__INCLUDE_LEVEL__\n"),
                       ("ip.h", "__INCLUDE_LEVEL__\n")] }),
+  -- (Codex review) Below depth 0, an entered or included file has no
+  -- includer to return to, and the depth goes up by one; an included file
+  -- then ends in its last presumed file.
+  pp "__INCLUDE_LEVEL__ after entering a file below depth 0"
+    "#include \"ir.h\"\n__INCLUDE_LEVEL__\n# 5 \"virtual.h\" 1\n__INCLUDE_LEVEL__\n# 7 \"main.c\" 2\n__INCLUDE_LEVEL__ __FILE__\n# 5 \"w.h\" 1\n__INCLUDE_LEVEL__\n# 6 \"virtual.h\" 2\n__INCLUDE_LEVEL__\n"
+    "4294967295 0 0 \"virtual.h\" 1 0"
+    (s := { files := [("ir.h", "# 30 \"main.c\" 2\n")] }),
+  pp "__INCLUDE_LEVEL__ after including a file below depth 0"
+    "#include \"is.h\"\n#include \"it.h\"\n__INCLUDE_LEVEL__ __FILE__\n" "0 0 4294967295 \"it.h\""
+    (s := { files := [("is.h", "# 30 \"main.c\" 2\n"),
+                      ("it.h", "__INCLUDE_LEVEL__\n# 9 \"main.c\" 2\n__INCLUDE_LEVEL__\n")] }),
   pp "__INCLUDE_LEVEL__ in an -include file that returns to <command-line>"
     "__INCLUDE_LEVEL__\n" "1 0 4294967295"
     (s := { files := [("iq.h", "__INCLUDE_LEVEL__\n# 1 \"<command-line>\" 2\n__INCLUDE_LEVEL__\n")],
