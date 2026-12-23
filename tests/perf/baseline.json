@@ -42,7 +42,7 @@
       "serialise": 5.527946086938871
     },
     "block-deep-chains [json]": {
-      "serialise": 19.742709833636003
+      "serialise": 33.839146024688034
     },
     "block-pointer-locals": {
       "check": 4.075670300248614,
@@ -423,15 +423,15 @@
       "serialise": 4.386386135512087
     },
     "nested-subscripts": {
-      "check": 1.0078923868338636,
-      "elaborate": 1.7648859954219804,
-      "lex": 0.8954485788180861,
-      "parse": 1.479712478146578,
-      "preprocess": 1.8789226105877468,
-      "serialise": 0.07079733338266946
+      "check": 1.5595567044002736,
+      "elaborate": 2.484015212288677,
+      "lex": 1.586267344088897,
+      "parse": 2.5596309831535793,
+      "preprocess": 3.240306622693645,
+      "serialise": 0.09265531687316161
     },
     "nested-subscripts [json]": {
-      "serialise": 5.124434089143983
+      "serialise": 12.023599423849594
     },
     "overridden-compound": {
       "check": 0.1179401890270012,
@@ -687,9 +687,6 @@
       },
       "block-chains [json]": {
         "serialise": 4.242507377786727
-      },
-      "block-deep-chains [json]": {
-        "serialise": 15.217133881101981
       },
       "block-pointer-locals": {
         "check": 3.6791395243144978,
@@ -1069,17 +1066,6 @@
       "nested-builtins [json]": {
         "serialise": 4.386386135512087
       },
-      "nested-subscripts": {
-        "check": 1.0078923868338636,
-        "elaborate": 1.3254870640320977,
-        "lex": 0.8328511954922208,
-        "parse": 1.479712478146578,
-        "preprocess": 1.8789226105877468,
-        "serialise": 0.0479643301847636
-      },
-      "nested-subscripts [json]": {
-        "serialise": 5.124434089143983
-      },
       "overridden-compound": {
         "check": 0.1179401890270012,
         "elaborate": 1.7610229550517873,
@@ -1333,9 +1319,6 @@
       },
       "block-chains [json]": {
         "serialise": 5.527946086938871
-      },
-      "block-deep-chains [json]": {
-        "serialise": 19.742709833636003
       },
       "block-pointer-locals": {
         "check": 4.0296514896009,
@@ -1715,17 +1698,6 @@
       "nested-builtins [json]": {
         "serialise": 4.18005677039529
       },
-      "nested-subscripts": {
-        "check": 0.745405110309466,
-        "elaborate": 1.7648859954219804,
-        "lex": 0.7175005202294955,
-        "parse": 1.3406266391205215,
-        "preprocess": 1.5207184833920295,
-        "serialise": 0.058265703498914946
-      },
-      "nested-subscripts [json]": {
-        "serialise": 4.343658382455014
-      },
       "overridden-compound": {
         "check": 0.09824561403508772,
         "elaborate": 1.536120583148011,
@@ -1979,9 +1951,6 @@
       },
       "block-chains [json]": {
         "serialise": 5.039512160887093
-      },
-      "block-deep-chains [json]": {
-        "serialise": 18.22633498962199
       },
       "block-pointer-locals": {
         "check": 4.075670300248614,
@@ -2361,17 +2330,6 @@
       "nested-builtins [json]": {
         "serialise": 4.274867062871443
       },
-      "nested-subscripts": {
-        "check": 0.9027656836879249,
-        "elaborate": 1.2941138245194495,
-        "lex": 0.8954485788180861,
-        "parse": 1.415534876466995,
-        "preprocess": 1.7480732490285018,
-        "serialise": 0.05136997074459718
-      },
-      "nested-subscripts [json]": {
-        "serialise": 4.980011669146907
-      },
       "overridden-compound": {
         "check": 0.11303294039881018,
         "elaborate": 1.5489384472528684,
@@ -2625,9 +2583,6 @@
       },
       "block-chains [json]": {
         "serialise": 3.214816685245518
-      },
-      "block-deep-chains [json]": {
-        "serialise": 12.182114723312928
       },
       "block-pointer-locals": {
         "check": 2.571509463513367,
@@ -3007,17 +2962,6 @@
       "nested-builtins [json]": {
         "serialise": 3.8763914912377384
       },
-      "nested-subscripts": {
-        "check": 0.9468958329478949,
-        "elaborate": 1.1856703237066228,
-        "lex": 0.7862080874236062,
-        "parse": 1.1442279822143284,
-        "preprocess": 1.6839404759702257,
-        "serialise": 0.07079733338266946
-      },
-      "nested-subscripts [json]": {
-        "serialise": 4.694697849631141
-      },
       "overridden-compound": {
         "check": 0.07735777434917836,
         "elaborate": 1.0262900105306982,
@@ -3271,9 +3215,6 @@
       },
       "block-chains [json]": {
         "serialise": 2.5255621244427213
-      },
-      "block-deep-chains [json]": {
-        "serialise": 11.343360293880707
       },
       "block-pointer-locals": {
         "check": 2.2044087847538414,
@@ -3653,17 +3594,6 @@
       "nested-builtins [json]": {
         "serialise": 3.4867539610213125
       },
-      "nested-subscripts": {
-        "check": 0.8466763983918189,
-        "elaborate": 1.171574663806953,
-        "lex": 0.747013203069571,
-        "parse": 1.018096115736852,
-        "preprocess": 1.5510467041256533,
-        "serialise": 0.054027384748375096
-      },
-      "nested-subscripts [json]": {
-        "serialise": 4.370218546098431
-      },
       "overridden-compound": {
         "check": 0.09099746407438716,
         "elaborate": 0.9763482671174979,
@@ -3917,9 +3847,6 @@
       },
       "block-chains [json]": {
         "serialise": 2.6185910383775095
-      },
-      "block-deep-chains [json]": {
-        "serialise": 10.470018275515748
       },
       "block-pointer-locals": {
         "check": 2.292678013898681,
@@ -4298,17 +4225,6 @@
       },
       "nested-builtins [json]": {
         "serialise": 3.7866537686154644
-      },
-      "nested-subscripts": {
-        "check": 0.8903049759229535,
-        "elaborate": 1.1484831460674159,
-        "lex": 0.7548555377207063,
-        "parse": 1.0707945425361156,
-        "preprocess": 1.6095264847512039,
-        "serialise": 0.0593338683788122
-      },
-      "nested-subscripts [json]": {
-        "serialise": 4.625013105789937
       },
       "overridden-compound": {
         "check": 0.08747645113560104,

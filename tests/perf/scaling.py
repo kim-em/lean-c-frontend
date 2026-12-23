@@ -951,15 +951,19 @@ def gen_fenv_constants(n):
 
 
 def gen_nested_subscripts(n):
-    """512 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
+    """1024 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
     each subscript's lvalue conversion asks whether its operand is a named
     constant, which must look at the operand's root only, not lower the
     whole operand again (`Elab.namedConstantT`; the milestone 18
     review). (With 40 functions, the elaboration took 1.7 to 11.6 ms and
     the JSON encoding 6.6 to 50.5 ms at 60 to 480 on an Intel Xeon 6973P-C
-    CI runner: neither was measured at two sizes.)"""
+    CI runner: neither was measured at two sizes. With 512, until
+    perf-baselines run 51273216484, the elaboration took 20.8, 38.0, 71.5
+    and 143.7 ms there, measured at two sizes only. The depth cannot grow
+    instead: past about 500 subscripts the parser refuses the expression,
+    each subscript taking two of its 1024 levels of nesting.)"""
     out = []
-    for k in range(512):
+    for k in range(1024):
         e = "x"
         for _ in range(n):
             e = f"a[{e}]"
@@ -1063,6 +1067,15 @@ SHAPES = [
     ("split-range", gen_split_range, [2000, 4000, 8000, 16000]),
     ("overridden-compound", gen_overridden_compound, [1000, 2000, 4000, 8000]),
     ("constant-p-splits", gen_constant_p_splits, [2000, 4000, 8000, 16000]),
+    # nested-subscripts: 1024 functions since perf-baselines run 51273216484
+    # (512 before; `gen_nested_subscripts`), its sizes kept, the parser's
+    # limit on nesting capping the depth: its elaboration took 20.8, 38.0,
+    # 71.5 and 143.7 ms at 60 to 480 on an Intel Xeon 6973P-C runner (22.6
+    # to 143.1 on a Xeon 6975P-C), so it was measured at two sizes only. On
+    # a loaded AMD EPYC 9R14 host it takes 57, 99, 174 and 333 ms now, its
+    # JSON encoding 168 to 1615 ms; 1.3 GB and 3.3 s per run at 480 with
+    # --emit=json. Its CI baselines come from the next perf-baselines
+    # dispatch; until then "default" holds the 9R14's.
     ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
     ("stmt-expr-vla-chain", gen_stmt_expr_vla_chain, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
@@ -1248,7 +1261,20 @@ SHAPES = [
     # host, and cache misses growing by 2.0 to 2.6 per doubling, mostly in
     # the encoder's memo of equal pairs); 2.4 per doubling from 4000 to
     # 16000 there. 0.9 GB at 8000, 1.9 GB at 16000.
-    ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000]),
+    # 32000 added after perf-baselines run 51273216484: on an Intel Xeon
+    # 6973P-C runner its encoding grew by 2.63 and 2.64 per doubling from
+    # 4000 to 16000 (minima 204.8, 538.9 and 1415.3 ms), after measuring
+    # again three times; on a Xeon 6975P-C by 2.35 then 2.64, on the other
+    # models by 2.3 to 2.6. A knee spanning two doublings there, not
+    # superlinear work: on an AMD EPYC 9R14 host the encoder's user-space
+    # instructions (a run with --emit=json minus one with the summary, whose
+    # serialise phase takes 0.1 ms) are 1.08, 2.18, 4.37, 8.84 and 17.86
+    # billion from 2000 to 32000 (2.01 to 2.03 per doubling), its cache
+    # misses grow by 2.0 to 2.2 per doubling, and its time by 2.17 and 2.16
+    # from 8000 to 32000 on the loaded host (1019, 2209 and 4768 ms). 4.0 GB
+    # and 27 s per run at 32000 there. Its CI baselines come from the next
+    # perf-baselines dispatch; until then "default" holds the 9R14's.
+    ("block-deep-chains", gen_block_deep_chains, [4000, 8000, 16000, 32000]),
     # block-pointer-locals from 16000: 55, 123 and 254 ms elaborating at
     # 16000, 32000 and 64000 on a development host.
     ("block-pointer-locals", gen_block_pointer_locals, [16000, 32000, 64000, 128000]),
