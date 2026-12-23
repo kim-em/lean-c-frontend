@@ -51,8 +51,9 @@
 #    deadline. Each build's valkey-check-rdb then checks the RDB file
 #    of the other build's server, and valkey-benchmark runs a short load
 #    against its server. Nothing listens on a network interface.
-# 6. Valkey's own test suite (tests/, in Tcl), a subset of its units, with
-#    the --emit=c build's programs; see below. It needs tclsh.
+# 6. Valkey's own test suite (tests/, in Tcl), every unit of its all_tests
+#    but those excluded, each with its reason, with the --emit=c build's
+#    programs, on loopback only; see below. It needs tclsh.
 #
 # CFRONTEND_REALCODE_JOBS jobs run at a time (lib.sh).
 . "$(dirname "$0")/lib.sh"
@@ -331,32 +332,98 @@ if [ $sok = 1 ]; then
   [ $sok = 1 ] && echo "ok valkey: the smoke script ($nl lines of replies) agrees with the reference; valkey-check-rdb accepts each build's RDB file; valkey-benchmark runs 16 tests ($((SECONDS - t1)) s)"
 fi
 
-# Valkey's own test suite (tests/, in Tcl), a subset of its units, with the
-# programs of the --emit=c build in place of src/'s: the data types, and
-# expiry, keyspace, bit operations, HyperLogLog, geo, transactions,
-# scripting and functions, sorting, DUMP and MIGRATE, pub/sub, the
-# protocol, authentication and ACLs. Its servers listen on 127.0.0.1
-# (tests/assets/default.conf) and on a Unix domain socket, and its clients
-# connect to 127.0.0.1. Its find_available_port probes a port with a
-# listening socket on every interface (`socket -server 127.0.0.1 PORT`,
-# whose 127.0.0.1 is the callback, not the address), so the extracted copy
-# is changed to listen on 127.0.0.1; the units that listen elsewhere
-# themselves (networking, introspection, the helpers' fake servers) are
-# not run, and none of these mentions `bind` or `socket -server`. Where an
-# unprivileged network namespace is available (unshare -rn), the suite
-# runs in one, with only its loopback interface. Locally without tclsh the
-# suite is skipped with a note; CI installs tcl (scripts/ci-toolchain.sh),
-# and fails without it.
-TCL_UNITS=(type/string type/incr type/list type/list-2 type/list-3 type/hash type/set type/zset
-  type/stream type/stream-cgroups expire keyspace bitops bitfield hyperloglog geo multi scripting
-  functions sort dump info-command pubsub protocol quit auth acl scan)
+# Valkey's own test suite (tests/, in Tcl), with the programs of the
+# --emit=c build in place of src/'s. The units are those of its
+# test_helper.tcl's all_tests, every .tcl file of tests/unit, unit/type,
+# unit/cluster and integration (134 in Valkey 8.1.13), but those of
+# TCL_EXCLUDED, each with its reason. Valkey's other suites are not in
+# all_tests and are not run: tests/unit/moduleapi needs the test modules of
+# tests/modules, which are not built here (runtest-moduleapi); tests/rdma
+# needs RDMA, which the build leaves out (BUILD_RDMA); and the older
+# runners of tests/sentinel and tests/cluster (instances.tcl) write their
+# servers' and sentinels' configurations with no `bind`, so that they
+# listen on every interface.
+#
+# Loopback only: every server and test client is on 127.0.0.1 (or ::1),
+# and nothing listens on another address.
+# - Servers: tests/assets/default.conf has `bind 127.0.0.1`; the extracted
+#   copy's minimal.conf and minimal-cluster.conf, which have no `bind` (so
+#   all interfaces), get `bind 127.0.0.1`.
+# - Tcl listeners: find_available_port (support/util.tcl) probes a port
+#   with `socket -server 127.0.0.1 PORT` (whose 127.0.0.1 is the callback,
+#   not the address, so every interface), and the fake servers of
+#   tests/helpers listen with `socket -server accept $port`: the extracted
+#   copies listen on 127.0.0.1 (-myaddr).
+# - The two cluster nodes that tests/unit/cluster starts by hand, with
+#   `--port 0` and so no `bind`, get `--bind 127.0.0.1` (they are meant to
+#   stop before their cluster bus listens; valkey-tcl-listeners.txt).
+# - Before the run, every line of the units run and of tests/support,
+#   tests/helpers and test_helper.tcl that could open a listener (a `bind`,
+#   `socket -server`, `-myaddr`, minimal.conf, a server started by hand, a
+#   non-loopback address) must be one of those reviewed in
+#   valkey-tcl-listeners.txt, which says why each is loopback only.
+# - During the run, valkey-listen.py watches the suite's TCP sockets (10
+#   times a second) and fails it if one of its processes listens on another
+#   address.
+# - Where an unprivileged network namespace is available (unshare -rn), the
+#   suite runs in one, with only its loopback interface; locally, run the
+#   harness in a container with no network (`docker run --network=none`),
+#   as a user whose group has a name there (unit/other's unixsocketgroup
+#   test names the group of a new file: a group without a name in the
+#   container's /etc/group fails it with either build).
+#
+# Failures, as libc-test's (musl.sh, #554): a unit that fails (an error
+# reported in it, or not finished: an exception or a timeout stops the
+# whole run) is run once more, and only a failure on the second run
+# counts; each re-run is logged with the first run's errors. A unit that
+# fails again is run with the reference build too, which tells a
+# difference between the builds (a frontend bug) from a unit that fails
+# with GCC's build as well (so its exclusion, with a reason, is missing).
+#
+# The time budget: the whole run within 40 minutes, so that the nightly job
+# stays within its 360 (it took about 210 in nightly run 51273216484, with
+# this suite's 28 units then taking 76 s). About 9 minutes on a
+# development host with 8 clients (the units' own times add up to about
+# 50 minutes, so about 13 or more with CI's 4); the longest units,
+# integration/replication-psync and integration/replication, take about 4
+# minutes each. No unit is left out for its time.
+#
+# The units left out, by reason:
+declare -A TCL_EXCLUDED=(
+  # Needs a non-loopback address: unit/networking sets `bind *` (CONFIG
+  # SET), starts a server from minimal.conf to test its default
+  # bind of every interface (`* -::*`), and listens with `socket -server
+  # accept 0`, on every interface. (unit/introspection's one test that
+  # connects from a non-loopback address is skipped instead, below.)
+  [unit/networking]=non-loopback
+  # Needs TLS, which the build leaves out (BUILD_TLS=no, as by default):
+  # unit/tls's tests run only with --tls, which needs valkey-tls.so.
+  [unit/tls]=tls
+  # Needs another version of the server (--other-server-path, the
+  # needs:other-server tag), which the pinned build does not provide.
+  [integration/cross-version-replication]=other-server
+)
+# Needs the IPv6 loopback address ::1, where the run has none (as in a
+# Docker container, unless IPv6 is enabled for it; checked at run time): its
+# servers bind 127.0.0.1 and ::1, and without ::1 they cannot start (the
+# suite then probes port after port, without end). Run where ::1 is there.
+TCL_NEEDS_IPV6=(unit/cluster/announce-client-ip)
+# The tests skipped in the units that run, each with its reason (--skiptest):
+TCL_SKIPPED=(
+  # unit/introspection: with minimal.conf bound to 127.0.0.1, this test's
+  # client from a non-loopback address (hostname -I) cannot connect; it
+  # needs a non-loopback address.
+  "cannot modify protected configuration - local"
+)
+# (Valkey's own defaults skip its tests tagged large-memory, needs:other-server
+# and those that need --tls; they are reported as [ignore] or [skip].)
 tclsh=$(command -v tclsh8.6 || command -v tclsh9.0 || command -v tclsh || true)
 if [ -z "$tclsh" ]; then
   if [ -n "${CI:-}" ]; then
     echo "FAIL Valkey: no tclsh, so Valkey's Tcl tests cannot run (CI installs tcl)"; fail=1
   else
     echo "NOTE ********************************************************************"
-    echo "NOTE valkey: no tclsh here, so Valkey's own Tcl tests (${#TCL_UNITS[@]} units) were NOT run;"
+    echo "NOTE valkey: no tclsh here, so Valkey's own Tcl tests were NOT run;"
     echo "NOTE install tcl to run them (CI does)."
     echo "NOTE ********************************************************************"
     # Recorded for scripts/test.sh, whose full tier requires them.
@@ -365,36 +432,178 @@ if [ -z "$tclsh" ]; then
 else
   t1=$SECONDS
   tok=1
-  for p in valkey-server valkey-cli valkey-benchmark; do cp "$o/bin-emit/$p" "$S/$p"; done
-  for p in valkey-check-aof valkey-check-rdb valkey-sentinel; do cp "$o/bin-emit/valkey-server" "$S/$p"; done
-  sed -i 's/socket -server 127\.0\.0\.1 /socket -server list -myaddr 127.0.0.1 /' "$V/tests/support/util.tcl"
-  [ "$(grep -c 'socket -server list -myaddr 127\.0\.0\.1 ' "$V/tests/support/util.tcl")" = 2 ] &&
-    [ "$(grep -c 'socket -server' "$V/tests/support/util.tcl")" = 2 ] &&
-    grep -q '^bind 127\.0\.0\.1$' "$V/tests/assets/default.conf" ||
-    { echo "FAIL Valkey: tests/support/util.tcl or tests/assets/default.conf is not as expected"; tok=0; }
-  targs=()
-  for u in "${TCL_UNITS[@]}"; do
-    targs+=(--single "unit/$u")
-    if grep -qE 'bind|socket -server|-myaddr' "$V/tests/unit/$u.tcl"; then
-      echo "FAIL Valkey: tests/unit/$u.tcl may listen on another address"; tok=0
-    fi
-  done
+  T="$V/tests"
+  # Self-test of valkey-listen.py's reading of /proc/net/tcp and tcp6: of
+  # these sockets, only those listening on 0.0.0.0, 10.0.0.10, :: and
+  # ::ffff:10.0.0.10 are off loopback.
+  printf '%s\n' '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode' \
+    '   0: 0100007F:5BA0 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1 0 100 0 0 10 0' \
+    '   1: 00000000:5BA1 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 112 1 0 100 0 0 10 0' \
+    '   2: 0200007F:5BA2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 113 1 0 100 0 0 10 0' \
+    '   3: 0A00000A:5BA3 0100007F:0000 01 00000000:00000000 00:00000000 00000000  1000        0 114 1 0 100 0 0 10 0' \
+    '   4: 0A00000A:5BA4 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 115 1 0 100 0 0 10 0' \
+    '   5: 00000000000000000000000001000000:5BA5 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 211 1 0 100 0 0 10 0' \
+    '   6: 00000000000000000000000000000000:5BA6 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 212 1 0 100 0 0 10 0' \
+    '   7: 0000000000000000FFFF00000100007F:5BA7 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 213 1 0 100 0 0 10 0' \
+    '   8: 0000000000000000FFFF00000A00000A:5BA8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 214 1 0 100 0 0 10 0' \
+    > "$o/listen-selftest"
+  if [ "$(python3 -I "$HERE/valkey-listen.py" --classify "$o/listen-selftest" | tr '\n' ' ')" != \
+       "0.0.0.0:23457 10.0.0.10:23460 [0000:0000:0000:0000:0000:0000:0000:0000]:23462 [0000:0000:0000:0000:0000:ffff:0a00:000a]:23464 " ]; then
+    echo "FAIL Valkey: valkey-listen.py does not tell loopback from other addresses:"
+    python3 -I "$HERE/valkey-listen.py" --classify "$o/listen-selftest" | sed 's/^/  /'; tok=0
+  fi
   ns=()
   if unshare -rn sh -c 'ip link set lo up' 2> /dev/null; then ns=(unshare -rn sh -c 'ip link set lo up && exec "$@"' sh); fi
+  # The units: all_tests (test_helper.tcl), but the excluded ones.
+  [ "$(awk '/^set test_dirs \{$/ { f = 1; next } f && /^\}$/ { exit } f { printf "%s ", $1 }' "$T/test_helper.tcl")" = "unit unit/type unit/cluster integration " ] ||
+    { echo "FAIL Valkey: tests/test_helper.tcl's test_dirs are not unit, unit/type, unit/cluster and integration"; tok=0; }
+  mapfile -t tcl_all < <(cd "$T" && for d in unit unit/type unit/cluster integration; do for f in "$d"/*.tcl; do echo "${f%.tcl}"; done; done | sort)
+  [ ${#tcl_all[@]} = 134 ] || { echo "FAIL Valkey: ${#tcl_all[@]} Tcl units in all_tests, expected 134"; tok=0; }
+  ipv6=0
+  "${ns[@]}" grep -qE '^0{31}1 .* lo$' /proc/net/if_inet6 2> /dev/null && ipv6=1
+  declare -A tcl_why=()
+  for u in "${!TCL_EXCLUDED[@]}"; do tcl_why[$u]=${TCL_EXCLUDED[$u]}; done
+  for u in "${TCL_NEEDS_IPV6[@]}"; do [ $ipv6 = 1 ] || tcl_why[$u]=no-ipv6; done
+  declare -A is_tcl=()
+  for u in "${tcl_all[@]}"; do is_tcl[$u]=1; done
+  for u in "${!tcl_why[@]}"; do
+    [ -n "${is_tcl[$u]:-}" ] || { echo "FAIL Valkey: excluded Tcl unit $u is not in all_tests"; tok=0; }
+  done
+  tcl_units=()
+  for u in "${tcl_all[@]}"; do [ -n "${tcl_why[$u]:-}" ] || tcl_units+=("$u"); done
+  # The extracted copy's listeners, on 127.0.0.1 (see above).
+  sed -i 's/socket -server 127\.0\.0\.1 /socket -server list -myaddr 127.0.0.1 /' "$T/support/util.tcl"
+  sed -i 's/^socket -server accept \$port$/socket -server accept -myaddr 127.0.0.1 $port/' \
+    "$T/helpers/fake_redis_node.tcl" "$T/helpers/fake_dual_channel_primary_reset.tcl"
+  sed -i 's/^\( *set pid \[exec \$::VALKEY_SERVER_BIN --port 0\) \\$/\1 --bind 127.0.0.1 \\/' \
+    "$T/unit/cluster/misc.tcl" "$T/unit/cluster/replicaof-cycle.tcl"
+  for c in minimal minimal-cluster; do
+    # (minimal-cluster.conf's last line has no newline.)
+    grep -q '^bind' "$T/assets/$c.conf" || printf '\nbind 127.0.0.1\n' >> "$T/assets/$c.conf"
+  done
+  # test_helper.tcl reports the unit of each error and exception
+  # (`[failed-unit]: tests/UNIT.tcl`), for the re-runs. Its own record of a
+  # client's unit, active_clients_file, cannot be used: when a client is
+  # done, signal_idle_client gives it its next unit before the record of the
+  # last one is removed, which removes the new one's.
+  marker='        if {[info exists ::cf_unit($fd)]} { puts "\\[failed-unit\\]: $::cf_unit($fd)" }'
+  sed -i -e 's/^        send_data_packet \$fd run \[lindex \$::all_tests \$::next_test\]$/        set ::cf_unit($fd) "tests\/[lindex $::all_tests $::next_test].tcl"\n&/' \
+    -e 's/^        set solo_data \[lpop ::run_solo_tests\]$/&\n        set ::cf_unit($fd) [lindex $solo_data 1]/' \
+    -e "/elseif {\$status eq {err}} {\$/,/^        puts \$err\$/ s/^        puts \\\$err\$/&\n$marker/" \
+    -e "s/^    } elseif {\\\$status eq {exception}} {\$/&\n$marker/" \
+    "$T/test_helper.tcl"
+  [ "$(grep -c 'socket -server list -myaddr 127\.0\.0\.1 ' "$T/support/util.tcl")" = 2 ] &&
+    [ "$(grep -c 'socket -server' "$T/support/util.tcl")" = 2 ] &&
+    [ "$(grep -c '^socket -server accept -myaddr 127\.0\.0\.1 \$port$' "$T/helpers/fake_redis_node.tcl" "$T/helpers/fake_dual_channel_primary_reset.tcl" | grep -c ':1$')" = 2 ] &&
+    [ "$(grep -c 'failed-unit' "$T/test_helper.tcl")" = 2 ] && [ "$(grep -c 'set ::cf_unit' "$T/test_helper.tcl")" = 2 ] &&
+    [ "$(grep -c 'VALKEY_SERVER_BIN --port 0 --bind 127\.0\.0\.1 ' "$T/unit/cluster/misc.tcl" "$T/unit/cluster/replicaof-cycle.tcl" | grep -c ':1$')" = 2 ] ||
+    { echo "FAIL Valkey: tests/support/util.tcl, tests/helpers, tests/test_helper.tcl or tests/unit/cluster is not as expected"; tok=0; }
+  for c in default minimal minimal-cluster; do
+    [ "$(grep -c '^[ \t]*bind' "$T/assets/$c.conf")" = 1 ] && grep -qx 'bind 127\.0\.0\.1' "$T/assets/$c.conf" ||
+      { echo "FAIL Valkey: tests/assets/$c.conf does not bind 127.0.0.1 only"; tok=0; }
+  done
+  # The lines that could open a listener, against valkey-tcl-listeners.txt.
+  LRE='\bbind\b|socket -server|-myaddr|minimal(-cluster)?\.conf|exec src/valkey-(server|sentinel)|VALKEY_(SERVER|SENTINEL)_BIN --|0\.0\.0\.0|hostname -I'
+  mapfile -t scan < <(cd "$T" && printf '%s\n' test_helper.tcl support/*.tcl helpers/*.tcl)
+  for u in "${tcl_units[@]}"; do scan+=("$u.tcl"); done
+  (cd "$T" && grep -HE "$LRE" "${scan[@]}" | sed 's/:[ \t]*/: /') | sort > "$o/tcl-listeners"
+  declare -A in_scan=()
+  for f in "${scan[@]}"; do in_scan[$f]=1; done
+  : > "$o/tcl-listeners-reviewed"
+  while IFS= read -r line; do
+    case $line in '#'*|'') continue ;; esac
+    f=${line%%: *}
+    if [ -n "${in_scan[$f]:-}" ]; then echo "$line" >> "$o/tcl-listeners-reviewed"
+    elif [ -z "${is_tcl[${f%.tcl}]:-}" ]; then echo "FAIL Valkey: valkey-tcl-listeners.txt names $f, not a scanned file or a unit"; tok=0; fi
+  done < "$HERE/valkey-tcl-listeners.txt"
+  sort -o "$o/tcl-listeners-reviewed" "$o/tcl-listeners-reviewed"
+  if ! cmp -s "$o/tcl-listeners" "$o/tcl-listeners-reviewed"; then
+    echo "FAIL Valkey: lines that could open a listener, not as reviewed in valkey-tcl-listeners.txt (< found, > reviewed):"
+    diff "$o/tcl-listeners" "$o/tcl-listeners-reviewed" | grep '^[<>]' | head -20 | sed 's/^/  /'; tok=0
+  fi
+  for w in emit ref; do
+    for p in valkey-check-aof valkey-sentinel; do cp "$o/bin-$w/valkey-server" "$o/bin-$w/$p"; done
+  done
+  skips=(); for s in "${TCL_SKIPPED[@]}"; do skips+=(--skiptest "$s"); done
+  # tcl_run NAME BUILD UNITS...: BUILD's programs in src/, the units run
+  # (JOBS at a time) into $o/tcl-NAME.out, watched by valkey-listen.py;
+  # $o/tcl-NAME.failed has the units that failed, one per line. Returns 1
+  # if the run failed in a way that names no unit, or listened off loopback.
+  tcl_run() {
+    local name=$1 w=$2 u p tpid mpid rc mrc args=(); shift 2
+    for p in valkey-server valkey-cli valkey-benchmark valkey-check-aof valkey-check-rdb valkey-sentinel; do
+      cp "$o/bin-$w/$p" "$S/$p" || return 1
+    done
+    for u in "$@"; do args+=(--single "$u"); done
+    rm -f "$o/tcl-$name.stop"
+    (cd "$V" || exit 1; exec "${ns[@]}" timeout -k 10 2400 "$tclsh" tests/test_helper.tcl --clients "$JOBS" --timeout 600 \
+        "${skips[@]}" "${args[@]}" > "$o/tcl-$name.out" 2>&1) &
+    tpid=$!
+    python3 -I "$HERE/valkey-listen.py" "$tpid" "$o/tcl-$name.listen" "$o/tcl-$name.stop" &
+    mpid=$!
+    wait $tpid; rc=$?
+    touch "$o/tcl-$name.stop"; wait $mpid; mrc=$?
+    sed -i 's/\x1b\[[0-9;]*m//g' "$o/tcl-$name.out"
+    # Failed: those named by [failed-unit], and those not done.
+    # (A server's output can come first on the line: `W[55/132 done]: ...`.)
+    { sed -n 's|.*\[failed-unit\]: tests/\(.*\)\.tcl$|\1|p' "$o/tcl-$name.out"
+      comm -23 <(printf '%s\n' "$@" | sort -u) \
+        <(sed -n 's|.*\[[0-9]*/[0-9]* done\]: \([^ ]*\) (.*|\1|p' "$o/tcl-$name.out" | sort -u); } | sort -u > "$o/tcl-$name.failed"
+    if [ $mrc != 0 ]; then
+      echo "FAIL Valkey: the Tcl tests ($name) listened on an address other than loopback:"
+      head -10 "$o/tcl-$name.listen" | sed 's/^/  /'; return 1
+    fi
+    if [ $rc != 0 ] || ! grep -q 'All tests passed without errors' "$o/tcl-$name.out"; then
+      if [ ! -s "$o/tcl-$name.failed" ]; then
+        echo "FAIL Valkey: the Tcl tests ($name) failed (exit $rc), in no unit that can be named:"
+        grep -E '^\[(err|exception|TIMEOUT)\]' "$o/tcl-$name.out" | head -10 | sed 's/^/  /'; tail -5 "$o/tcl-$name.out" | sed 's/^/  /'
+        return 1
+      fi
+    elif [ -s "$o/tcl-$name.failed" ]; then
+      echo "FAIL Valkey: the Tcl tests ($name) pass, but these units did not finish:"; sed 's/^/  /' "$o/tcl-$name.failed"; return 1
+    fi
+    return 0
+  }
+  # unit_errors OUT UNIT: the error lines of OUT reported in UNIT (each
+  # error's first line, before the [failed-unit] line that names UNIT).
+  unit_errors() {
+    awk -v m="[failed-unit]: tests/$2.tcl" '/\[(err|exception|TIMEOUT)\]/ { e = $0 }
+      substr($0, length($0) - length(m) + 1) == m && e != "" { print e; e = "" }' "$1"
+  }
   if [ $tok = 1 ]; then
-    (cd "$V" && timeout -k 10 1200 "${ns[@]}" "$tclsh" tests/test_helper.tcl --clients "$JOBS" --timeout 600 \
-        "${targs[@]}" > "$o/tcl.out" 2>&1)
-    rc=$?
-    nok=$(grep -c '^\[ok\]' "$o/tcl.out"); nerr=$(grep -cE '^\[(err|exception)\]' "$o/tcl.out")
-    if [ $rc != 0 ] || [ "$nerr" != 0 ] || ! grep -q 'All tests passed without errors' "$o/tcl.out"; then
-      echo "FAIL Valkey: Valkey's Tcl tests with the --emit=c build (exit $rc, $nerr errors):"
-      grep -E '^\[(err|exception)\]|^\*\*\*' "$o/tcl.out" | head -10 | sed 's/^/  /'; tail -5 "$o/tcl.out" | sed 's/^/  /'
-      tok=0
+    tcl_run emit emit "${tcl_units[@]}" || tok=0
+    nok=$(grep -c '^\[ok\]' "$o/tcl-emit.out"); nskip=$(grep -cE '^\[(skip|ignore)\]' "$o/tcl-emit.out")
+    if [ $tok = 1 ] && [ -s "$o/tcl-emit.failed" ]; then
+      mapfile -t again < "$o/tcl-emit.failed"
+      for u in "${again[@]}"; do
+        echo "note: Valkey's Tcl unit $u failed with the --emit=c build; running it again"
+        unit_errors "$o/tcl-emit.out" "$u" | head -5 | sed 's/^/  (first run): /'
+      done
+      tcl_run emit2 emit "${again[@]}" || tok=0
+      if [ $tok = 1 ] && [ -s "$o/tcl-emit2.failed" ]; then
+        mapfile -t still < "$o/tcl-emit2.failed"
+        tcl_run ref ref "${still[@]}" || tok=0
+        for u in "${still[@]}"; do
+          if grep -qxF "$u" "$o/tcl-ref.failed"; then
+            echo "FAIL Valkey: Tcl unit $u fails again with the --emit=c build, and with the reference too (an exclusion without a reason?):"
+          else
+            echo "FAIL Valkey: Tcl unit $u fails again with the --emit=c build, and passes with the reference:"
+          fi
+          unit_errors "$o/tcl-emit2.out" "$u" | head -5 | sed 's/^/  /'
+        done
+        tok=0
+      fi
+      for u in "${again[@]}"; do
+        grep -qxF "$u" "$o/tcl-emit2.failed" || echo "note: Valkey's Tcl unit $u passes on the second run"
+      done
     fi
   fi
   if [ $tok = 1 ]; then
     where="in a network namespace"; [ ${#ns[@]} = 0 ] && where="on 127.0.0.1"
-    echo "ok valkey: Valkey's Tcl tests pass with the --emit=c build ($nok tests in ${#TCL_UNITS[@]} units, $where, $((SECONDS - t1)) s)"
+    declare -A nwhy=()
+    for u in "${!tcl_why[@]}"; do nwhy[${tcl_why[$u]}]=$((${nwhy[${tcl_why[$u]}]:-0} + 1)); done
+    why=$(for r in "${!nwhy[@]}"; do echo "${nwhy[$r]} $r"; done | sort -k2 | paste -sd, - | sed 's/,/, /g')
+    echo "ok valkey: Valkey's Tcl tests pass with the --emit=c build ($nok tests in ${#tcl_units[@]} of ${#tcl_all[@]} units, $nskip skipped; excluded: $why; $where, $((SECONDS - t1)) s)"
   else
     fail=1
   fi

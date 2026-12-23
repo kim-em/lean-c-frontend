@@ -1,0 +1,68 @@
+# The lines of Valkey 8.1.13's Tcl tests that could open a listener (the
+# regular expression LRE of valkey.sh: a `bind`, `socket -server`, `-myaddr`,
+# minimal.conf, a server started by hand, 0.0.0.0, `hostname -I`), in the
+# extracted copy as valkey.sh changes it, each reviewed as loopback only.
+# valkey.sh checks that the lines found in the units it runs, tests/support,
+# tests/helpers and tests/test_helper.tcl are exactly those listed here for
+# those files (each `FILE: TEXT`, TEXT without its indentation); lines of an
+# excluded unit are not checked.
+
+# Tcl listeners on 127.0.0.1: the test clients' server, find_available_port
+# and the helpers' fake servers (the last three changed by valkey.sh), and
+# two tests' own.
+test_helper.tcl: socket -server accept_test_clients  -myaddr 127.0.0.1 $clientport
+support/util.tcl: if {[catch {set fd1 [socket -server list -myaddr 127.0.0.1 $port]}] ||
+support/util.tcl: [catch {set fd2 [socket -server list -myaddr 127.0.0.1 [expr $port+10000]]}]} {
+helpers/fake_redis_node.tcl: socket -server accept -myaddr 127.0.0.1 $port
+helpers/fake_dual_channel_primary_reset.tcl: socket -server accept -myaddr 127.0.0.1 $port
+integration/replication.tcl: set listener [socket -server [list fake_primary_accept "+CONTINUE"] -myaddr 127.0.0.1 0]
+unit/introspection.tcl: catch {socket -server dummy_accept -myaddr 127.0.0.1 $used_port} e
+
+# A server's client address is the first of its `bind` (127.0.0.1 from
+# default.conf, unless a test's overrides bind loopback addresses, below).
+support/server.tcl: if {[dict exists $config bind]} { set host [lindex [dict get $config bind] 0] }
+
+# The non-loopback address of the one test skipped (TCL_SKIPPED), a client.
+support/util.tcl: catch { set addrlist [exec hostname -I] }
+
+# Servers bound to the loopback addresses 127.0.0.1 and ::1 (run only where
+# ::1 exists, TCL_NEEDS_IPV6).
+unit/cluster/announce-client-ip.tcl: start_cluster 2 2 {tags {external:skip cluster ipv6} overrides {cluster-replica-no-failover yes bind {127.0.0.1 ::1}}} {
+unit/cluster/announce-client-ip.tcl: start_cluster 1 0 {tags {external:skip cluster} overrides {cluster-replica-no-failover yes bind {127.0.0.1 ::1}}} {
+unit/cluster/announce-client-ip.tcl: start_cluster 1 0 {tags {external:skip cluster ipv6} overrides {cluster-replica-no-failover yes bind {127.0.0.1 ::1}}} {
+
+# Servers from minimal.conf, which valkey.sh binds to 127.0.0.1.
+unit/introspection.tcl: start_server {config "minimal.conf"} {
+unit/introspection.tcl: start_server {config "minimal.conf" overrides {save {100 100}}} {
+unit/introspection.tcl: start_server {config "minimal.conf"} {
+unit/introspection.tcl: start_server {config "minimal.conf" tags {"introspection external:skip"} overrides {protected-mode {no} enable-protected-configs {local} enable-debug-command {local}}} {
+
+# Servers started by hand that must fail before they listen: with
+# arguments that the server rejects as it reads them (loadServerConfig, which
+# runs before initListeners; each test asserts the error), ...
+unit/acl.tcl: catch {exec src/valkey-server --user foo --user foo} err
+unit/acl.tcl: catch {exec src/valkey-server --user default --user default} err
+unit/introspection.tcl: catch {exec src/valkey-server --invalid} err
+unit/introspection.tcl: catch {exec src/valkey-server --port} err
+unit/introspection.tcl: catch {exec src/valkey-server --port 6380 --loglevel} err
+unit/introspection.tcl: catch {exec src/valkey-server --port 6379 6380} err
+unit/introspection.tcl: catch {exec src/valkey-server --port --loglevel verbose} err
+unit/introspection.tcl: catch {exec src/valkey-server --port --bla --loglevel verbose} err
+unit/introspection.tcl: catch {exec src/valkey-server --logfile --my--log--file --loglevel --bla} err
+unit/introspection.tcl: catch {exec src/valkey-server --shutdown-on-sigint} err
+unit/introspection.tcl: catch {exec src/valkey-server --shutdown-on-sigint "now force" --shutdown-on-sigterm} err
+unit/introspection.tcl: catch {exec src/valkey-server --replicaof 127.0.0.1 abc} err
+unit/introspection.tcl: catch {exec src/valkey-server --replicaof --127.0.0.1 abc} err
+unit/introspection.tcl: catch {exec src/valkey-server --replicaof --127.0.0.1 --abc} err
+# ... and cluster nodes with no TCP port (`--port 0`, a Unix domain socket)
+# that stop in clusterInit, before their cluster bus listens (its port would
+# be 10000): the configuration file locked by another node, a replicaof
+# cycle in it. valkey.sh adds `--bind 127.0.0.1` to both all the same.
+unit/cluster/misc.tcl: set pid [exec $::VALKEY_SERVER_BIN --port 0 --bind 127.0.0.1 \
+unit/cluster/replicaof-cycle.tcl: set pid [exec $::VALKEY_SERVER_BIN --port 0 --bind 127.0.0.1 \
+
+# Not listeners: CONFIG GET of `bind`, and a configuration name in a list
+# of those that a test leaves alone.
+unit/introspection.tcl: set res [r config get maxmemory maxmemory* bind *of]
+unit/introspection.tcl: assert {[dict exists $res bind]}
+unit/introspection.tcl: rdma-bind

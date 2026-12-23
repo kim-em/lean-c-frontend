@@ -297,13 +297,28 @@ Not yet complete, and what remains for each:
   HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
   SAVE) with the same 334 lines of replies as the reference and no error
   reply; valkey-check-rdb accepts each build's RDB file, and
-  valkey-benchmark runs. 28 units of Valkey's own Tcl test suite (the
-  data types, expiry, keyspace, bit operations, HyperLogLog, geo,
-  transactions, scripting, functions, sorting, DUMP and MIGRATE, pub/sub,
-  the protocol, authentication and ACLs: 2613 tests) pass with the
-  `--emit=c` build, its servers on 127.0.0.1 (the nightly workflow installs tcl; locally
-  without `tclsh` they are skipped with a note). About 125 s with 8 jobs,
-  64 s of it the Tcl tests. Valkey uses glibc's `<sys/socket.h>` with
+  valkey-benchmark runs. Valkey's own Tcl test suite runs every unit of
+  its `all_tests` (the 134 files of `tests/unit`, `unit/type`,
+  `unit/cluster` and `integration`) but those excluded in `valkey.sh`,
+  each with its reason, with the `--emit=c` build: 131 units, 4222 tests,
+  pass (130 and 4196 where the run has no IPv6 loopback address, as in a
+  Docker container without IPv6, which leaves out
+  `unit/cluster/announce-client-ip`, whose servers bind `::1` too). The
+  three excluded everywhere: `unit/networking` binds every interface,
+  `unit/tls` needs TLS (not built) and `integration/cross-version-replication`
+  needs another server version; one test of `unit/introspection` that
+  connects from a non-loopback address is skipped. Every server and
+  client is on loopback: the extracted copy's `minimal.conf` and Tcl
+  listeners are bound to 127.0.0.1, every line of the units that could
+  open a listener is checked against those reviewed in
+  `tests/realcode/valkey-tcl-listeners.txt`, `valkey-listen.py` fails the
+  run if one of its processes listens on another address, and the suite
+  runs in a network namespace where it can. A unit that fails is run
+  again once, and, if it fails again, with the reference build too; only
+  a failure on the second run counts (#584). The nightly workflow
+  installs tcl; locally without `tclsh` the suite is skipped with a note.
+  About 520 s with 8 jobs in a container with no network, 430 s of it the
+  Tcl tests (64 s for the 28 units that ran before #584). Valkey uses glibc's `<sys/socket.h>` with
   `_GNU_SOURCE`, whose socket address parameters are transparent unions
   (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
   composites by their first reference, the bodies included, rather than
@@ -331,10 +346,6 @@ Not yet complete, and what remains for each:
   `block-deep-chains [json]` (a cache step on the 6973P-C), both
   reshaped by #576.
   What remains (PLAN.md, milestone 7):
-  - Valkey's Tcl suite runs 28 units; the reason given for leaving out
-    others covers only units that listen on other addresses, so the rest
-    (`unit/aofrw` and the like) are left out without a reason: run them,
-    or list each with its reason.
   - Testing 11's checks on #576's reshaped shapes are not yet confirmed
     on CI runners: `nested-subscripts`, `nested-subscripts [json]` and
     `block-deep-chains [json]` have only the `default` baseline (reported,
