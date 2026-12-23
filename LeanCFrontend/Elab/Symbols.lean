@@ -135,14 +135,17 @@ def ptrConst (f : Renaming) : TypedSource.PtrConst → TypedSource.PtrConst
   | x => x
 
 mutual
-partial def expr (f : Renaming) : TypedSource.Expr → TypedSource.Expr
-  -- (A constant is kept as it is, not rebuilt.)
-  | e@(.mk (.intConst _) ..) | e@(.mk (.floatConst _) ..) => e
-  | .mk n@(.var (.global s none)) ty cat loc sp =>
-    match f.retarget s with
-    | some v => .mk (.var v) ty .lvalue loc sp
-    | none => .mk (node f n) ty cat loc sp
-  | .mk n ty cat loc sp => .mk (node f n) ty cat loc sp
+partial def expr (f : Renaming) (e : TypedSource.Expr) : TypedSource.Expr :=
+  -- The node is rebuilt in one place, from its fields, so that the
+  -- compiler updates an unshared node in place rather than freeing it and
+  -- making another (ledger 72). A reference retargeted (`node`) is an
+  -- lvalue.
+  match e with
+  | .mk n ty cat loc sp =>
+    let cat := match n with
+      | .var (.global s none) => if (f.retarget s).isSome then .lvalue else cat
+      | _ => cat
+    .mk (node f n) ty cat loc sp
 
 partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .paren e ls => .paren (expr f e) ls
@@ -170,6 +173,10 @@ partial def node (f : Renaming) : TypedSource.ExprNode → TypedSource.ExprNode
   | .atomicCompound o l r a => .atomicCompound o (expr f l) (r.map (expr f)) (atomic f a)
   | .atomicOp a => .atomicOp (atomic f a)
   | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (expr f o) (expr f sz) ev
+  | .var (.global s none) =>
+    match f.retarget s with
+    | some v => .var v
+    | none => .var (.global (f.sym s) none)
   | .var (.global s n) => .var (.global (f.sym s) n)
   | .stringLit s => .stringLit (f.sym s)
   | .labelAddr fn l => .labelAddr (f.sym fn) l
