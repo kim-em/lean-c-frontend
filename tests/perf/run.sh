@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Performance and scaling (PLAN.md, Testing 11). The sqlite3.c time and
-# memory budget is checked by tests/realcode/run.sh, which fetches it.
+# Performance and scaling (PLAN.md, Testing 11). The sqlite3.c time (in
+# calibration units, decision 92) and memory budget is checked by
+# tests/realcode/run.sh, which fetches it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
 python3 -I "$ROOT/tests/perf/scaling.py" --self-test
+python3 -I "$ROOT/tests/perf/budget.py" --self-test
 # The machine, for reading the measurements (and a baseline taken from them).
 echo "machine: $(grep -m1 'model name' /proc/cpuinfo 2> /dev/null | sed 's/.*: //'), $(nproc) processors"
 # Unbuffered (-u): scaling.py prints each shape's times as it measures it,
