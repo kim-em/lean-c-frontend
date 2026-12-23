@@ -358,8 +358,8 @@ Not yet complete, and what remains for each:
     six shards (AMD EPYC 9V45 twice, 9V74 twice, Intel Xeon Platinum
     8573C, and Platinum 8370C, a model new to CI whose baselines it
     recorded), but again used no 6973P-C runner.
-  - Two shards of that run failed Testing 11, on code the failing phases
-    share with the baselines' runs. On the EPYC 9V45, `emit-c-knr-params`
+  - Two shards of run 51316299393 failed Testing 11, on code the failing
+    phases share with the baselines' runs. On the EPYC 9V45, `emit-c-knr-params`
     checking grew by 2.74 per doubling from 102400 to 204800 after three
     retries; it grows by 2.16 to 2.40 there on the other five shards, and
     by 2.15 to 2.39 per doubling up to 819200 on a development host whatever
