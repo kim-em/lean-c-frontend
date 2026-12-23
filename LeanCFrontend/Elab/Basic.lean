@@ -947,6 +947,16 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
   deriving Inhabited
 
+/-! Setters of single fields of the state, not inlined: an update of one
+field written inline (`modify fun s => { s with f := v }`) compiles, where
+the state's fields are read before it, to a reference count increment and
+decrement for each of the state's fields, which is most of the code of
+small hot functions (ledger 72). A setter updates the state in place. -/
+
+@[noinline] def State.setPragmas (s : State) (v : Array Ast.Pragma) : State := { s with pragmas := v }
+@[noinline] def State.setPendingDeprecation (s : State) (v : Option (String × SrcPos × Option (Option String))) :
+    State := { s with pendingDeprecation := v }
+
 /-- `noteDeclaration`, for the entity `b` that `name` is bound to at `depth`. -/
 def State.noteDeprecation (s : State) (name : String) (depth : Nat) (b : OrdBinding)
     (pos : SrcPos) (dep : Option (Option String)) : State :=
