@@ -951,23 +951,27 @@ def gen_fenv_constants(n):
 
 
 def gen_nested_subscripts(n):
-    """1024 functions, each returning n nested subscripts `a[a[...a[x]...]]`:
-    each subscript's lvalue conversion asks whether its operand is a named
-    constant, which must look at the operand's root only, not lower the
-    whole operand again (`Elab.namedConstantT`; the milestone 18
-    review). (With 40 functions, the elaboration took 1.7 to 11.6 ms and
-    the JSON encoding 6.6 to 50.5 ms at 60 to 480 on an Intel Xeon 6973P-C
-    CI runner: neither was measured at two sizes. With 512, until
-    perf-baselines run 51273216484, the elaboration took 20.8, 38.0, 71.5
-    and 143.7 ms there, measured at two sizes only. The depth cannot grow
-    instead: past about 500 subscripts the parser refuses the expression,
-    each subscript taking two of its 1024 levels of nesting.)"""
+    """512 functions, each returning n subscripts as the sum of two chains
+    of n/2 nested subscripts `a[a[...a[x]...]]`: each subscript's lvalue
+    conversion asks whether its operand is a named constant, which must
+    look at the operand's root only, not lower the whole operand again
+    (`Elab.namedConstantT`; the milestone 18 review). (With 40 functions
+    of one chain n deep, the elaboration took 1.7 to 11.6 ms and the JSON
+    encoding 6.6 to 50.5 ms at 60 to 480 on an Intel Xeon 6973P-C CI
+    runner: neither was measured at two sizes. With 512 such functions,
+    until perf-baselines run 51273216484, the elaboration took 20.8, 38.0,
+    71.5 and 143.7 ms there, measured at two sizes only.) Two chains, not
+    one twice as deep: past about 510 subscripts the parser refuses the
+    expression, each subscript taking two of its 1024 levels of nesting.
+    And n counts both, not the functions doubled: the largest size, 960,
+    is not the 480 of the logs of one chain, so that `--from-logs` refuses
+    their baselines (`merge_measured`)."""
     out = []
-    for k in range(1024):
+    for k in range(512):
         e = "x"
-        for _ in range(n):
+        for _ in range(n // 2):
             e = f"a[{e}]"
-        out.append(f"int f{k}(int *a, int x) {{ return {e}; }}")
+        out.append(f"int f{k}(int *a, int x) {{ return {e} + {e}; }}")
     return "\n".join(out) + "\n"
 
 
@@ -1067,16 +1071,16 @@ SHAPES = [
     ("split-range", gen_split_range, [2000, 4000, 8000, 16000]),
     ("overridden-compound", gen_overridden_compound, [1000, 2000, 4000, 8000]),
     ("constant-p-splits", gen_constant_p_splits, [2000, 4000, 8000, 16000]),
-    # nested-subscripts: 1024 functions since perf-baselines run 51273216484
-    # (512 before; `gen_nested_subscripts`), its sizes kept, the parser's
-    # limit on nesting capping the depth: its elaboration took 20.8, 38.0,
-    # 71.5 and 143.7 ms at 60 to 480 on an Intel Xeon 6973P-C runner (22.6
-    # to 143.1 on a Xeon 6975P-C), so it was measured at two sizes only. On
-    # a loaded AMD EPYC 9R14 host it takes 57, 99, 174 and 333 ms now, its
-    # JSON encoding 168 to 1615 ms; 1.3 GB and 3.3 s per run at 480 with
-    # --emit=json. Its CI baselines come from the next perf-baselines
-    # dispatch; until then "default" holds the 9R14's.
-    ("nested-subscripts", gen_nested_subscripts, [60, 120, 240, 480]),
+    # nested-subscripts: 120 to 960 since perf-baselines run 51273216484
+    # (60 to 480, each function one chain n deep; `gen_nested_subscripts`):
+    # its elaboration took 20.8, 38.0, 71.5 and 143.7 ms at 60 to 480 on an
+    # Intel Xeon 6973P-C runner (22.6 to 143.1 on a Xeon 6975P-C), so it
+    # was measured at two sizes only. On a loaded AMD EPYC 9R14 host it
+    # takes 55, 89, 175 and 324 ms now, its JSON encoding 164 to 1590 ms;
+    # 1.3 GB and 3.2 s per run at 960 with --emit=json. Its CI baselines
+    # come from the next perf-baselines dispatch; until then "default"
+    # holds the 9R14's.
+    ("nested-subscripts", gen_nested_subscripts, [120, 240, 480, 960]),
     ("stmt-expr-vla-chain", gen_stmt_expr_vla_chain, [60, 120, 240, 480]),
     ("case-ranges", gen_case_ranges, [5000, 10000, 20000, 40000]),
     ("member-init", gen_member_init, [4000, 8000, 16000, 32000]),
