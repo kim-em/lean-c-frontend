@@ -6394,23 +6394,32 @@ partial def wrapCase (v : Int) : ElabM Int := do
 is in the scope of the parameters declared before it, so a later one sees
 an earlier one (`int b[sizeof a]`); they bind nothing outside. A parameter
 declared twice, with a storage class other than `register`, or with an
-initialiser is an error. Per parameter: its declared type, whether it is
-`register`, its adjusted type (with the qualifiers in the brackets of an
-array declarator, 6.7.6.3p7) and whether those brackets have `static`. -/
-partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos)) :
-    ElabM (Std.HashMap String (QualType × Bool × QualType × Bool) × Array (String × AExpr × SrcPos) ×
+initialiser is an error. Per parameter, at the position in `names` of the
+first parameter of its name (`index`, the first position of each name):
+its declared type, whether it is `register`, its adjusted type (with the
+qualifiers in the brackets of an array declarator, 6.7.6.3p7) and whether
+those brackets have `static`; `none` if it is not declared.
+
+(By position, through the table `index` that `functionBody` makes as it
+reserves the names, not tables of their own: with many parameters, each
+table of all their names misses in the caches at each of them, #593.) -/
+partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (String × SrcPos))
+    (index : Std.HashMap String Nat) :
+    ElabM (Array (Option (QualType × Bool × QualType × Bool)) × Array (String × AExpr × SrcPos) ×
       Std.HashMap String (Array String) × Std.HashMap String (Option String)) := do
   let H := hooks ()
   withScope .block do
-    let mut out : Std.HashMap String (QualType × Bool × QualType × Bool) := {}
+    let mut out : Array (Option (QualType × Bool × QualType × Bool)) := Array.replicate names.size none
+    -- The names declared that are not parameters' (an error), for their
+    -- redefinitions.
+    let mut others : Std.HashSet String := {}
     -- The bounds of the variably modified parameters, in declaration order.
     let mut bounds : Array (String × AExpr × SrcPos) := #[]
-    -- Those each parameter's declaration sets (`ownBounds`).
+    -- Those each parameter's declaration sets (`ownBounds`), for the
+    -- parameters whose declarations set some.
     let mut own : Std.HashMap String (Array String) := {}
     -- The parameters declared `deprecated`, with the message if any.
     let mut deps : Std.HashMap String (Option String) := {}
-    -- (A set, so that n declarations take linear time, #206.)
-    let nameSet : Std.HashSet String := names.foldl (·.insert ·.1) {}
     for d in decls do
       match d with
       | .staticAssert l _ _ => error l.pos "decl.kr-declarations" "static assertion among parameter declarations"
@@ -6447,9 +6456,14 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
           let dd ← if adjusts then pure dd else do pure { dd with type := ← applyMayAlias dd.type maPos }
           let some (n, p) := dd.name | error il.pos "decl.no-name" "parameter declaration without a name"; continue
           if init.isSome then error p "decl.param-init" s!"parameter '{n}' is initialized"
-          if !nameSet.contains n then
+          -- (A table, so that n declarations take linear time, #206.)
+          let slot := index[n]?
+          if slot.isNone then
             error p "decl.kr-declarations" s!"declaration for parameter '{n}' but no such parameter"
-          if out.contains n then
+          let again := match slot with
+            | some k => (out[k]?.join).isSome
+            | none => others.contains n
+          if again then
             error p "decl.redeclared" s!"redefinition of parameter '{n}'"
           else
             let adj := adjustParam dd.type dd.arrayQuals
@@ -6458,8 +6472,10 @@ partial def krParamTypes (decls : Array Syntax.Declaration) (names : Array (Stri
               | none => pure adj
             let adj ← if adjusts then applyMayAlias adj maPos else pure adj
             bindOrdinary n (.local n adj)
-            out := out.insert n (dd.type, s.storage == some .register, adj, dd.arrayStatic)
-            own := own.insert n (ownBounds (sb ++ db))
+            match slot with
+            | some k => out := out.set! k (some (dd.type, s.storage == some .register, adj, dd.arrayStatic))
+            | none => others := others.insert n
+            if !sb.isEmpty || !db.isEmpty then own := own.insert n (ownBounds (sb ++ db))
             if let some (msg, _) := ta.deprecated then
               deps := deps.insert n msg
               -- (For the later declarations of the list, as in a prototype.)
@@ -6601,7 +6617,13 @@ partial def functionDefinition (f : Syntax.FunctionDef) : ElabM Unit := do
     let ret := match (← get).functions[idx]?.map (·.type.ret) with
       | some r => if QualType.same r ft.ret then ft.ret else r
       | none => ft.ret
-    let fc : FnCtx := { name, ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx }
+    -- (The names used made at the size of the parameters' at least: its
+    -- rehashing as it grew took passes over every parameter's name, #593.)
+    let nparams := match d.krNames with
+      | some ns => ns.size
+      | none => (d.params.map (·.size)).getD 0
+    let fc : FnCtx := { name, ret, variadic := ft.variadic, inlineDef, blocks := #[#[]], scopeIds := #[1], nextScope := 2, index := idx,
+                        usedNames := Std.HashSet.emptyWithCapacity nparams }
     -- The body's own unevaluated `typeof` operands, constant expressions
     -- and written parts go with it.
     let typeofs0 := (← get).typeofOperands
@@ -6637,6 +6659,8 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let mut knr := false
   -- The bounds of the parameters' declarations, evaluated on entry.
   let mut pbounds : Array (Array (String × AExpr × SrcPos) × List String) := #[]
+  -- Whether a parameter has a variable outer bound (`Param.outerBound`).
+  let mut varOuter := false
   -- With the alignment of an aligned typedef (`Quals.align`).
   let layoutAlign (q : QualType) : ElabM Nat := do
     return ((← qualLayoutOf? q).map (·.align)).getD 1
@@ -6646,19 +6670,43 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     -- The parameters keep their names, reserved before their declarations
     -- are typed: an object declared in one (in a statement expression) may
     -- not take one (`LocalVar.notRegisterable` is by name).
-    let mut reserved : Std.HashSet String := {}
-    for (n, _) in names do
+    -- (By position, not in a set of the names: the first of two parameters
+    -- of the same name takes it. With many parameters, each table of all
+    -- their names misses in the caches at each of them, #593.)
+    let mut reserved : Array Bool := Array.emptyWithCapacity names.size
+    -- The first position of each name, and that of each parameter's
+    -- (`krParamTypes`).
+    let mut index : Std.HashMap String Nat := Std.HashMap.emptyWithCapacity names.size
+    let mut first : Array Nat := Array.emptyWithCapacity names.size
+    for h : i in [0:names.size] do
+      let n := names[i].1
       if !(← getFn).any (·.usedNames.contains n) then
         modifyFn fun c => { c with usedNames := c.usedNames.insert n }
-        reserved := reserved.insert n
-    let (declared, kb, own, deps) ← krParamTypes f.krDecls names
-    -- (A type that is not variably modified has no bounds, #206.)
-    let used ← declared.toList.mapM fun (_, (_, _, t, _)) => do
-      return if (← isVMM t.ty) then vmBounds t.ty else []
-    pbounds := #[(kb, used.flatten)]
-    for (n, p) in names do
-      let (ty, reg) ← match declared[n]? with
-        | some (_, reg, adj, _) => pure (adj, reg)
+        reserved := reserved.push true
+      else reserved := reserved.push false
+      let (prev, index') := index.getThenInsertIfNew? n i
+      index := index'
+      first := first.push (prev.getD i)
+    let (declared, kb, own, deps) ← krParamTypes f.krDecls names index
+    -- The bounds the declared types use (only for `contains`). (A type
+    -- that is not variably modified has none, #206.)
+    let mut used : List String := []
+    -- The promoted types, and whether a typedef name wrote a type. (Each
+    -- in this one pass over the parameters: each pass over every
+    -- parameter misses in the caches when a definition has many, #593.)
+    let mut promoted : Array QualType := Array.emptyWithCapacity names.size
+    let mut anyWritten := false
+    ps := Array.emptyWithCapacity names.size
+    for h : i in [0:names.size] do
+      let (n, p) := names[i]
+      let k := first[i]?.getD i
+      let dn := (declared[k]?).join
+      let (ty, reg) ← match dn with
+        | some (_, reg, adj, _) =>
+          -- (Once per name: not again for a repeated parameter.)
+          if k == i then
+            if ← isVMM adj.ty then used := vmBounds adj.ty ++ used
+          pure (adj, reg)
         | none =>
           discard <| permerror .implicitInt p "decl.implicit-int" s!"type of '{n}' defaults to 'int'"
           pure (intType .int, false)
@@ -6681,25 +6729,30 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           | none => ty.unqual
         | t' => ((promote t').map .ofType).getD ty.unqual
       -- (Its reserved name, the first time.)
-      let un ← if reserved.contains n then pure n else uniqueLocal n
-      reserved := reserved.erase n
+      let un ← if reserved[i]?.getD false then pure n else uniqueLocal n
       if (← lookupOrdinaryHere n).isSome then error p "decl.param-duplicate" s!"redefinition of parameter '{n}'"
       bindOrdinary n (.local un ty)
-      if let some msg := deps[n]? then noteDeclaration n p (some msg)
+      if !deps.isEmpty then
+        if let some msg := deps[n]? then noteDeclaration n p (some msg)
       if reg then
         -- (A later declaration of the list may have taken its address.)
         if (← get).addrTaken.contains un then
           error p "expr.register-address" "address of register variable requested"
         modifyFn fun c => { c with registers := c.registers.insert un }
-      let outerBound := match declared[n]? with
+      let outerBound := match dn with
         | some (dt, _, _, static) => outerBoundOf dt.ty (own.getD n #[]) static
         | none => none
+      if outerBound matches some { len := .variable _, .. } then varOuter := true
       ps := ps.push { var := { name := un, source := n, type := ty, align := ← layoutAlign ty, loc := p },
                       incoming, outerBound }
+      promoted := promoted.push incoming
+      anyWritten := anyWritten || ty.written.isSome
+    -- (`used` has the bounds of the parameters' types only: a declaration
+    -- of a name that is not a parameter is an error.)
+    pbounds := #[(kb, used)]
     -- The definition must agree with a prototype seen earlier; one seen
     -- later is checked against the recorded promoted types (C11
     -- 6.7.6.3p15).
-    let promoted := ps.map (·.incoming)
     let st ← get
     if let some fd := st.functions[idx]? then
       if fd.type.prototyped && !protoMatchesKr st fd.type promoted then
@@ -6714,8 +6767,8 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     -- on the parameters of the function's type, composed with a
     -- prototype, whose type is the one declared (`typedef int I; int
     -- f(int); int f(x) I x { ... }`), not one the promotion changes.
-    let written := ps.map (·.var.type.written)
-    if written.any (·.isSome) then
+    if anyWritten then
+      let written := ps.map (·.var.type.written)
       modify fun st => { st with functions := st.functions.modify idx fun fd =>
         let locs := fd.declLocs.modify (fd.declLocs.size - 1) fun dl =>
           { dl with spelling := { dl.spelling with params := written } }
@@ -6726,6 +6779,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
           else fps
         { fd with declLocs := locs, type := .mk r fps v pr } }
   | none =>
+    ps := Array.emptyWithCapacity ((d.params.map (·.size)).getD 0)
     for p in d.params.getD #[] do
       let un ← uniqueLocal (p.name.getD "__param")
       if let some n := p.name then
@@ -6741,6 +6795,7 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
                                notRegisterable := p.addrTaken },
                       incoming := p.adjusted,
                       outerBound := outerBoundOf p.declared.ty (ownBounds p.bounds) p.outerStatic }
+      if ps.back?.bind (·.outerBound) matches some { len := .variable _, .. } then varOuter := true
     -- A definition with `()` before C23 is old-style too: it has no
     -- parameters, which a prototype must agree with.
     if !ft.prototyped then
@@ -6769,10 +6824,13 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   -- bounds of the outermost array derivations the adjustment drops are
   -- those `claimed` (a set, not a list scanned at each bound, #539).
   let mut claimed : Std.HashSet String := {}
-  for k in [0:ps.size] do
-    if let some { len := .variable b, .. } := ps[k]?.bind (·.outerBound) then
-      if claimed.contains b then ps := ps.modify k ({ · with outerBound := none })
-      else claimed := claimed.insert b
+  -- (Only when a parameter has a variable outer bound: a pass over every
+  -- parameter otherwise for nothing, #593.)
+  if varOuter then
+    for k in [0:ps.size] do
+      if let some { len := .variable b, .. } := ps[k]?.bind (·.outerBound) then
+        if claimed.contains b then ps := ps.modify k ({ · with outerBound := none })
+        else claimed := claimed.insert b
   for (bs, used) in pbounds do
     for (b, e, bp) in bs do
       if used.contains b || b.isEmpty || claimed.contains b then entry := entry ++ (← declBounds #[(b, e, bp)] bp)
@@ -6842,10 +6900,11 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
     if !c.labels.contains n then error p "stmt.undefined-label" s!"label '{n}' used but not defined"
     else if !(c.labelStmtExprs.getD n []).isEmpty then
       error p "unsupported.label-address" s!"the address of the label '{n}', which is in a statement expression"
-  let vmParam ← ps.anyM fun pa => isVMM pa.var.type.ty
-  if c.hasVM || vmParam then
-    for p in c.computedGotos do
-      error p "unsupported.computed-goto" "a computed goto in a function with a variably modified declaration"
+  -- (The parameters are looked at only for a computed `goto`, #593.)
+  if !c.computedGotos.isEmpty then
+    if c.hasVM || (← ps.anyM fun pa => isVMM pa.var.type.ty) then
+      for p in c.computedGotos do
+        error p "unsupported.computed-goto" "a computed goto in a function with a variably modified declaration"
   -- (Reaching the end of `main` returns 0, C11 5.1.2.2.3: lowering ends
   -- its body so, `TypedSource.FunctionBody.toAst`, at `start`.)
   let some c ← getFn | fail f.loc.pos "internal.body" "lost the function context"
@@ -6867,7 +6926,9 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
   let taken := (← get).addrTaken
   let mark (v : Ast.LocalVar) : Ast.LocalVar :=
     if taken.contains v.name then { v with notRegisterable := true } else v
-  return { params := ps.map fun pa => { pa with var := mark pa.var }, knr, body, start := f.loc.pos, ret := ft.ret,
+  -- (Not a pass over the parameters when no address is taken, #593.)
+  let params := if taken.isEmpty then ps else ps.map fun pa => { pa with var := mark pa.var }
+  return { params, knr, body, start := f.loc.pos, ret := ft.ret,
            addressTaken := (c.locals.filter (taken.contains ·.name)).map (·.name) }
 
 /-- Warn about each `goto` or `case` label that jumps into the scope of an

@@ -374,6 +374,25 @@ Not yet complete, and what remains for each:
     earlier 6975P-C baselines were 8.63 to 8.79 units for
     `emit-c-block-chains` serialisation (8.83 now, 6.44 in that job).
     These 6975P-C entries are unchanged pending a decision.
+  - Elaborating a few K&R definitions with very many parameters (#593)
+    grew by 2.5 to 2.8 per doubling past 204800 parameters in 8
+    definitions. Its work was linear (user-space instructions 2.0 per
+    doubling to 1638400), but each pass over all of a definition's
+    parameters, and each table of their names (rehashed as it grew),
+    misses in the caches at each parameter once a definition has tens
+    of thousands. The elaborator now takes about half as many: the
+    declared types and the reserved names by position, the tables made at
+    their final sizes, and the passes over the parameters for variable
+    outer bounds, typedef-written types, computed `goto`s and taken
+    addresses only when there are some. New shape `knr-wide-definitions`
+    (4 K&R definitions with n/4 `int` parameters, typed only,
+    `--no-check`; COVERED elaborate): 498, 1116 and 2497 ms at 204800,
+    409600 and 819200 on an AMD EPYC 9R14 host (713, 1860 and 4534
+    before). Its baseline is in "default" only, from that host, until
+    CI's are added from its logs. The checker's work on such definitions
+    still grows by 2.3 to 2.5 per doubling there, for the same reason
+    (the tables of the function's objects, `insertFresh` and
+    `buildVars`), which is why the shape does not check.
 
 ## Available
 
