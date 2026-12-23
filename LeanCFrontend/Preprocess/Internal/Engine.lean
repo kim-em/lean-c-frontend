@@ -2299,15 +2299,28 @@ partial def includeDirective (rest : Array Tok) (d : Tok) (next once : Bool) : P
     return
   let key ← realKey path
   let st ← get
-  if st.once.contains key then return
+  if st.once.contains key then skippedInclude; return
   -- The frontend's features header: the queries are answered already.
-  if !st.cfg.featuresKey.isEmpty && key == st.cfg.featuresKey then return
+  if !st.cfg.featuresKey.isEmpty && key == st.cfg.featuresKey then skippedInclude; return
   if let some g := st.guards.get? key then
-    if st.macros.contains g then return
+    if st.macros.contains g then skippedInclude; return
   if once then modify fun st => { st with cold.once := st.once.insert key }
   let some bytes ← readFileCached path |
     fatal "cpp.include-not-found" s!"{name}: cannot read the file" (some d)
   pushFile path key bytes sys idx .include
+
+/-- An `#include` that enters no file: `#pragma once`, `#import` or an
+include guard skips it, or it names the frontend's features header (#571).
+The file goes on as at the end of a file it included (`popFile`), from the
+line `returnLine` gives, so that when the directive is the file's last
+logical line and a line marker with flag 2 returned past the includer, the
+end of the file goes on there, as GCC 14 and 15 count it: 76, not 75, for
+such an `#include` after `# 75 "main.c" 2`, with or without a final
+new-line. The chain of presumed includers is unchanged (an empty file,
+which is entered and left, can change it). -/
+partial def skippedInclude : PPM ω Unit :=
+  modifyFile fun f => { f with mapLine := f.lp.line,
+                               delta := f.delta + Int.ofNat (returnLine f false) - Int.ofNat f.lp.line }
 
 partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx : Option Nat)
     (kind : FileKind) (includer : Option Includer := none) : PPM ω Unit := do

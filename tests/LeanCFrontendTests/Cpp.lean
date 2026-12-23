@@ -681,6 +681,93 @@ def builtins : List TestCase := [
     "#include \"hc.h\"\n" (fun r =>
       if (r.text.splitOn "# 3 \"hc.h\" 2\n").length == 2 then none else some r.text)
     (s := { files := [("hc.h", "int o;\n#include \"h2.h\""), ("h2.h", "int y;\n")] }),
+  -- An `#include` that enters no file (`#pragma once`, `#import`, an
+  -- include guard) as the last line, after a line marker with flag 2 that
+  -- returned past the includer: the end of the file goes on at the line
+  -- after the `#include`, as after one that enters a file (#571), with or
+  -- without a final new-line; checked against gcc14-gcc -E and GCC 15.
+  located "skipped #include: #pragma once as the last line after a return past the includer"
+    "#include \"s1.h\"\nint m;\n"
+    [("y", "so.h", 2, false), ("m", "main.c", 76, false)]
+    (s := { files := [("s1.h", "#include \"so.h\"\n# 75 \"main.c\" 2\n#include \"so.h\"\n"),
+                      ("so.h", "#pragma once\nint y;\n")] }),
+  located "skipped #include: #pragma once without a new-line after a return past the includer"
+    "#include \"s2.h\"\nint m;\n"
+    [("y", "so.h", 2, false), ("m", "main.c", 76, false)]
+    (s := { files := [("s2.h", "#include \"so.h\"\n# 75 \"main.c\" 2\n#include \"so.h\""),
+                      ("so.h", "#pragma once\nint y;\n")] }),
+  located "skipped #include: an include guard as the last line after a return past the includer"
+    "#include \"s3.h\"\nint m;\n"
+    [("y", "sg.h", 3, false), ("m", "main.c", 76, false)]
+    (s := { files := [("s3.h", "#include \"sg.h\"\n# 75 \"main.c\" 2\n#include \"sg.h\"\n"),
+                      ("sg.h", "#ifndef SG\n#define SG\nint y;\n#endif\n")] }),
+  located "skipped #include: an include guard without a new-line after a return past the includer"
+    "#include \"s4.h\"\nint m;\n"
+    [("y", "sg.h", 3, false), ("m", "main.c", 76, false)]
+    (s := { files := [("s4.h", "#include \"sg.h\"\n# 75 \"main.c\" 2\n#include \"sg.h\""),
+                      ("sg.h", "#ifndef SG\n#define SG\nint y;\n#endif\n")] }),
+  located "skipped #include: #import without a new-line after a return past the includer"
+    "#include \"s5.h\"\nint m;\n"
+    [("y", "s2.h", 1, false), ("m", "main.c", 76, false)]
+    (s := { files := [("s5.h", "#import \"s2.h\"\n# 75 \"main.c\" 2\n#import \"s2.h\""),
+                      ("s2.h", "int y;\n")] }),
+  located "skipped #include: #include_next and #pragma once as the last line after a return past the includer"
+    "#include <s6.h>\nint m;\n"
+    [("m", "main.c", 76, false)]
+    (s := { files := [("one/s6.h", "#include <sn.h>\n# 75 \"main.c\" 2\n#include_next <sn.h>"),
+                      ("one/sn.h", "#include_next <sn.h>\n"), ("two/sn.h", "#pragma once\n")],
+            dirs := [("one", false), ("two", false)] }),
+  located "skipped #include: an include guard and a block comment after a return past the includer"
+    "#include \"s7.h\"\nint m;\n"
+    [("y", "sg.h", 3, false), ("m", "main.c", 77, false)]
+    (s := { files := [("s7.h", "#include \"sg.h\"\n# 75 \"main.c\" 2\n#include \"sg.h\" /* c\n d */"),
+                      ("sg.h", "#ifndef SG\n#define SG\nint y;\n#endif\n")] }),
+  located "skipped #include: #pragma once without a new-line, in CR LF, after a return past the includer"
+    "#include \"s8.h\"\nint m;\n"
+    [("y", "so.h", 2, false), ("m", "main.c", 76, false)]
+    (s := { files := [("s8.h", "#include \"so.h\"\r\n# 75 \"main.c\" 2\r\n#include \"so.h\""),
+                      ("so.h", "#pragma once\nint y;\n")] }),
+  located "skipped #include: #pragma once as the last line after a return below depth 0"
+    "#include \"s9.h\"\nint m;\n"
+    [("y", "so.h", 2, false), ("b", "main.c", 30, false), ("a", "main.c", 30, false),
+     ("m", "main.c", 32, false)]
+    (s := { files := [("s9.h", "#include \"so.h\"\n# 75 \"main.c\" 2\n#include \"sb.h\"\nint a;\n#include \"so.h\""),
+                      ("sb.h", "# 30 \"main.c\" 2\nint b;\n"), ("so.h", "#pragma once\nint y;\n")] }),
+  located "skipped #include: #pragma once as the last line of a nested include"
+    "#include \"sw.h\"\nint m;\n"
+    [("y", "so.h", 2, false), ("w", "main.c", 81, false), ("m", "main.c", 81, false)]
+    (s := { files := [("sw.h", "#include \"st.h\"\nint w;\n"),
+                      ("st.h", "#include \"so.h\"\n# 75 \"sw.h\" 2\n# 80 \"main.c\" 2\n#include \"so.h\""),
+                      ("so.h", "#pragma once\nint y;\n")] }),
+  located "skipped #include: #pragma once as the last line after a return to a nested includer"
+    "#include \"sx.h\"\nint m;\n"
+    [("y", "so.h", 2, false), ("w", "main.c", 2, false), ("m", "main.c", 2, false)]
+    (s := { files := [("sx.h", "#include \"sy.h\"\nint w;\n"),
+                      ("sy.h", "#include \"so.h\"\n# 40 \"sx.h\" 2\n#include \"so.h\""),
+                      ("so.h", "#pragma once\nint y;\n")] }),
+  located "an empty file's #include without a new-line after a return past the includer"
+    "#include \"sz.h\"\nint m;\n"
+    [("m", "main.c", 76, false)]
+    (s := { files := [("sz.h", "# 75 \"main.c\" 2\n#include \"se.h\""), ("se.h", "")] }),
+  -- In an unterminated group: the skipped #include of a `__has_include`
+  -- group goes on at the line after it; one in a false group is not a
+  -- directive (the last line). `m` is not in the output, after the error:
+  -- the `#warning` shows the line.
+  custom "skipped #include: #pragma once in an unterminated __has_include group after a return"
+    "#include \"sh.h\"\n#warning m\n" (fun r =>
+      let w := r.diagnostics.toList.filter (·.id == "cpp.warning")
+      if ids r == ["cpp.unterminated-conditional", "cpp.warning"] &&
+          (w.map (·.range.map (·.start.line))) == [some 77] then none
+          else some s!"{ids r} {w.map (·.range.map (·.start.line))}")
+    (s := { files := [("sh.h", "#include \"so.h\"\n# 75 \"main.c\" 2\n#if __has_include(\"so.h\")\n#include \"so.h\""),
+                      ("so.h", "#pragma once\nint y;\n")] }),
+  custom "an #include in an unterminated false group after a return"
+    "#include \"sf.h\"\n#warning m\n" (fun r =>
+      let w := r.diagnostics.toList.filter (·.id == "cpp.warning")
+      if ids r == ["cpp.unterminated-conditional", "cpp.warning"] &&
+          (w.map (·.range.map (·.start.line))) == [some 76] then none
+          else some s!"{ids r} {w.map (·.range.map (·.start.line))}")
+    (s := { files := [("sf.h", "# 75 \"main.c\" 2\n#if 0\n#include \"so.h\""), ("so.h", "int y;\n")] }),
   pp "__COUNTER__" "__COUNTER__ __COUNTER__ __COUNTER__" "0 1 2",
   pp "__INCLUDE_LEVEL__ and __BASE_FILE__" "__INCLUDE_LEVEL__\n#include \"a.h\""
     "0 1 \"main.c\" \"a.h\"" { files := [("a.h", "__INCLUDE_LEVEL__ __BASE_FILE__ __FILE__\n")] },

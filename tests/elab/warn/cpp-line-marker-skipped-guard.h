@@ -1,0 +1,4 @@
+#ifndef CPP_LINE_MARKER_SKIPPED_GUARD
+#define CPP_LINE_MARKER_SKIPPED_GUARD
+int in_guard;
+#endif
