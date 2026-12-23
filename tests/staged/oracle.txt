@@ -145,6 +145,7 @@
 # issue-577 branch binary: tests/interp/multi/{tag_pointee_differs_ab,tag_pointee_differs_ba,tag_pointee_incomplete_ab,tag_pointee_incomplete_ba,tag_self_ref_same,ub_tag_pointee_differs_read} added (#577)
 # 19 entries re-recorded with the #583 branch binary: a rejected constant or literal is still a token, so each output differs from the recorded one only by the follow-on parse.expected-expression after the lexer's error, which is gone
 # 4 entries added (newer than the oracle) with the #583 branch binary: the recovery fixtures of #583
+# issue-594 branch binary: tests/elab/ok/cpp-has-include-next-main.c added (#594)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1397,6 +1398,9 @@ tests/elab/ok/constant-p-nullptr.c@-std=gnu23,--target=x86_64-linux-ldbl64 9db36
 tests/elab/ok/constexpr.c 5c3f5afbe8637aecedff4ea22f517eb960a7fa0f4cb2b7d00a2772f7cb2f654b
 tests/elab/ok/constexpr.c@-std=c23,--erase-enums 726381ee6e5fd50cdaed56cbbf60702f09faf5de902e6137d728fcaa4f57b046
 tests/elab/ok/constexpr.c@-std=c23,--target=x86_64-linux-ldbl64 a812e15981d1c38a7830abfaba1ee4a5d7498111448813246cf56fd241948610
+tests/elab/ok/cpp-has-include-next-main.c 8a553d0a40fd99921646a9822955039e33b254e40b3d57234bc94a75f9235245
+tests/elab/ok/cpp-has-include-next-main.c@-std=gnu17,--erase-enums 8a553d0a40fd99921646a9822955039e33b254e40b3d57234bc94a75f9235245
+tests/elab/ok/cpp-has-include-next-main.c@-std=gnu17,--target=x86_64-linux-ldbl64 f3746b05a25eb2ec9518c37098236a2c8cdfaf3274abcc2abf73f5551804bf38
 tests/elab/ok/emitc-unprototyped-refs.c 819a443292021fdce0cf82ada32d64d6942764bdd0ee841bc98ca1bea76364ec
 tests/elab/ok/emitc-unprototyped-refs.c@-std=gnu17,--erase-enums 819a443292021fdce0cf82ada32d64d6942764bdd0ee841bc98ca1bea76364ec
 tests/elab/ok/emitc-unprototyped-refs.c@-std=gnu17,--target=x86_64-linux-ldbl64 cc92ab08b7214bf9f24d4d78dcb64f14ca84643a98010a79bbc640464f928cb5
