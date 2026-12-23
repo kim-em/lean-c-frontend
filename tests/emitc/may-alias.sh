@@ -18,7 +18,9 @@
 # attribute is not added where it was not.
 #
 # Then the placements GCC ignores silently, and the frontend with a
-# warning: `attr.ignored` (#480 review: "don't drop silently").
+# warning: `attr.ignored` (#480 review: "don't drop silently"), but before
+# the tag of a specifier without a body, where the frontend is silent as
+# GCC is (#549).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -111,6 +113,8 @@ typedef double D __attribute__((may_alias)); D g(void); int h(void);|__typeof__(
 enum E { Z }; typedef enum E TE __attribute__((may_alias));|TE *|*b = Z
 struct S { double a; }; typedef struct S T __attribute__((may_alias));|T *|b->a = 0
 struct __attribute__((may_alias)) S2 *ps2; struct S2 { double a; };|struct S2 *|b->a = 0
+struct S { double a; }; struct __attribute__((may_alias)) S *q;|struct S *|b->a = 0
+struct S { double a; }; struct __attribute__((may_alias)) S *q;|__typeof__(q)|b->a = 0
 typedef long long V64 __attribute__((__may_alias__));|V64 *|*b = 0
 typedef int V32 __attribute__((__may_alias__));|V32 *|*(long *)b = 0
 EOF
@@ -141,14 +145,25 @@ case "$seen" in *" 0"*) ;; *) bad "no case where GCC takes the attribute into ac
 case "$seen" in *" 1"*) ;; *) bad "no case where GCC optimises the access";; esac
 
 # The placements GCC ignores silently: a warning here.
-for src in 'struct S { double a; }; struct __attribute__((may_alias)) S *p;' \
-           'int f(void) __attribute__((may_alias));' \
+for src in 'int f(void) __attribute__((may_alias));' \
            'enum { A __attribute__((may_alias)) };' \
            'struct S { double a; }; typedef struct S T __attribute__((may_alias));'; do
   printf '%s\n' "$src" > "$work/w.c"
   if "$BIN" --cc="$GCC" "$work/w.c" > /dev/null 2> "$work/err" && grep -q 'attr.ignored' "$work/err"; then
     pass=$((pass + 1))
   else bad "no attr.ignored warning for: $src"; sed 's/^/  /' "$work/err"; fi
+done
+
+# Before the tag of a specifier without a body, GCC ignores every GNU
+# attribute silently, even when the definition precedes or follows (#549):
+# no warning here either (the cases above check that the type is unchanged).
+for src in 'struct S { double a; }; struct __attribute__((may_alias)) S *p;' \
+           'struct __attribute__((may_alias)) S *p; struct S { double a; };' \
+           'union U { double a; }; union __attribute__((may_alias)) U *p;'; do
+  printf '%s\n' "$src" > "$work/w.c"
+  if "$BIN" --cc="$GCC" "$work/w.c" > /dev/null 2> "$work/err" && ! [ -s "$work/err" ]; then
+    pass=$((pass + 1))
+  else bad "a diagnostic where GCC ignores the attribute silently: $src"; sed 's/^/  /' "$work/err"; fi
 done
 
 echo "may_alias: $pass passed"

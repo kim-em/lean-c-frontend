@@ -13,7 +13,10 @@
    definition without the alignment returns the first declaration's
    result type (`int (__attribute__((aligned(32))) *f(void)); int *f(void)
    { ... }` returns a pointer to an `int` aligned to 32, which was an
-   internal error). */
+   internal error). The values of type `int` aligned to 32 are stored in an
+   `int` before they are passed to printf: an over-aligned variadic
+   argument is an internal compiler error of GCC 15 for AArch64 (in
+   aarch64_function_arg_alignment), even through a cast to `int`. */
 #include <stdio.h>
 typedef long L __attribute__((aligned(32)));
 typedef int I __attribute__((aligned(16)));
@@ -71,10 +74,12 @@ void k(void) {
 int main(void) {
   printf("f1: %zu %ld\n", __alignof__(f1()), f1());
   printf("f2: %zu %ld\n", __alignof__(f2()), f2());
-  printf("f3: %zu %d\n", __alignof__(f3()), f3());
+  int v3 = f3();
+  printf("f3: %zu %d\n", __alignof__(f3()), v3);
   printf("f4: %zu %d\n", __alignof__(f4()), f4());
   printf("f5: %zu %ld\n", __alignof__((f5)()), f5());
-  printf("f6: %zu %zu %d\n", __alignof__(*f6()), __alignof__(f6()), *f6());
+  int v6 = *f6();
+  printf("f6: %zu %zu %d\n", __alignof__(*f6()), __alignof__(f6()), v6);
   printf("f7: %zu %d\n", __alignof__(*f7()), *f7());
   printf("f8: %zu %d\n", __alignof__(*f8()), *f8());
   printf("f12: %zu %ld\n", __alignof__(f12()), f12());

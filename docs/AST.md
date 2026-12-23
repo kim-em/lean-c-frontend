@@ -430,8 +430,9 @@ an object of another type):
   the composite: the accesses of the structure or union, and those of
   its members, may alias, also through a pointer to it formed before the
   definition. On a reference to a structure, union or enumeration
-  (`struct __attribute__((may_alias)) S *p` for a declared `S`) it is
-  ignored with a warning (`attr.ignored`, where GCC ignores it silently);
+  (`struct __attribute__((may_alias)) S *p`, whether or not `S` is
+  defined before or after) it is ignored silently, as GCC ignores every
+  GNU attribute before the tag of a specifier without a body;
   on a typedef or declaration of a structure, union or enumerated type
   (`typedef struct S T __attribute__((may_alias))`) it is ignored with
   GCC's warning ("ignoring attributes applied to 'struct S' after

@@ -275,10 +275,11 @@ def main (args : List String) : IO UInt32 := do
       let (ts, r) := (mutate toks).run rng
       rng := r
       inputs := inputs + 1
-      match ← checkInput running d s!"{f}-mutant-{i}" (tokensText ts) limit with
+      let mutant := tokensText ts
+      match ← checkInput running d s!"{f}-mutant-{i}" mutant limit with
       | .error m =>
         failures := failures + 1
-        IO.eprintln s!"FAIL {m}"
+        IO.eprintln s!"FAIL {m}\n--- input ---\n{mutant}"
       | .ok clean => if clean then cleanCount := cleanCount + 1
   let threads ← threadCount
   stop.set true

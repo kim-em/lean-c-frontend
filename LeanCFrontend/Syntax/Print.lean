@@ -383,6 +383,19 @@ partial def declaration : Declaration → String
   | .staticAssert _ c m =>
     "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ ");"
 
+/-- A declaration in a block or a `for` clause. Without specifiers but C23
+attributes, where an empty GNU attribute specifier made it one
+(`__attribute__(()) x;`, `__attribute__(()) [[maybe_unused]] x;`, #389), an
+empty GNU specifier is printed first: without it the declarators would
+re-parse as an expression statement. -/
+partial def blockDeclaration : Declaration → String
+  | d@(.mk _ specs inits) =>
+    if !inits.isEmpty && specs.all (fun | .attr (.mk _ _ _ _ true) => true | _ => false) then
+      -- (Without specifiers, `declaration` starts with the space.)
+      (if specs.isEmpty then "__attribute__(())" else "__attribute__(()) ") ++ declaration d
+    else declaration d
+  | d => declaration d
+
 partial def asmStmt : AsmStmt → String
   | .mk _ quals tmpl ext outs ins clobs labels =>
     let q := String.join (quals.toList.map fun
@@ -419,7 +432,7 @@ partial def stmt (n : Nat) : Stmt → String
     let ini := match i with
       | .none => ";"
       | .expr e => expr e ++ ";"
-      | .decl d => declaration d
+      | .decl d => blockDeclaration d
     "for (" ++ ini ++ " " ++ (match c with | some c => expr c | none => "") ++ "; " ++
       (match st with | some e => expr e | none => "") ++ ") " ++ stmt n s
   | .goto _ l => "goto " ++ l ++ ";"
@@ -433,7 +446,7 @@ partial def stmt (n : Nat) : Stmt → String
   | .attributed _ as s => attrs as ++ stmt n s
 
 partial def blockItem (n : Nat) : BlockItem → String
-  | .decl d => declaration d
+  | .decl d => blockDeclaration d
   | .stmt s => stmt n s
 
 end

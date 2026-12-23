@@ -132,6 +132,7 @@
 # lean-cfront of issue-555 (#555), new tests
 # lean-cfront of issue-555 (#555), Codex review tests
 # lean-cfront of issue-555: tests/interp/progs/alignof_redecl_pointer_oldstyle.c initialises the pointer it reads (an indeterminate read under tests/interp)
+# tests/interp/progs/alignof_call_result_redecl.c re-recorded with main's binary at 777a9b98: f3's and f6's values pass through an int local (GCC 15 for AArch64 has an internal compiler error on an over-aligned variadic argument)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -2344,8 +2345,8 @@ tests/interp/progs/alignof_array_decay.c 6037151107186956ad4904adf0ed67510a3a5fa
 tests/interp/progs/alignof_array_decay.c@-std=gnu17,--erase-enums 6037151107186956ad4904adf0ed67510a3a5facd0aa2da6ea2404d84e65d25d host
 tests/interp/progs/alignof_assign_literal_effects.c 7dc5b4274108043b80dfcc59d1d6d2c1683f010fa968c02fec1ba4a46c44177f host
 tests/interp/progs/alignof_assign_literal_effects.c@-std=gnu17,--erase-enums 7dc5b4274108043b80dfcc59d1d6d2c1683f010fa968c02fec1ba4a46c44177f host
-tests/interp/progs/alignof_call_result_redecl.c eefc8ed28b77aad9ef05eb23afef68b825cfcdb31737b76422d278bb9574781f host
-tests/interp/progs/alignof_call_result_redecl.c@-std=gnu17,--erase-enums eefc8ed28b77aad9ef05eb23afef68b825cfcdb31737b76422d278bb9574781f host
+tests/interp/progs/alignof_call_result_redecl.c 78e940b541d792d29d1a4b89103868c27c79bfcc3b19281dc8b0175fb7ea47e5 host
+tests/interp/progs/alignof_call_result_redecl.c@-std=gnu17,--erase-enums 78e940b541d792d29d1a4b89103868c27c79bfcc3b19281dc8b0175fb7ea47e5 host
 tests/interp/progs/alignof_cast_offset.c 80a8e39c670a8213079dac555ca00a7f541481698eafc7d4751c75fc3471d1b9 host
 tests/interp/progs/alignof_cast_offset.c@-std=gnu17,--erase-enums 80a8e39c670a8213079dac555ca00a7f541481698eafc7d4751c75fc3471d1b9 host
 tests/interp/progs/alignof_comma.c 11ddde6571033e63386477af7596ed70ef21e478f6f0ecc8c81a17c671d5cf31 host

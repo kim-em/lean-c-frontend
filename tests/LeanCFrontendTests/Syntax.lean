@@ -589,7 +589,20 @@ def reviewTests : List TestCase :=
    check "an empty C23 attribute declaration" (roundTrips "[[]];" c23),
    check "an empty GNU attribute declaration" (roundTrips "__attribute__(());" c17),
    check "an empty attribute declaration in a for clause"
-     (roundTrips "void f(void) { for ([[]];;) break; }" c23)]
+     (roundTrips "void f(void) { for ([[]];;) break; }" c23),
+   -- Fuzzing (nightly, seed 15365632): the empty GNU specifier makes these
+   -- declarations without specifiers; printed without it they re-parsed as
+   -- expression statements.
+   check "an empty GNU attribute specifier alone before block declarators"
+     (roundTrips "void f(int x) { switch (x) { case 1: x++; __attribute__ ( ( ) ) fallthrough ; case 2: x++; } __attribute__(()) y = 1, z; }"),
+   check "an empty GNU attribute specifier alone in a for clause"
+     (roundTrips "void f(void) { for (__attribute__(()) i = 0; i < 2; i++) ; }"),
+   check "an empty GNU attribute specifier with C23 attributes before block declarators"
+     (roundTrips "void f(void) { __attribute__(()) [[maybe_unused]] x; [[maybe_unused]] __attribute__(()) [[deprecated]] y = 1; }" ⟨.c23, true⟩),
+   check "an empty GNU attribute specifier alone gives a declaration"
+     (match bodyOf "void f(void) { __attribute__(()) y; }" with
+      | some #[.decl (.mk _ #[] #[_])] => true
+      | _ => false)]
 
 def suites : List (String × List TestCase) :=
   [("lexer", lexerTests), ("parser", parserTests), ("review", reviewTests)]
