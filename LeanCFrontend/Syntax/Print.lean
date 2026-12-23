@@ -383,6 +383,17 @@ partial def declaration : Declaration → String
   | .staticAssert _ c m =>
     "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ ");"
 
+/-- A declaration in a block or a `for` clause. Without specifiers, where
+an empty GNU attribute specifier made it one (`__attribute__(()) x;`, #389),
+the specifier is printed: without it the declarators would re-parse as an
+expression statement. -/
+partial def blockDeclaration : Declaration → String
+  | d@(.mk _ specs inits) =>
+    if specs.isEmpty && !inits.isEmpty then
+      "__attribute__(()) " ++ joinSep ", " (inits.map initDeclarator) ++ ";"
+    else declaration d
+  | d => declaration d
+
 partial def asmStmt : AsmStmt → String
   | .mk _ quals tmpl ext outs ins clobs labels =>
     let q := String.join (quals.toList.map fun
@@ -419,7 +430,7 @@ partial def stmt (n : Nat) : Stmt → String
     let ini := match i with
       | .none => ";"
       | .expr e => expr e ++ ";"
-      | .decl d => declaration d
+      | .decl d => blockDeclaration d
     "for (" ++ ini ++ " " ++ (match c with | some c => expr c | none => "") ++ "; " ++
       (match st with | some e => expr e | none => "") ++ ") " ++ stmt n s
   | .goto _ l => "goto " ++ l ++ ";"
@@ -433,7 +444,7 @@ partial def stmt (n : Nat) : Stmt → String
   | .attributed _ as s => attrs as ++ stmt n s
 
 partial def blockItem (n : Nat) : BlockItem → String
-  | .decl d => declaration d
+  | .decl d => blockDeclaration d
   | .stmt s => stmt n s
 
 end
