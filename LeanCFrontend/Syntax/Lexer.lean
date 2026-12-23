@@ -181,6 +181,15 @@ def validUcn (cp : Nat) : Bool :=
   (cp ≥ 0xA0 || cp == 0x24 || cp == 0x40 || cp == 0x60) &&
     !(cp ≥ 0xD800 && cp ≤ 0xDFFF) && cp ≤ 0x10FFFF
 
+/-- The length of the universal character name at `i` in `bs` (`\u` and 4
+hex digits, or `\U` and 8), or 0 if there is none there. -/
+def ucnLen (bs : ByteArray) (i : Nat) : Nat :=
+  let get (k : Nat) : UInt8 := if k < bs.size then bs.get! k else 0
+  if get i != 92 then 0 else
+  let len := if get (i + 1) == 117 then 4 else if get (i + 1) == 85 then 8 else 0
+  if len > 0 && i + 2 + len ≤ bs.size && (List.range len).all (fun t => isHexDigit (get (i + 2 + t)))
+  then len + 2 else 0
+
 /-- Parse the suffix of an integer constant (C11 6.4.4.1). -/
 def parseIntSuffix (s : String) : Option (Bool × LongSuffix) :=
   match s with
@@ -232,7 +241,10 @@ def parsePPNumber (_d : Dialect) (s : String) : Except (String × String) TokKin
     match parseIntSuffix suf with
     | some (u, l) => pure (.int { value, base, unsigned := u, long := l })
     | none =>
-      if suf == "wb" || suf == "WB" || suf == "uwb" || suf == "UWB" || suf == "wbu" ||
+      -- A universal character name is never part of a suffix (`0x1\u00e9`).
+      if suf.contains '\\' then
+        throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
+      else if suf == "wb" || suf == "WB" || suf == "uwb" || suf == "UWB" || suf == "wbu" ||
           suf == "WBU" || suf == "uWB" || suf == "Uwb" || suf == "wbU" || suf == "WBu" then
         throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
       else if suf == "i" || suf == "j" || suf.endsWith "i" || suf.endsWith "j" ||
@@ -320,7 +332,11 @@ where
         match parseIntSuffix suf with
         | some (u, l) => pure (.int { value := v, base, unsigned := u, long := l })
         | none =>
-          if suf.contains 'i' || suf.contains 'j' then
+          -- A universal character name is never part of a suffix: GCC's
+          -- invalid suffix for `1\u00e9i` and `1wb\u00e9` too.
+          if suf.contains '\\' then
+            throw ("lex.bad-suffix", s!"invalid suffix '{suf}' on integer constant '{s}'")
+          else if suf.contains 'i' || suf.contains 'j' then
             throw ("unsupported.complex", s!"integer imaginary constant '{s}' is not supported")
           else if suf.toLower.startsWith "wb" || suf.toLower.startsWith "uwb" then
             throw ("unsupported.bitint", s!"'_BitInt' constant '{s}' is not supported")
@@ -402,10 +418,10 @@ def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
 (a token, or a `#pragma` line) is at column `cols[k]` (0: its column in the text) and
 at the place `outs[k]` in the text (`InternalCpp.packOut`). A token lexed
 at exactly that place (the same offset and length) is that output token: it
-gets its column and `Token.pp` `k + 1`. Any other token, such as one the
-lexer reads differently from the preprocessor (`1é`, a pp-number that is no
-constant), keeps its column in the text and has no provenance; see
-`Frontend.lexPreprocessed`.
+gets its column and `Token.pp` `k + 1`. Any other token, one the lexer
+reads differently from the preprocessor, keeps its column in the text and
+has no provenance; see `Frontend.lexPreprocessed`. (A pp-number that is no
+constant, `08`, `1é` or `1\u00e9`, is one token, `errorConstant`.)
 
 Each token's `SrcPos.offset` is its offset in its presumed file's text
 (#402): the lines of `src` that the line markers assign to that file, one
@@ -671,12 +687,27 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       while j < n && (isIdCont (get j) || get j == 46 ||
           ((get j == 43 || get j == 45) &&
             (let p := get (j - 1); p == 101 || p == 69 || p == 112 || p == 80)) ||
-          (get j == 39 && isIdCont (get (j + 1)))) do
+          (get j == 39 && isIdCont (get (j + 1))) ||
+          (get j == 92 && ucnLen bs j > 0)) do
         if get j == 39 then
           -- A digit separator (C23 6.4.4.1), validated below.
           hasSep := true
-        else text := text.push (get j)
-        j := j + 1
+          j := j + 1
+        else if get j == 92 then
+          -- A universal character name continues the pp-number (C11
+          -- 6.4.8), as in GCC (`1\u00e9` is one, with an invalid suffix),
+          -- kept as written. One that is not valid in an identifier is
+          -- also reported, as GCC reports it.
+          let len := ucnLen bs j
+          let mut v := 0
+          for t in [2:len] do v := v * 16 + hexVal (get (j + t))
+          if !validUcn v then
+            st := err st "lex.bad-ucn" "invalid universal character name in identifier"
+          for t in [0:len] do text := text.push (get (j + t))
+          j := j + len
+        else
+          text := text.push (get j)
+          j := j + 1
       let s := String.fromUTF8? text |>.getD "0"
       let badSep := hasSep && (d.std != .c23 ||
         !digitSeparatorsValid (String.fromUTF8? (bs.extract i j) |>.getD "").toList)
@@ -855,8 +886,11 @@ where
     let mut elems : Array StrElem := Array.mkEmpty bound
     let mut closed := false
     let mut bad := false
-    -- A GNU `\e` escape outside the GNU dialects (see `Token.gnuOnly`).
-    let mut gnuEscape := false
+    -- The first GNU escape (`\e`, `\E`, `\(`, `\[`, `\{`, `\%`) outside the
+    -- GNU dialects (see `Token.gnuOnly`): GCC 14 accepts them, and
+    -- `-pedantic` diagnoses them except under `__extension__` and in a
+    -- system header.
+    let mut gnuEscape : Option UInt8 := none
     while j < n && !closed do
       let c := get j
       if c == q then
@@ -872,10 +906,13 @@ where
           | 97 => some 7 | 98 => some 8 | 102 => some 12 | 110 => some 10
           | 114 => some 13 | 116 => some 9 | 118 => some 11
           | 101 | 69 => some 27   -- GNU \e (tagged below outside the GNU dialects)
+          | 40 | 91 | 123 | 37 => some e.toNat   -- GNU \( \[ \{ \% (likewise)
           | _ => none
         match simple with
         | some v =>
-          if (e == 101 || e == 69) && !d.gnu then gnuEscape := true
+          if (e == 101 || e == 69 || e == 40 || e == 91 || e == 123 || e == 37) && !d.gnu &&
+              gnuEscape.isNone then
+            gnuEscape := some e
           elems := elems.push (.unit v)
           j := j + 2
         | none =>
@@ -914,6 +951,14 @@ where
             else
               elems := elems.push (if v < 0x80 then .unit v else .codePoint v)
               j := j + 2 + len
+          else if st.sysHeader && j + 1 < n && e != 10 && e < 0x80 && e != 111 && e != 78 then
+            -- An unknown escape in a system header: GCC 14 gives no
+            -- diagnostic there (elsewhere it warns, in every dialect) and
+            -- takes the character itself. Not `\o` and `\N`, which GCC 14
+            -- reads as delimited escapes (`\o{101}`), which the lexer does
+            -- not support, and rejects malformed even in a system header.
+            elems := elems.push (.unit e.toNat)
+            j := j + 2
           else
             let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}" else "\\"
             st := err st "lex.bad-escape" s!"unknown escape sequence '{shown}'"
@@ -943,9 +988,9 @@ where
       if !bad then st := err st "lex.empty-char" "empty character constant"
       elems := elems.push (.unit 0)
     let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
-    let gnuOnly := if gnuEscape then
-        some ("lex.bad-escape", "the escape sequence '\\e' requires a GNU dialect or '__extension__'")
-      else none
+    let gnuOnly := gnuEscape.map fun e =>
+        ("lex.bad-escape",
+          s!"the escape sequence '\\{Char.ofNat e.toNat}' requires a GNU dialect or '__extension__'")
     st := { st with tokens := st.tokens.push { kind, pos, start, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)
 

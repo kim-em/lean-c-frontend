@@ -3094,9 +3094,8 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   `Syntax.Token` has `stop`, the end offset of its text (`pos.offset` is
   the start), and `pp`, 1 + its index in the built-in preprocessor's
   provenance (0 with `--cpp=external`, and for a token
-  that the lexer reads differently from the preprocessor, such as the `1`
-  and `\u00e9` of the pp-number `1\u00e9`: the provenance is joined by the
-  token's offset and length in the text).
+  that the lexer reads differently from the preprocessor: the provenance
+  is joined by the token's offset and length in the text).
   `FrontendResult.tokens` and `origins` (`Frontend.parseFileWithOrigins`)
   give the stream; `TokenOrigins.spelling?` gives a token's range in the
   original file (`SpellRange`: file, start, stop, and a `SpellKind`:

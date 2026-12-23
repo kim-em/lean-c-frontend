@@ -137,6 +137,7 @@
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c added (#571)
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c re-recorded, its flag-2 markers name the includer by the empty name (Codex review)
 # 19 entries re-recorded with the #583 branch binary: a rejected constant or literal is still a token, so each output differs from the recorded one only by the follow-on parse.expected-expression after the lexer's error, which is gone
+# issue-591 branch binary: entries added for the files oracle.txt records and this oracle did not: the four recovery fixtures of #583 (tests/elab/fail/recovery-*.c), tests/elab/ok/cpp-has-include-next-main.c of #594 and the tests/interp/multi/tag_* and ub_tag_pointee_differs_read units of #579, each output the same as a build of main (3e8cb26e) gives; and #591's tests/elab/fail/recovery-ucn-suffix.c, tests/elab/fail/gnu-escape-paren-c17.c and tests/elab/ok/gnu-escapes-extension.c
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -808,6 +809,7 @@ tests/elab/fail/generic-unselected-redeclared.c b6614c0bf85229d3d3c23599cf8369a9
 tests/elab/fail/generic-unselected-redefinition.c c423c8318d7f21b8376fade82f84f7475a0136680225c07c2bb883e0acf51e24
 tests/elab/fail/generic-unselected.c 2e87de22b1d26567d48da803286a2955cf42a0b6abaec4efdea70795908de3c9
 tests/elab/fail/generic-vm-type.c 3731c4453444a9a9b5b581f0ee8624aba9ec3107b135f5097eb90727d900a3eb
+tests/elab/fail/gnu-escape-paren-c17.c 711e5ccca4aa8fcb7e9a1d645848e7fa7effc5640ab083a0209242b832e9439b
 tests/elab/fail/gnu-inline-mismatch-later.c d2b98667b1d834760e51f810f155355c7126785fec6db0741fd30e9747d6a3da
 tests/elab/fail/gnu-inline-mismatch.c 9d8014cd32bc25bff23b01f781e9eda1288ceba12111c78fb49d948500b837f2
 tests/elab/fail/gnu-inline-twice.c 964e3ce26b843d5cbf1374ec8e3fba4cddcb46b2acc661fe0418caa5e79f34c1
@@ -966,6 +968,11 @@ tests/elab/fail/qualified-function-generic.c 67288214189d4cc94c7be83653103f8b823
 tests/elab/fail/qualified-function-pointer-nested.c 82dd7a7aa65709066ce75f8f358e71996b93a5320164bd47a23825870e228fdb
 tests/elab/fail/qualified-function-pointer-redecl.c b41e4debe9ce0de9f8220d99764085bc1762f2d69379448d92abbec1580eb471
 tests/elab/fail/qualified-function-typeof-c23.c e5680b50d18dd3321718924ed1f0540d614f16b90c4cf3cf43e6a42510adb469
+tests/elab/fail/recovery-bad-number-macro.c c945aa8ffaa937051e7bbb247d636326f38859ffe42ebff7c9360f2cb2934cdb
+tests/elab/fail/recovery-bad-number.c ed49f421c8ee90b2b15807d8de23292978967323300926fdb6b55e498263ae1e
+tests/elab/fail/recovery-for-header.c 603d5c2e1ee247114ca5adde637fa0b5999410321a40d0e7054766642d51a727
+tests/elab/fail/recovery-typedef-shadow.c b6b96e5983985a8d01fa7509f991c27b0d559e3296a6c6f418ff34584ca49dc7
+tests/elab/fail/recovery-ucn-suffix.c 355936d2162767ff82516c4325750f87d33dcf07f31e089f9fc65e4652dcbad9
 tests/elab/fail/redeclared-kind.c 4311c4f1c839f642602a560cd0de1005b2282e5f693f28b644355d2c7d1a4a07
 tests/elab/fail/redefinition-function.c 40986ccb057cbef20b7cc52cb6844f3127e83062778c10e5f2154b7072ffb1dd
 tests/elab/fail/redefinition-object.c e853bf454851cafaaa1ed5c6e295b19a760b568aeac3f22b83b054bb010792c8
@@ -1318,6 +1325,8 @@ tests/elab/ok/constant-p-nullptr.c 59a16de93853907603401dd70da0de3404c1822442463
 tests/elab/ok/constant-p-nullptr.c@-std=gnu23,--erase-enums 59a16de93853907603401dd70da0de3404c1822442463b6fdf7a5e7c1507e8e0
 tests/elab/ok/constexpr.c 93d5d9930b78075eb58bc9c06a6d91e5285430bcc7d9a302598de5f1d6df164e
 tests/elab/ok/constexpr.c@-std=c23,--erase-enums 528f76fbf0834061bccbd2f10906637a8a12b4f4d11db3064130aea13490012d
+tests/elab/ok/cpp-has-include-next-main.c 8b42cae993d5e082c8bf4bb03511b0c15baa7916e42651bcd1946a5e8e624de7
+tests/elab/ok/cpp-has-include-next-main.c@-std=gnu17,--erase-enums 8b42cae993d5e082c8bf4bb03511b0c15baa7916e42651bcd1946a5e8e624de7
 tests/elab/ok/emitc-unprototyped-refs.c b6d89136fdb66cbd26ee0e2e5d1d785abfed3ebd4b63340148371ed04faa7a32
 tests/elab/ok/emitc-unprototyped-refs.c@-std=gnu17,--erase-enums b6d89136fdb66cbd26ee0e2e5d1d785abfed3ebd4b63340148371ed04faa7a32
 tests/elab/ok/enum-const-paren.c d45993f1052970c9d7536e0e327472d4ceac2cd36ed7e81b030d1fe469e3f972
@@ -1334,6 +1343,8 @@ tests/elab/ok/extern-hidden.c 1fbea6c803eea7c524d262e3a3aae066cf400ff84e0d6cfcc2
 tests/elab/ok/extern-hidden.c@-std=gnu17,--erase-enums 1fbea6c803eea7c524d262e3a3aae066cf400ff84e0d6cfcc21ac8c387336a9e
 tests/elab/ok/flexible-init.c 115291abf1e33bf22179af8034a780e715ce7b98e51a18fd827e28548a1ff571
 tests/elab/ok/flexible-init.c@-std=gnu17,--erase-enums 115291abf1e33bf22179af8034a780e715ce7b98e51a18fd827e28548a1ff571
+tests/elab/ok/gnu-escapes-extension.c 344f051b6003d71e0fd33330aa47788faff52eda360d5372c44f9451ec77c2fe
+tests/elab/ok/gnu-escapes-extension.c@-std=c17,--erase-enums 344f051b6003d71e0fd33330aa47788faff52eda360d5372c44f9451ec77c2fe
 tests/elab/ok/gnu-inline-redefinition.c b4164ffb6ce5d6098ae114b5aa2945e5bf660a6512baf7ef79c3c09c2d365290
 tests/elab/ok/gnu-inline-redefinition.c@-std=gnu17,--erase-enums b4164ffb6ce5d6098ae114b5aa2945e5bf660a6512baf7ef79c3c09c2d365290
 tests/elab/ok/gnu_keywords-c17.c b050f3fda9986c6b4fcdab3d374d5c4c34d59474d475a27e40b81cae050742dd
@@ -2327,6 +2338,26 @@ tests/interp/multi/incomplete_unprototyped_call/b.c 8e3f69686def4f6e263df23e3dc7
 tests/interp/multi/incomplete_unprototyped_call/b.c@-std=gnu17,--erase-enums 8e3f69686def4f6e263df23e3dc7e292e7f1504e7b78cceb7bdb67b798276a1c
 tests/interp/multi/incomplete_unprototyped_call/c.c 132108f36d389f4a8894ec470a8c6173bf44f28bd06510e2d07cc759a7d3cf81
 tests/interp/multi/incomplete_unprototyped_call/c.c@-std=gnu17,--erase-enums 132108f36d389f4a8894ec470a8c6173bf44f28bd06510e2d07cc759a7d3cf81
+tests/interp/multi/tag_pointee_differs_ab/a.c 0ef6339ebf6f9fda7198e65880b4aef94a49b991b7b6c3883fe655f8807dba9a
+tests/interp/multi/tag_pointee_differs_ab/a.c@-std=gnu17,--erase-enums 0ef6339ebf6f9fda7198e65880b4aef94a49b991b7b6c3883fe655f8807dba9a
+tests/interp/multi/tag_pointee_differs_ab/b.c f54cdaac4cf89dddb76fd30c1e348854bac0c683f99d71f3be4a55f8f29348b1
+tests/interp/multi/tag_pointee_differs_ab/b.c@-std=gnu17,--erase-enums f54cdaac4cf89dddb76fd30c1e348854bac0c683f99d71f3be4a55f8f29348b1
+tests/interp/multi/tag_pointee_differs_ba/a.c f0e7dbe7ab0f19727d94ad30b1e6040fa81c77cda16a89f5c1fe0485dda4f2bf
+tests/interp/multi/tag_pointee_differs_ba/a.c@-std=gnu17,--erase-enums f0e7dbe7ab0f19727d94ad30b1e6040fa81c77cda16a89f5c1fe0485dda4f2bf
+tests/interp/multi/tag_pointee_differs_ba/b.c c96b7ab85840b63303790e193eaf70e50cfa6c2c0974f23a9ae084784c23ceb3
+tests/interp/multi/tag_pointee_differs_ba/b.c@-std=gnu17,--erase-enums c96b7ab85840b63303790e193eaf70e50cfa6c2c0974f23a9ae084784c23ceb3
+tests/interp/multi/tag_pointee_incomplete_ab/a.c d7a4ea1de84a91ccbc4884665c05d027377cd9bc078cfa3b5a9dbc7a808a1feb
+tests/interp/multi/tag_pointee_incomplete_ab/a.c@-std=gnu17,--erase-enums d7a4ea1de84a91ccbc4884665c05d027377cd9bc078cfa3b5a9dbc7a808a1feb
+tests/interp/multi/tag_pointee_incomplete_ab/b.c d9e9ff41d082a2f3462355ee16437d6da256d07770d0cb18321b64d6fece0613
+tests/interp/multi/tag_pointee_incomplete_ab/b.c@-std=gnu17,--erase-enums d9e9ff41d082a2f3462355ee16437d6da256d07770d0cb18321b64d6fece0613
+tests/interp/multi/tag_pointee_incomplete_ba/a.c 73b51ee3326a9a4c58f5c0e49f79ba45f385450c9712ce1e9fc776265c2041b5
+tests/interp/multi/tag_pointee_incomplete_ba/a.c@-std=gnu17,--erase-enums 73b51ee3326a9a4c58f5c0e49f79ba45f385450c9712ce1e9fc776265c2041b5
+tests/interp/multi/tag_pointee_incomplete_ba/b.c 40b1cdd4e67866e6702204f1e52a4ff173d77b4cd4f85f24944496c31733f05c
+tests/interp/multi/tag_pointee_incomplete_ba/b.c@-std=gnu17,--erase-enums 40b1cdd4e67866e6702204f1e52a4ff173d77b4cd4f85f24944496c31733f05c
+tests/interp/multi/tag_self_ref_same/a.c de18c46b4e2cae68ab651e2bd7de653ce2267bcd98b31435a430e337d46c02f9
+tests/interp/multi/tag_self_ref_same/a.c@-std=gnu17,--erase-enums de18c46b4e2cae68ab651e2bd7de653ce2267bcd98b31435a430e337d46c02f9
+tests/interp/multi/tag_self_ref_same/b.c 095e820c10ba8a1549c011661bc35a364d46bd22638a72f738f988b50d08d273
+tests/interp/multi/tag_self_ref_same/b.c@-std=gnu17,--erase-enums 095e820c10ba8a1549c011661bc35a364d46bd22638a72f738f988b50d08d273
 tests/interp/multi/ub_completions_differ_call/a.c d3ca09236b01011597efdfd3b7a2e33c4c2802aa4cda293a73f23ba55a44b441
 tests/interp/multi/ub_completions_differ_call/b.c 4aee1b8030f961f92e2631880eeed2770d1b4915befb99e38caa98fd505a1fbb
 tests/interp/multi/ub_completions_differ_call/c.c c51a8de7a94a22c21654e05905bf0530864b43c561e5e4ce3970c5ec7a333f83
@@ -2339,6 +2370,8 @@ tests/interp/multi/ub_handle_read_other_completion/c.c 591b42c05d96afcfc706cf3d1
 tests/interp/multi/ub_own_completion_prototype_scope/a.c a9bc97381aa4ee2282b4d37ab83185c17bd8b80840b9628dc28e2564dd350182
 tests/interp/multi/ub_own_completion_prototype_scope/b.c 7e6791172bcaf35a8aea264bd3d3a621c019f6c27be452497a13804804b19edc
 tests/interp/multi/ub_own_completion_prototype_scope/c.c edfff4e7af33d48fdab4c85324a7ebdca75be3fd368210483284ef30ad7cfcef
+tests/interp/multi/ub_tag_pointee_differs_read/a.c 247d4c5805b418a9713c555e206c08cad5a55cd383c37bf6e510c19f51323295
+tests/interp/multi/ub_tag_pointee_differs_read/b.c 5c9d46d71b7fce1309b3dc1e7f59a10fe2d33985d5d100391acf7e0a2d6c8806
 tests/interp/progs/abort.c 3e30431b4005aeb0f425f14dbd3e74389c1166655689342153c88be25a9e3207 host
 tests/interp/progs/abort.c@-std=gnu17,--erase-enums 3e30431b4005aeb0f425f14dbd3e74389c1166655689342153c88be25a9e3207 host
 tests/interp/progs/aligned_lower.c 8beb6d097e8b3932699f3c8d0f0018d436329bec017a015df5294a6ae6b2ddf0 host

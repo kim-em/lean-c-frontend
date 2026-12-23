@@ -105,6 +105,46 @@ def lexerTests : List TestCase :=
    checkEq "gnu escape \\e" (one "'\\e'") (some (.char { pfx := .none, elems := #[.unit 27] })),
    checkEq "\\e tagged in c17" ((lex c17 "t.c" "'\\e'").1[0]?.map (·.gnuOnly.map (·.1)))
      (some (some "lex.bad-escape")),
+   -- GCC 14's other GNU escapes (#591): the character itself, tagged
+   -- outside the GNU dialects as `\e` is.
+   checkEq "gnu escapes \\( \\[ \\{ \\%" (one "\"\\(\\[\\{\\%\"")
+     (some (.str { pfx := .none, elems := #[.unit 40, .unit 91, .unit 123, .unit 37] })),
+   checkEq "\\% tagged in c17" ((lex c17 "t.c" "'\\%'").1[0]?.map (·.gnuOnly.map (·.2)))
+     (some (some "the escape sequence '\\%' requires a GNU dialect or '__extension__'")),
+   checkEq "\\) is not a GNU escape" (errId "'\\)'") (some "lex.bad-escape"),
+   -- As GCC 14, an unknown escape in a system header is its character,
+   -- without a diagnostic (#591).
+   checkEq "an unknown escape in a system header"
+     ((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n'\\q' \"\\ \"").1.toList.map (·.kind)
+       |>.take 2, (lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n'\\q' \"\\ \"").2.size)
+     ([.char { pfx := .none, elems := #[.unit 113] }, .str { pfx := .none, elems := #[.unit 32] }], 0),
+   -- Not `\o` and `\N`, which GCC 14 reads as delimited escapes (#591).
+   checkEq "\\o and \\N in a system header"
+     (((lex Dialect.default "t.c" "# 1 \"/usr/include/x.h\" 1 3\n\"\\o{101}\" '\\N'").2.map (·.id)).toList)
+     ["lex.bad-escape", "lex.bad-escape"],
+   -- A universal character name continues a pp-number, as in GCC (#591):
+   -- one token, an invalid suffix, and for one that is not valid in an
+   -- identifier, also that error.
+   checkEq "1\\u00e9 is one invalid constant"
+     ((kinds Dialect.default "1\\u00e9 1\\U000000e9u").length,
+      ((lex Dialect.default "t.c" "1\\u00e9").2.map (·.id)).toList,
+      ((lex Dialect.default "t.c" "1\\u00e9").2.map (·.message)).toList)
+     (2, ["lex.bad-suffix"], ["invalid suffix '\\u00e9' on integer constant '1\\u00e9'"]),
+   checkEq "1\\u0041 and 1.0\\u00e9i"
+     (((lex Dialect.default "t.c" "1\\u0041 1.0\\u00e9i 1\\u00e9j").2.map (·.id)).toList)
+     ["lex.bad-ucn", "lex.bad-suffix", "lex.bad-suffix", "lex.bad-suffix"],
+   checkEq "an incomplete universal character name ends the pp-number"
+     ((kinds Dialect.default "1\\u12").length) 2,
+   -- As GCC 14 (#591): a sign after a universal character name ending in
+   -- `e` continues the pp-number; a suffix with one is never a `_BitInt`
+   -- or imaginary suffix; and a backslash at the end of the text after a
+   -- number is a stray character.
+   checkEq "1\\u00ee+2 is one constant" ((kinds Dialect.default "1\\u00ee+2").length) 1,
+   checkEq "1wb\\u00e9, 0x1\\u00e9 and 0x1wb\\u00e9"
+     (((lex Dialect.default "t.c" "1wb\\u00e9 0x1\\u00e9 0x1wb\\u00e9").2.map (·.id)).toList)
+     ["lex.bad-suffix", "lex.bad-suffix", "lex.bad-suffix"],
+   checkEq "a number then a backslash at the end"
+     (((lex Dialect.default "t.c" "1\\").2.map (·.id)).toList) ["lex.stray-character"],
    checkEq "u8 char c17" (errId "u8'a'" c17) (some "lex.u8-char"),
    checkEq "u8 char c23" (one "u8'a'" c23) (some (.char { pfx := .utf8, elems := #[.unit 97] })),
    checkEq "empty char" (errId "''") (some "lex.empty-char"),
@@ -577,6 +617,9 @@ def reviewTests : List TestCase :=
    check "\\e under __extension__ in C17" (parse1 "int c = __extension__ '\\e';" c17).isSome,
    checkEq "a binary constant in C17" (parseErr "int x = 0b101;" c17) (some "lex.binary-constant"),
    checkEq "\\e in C17" (parseErr "int c = '\\e';" c17) (some "lex.bad-escape"),
+   check "\\( \\[ \\{ \\% under __extension__ in C17"
+     (parse1 "const char *s = __extension__ \"\\(\\[\\{\\%\";" c17).isSome,
+   checkEq "\\[ in C17" (parseErr "const char *s = \"\\[\";" c17) (some "lex.bad-escape"),
    check "a binary constant in a system header in C17"
      (parse1 "# 1 \"/usr/include/x.h\" 1 3\nint x = 0b101;" c17).isSome,
    checkEq "a binary expression is not an assignment operand"
