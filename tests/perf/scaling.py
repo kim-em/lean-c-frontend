@@ -117,7 +117,8 @@ CALIBRATION_N = 100000
 # report each of them exactly once, and no other. The preprocessing phase is the built-in
 # preprocessor's, except for shapes run with `--cpp=external`, where it is
 # the host's and not ours to measure; it includes the host probe, which takes
-# the same time at every size.
+# the same time at every size. A shape run with `--no-check` (EMIT) reports
+# every phase but check.
 PHASES = ["preprocess", "lex", "parse", "elaborate", "check", "serialise"]
 # The phases of `--emit=reconstruct` (the reconstruction test, PLAN.md,
 # *Source fidelity*), which stops after parsing; ORDER lists every phase.
@@ -717,6 +718,24 @@ def gen_knr_params(n):
     return "\n".join(out) + "\n"
 
 
+def gen_knr_wide(n):
+    """4 K&R definitions, each with n/4 `int` parameters, typed only
+    (--no-check: the checker's work on them is emit-c-knr-params's;
+    issue #593). The elaborator's work is linear in n, but once a
+    definition has tens of thousands of parameters, each pass over all of
+    them misses in the caches at each parameter, and so does each table
+    of their names, at each lookup and each time it is rehashed as it
+    grows: the elaborator must not take more such passes, or build more
+    such tables, than it needs (before the fix, about twice as many, 1.6
+    to 1.8 times as slow)."""
+    k = n // 4
+    out = []
+    for j in range(4):
+        names = [f"a{i}" for i in range(k)]
+        out.append(f"int f{j}(" + ", ".join(names) + ") int " + ", ".join(names) + "; { return a0; }")
+    return "\n".join(out) + "\n"
+
+
 def gen_global_refs(n):
     """An object of a pointer type n/64 deep at file scope, and a function
     that refers to it n times: the checker must find its type in the memo
@@ -998,7 +1017,8 @@ def gen_stmt_expr_vla_chain(n):
 # def-chain-params, sibling-typedefs, array-typedefs, late-definition and
 # pointer-conditions, which test the elaborator, separate-chains, which
 # tests the elaborator and the checker, and
-# function-typedefs, which tests the elaborator and the summary).
+# function-typedefs, which tests the elaborator and the summary;
+# knr-wide-definitions with `--no-check`, which tests the elaborator only).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
         "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
@@ -1006,7 +1026,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
         "sibling-typedefs": [], "array-typedefs": [], "late-definition": [],
-        "separate-chains": [], "pointer-conditions": []}
+        "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1325,6 +1345,15 @@ SHAPES = [
     # first sizes on an AMD EPYC 9R14 host).
     ("emit-c-typeof-params", gen_typeof_params, [6400, 12800, 25600, 51200]),
     ("emit-c-knr-params", gen_knr_params, [51200, 102400, 204800]),
+    # knr-wide-definitions: 51200 to 204800 parameters per definition, past
+    # the step of the caches on an AMD EPYC 9R14 host (where 8 definitions
+    # from 204800 grow by 2.4 to 2.7 per doubling, the step, and 2.2 past
+    # it). Elaborating takes 498, 1116 and 2497 ms at 204800, 409600 and
+    # 819200 there (713, 1860 and 4534 before the fix, 2.6 and 2.4 per
+    # doubling); 5.6 s and 1.2 GB per run at 819200. Only the 9R14's
+    # baseline is recorded, in "default"; the CI runners' come from the
+    # next perf-baselines dispatch.
+    ("knr-wide-definitions", gen_knr_wide, [204800, 409600, 819200]),
     # The reconstruction test (Codex review of milestone 17's second
     # slice): its directive index copied each file's array once for each
     # directive (8 s at 120000 directives), each re-parse copied the names
@@ -1405,6 +1434,7 @@ COVERED = {
     "def-chain-params": {"elaborate"},
     "emit-c-typeof-params": {"serialise"},
     "emit-c-knr-params": {"serialise"},
+    "knr-wide-definitions": {"elaborate"},
     "block-deep-chains [json]": {"serialise"},
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
@@ -1523,7 +1553,8 @@ def measure(exe, tmp, only=None, largest_only=False, progress=None):
                 with open(path, "w") as f:
                     f.write(gen(n))
             paths.append(path)
-        expected = RECONSTRUCT_PHASES if name in RECONSTRUCT else PHASES
+        expected = (RECONSTRUCT_PHASES if name in RECONSTRUCT
+                    else [p for p in PHASES if p != "check"] if "--no-check" in extra else PHASES)
         times, cals[shape], samples = measure_rounds(exe, paths, extra=extra, expected=expected)
         if is_json:
             times = [{"serialise": ps["serialise"]} for ps in times]

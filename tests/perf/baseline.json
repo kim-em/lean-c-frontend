@@ -359,6 +359,13 @@
     "jumps [json]": {
       "serialise": 0.5274442179757685
     },
+    "knr-wide-definitions": {
+      "elaborate": 18.941029075367204,
+      "lex": 5.461165121598845,
+      "parse": 8.018597540612546,
+      "preprocess": 8.137949975921021,
+      "serialise": 0.08849777269443776
+    },
     "late-definition": {
       "check": 6.287001097780914,
       "elaborate": 42.056104446012704,
