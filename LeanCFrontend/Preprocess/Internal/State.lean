@@ -313,6 +313,8 @@ structure Cold (ω : Type) where
   counter : Nat := 0
   once : HashSet String := {}
   guards : HashMap String String := {}
+  /-- The files read (`readFileCached`): none for a failed read, which is
+  not an answer to whether the file exists (`fileExists`). -/
   contents : HashMap String (Option ByteArray) := {}
   realPaths : HashMap String String := {}
   poisoned : HashSet String := {}

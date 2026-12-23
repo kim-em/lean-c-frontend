@@ -674,9 +674,13 @@ def readFileCached (path : String) : PPM ω (Option ByteArray) := do
   modify fun st => { st with cold.contents := st.contents.insert path r }
   return r
 
+/-- Whether there is a regular file `path` (`Host.fileExists`). A file read
+already exists; a failed read is no answer, since a file that exists but
+cannot be read fails it too (#595): the host is asked, so that a file
+answers the same before and after a read of it (`__has_embed`). -/
 def fileExists (path : String) : PPM ω Bool := do
   let st ← get
-  if let some r := st.contents.get? path then return r.isSome
+  if let some (some _) := st.contents.get? path then return true
   st.host.fileExists path
 
 def realKey (path : String) : PPM ω String := do
@@ -1537,7 +1541,11 @@ partial def builtinCore (m : Macro) (t : Tok) : PPM ω (Option Tok) := do
     if m.builtin != .hasEmbed && !rest.isEmpty then
       err "cpp.has-operator" s!"missing ')' after \"{t.text}\" operand" (some rest[0]!)
       return some (mkTok .number "0" t)
-    let found ← findInclude t.text name quoted (m.builtin == .hasIncludeNext)
+    -- In the main file, `__has_include_next` is `__has_include`, as
+    -- `#include_next` is `#include` there (#594); GCC does not warn for the
+    -- operator.
+    let inMain := ((← get).files.back?.map (·.kind == .main)).getD false
+    let found ← findInclude t.text name quoted (m.builtin == .hasIncludeNext && !inMain)
     if m.builtin == .hasEmbed then
       let v ← match found with
         | none => pure 0

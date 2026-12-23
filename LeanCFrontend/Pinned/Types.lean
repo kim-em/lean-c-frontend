@@ -39,8 +39,9 @@ inductive FileQuery where
   `#import`, `#embed`, `__has_include`, `__has_include_next`, `__has_embed`
   or `#pragma GCC dependency`): an absolute name is looked for as it is;
   otherwise, with `quoted`, first in `dir` (the directory of the including
-  file, with its final `/`; none for `#include_next` and for an angled
-  name), then in the search list from its entry `start`
+  file, with its final `/`; none for an angled name, and for
+  `#include_next` and `__has_include_next` except in the main file, where
+  they are `#include` and `__has_include`), then in the search list from its entry `start`
   (`includeCandidates`). `found` is the path of the first that exists. -/
   | find (op name : String) (quoted : Bool) (dir : Option String) (start : Nat)
       (found : Option String)
