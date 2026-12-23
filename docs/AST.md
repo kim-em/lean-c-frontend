@@ -3101,11 +3101,34 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     with side effects (#458): a comma expression whose left operand has
     side effects (`*(char *)(p + (i++, 0))`, `*(char *)(p + (f (), i))`,
     `*(char *)&q[(i++, 0)]`, `*(char *)((char *)(p + (i++, 0)) + 1)`;
-    `*(short *)(p + (i++, 0))` is 2), an assignment of an integer constant
-    expression (`p + (i = 0)`, not `p + (i = j)`) and a conditional
-    expression whose condition has side effects and whose arms are the same
-    constant (`p + (i++ ? 0 : 0)`, `p + ((int){0} ? 0 : 0)`), converted or
-    not, or when it is a comma
+    `*(short *)(p + (i++, 0))` is 2) and a conditional expression whose
+    condition has side effects and whose arms are the same constant (`p +
+    (i++ ? 0 : 0)`, `p + ((int){0} ? 0 : 0)`), converted or not, in any
+    type; an assignment of an integer constant expression (`p + (i = 0)`,
+    not `p + (i = j)`), a mask with 0 (`p + (i++ & 0)`, `p + ((int){0} &
+    0)`) and a product by 0 according to the types of their operands and
+    the conversions above them (C17 6.3.1.8, 6.5.10; #555; GCC 14 and 15,
+    on both targets), as GCC converts the offset to the unsigned type as
+    wide as a pointer and multiplies it by the size of the target, folding
+    as it goes: the assignment and the mask are moved out by a conversion
+    that changes their type (a cast, a promotion or that one), not by one
+    to `_Bool` (`p + (_Bool)(i = 0)` is 8), and are kept where the offset
+    already has that type and so does the operand of `&` (`p + (ul = 0)`,
+    `p + ((unsigned long){0} & 0)`, `p + (sizeof (vla) & 0)` are 8, 2 for
+    a `short *`, where `p + ((long){0} & 0)`, `p + (l = 0)`, `p +
+    ((int){0} & 0UL)`, `p + (long)((unsigned long){0} & 0)` are 1), but
+    refused beside another addition, which GCC merges with them, moving
+    them out or not (`p + (ul = 0) + 1` is 1, `p + (ul = 0) - 1` 8), and
+    under a cast to their own type, where GCC tells `size_t` from
+    `unsigned long`; the product is moved out by a conversion to a
+    narrower type or to `_Bool` (`p + (char)((int){0} * 0)`), or by the
+    multiplication when it is in a type at least as wide as a pointer (`p
+    + (l++ * 0)`, `p + ((int){0} * 0UL)` are 1, `p + i++ * 0` and `p +
+    (unsigned long)((int){0} * 0)` 8); arithmetic over these is followed
+    for `|`, `~` and `&&`, and for products, quotients, shifts and
+    negations in a type narrower than a pointer, not converted (`p +
+    ((int){0} & 0) * 2` is 8, `p + ((long){0} & 0) * 2` 1, refused); or
+    when it is a comma
     expression whose left operand has side effects (`*(char *)&(i++,
     q)[0] + 1`) or a compound assignment whose offset has any (#541:
     `*(char *)(p += (i = 0))`, `*(char *)(p -= i++)`, `*(char *)(p +=
@@ -3125,11 +3148,13 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     0)) + 1)[1]`, `*(char *)&((p + (i = 0)) + 1)[1]`, `*(char *)&((i++,
     p) + 1)[0]`; Codex review); an offset whose only side effects are a
     compound literal's or `sizeof` of a variable length array's is not
-    moved out but for a comma expression, such a conditional, and `l & 0`
-    with `l` a compound literal read (`p + ((int){0} & 0)` is 1; `p +
-    sizeof (vla)`, `p + ((int){0} + 1)`, `p + ((int){0} == 0)` are 8, and
-    other `&` of them are refused: `p + (sizeof (vla) & 0)` is 8, `p +
-    ((sizeof (vla) & 0) + 1)` 1); side effects as GCC counts them here: not a call of a
+    moved out but for a comma expression, such a conditional, and the
+    masks and products above, whose dependence on the type is the same
+    (`p + ((int){0} & 0)` is 1 and `p + ((unsigned long){0} & 0)` 8; `p +
+    sizeof (vla)`, `p + ((int){0} + 1)`, `p + ((int){0} == 0)` and `p +
+    ((int){0} & 1)` are 8, and other arithmetic of the masks is refused:
+    `p + ((sizeof (vla) & 0) + 1)` is 1, `p + (0 & (__int128){0})` 1, `p +
+    (0 & (int){0})` 8); side effects as GCC counts them here: not a call of a
     function declared `pure` or `const`, nor a statement expression
     that is only an expression without one (`(({ 0; }), p)` is 8; not
     `({ static int s; 0; })`, above), and a store to a bit-field is not
@@ -3201,7 +3226,7 @@ and such a conversion without a cast, are `unsupported.transparent-union`
   4 for an aligned `int` typedef `I16 j`, and `i + j` 16 for `int i`),
   when the readings give different values, or an offset has side effects
   under an operator GCC folds them through in ways the frontend does not
-  follow (`p + ((i++, 0) + 1)` and `p + (i++ & 0)` are 1, `p + (1 + (i++,
+  follow (`p + ((i++, 0) + 1)` and `p + ((i = 0) + 0)` are 1, `p + (1 + (i++,
   0))` and `p + (i++ & 1)` are 8; #458); and for a call of a function
   declared with an aligned result type, whose alignment the function type
   does not keep, through a typedef name of function type (`F f;`) or
