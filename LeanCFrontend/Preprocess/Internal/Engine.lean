@@ -801,6 +801,25 @@ def lineStep (st : St ω) : Option Tok × St ω :=
     (some (withPending pend t), st)
   else (none, st)
 
+/-- The physical line of `f` that its presumed includer goes on at, once a
+directive that enters a file (`marker`: a line marker with flag 1;
+otherwise an `#include`) has been read, as GCC counts it (#568): the line
+after the directive, except when the directive is the file's last logical
+line. Then an `#include` without a final new-line (once splices are
+removed) goes on at the line after the directive's last line, as if the
+new-line were there; a line marker goes on where the end of the file does
+(`Src.lastLine`): at the first line of the last logical line (the marker's,
+or that of a block comment's end), or at the line after it when it has a
+splice or ends in CR LF. -/
+def returnLine (f : FileState) (marker : Bool) : Nat :=
+  let b := f.src.buf
+  if f.lp.pos < b.size then f.lp.line
+  else if marker then
+    let (first, last) := f.src.lastLine
+    if first < f.lp.line then last else f.lp.line
+  else if b.size > 0 && rawAt b (b.size - 1) != 10 then f.lp.line + 1
+  else f.lp.line
+
 mutual
 
 /-- The next token without macro replacement: from the innermost context,
@@ -2017,15 +2036,18 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
     | some (true, _) => some <$> internName "<stdin>"
     | some (false, _) => pure (((← get).includers.back?.map (·.fid)).orElse fun _ => fid?)
     | none => pure fid?
-  -- Flag 1 enters a presumed file included from the line after the marker;
-  -- flag 2 returns to the presumed includer, and is ignored, as GCC does,
-  -- unless it names that includer's file (#538: GCC goes on in the file it
-  -- was in, a system header's warning aside).
+  -- Flag 1 enters a presumed file included from the line after the marker
+  -- or, when the marker is the file's last logical line, from the line the
+  -- end of the file goes on at (`returnLine`, #568); flag 2 returns to the
+  -- presumed includer, and is ignored, as GCC does, unless it names that
+  -- includer's file (#538: GCC goes on in the file it was in, a system
+  -- header's warning aside).
   if let some (enter, ft) := enters then
     let st ← get
     let f := st.files.back!
     if enter then
-      let i : Includer := { fid := f.fid, sys := f.sys, line := (Int.ofNat f.lp.line + f.delta).toNat }
+      let i : Includer := { fid := f.fid, sys := f.sys,
+                            line := (Int.ofNat (returnLine f true) + f.delta).toNat }
       pushIncluder i
     else if (st.includers.back?.map (·.fid)) == fid? then
       modify fun st => { st with cold.includers := st.includers.pop }
@@ -2319,7 +2341,8 @@ partial def pushFile (path key : String) (bytes : ByteArray) (sys : Bool) (idx :
   if let some i := includer then
     pushIncluder i
   else if let some g := st.files.back? then
-    let i : Includer := { fid := g.fid, sys := g.sys, line := (Int.ofNat g.lp.line + g.delta).toNat }
+    let i : Includer := { fid := g.fid, sys := g.sys,
+                          line := (Int.ofNat (returnLine g false) + g.delta).toNat }
     pushIncluder i
   modify fun st => { st with files := st.files.push f, line := #[], lineIdx := 0,
                              w := st.w.enter st.names fid sys, tr.nextInst := inst + 1,

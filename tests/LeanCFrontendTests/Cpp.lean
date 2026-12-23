@@ -544,6 +544,143 @@ def builtins : List TestCase := [
     "__INCLUDE_LEVEL__\n" "1 0 4294967295"
     (s := { files := [("iq.h", "__INCLUDE_LEVEL__\n# 1 \"<command-line>\" 2\n__INCLUDE_LEVEL__\n")],
             preIncludes := #["iq.h"] }),
+  -- An included file whose last logical line is a line marker with flag 1
+  -- returns to the line its end goes on at, as GCC 14 and 15 count it
+  -- (#568): the marker's line, or the line after it when it has a splice or
+  -- ends in CR LF; an `#include` that is the last line without a final
+  -- new-line returns to the line after it, as one with the new-line does.
+  located "line marker: an include whose last line is a line marker with flag 1"
+    "#include \"g1.h\"\nint m;\n"
+    [("x", "g1.h", 1, false), ("m", "g1.h", 2, false)]
+    (s := { files := [("g1.h", "int x;\n# 90 \"generated.h\" 1\n")] }),
+  located "line marker: an include whose last line is a line marker with flag 1, without a new-line"
+    "#include \"g2.h\"\nint m;\n"
+    [("x", "g2.h", 1, false), ("m", "g2.h", 2, false)]
+    (s := { files := [("g2.h", "int x;\n# 90 \"generated.h\" 1")] }),
+  located "line marker: an include whose last line is a line marker with flag 1 and a // comment"
+    "#include \"g3.h\"\nint m;\n"
+    [("x", "g3.h", 1, false), ("m", "g3.h", 2, false)]
+    (s := { files := [("g3.h", "int x;\n# 90 \"generated.h\" 1 // c\n")] }),
+  located "line marker: an include whose last line is a line marker with flag 1 and a block comment"
+    "#include \"g4.h\"\nint m;\n"
+    [("x", "g4.h", 1, false), ("m", "g4.h", 2, false)]
+    (s := { files := [("g4.h", "int x;\n# 90 \"generated.h\" 1 /* c */\n")] }),
+  located "line marker: an include whose line marker with flag 1 starts a block comment that ends the file"
+    "#include \"g5.h\"\nint m;\n"
+    [("x", "g5.h", 1, false), ("m", "g5.h", 3, false)]
+    (s := { files := [("g5.h", "int x;\n# 90 \"generated.h\" 1 /* c\n d */\n")] }),
+  located "line marker: an include that is only a line marker with flag 1"
+    "#include \"g6.h\"\nint m;\n"
+    [("m", "g6.h", 1, false)]
+    (s := { files := [("g6.h", "# 90 \"generated.h\" 1\n")] }),
+  located "line marker: an include whose last line is a line marker with flags 1 and 3"
+    "#include \"g7.h\"\nint m;\n"
+    [("x", "g7.h", 1, false), ("m", "g7.h", 2, false)]
+    (s := { files := [("g7.h", "int x;\n# 90 \"generated.h\" 1 3\n")] }),
+  located "line marker: an include whose last line is a line marker with flag 1 after #line"
+    "#include \"g8.h\"\nint m;\n"
+    [("x", "g8.h", 30, false), ("m", "g8.h", 31, false)]
+    (s := { files := [("g8.h", "#line 30\nint x;\n# 90 \"generated.h\" 1\n")] }),
+  located "line marker: an include whose last line is a line marker with flag 1 after another"
+    "#include \"g9.h\"\nint m;\n"
+    [("a", "p1.h", 79, false), ("m", "p1.h", 80, false)]
+    (s := { files := [("g9.h", "# 79 \"p1.h\" 1\nint a;\n# 50 \"p2.h\" 1\n")] }),
+  located "line marker: an include that is two line markers with flag 1"
+    "#include \"ga.h\"\nint m;\n"
+    [("m", "p1.h", 79, false)]
+    (s := { files := [("ga.h", "# 79 \"p1.h\" 1\n# 50 \"p2.h\" 1\n")] }),
+  located "line marker: an include whose last line is a line marker with flag 1 after a return past the includer"
+    "#include \"gb.h\"\nint m;\n"
+    [("x", "gb.h", 1, false), ("y", "main.c", 40, false), ("m", "main.c", 41, false)]
+    (s := { files := [("gb.h", "int x;\n# 40 \"main.c\" 2\nint y;\n# 9 \"generated.h\" 1\n")] }),
+  located "line marker: a nested include whose last line is a line marker with flag 1"
+    "#include \"gc.h\"\nint m;\n"
+    [("c", "gc.h", 1, false), ("x", "gd.h", 1, false), ("k", "gd.h", 2, false), ("m", "gc.h", 3, false)]
+    (s := { files := [("gc.h", "int c;\n#include \"gd.h\"\nint k;\n"), ("gd.h", "int x;\n# 90 \"generated.h\" 1\n")] }),
+  located "line marker: a line marker with flag 1 that ends a spliced last line"
+    "#include \"ge.h\"\nint m;\n"
+    [("x", "ge.h", 1, false), ("m", "ge.h", 4, false)]
+    (s := { files := [("ge.h", "int x;\n# 90 \"generated.h\" 1 \\\n")] }),
+  located "line marker: a spliced line marker with flag 1 without a new-line"
+    "#include \"gf.h\"\nint m;\n"
+    [("x", "gf.h", 1, false), ("m", "gf.h", 4, false)]
+    (s := { files := [("gf.h", "int x;\n# 90 \"generated.h\" \\\n1")] }),
+  located "line marker: a line marker with flag 1 without a new-line, in CR LF"
+    "#include \"gg.h\"\nint m;\n"
+    [("x", "gg.h", 1, false), ("m", "gg.h", 2, false)]
+    (s := { files := [("gg.h", "int x;\r\n# 90 \"generated.h\" 1")] }),
+  located "line marker: a line marker with flag 1 followed by a line of splices only"
+    "#include \"gh.h\"\nint m;\n"
+    [("x", "gh.h", 1, false), ("m", "gh.h", 3, false)]
+    (s := { files := [("gh.h", "int x;\n# 90 \"generated.h\" 1\n\\\n")] }),
+  located "line marker: a line marker with flag 1 followed by a blank last line"
+    "#include \"gi.h\"\nint m;\n"
+    [("x", "gi.h", 1, false), ("m", "gi.h", 3, false)]
+    (s := { files := [("gi.h", "int x;\n# 90 \"generated.h\" 1\n\n")] }),
+  located "line marker: a last line marker with flag 1, in CR LF"
+    "#include \"gj.h\"\nint m;\n"
+    [("x", "gj.h", 1, false), ("m", "gj.h", 3, false)]
+    (s := { files := [("gj.h", "int x;\r\n# 90 \"generated.h\" 1\r\n")] }),
+  located "line marker: a spliced last line marker with flag 1"
+    "#include \"gk.h\"\nint m;\n"
+    [("x", "gk.h", 1, false), ("m", "gk.h", 4, false)]
+    (s := { files := [("gk.h", "int x;\n# 90 \"generated.h\" \\\n1\n")] }),
+  located "line marker: a line marker with flag 1 followed by an #include as the last line"
+    "#include \"gl.h\"\nint m;\n"
+    [("x", "gl.h", 1, false), ("y", "gm.h", 1, false), ("m", "gl.h", 3, false)]
+    (s := { files := [("gl.h", "int x;\n# 90 \"generated.h\" 1\n#include \"gm.h\"\n"), ("gm.h", "int y;\n")] }),
+  located "line marker: a line marker with flag 1 followed by an #include without a new-line"
+    "#include \"gn.h\"\nint m;\n"
+    [("x", "gn.h", 1, false), ("y", "go.h", 1, false), ("m", "gn.h", 3, false)]
+    (s := { files := [("gn.h", "int x;\n# 90 \"generated.h\" 1\n#include \"go.h\""), ("go.h", "int y;\n")] }),
+  located "line marker: a line marker with flag 1 followed by #line as the last line"
+    "#include \"gp.h\"\nint m;\n"
+    [("x", "generated.h", 9, false), ("m", "gp.h", 2, false)]
+    (s := { files := [("gp.h", "# 9 \"generated.h\" 1\nint x;\n#line 90\n")] }),
+  located "line marker: a last line marker with flag 1 in an -include file"
+    "int m;\n"
+    [("x", "gq.h", 1, false), ("m", "gq.h", 2, false)]
+    (s := { files := [("gq.h", "int x;\n# 90 \"generated.h\" 1\n")], preIncludes := #["gq.h"] }),
+  located "line marker: an #include without a new-line after a return past the includer"
+    "#include \"h1.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 76, false)]
+    (s := { files := [("h1.h", "# 75 \"main.c\" 2\n#include \"h2.h\""), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include with a new-line after a return past the includer"
+    "#include \"h3.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 76, false)]
+    (s := { files := [("h3.h", "# 75 \"main.c\" 2\n#include \"h2.h\"\n"), ("h2.h", "int y;\n")] }),
+  located "line marker: a spliced #include without a new-line after a return past the includer"
+    "#include \"h4.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 77, false)]
+    (s := { files := [("h4.h", "# 75 \"main.c\" 2\n#include \\\n\"h2.h\""), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include ending in a splice after a return past the includer"
+    "#include \"h5.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 77, false)]
+    (s := { files := [("h5.h", "# 75 \"main.c\" 2\n#include \"h2.h\" \\\n"), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include ending in a backslash after a return past the includer"
+    "#include \"h6.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 76, false)] ["cpp.extra-tokens"]
+    (s := { files := [("h6.h", "# 75 \"main.c\" 2\n#include \"h2.h\" \\"), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include and a block comment without a new-line after a return past the includer"
+    "#include \"h7.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 77, false)]
+    (s := { files := [("h7.h", "# 75 \"main.c\" 2\n#include \"h2.h\" /* c\n d */"), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include ending in CR after a return past the includer"
+    "#include \"h8.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 76, false)]
+    (s := { files := [("h8.h", "# 75 \"main.c\" 2\n#include \"h2.h\"\r"), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include without a new-line, in CR LF, after a return past the includer"
+    "#include \"h9.h\"\nint m;\n"
+    [("y", "h2.h", 1, false), ("m", "main.c", 76, false)]
+    (s := { files := [("h9.h", "# 75 \"main.c\" 2\r\n#include \"h2.h\""), ("h2.h", "int y;\n")] }),
+  located "line marker: an #include without a new-line of a file ending in a line marker with flag 1"
+    "#include \"ha.h\"\nint m;\n"
+    [("y", "hb.h", 1, false), ("m", "main.c", 76, false)]
+    (s := { files := [("ha.h", "# 75 \"main.c\" 2\n#include \"hb.h\""), ("hb.h", "int y;\n# 5 \"generated.h\" 1\n")] }),
+  custom "#include without a new-line: the return to its includer's line after it"
+    "#include \"hc.h\"\n" (fun r =>
+      if (r.text.splitOn "# 3 \"hc.h\" 2\n").length == 2 then none else some r.text)
+    (s := { files := [("hc.h", "int o;\n#include \"h2.h\""), ("h2.h", "int y;\n")] }),
   pp "__COUNTER__" "__COUNTER__ __COUNTER__ __COUNTER__" "0 1 2",
   pp "__INCLUDE_LEVEL__ and __BASE_FILE__" "__INCLUDE_LEVEL__\n#include \"a.h\""
     "0 1 \"main.c\" \"a.h\"" { files := [("a.h", "__INCLUDE_LEVEL__ __BASE_FILE__ __FILE__\n")] },

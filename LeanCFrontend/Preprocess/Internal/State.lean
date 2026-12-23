@@ -260,10 +260,11 @@ structure FileState where
 /-- A presumed file that the text is presumed to be included from, and so
 returns to (#538): GCC keeps one chain of these, which an `#include` and a
 line marker with flag 1 extend (with the includer's presumed file, at the
-line after the directive), a line marker with flag 2 shortens (only when it
-names the file at the end of the chain), and the end of an included file
-shortens too, resuming the includer at the end of the chain, wherever line
-markers have left it. -/
+line after the directive, or, for a directive that is the file's last
+logical line, where GCC goes on there, `returnLine`, #568), a line marker
+with flag 2 shortens (only when it names the file at the end of the
+chain), and the end of an included file shortens too, resuming the
+includer at the end of the chain, wherever line markers have left it. -/
 structure Includer where
   fid : Nat
   sys : Bool

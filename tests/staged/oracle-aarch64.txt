@@ -133,6 +133,7 @@
 # lean-cfront of issue-555 (#555), Codex review tests
 # lean-cfront of issue-555: tests/interp/progs/alignof_redecl_pointer_oldstyle.c initialises the pointer it reads (an indeterminate read under tests/interp)
 # tests/interp/progs/alignof_call_result_redecl.c re-recorded with main's binary at 777a9b98: f3's and f6's values pass through an int local (GCC 15 for AArch64 has an internal compiler error on an over-aligned variadic argument)
+# issue-568 branch binary: tests/elab/warn/cpp-line-marker-last-line.c added (#568)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1590,6 +1591,8 @@ tests/elab/warn/cpp-if-unsigned.c 0b0d88a04fe915966b9ae68384ba30328730c33b20cb23
 tests/elab/warn/cpp-if-unsigned.c@-std=gnu17,--erase-enums 0b0d88a04fe915966b9ae68384ba30328730c33b20cb233068924d27e9dee118
 tests/elab/warn/cpp-line-escape-out-of-range.c e425336dd1b49f0ac35beea41e8abe0ebb906bf5ad8c1e58a905a0e7119503e4
 tests/elab/warn/cpp-line-escape-out-of-range.c@-std=gnu17,--erase-enums e425336dd1b49f0ac35beea41e8abe0ebb906bf5ad8c1e58a905a0e7119503e4
+tests/elab/warn/cpp-line-marker-last-line.c 4b00b59770b7e85dd022646868405255b60c16751096dff605f7679233be809d
+tests/elab/warn/cpp-line-marker-last-line.c@-std=gnu17,--erase-enums 4b00b59770b7e85dd022646868405255b60c16751096dff605f7679233be809d
 tests/elab/warn/cpp-line-marker-macro-name.c 8e406e4f3609790f328b7ac8b8939261dcb7e64f00ddbdc827fd9b1e0d440543
 tests/elab/warn/cpp-line-marker-macro-name.c@-std=gnu17,--erase-enums 8e406e4f3609790f328b7ac8b8939261dcb7e64f00ddbdc827fd9b1e0d440543
 tests/elab/warn/cpp-line-marker-nesting.c 13a624d42b0e348fa4c593eeb935085467e3c2cd004978df9983d16bc3aa9612
