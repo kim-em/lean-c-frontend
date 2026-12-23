@@ -769,17 +769,11 @@ structure StateInits where
   inConstexprInit : Bool := false
   deriving Inhabited
 
-/-- The state of elaboration. The fields changed while most declarations and
-expressions are elaborated are its own; the others are in the parent
-structures, so that each change of the state copies fewer fields (#539). -/
-structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
+/-- The parts of the elaboration `State` that are the program's tables: its
+types, objects, functions, strings and symbols. -/
+structure StateTables where
   composites : Array Composite := #[]
   enums : Array EnumInfo := #[]
-  /-- Innermost last; index 0 is file scope. -/
-  scopes : Array Scope := #[{ kind := .file }]
-  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
-  ordinary : ScopedMap OrdBinding := {}
-  tags : ScopedMap TagBinding := {}
   globals : Array GlobalVar := #[]
   functions : Array TypedSource.FunctionDecl := #[]
   strings : Array StringData := #[]
@@ -804,8 +798,16 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   `State.discarding` may erase, so that it need not go through every name
   of the translation unit (#408); `none` outside every such operand. -/
   linkedObjects : Option (Array String) := none
-  diags : Array Diagnostic := #[]
-  errors : Nat := 0
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` about scopes and bindings, and the
+declaration being elaborated. -/
+structure StateScopes where
+  /-- Innermost last; index 0 is file scope. -/
+  scopes : Array Scope := #[{ kind := .file }]
+  /-- The bindings of ordinary identifiers and of tags in the open scopes. -/
+  ordinary : ScopedMap OrdBinding := {}
+  tags : ScopedMap TagBinding := {}
   /-- The generated names (issue #405): for each role (the base of the
   name, `x`, `__compound_literal`, `__vla_bound`, and whether it is in
   code checked but not evaluated, `sourceDepth`), the next number of the
@@ -832,13 +834,20 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   `sN`, `freshLocalSlot`, `freshOwned`), and what it makes goes to
   `sourceOnly`. -/
   sourceDepth : Nat := 0
-  /-- Whether the statement expression about to be elaborated is an `asm`
-  output or memory operand (through parentheses), whose lvalue GCC takes
-  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
-  asmStmtExprOperand : Bool := false
-  /-- What `typedOnly` kept of the expressions it typed
-  (`TypedSource.Program.sourceOnly`). -/
-  sourceOnly : TypedSource.SourceOnly := {}
+  /-- What the declarations' scopes and provenance come from
+  (`DeclScopes`, `declaredAt`). -/
+  declScopes : DeclScopes := {}
+  /-- The entities declared `deprecated` (#473). -/
+  deprecations : Deprecations := {}
+  /-- The name, position and deprecation (`noteDeclaration`) of the
+  ordinary declaration being elaborated, until it binds the name
+  (`bindOrdinaryIn`) or ends. -/
+  pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` used in function bodies and the
+declarations in them. -/
+structure StateBody where
   /-- Per function (by index), what its declarations so far say
   (`FunAux`). -/
   funAux : Std.HashMap Nat FunAux := {}
@@ -846,8 +855,6 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   `__builtin_va_arg_pack_len`, with the first use: each must end up an
   inline definition only (`finish`). -/
   vaArgPackUses : Array (String × String × SrcPos) := #[]
-  /-- The function definition being elaborated, if any. -/
-  fn : Option FnCtx := none
   /-- The values of the `constexpr` objects with static storage, by
   reference key (`linkKey`) (C23 6.7.1); they are named constants in
   constant expressions (6.6). -/
@@ -882,6 +889,33 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   of the entities with external linkage become `usedExternals`
   (`resolveSymbols`). -/
   extUses : Std.HashSet String := {}
+  /-- The automatic objects of the current function, by unique name, that
+  could not have been declared `register` because the source takes their
+  address (`LocalVar.notRegisterable`, `noteAddress`). Kept by every
+  rollback of work that is checked but not evaluated
+  (`State.withDiagnosticsOf`): an address taken in an unevaluated operand
+  is taken all the same (C17 6.5.3.2p1 holds there too). -/
+  addrTaken : Std.HashSet String := {}
+  /-- While a static initialiser of a structure with a flexible array
+  member is resolved (`elabStaticInit`): the structure's composite and its
+  members with that member as an array long enough for any initialiser.
+  Only the initialiser's own traversal (`aggKind`) sees them; expressions
+  inside it are elaborated without them (`withoutInitFlex`), so that they
+  see the member's declared, incomplete type. -/
+  initFlex : Option (Nat × Array Member) := none
+  /-- In a static initialiser, which has no automatic objects: a
+  block-scope static of variably modified type is referred to as the global
+  it is lifted to, without the bounds of its declared type
+  (`FnCtx.staticViews`). Only its address can be used there. -/
+  inStaticInit : Bool := false
+  deriving Inhabited
+
+/-- The parts of the elaboration `State` that the typed tree keeps beside the
+program: what was written and what typing dropped. -/
+structure StateTyped where
+  /-- What `typedOnly` kept of the expressions it typed
+  (`TypedSource.Program.sourceOnly`). -/
+  sourceOnly : TypedSource.SourceOnly := {}
   /-- The operands of `typeof` typed so far that are not evaluated, in
   source order (`TypedSource.FunctionBody.typeofOperands`,
   `TypedSource.Program.typeofOperands`): each entry is reserved before its
@@ -905,46 +939,37 @@ structure State extends StateConfig, StateLinkage, StateDecls, StateInits where
   the parameter being elaborated (`funParams`, `ParamInfo.stars`), which a
   definition's own parameters may not have anywhere (6.7.6.2p4). -/
   starUses : Array SrcPos := #[]
+  /-- Whether the statement expression about to be elaborated is an `asm`
+  output or memory operand (through parentheses), whose lvalue GCC takes
+  as the operand even when it is qualified (`Elab.stmtExprKeepsLvalue`). -/
+  asmStmtExprOperand : Bool := false
   /-- In the type name of a `sizeof` or `_Alignof` at file scope, whose
   variably modified types are allowed when their bounds are not evaluated:
   `sizeof (int (*)[n])` (C11 6.7.6.2p2 constrains identifiers only). -/
   vmTypeName : Bool := false
-  /-- In a static initialiser, which has no automatic objects: a
-  block-scope static of variably modified type is referred to as the global
-  it is lifted to, without the bounds of its declared type
-  (`FnCtx.staticViews`). Only its address can be used there. -/
-  inStaticInit : Bool := false
-  /-- While a static initialiser of a structure with a flexible array
-  member is resolved (`elabStaticInit`): the structure's composite and its
-  members with that member as an array long enough for any initialiser.
-  Only the initialiser's own traversal (`aggKind`) sees them; expressions
-  inside it are elaborated without them (`withoutInitFlex`), so that they
-  see the member's declared, incomplete type. -/
-  initFlex : Option (Nat × Array Member) := none
-  /-- The automatic objects of the current function, by unique name, that
-  could not have been declared `register` because the source takes their
-  address (`LocalVar.notRegisterable`, `noteAddress`). Kept by every
-  rollback of work that is checked but not evaluated
-  (`State.withDiagnosticsOf`): an address taken in an unevaluated operand
-  is taken all the same (C17 6.5.3.2p1 holds there too). -/
-  addrTaken : Std.HashSet String := {}
   /-- The prototype scopes open, innermost first (`ProtoParams`). -/
   protoParams : List ProtoParams := []
+  deriving Inhabited
+
+/-- The state of elaboration. Its fields are in parent structures, 25
+fields at most each, so that each change of the state copies few
+fields (#539). Where the compiler cannot update a structure in place (a
+change written where its fields are read before it), it increments and
+decrements the reference count of each of its fields, so this keeps the
+code of each change small too: with 44 fields of its own, the state's
+changes were most of the code of the hot elaboration functions (ledger 72). -/
+structure State extends StateConfig, StateLinkage, StateDecls, StateInits, StateTables, StateScopes,
+    StateBody, StateTyped where
+  diags : Array Diagnostic := #[]
+  errors : Nat := 0
+  /-- The function definition being elaborated, if any. -/
+  fn : Option FnCtx := none
   /-- The nodes of types decided variably modified or not (`isVMM`). -/
   nonVM : TypeMemo.Cache TypeMemo.vmDag := TypeMemo.Cache.empty _
   /-- The array types formed by declarators, with their `chainInfo`
   (`TypeMemo.ChainMemo`, `recordArray`), for `typeLayout` and
   `checkRestrict` (issue #239). -/
   chains : Squash TypeMemo.ChainMemo := Squash.mk .empty
-  /-- What the declarations' scopes and provenance come from
-  (`DeclScopes`, `declaredAt`). -/
-  declScopes : DeclScopes := {}
-  /-- The entities declared `deprecated` (#473). -/
-  deprecations : Deprecations := {}
-  /-- The name, position and deprecation (`noteDeclaration`) of the
-  ordinary declaration being elaborated, until it binds the name
-  (`bindOrdinaryIn`) or ends. -/
-  pendingDeprecation : Option (String × SrcPos × Option (Option String)) := none
   deriving Inhabited
 
 /-! Setters of single fields of the state, not inlined: an update of one
