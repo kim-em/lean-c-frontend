@@ -307,7 +307,9 @@ Not yet complete, and what remains for each:
   excluded Valkey files;
   and the performance targets do not yet pass in CI
   reliably (Testing 11; *Notes for consumers*, Performance): the
-  `sqlite3.c` budget passes (1.11 s and 237 MB on the last CI run), the
+  `sqlite3.c` budget is in calibration units since decision 92 (15.75
+  units, 2 s on the median CI runner; 2.36 s, 15.5 units and 402 MB on
+  the last nightly run, on an AMD EPYC 7763), the
   baseline comparison now uses a baseline per runner type, but
   the doubling check failed now and then on single shapes (the checker on
   `declarations`, 2.51 per doubling, on one run; the JSON encoder on

@@ -1385,8 +1385,9 @@ for this repository go under `tests/` (Apache-2.0).
     `<stdatomic.h>` before milestone 9, and `<complex.h>` (and the complex
     half of `<tgmath.h>`) before milestone 14.
 11. **Performance and scaling.**
-    - Elaborating `sqlite3.c` takes under 2 seconds and under 1 GB of RAM
-      on a CI runner in the nightly workflow.
+    - Elaborating `sqlite3.c` takes under 2 seconds on a typical CI
+      runner, measured in calibration units (decision 92), and under 1 GB
+      of RAM, in the nightly workflow.
     - Measure and record lexing, parsing, elaboration, checking and
       serialisation separately, on inputs of doubling size (including deep
       typedef shadowing and large sparse initialisers). Fail the nightly

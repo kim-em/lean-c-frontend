@@ -165,18 +165,21 @@ elif fetch sqlite-amalgamation-3470200.zip https://www.sqlite.org/2024/sqlite-am
       [ $sok = 1 ] && echo "ok SQLite: the smoke query ($nl lines) agrees with the reference"
     fi
   fi
-  # PLAN.md, Testing 11: under 2 seconds and 1 GB (here including
-  # probing the host compiler and preprocessing). Not when hashing for
-  # the staged oracle.
+  # PLAN.md, Testing 11: under 2 seconds on a typical CI runner and 1 GB
+  # (here including probing the host compiler and preprocessing). The time
+  # is in calibration units (decision 92): 15.75 units are 2 s on the
+  # median CI runner, whose calibration takes 127 ms (the derivation is in
+  # tests/perf/budget.py, MEDIAN_CALIBRATION_MS). Not when hashing for the
+  # staged oracle.
   if [ -z "${STAGED_HASHES:-}" ]; then
     echo -n "sqlite3.c budget: "
-    python3 -I "$ROOT/tests/perf/budget.py" 2 1024 \
+    python3 -I "$ROOT/tests/perf/budget.py" --units="$BIN" 15.75 1024 \
       "$BIN" -std=gnu17 -w "$d/sqlite3.c" || fail=1
     # The same, writing the JSON encoding (48 MB). This budget is ours, not
     # PLAN.md's: about 1.3 times the summary run's time on CI runners, with
-    # headroom for the slower ones.
+    # headroom; 23.6 units are 3 s on the median runner.
     echo -n "sqlite3.c budget with --emit=json: "
-    python3 -I "$ROOT/tests/perf/budget.py" 3 1024 \
+    python3 -I "$ROOT/tests/perf/budget.py" --units="$BIN" 23.6 1024 \
       "$BIN" -std=gnu17 -w --emit=json -o "$work/sqlite3.json" "$d/sqlite3.c" || fail=1
     # Under the profile that rejects atomics (#330), with both
     # preprocessors: __has_extension(c_atomic) is 0, so SQLite takes its
