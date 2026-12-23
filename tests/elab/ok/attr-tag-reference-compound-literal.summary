@@ -1,0 +1,15 @@
+composite #1 struct T: incomplete
+composite #2 struct U: incomplete
+composite #3 union V: incomplete
+composite #4 struct W: incomplete
+enum #0 E: compatible type unsigned int
+  E0 = 0
+enum #1 <anonymous>: compatible type unsigned int
+  K = 4
+object p: struct T *, external linkage, tentative definition, align 8
+object q: union V *, external linkage, tentative definition, align 8
+object r: enum E *, external linkage, tentative definition, align 8
+object s: struct W *, external linkage, tentative definition, align 8
+object k: int, external linkage, definition, align 4
+  data: int4 4
+function f: void (void), external linkage, external definition
