@@ -1312,7 +1312,12 @@ GCC 14 and 15 count them, #556): `int \`, `d;` and a final new-line on
 lines 45 and 46 go on at line 47, `int d;` and a final new-line at line 45.
 A last line made only of splices, which phase 2 leaves empty, counts as
 spliced; when the last logical line is the line marker itself, the includer
-goes on at the line it names, a splice in it aside. An empty file name in a
+goes on at the line it names, a splice in it aside; when it is an `#include`
+that enters no file (`#pragma once`, `#import` or an include guard skips it,
+#571), at the line after the `#include`, as after one that enters a file
+(`# 75 "main.c" 2` then such an `#include` goes on at 76, with or without a
+final new-line). An `#include` in a group that is skipped is not a
+directive, and counts as any other line. An empty file name in a
 line marker with flag 2 names the presumed includer, whatever its name, and
 with flag 1 is `<stdin>` (without a flag it is the empty name). In the
 operands of a line marker, `#line`, `#if` and `#elif`, `#include` (and the
