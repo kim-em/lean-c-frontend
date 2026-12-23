@@ -142,6 +142,7 @@
 # issue-568 branch binary: tests/elab/warn/cpp-line-marker-last-line.c added (#568)
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c added (#571)
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c re-recorded, its flag-2 markers name the includer by the empty name (Codex review)
+# issue-577 branch binary: tests/interp/multi/{tag_pointee_differs_ab,tag_pointee_differs_ba,tag_pointee_incomplete_ab,tag_pointee_incomplete_ba,tag_self_ref_same,ub_tag_pointee_differs_read} added (#577)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -2474,6 +2475,26 @@ tests/interp/multi/incomplete_unprototyped_call/b.c 4eedb45f54a8cfddc134df80093b
 tests/interp/multi/incomplete_unprototyped_call/b.c@-std=gnu17,--erase-enums 4eedb45f54a8cfddc134df80093b23328edc7bf20cef0be14071a1a6c78e7e4f
 tests/interp/multi/incomplete_unprototyped_call/c.c 17c7111cf242e81feaef070e89b4b55a3a4ff2d4df08dd1541a9563b6294e8b1
 tests/interp/multi/incomplete_unprototyped_call/c.c@-std=gnu17,--erase-enums 17c7111cf242e81feaef070e89b4b55a3a4ff2d4df08dd1541a9563b6294e8b1
+tests/interp/multi/tag_pointee_differs_ab/a.c 41d952f187e79183a60f270dbc5acdbe1e5716b5523da5c3c10255fb8458e0a9
+tests/interp/multi/tag_pointee_differs_ab/a.c@-std=gnu17,--erase-enums 41d952f187e79183a60f270dbc5acdbe1e5716b5523da5c3c10255fb8458e0a9
+tests/interp/multi/tag_pointee_differs_ab/b.c fdba825e0efa8d9fb4ffbe7877967a9ba32b99000872d5becac1d08f071be7d3
+tests/interp/multi/tag_pointee_differs_ab/b.c@-std=gnu17,--erase-enums fdba825e0efa8d9fb4ffbe7877967a9ba32b99000872d5becac1d08f071be7d3
+tests/interp/multi/tag_pointee_differs_ba/a.c cca91c1f0ca0c99458f85f0800d347e4e9254758e47d13214d63b869138457f2
+tests/interp/multi/tag_pointee_differs_ba/a.c@-std=gnu17,--erase-enums cca91c1f0ca0c99458f85f0800d347e4e9254758e47d13214d63b869138457f2
+tests/interp/multi/tag_pointee_differs_ba/b.c 2233908c1f54bb1f4bd78bcee3362c4860bfb5b7e8a2feb8452cd2dae804db07
+tests/interp/multi/tag_pointee_differs_ba/b.c@-std=gnu17,--erase-enums 2233908c1f54bb1f4bd78bcee3362c4860bfb5b7e8a2feb8452cd2dae804db07
+tests/interp/multi/tag_pointee_incomplete_ab/a.c 97a88d85c3e42a40ca2258f36068b47d4f7ed85f7b51bdac08830c7b3f3dabbf
+tests/interp/multi/tag_pointee_incomplete_ab/a.c@-std=gnu17,--erase-enums 97a88d85c3e42a40ca2258f36068b47d4f7ed85f7b51bdac08830c7b3f3dabbf
+tests/interp/multi/tag_pointee_incomplete_ab/b.c 62803d03303445dcf8dfa187afa2cfbd21bf06484d8ce6e3455ce4a0e0cf17f6
+tests/interp/multi/tag_pointee_incomplete_ab/b.c@-std=gnu17,--erase-enums 62803d03303445dcf8dfa187afa2cfbd21bf06484d8ce6e3455ce4a0e0cf17f6
+tests/interp/multi/tag_pointee_incomplete_ba/a.c 144e72b0109f348e4b9ba7a614396edcf0009b0c5dbca8f44e3bac657b3f7375
+tests/interp/multi/tag_pointee_incomplete_ba/a.c@-std=gnu17,--erase-enums 144e72b0109f348e4b9ba7a614396edcf0009b0c5dbca8f44e3bac657b3f7375
+tests/interp/multi/tag_pointee_incomplete_ba/b.c 35a8d2ca072a5c6478e72b1ab0e408dc16064415c0320a6120203b9c3e6eecac
+tests/interp/multi/tag_pointee_incomplete_ba/b.c@-std=gnu17,--erase-enums 35a8d2ca072a5c6478e72b1ab0e408dc16064415c0320a6120203b9c3e6eecac
+tests/interp/multi/tag_self_ref_same/a.c ebf8a4fa2880fd163ae167e3e1e0175d159ab830eca5458e2ca69b73f104d648
+tests/interp/multi/tag_self_ref_same/a.c@-std=gnu17,--erase-enums ebf8a4fa2880fd163ae167e3e1e0175d159ab830eca5458e2ca69b73f104d648
+tests/interp/multi/tag_self_ref_same/b.c f1c531c87349077364daee5f80c5a8fe0d3ee559033b0cf4edbfd69d3b2088f1
+tests/interp/multi/tag_self_ref_same/b.c@-std=gnu17,--erase-enums f1c531c87349077364daee5f80c5a8fe0d3ee559033b0cf4edbfd69d3b2088f1
 tests/interp/multi/ub_completions_differ_call/a.c c417e44de1c864f6043352109134fb076552cbd6195ba1f6f58e9b58fa120d5f
 tests/interp/multi/ub_completions_differ_call/b.c 1c1fbb3bca01d40e1c2e74cc3db922de151a46a4230d65b991038411991be70d
 tests/interp/multi/ub_completions_differ_call/c.c c5879c95fe5630f634dd23f6e26250fe81d25e3f305df3f46967c754418f0570
@@ -2486,6 +2507,8 @@ tests/interp/multi/ub_handle_read_other_completion/c.c 1eaf845e8240fd3031ef77752
 tests/interp/multi/ub_own_completion_prototype_scope/a.c 8aa2503ff4024fa0ab48a6aa6c503ab231d6ce17e918b0e7f7abd0a36c8bf617
 tests/interp/multi/ub_own_completion_prototype_scope/b.c 4e2e95db9f2295354e6433d4cc536a13c6aa309d121ee005aa8b19067dc0ccff
 tests/interp/multi/ub_own_completion_prototype_scope/c.c 067e5f5071eec1e31159d1f134447017474729eae0b5358059fb8649a2e28145
+tests/interp/multi/ub_tag_pointee_differs_read/a.c e98b81dddf387b566115c980705643b95185114b8b82ce7b456252b8dcdc23fd
+tests/interp/multi/ub_tag_pointee_differs_read/b.c 6ff72330b256a62dad0aecec8c1702d30b4460c79b85d46f6772f2eb0a8c6cc4
 tests/interp/progs/abort.c 733c9eb79467090cdaad9e61cc41274d8c204a2ca8d19c21fba31235aace0dc5 host
 tests/interp/progs/abort.c@-std=gnu17,--erase-enums 733c9eb79467090cdaad9e61cc41274d8c204a2ca8d19c21fba31235aace0dc5 host
 tests/interp/progs/aligned_lower.c 4a7884782ac09742e1a4d1bbe47c406c02568929e4333dfd12904865ed104bc9 host
