@@ -4507,6 +4507,652 @@
       "wide-prototypes [json]": {
         "serialise": 9.97542796496885
       }
+    },
+    "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz": {
+      "arith-chains": {
+        "check": 0.0016259330638605108,
+        "elaborate": 0.5775643977509821,
+        "lex": 0.3012183127817668,
+        "parse": 0.30360604665177177,
+        "preprocess": 0.4346130449860431,
+        "serialise": 0.00037521532242934866
+      },
+      "arith-chains [json]": {
+        "serialise": 0.005872559751870097
+      },
+      "array-lengths [json]": {
+        "serialise": 0.6381846080554832
+      },
+      "array-typedefs": {
+        "check": 6.799797441722529,
+        "elaborate": 26.89239231397652,
+        "lex": 6.266112335911009,
+        "parse": 9.337410611367885,
+        "preprocess": 10.102443009501215,
+        "serialise": 2.5582662802018867
+      },
+      "block-chain-params": {
+        "check": 2.5081227084251823,
+        "elaborate": 23.310577100156816,
+        "lex": 6.131994709496677,
+        "parse": 9.945409595455079,
+        "preprocess": 14.81105983068157,
+        "serialise": 0.0002901963848227291
+      },
+      "block-chains": {
+        "check": 0.9486004047821808,
+        "elaborate": 9.903222773974496,
+        "lex": 2.683517844700782,
+        "parse": 4.680835886262843,
+        "preprocess": 5.439957309857442,
+        "serialise": 0.040367621849390065
+      },
+      "block-chains [json]": {
+        "serialise": 2.86798425687346
+      },
+      "block-deep-chains [json]": {
+        "serialise": 21.170473624614424
+      },
+      "block-pointer-locals": {
+        "check": 2.684944813840923,
+        "elaborate": 3.2240384991151236,
+        "lex": 0.7013136371503063,
+        "parse": 1.592878556953121,
+        "preprocess": 1.5331144868552542,
+        "serialise": 0.020963482785379715
+      },
+      "block-pointer-locals [json]": {
+        "serialise": 1.6833300369198312
+      },
+      "block-shared-chain [json]": {
+        "serialise": 1.9059752050091812
+      },
+      "block-statics": {
+        "check": 6.686752568875232,
+        "elaborate": 22.41192387429882,
+        "lex": 5.823542703490507,
+        "parse": 9.971139343475143,
+        "preprocess": 11.949599769521473,
+        "serialise": 0.2731735424210413
+      },
+      "block-statics [json]": {
+        "serialise": 7.169545121470041
+      },
+      "block-vla-sizeof": {
+        "check": 2.2926314268727044,
+        "elaborate": 9.834014013680285,
+        "lex": 2.631215722882528,
+        "parse": 4.276145071040802,
+        "preprocess": 5.237888057254941,
+        "serialise": 0.08681035967705189
+      },
+      "block-wide-params [json]": {
+        "serialise": 3.5629815894822525
+      },
+      "callback-globals": {
+        "check": 5.231979562645057,
+        "elaborate": 23.508345809841323,
+        "lex": 2.9260259029003013,
+        "parse": 6.069087387502714,
+        "preprocess": 6.676681267427687,
+        "serialise": 0.7375981655358962
+      },
+      "callback-globals [json]": {
+        "serialise": 6.072269197200402
+      },
+      "callback-params": {
+        "check": 0.02100387882250816,
+        "elaborate": 0.3068555166086125,
+        "lex": 0.10075598580328984,
+        "parse": 0.12568813387981143,
+        "preprocess": 0.21575263441273748,
+        "serialise": 0.02372344984451745
+      },
+      "callback-params [json]": {
+        "serialise": 0.1805676215561175
+      },
+      "case-ranges": {
+        "check": 0.29868426238183976,
+        "elaborate": 1.6663194815869926,
+        "lex": 1.236877811495392,
+        "parse": 0.8465535781644982,
+        "preprocess": 1.6198773779832112,
+        "serialise": 0.006497052680174981
+      },
+      "case-ranges [json]": {
+        "serialise": 0.36284410092693725
+      },
+      "chain-ends [json]": {
+        "serialise": 3.7323753005751623
+      },
+      "composite-chains": {
+        "check": 0.022442970718543807,
+        "elaborate": 1.387771178912435,
+        "lex": 0.012961835217082805,
+        "parse": 0.017565521518322563,
+        "preprocess": 0.04755652645164175,
+        "serialise": 0.0072351623302251
+      },
+      "composite-chains [json]": {
+        "serialise": 0.09180828761318525
+      },
+      "compound-scalar-inits": {
+        "check": 1.9383359388570434,
+        "elaborate": 7.031327920567947,
+        "lex": 2.118156297802955,
+        "parse": 3.0189334722945973,
+        "preprocess": 3.7621352967215227,
+        "serialise": 0.13790784850980853
+      },
+      "compound-scalar-inits [json]": {
+        "serialise": 2.229031117198947
+      },
+      "const-chain": {
+        "check": 0.040325616148223886,
+        "elaborate": 0.7496530918365627,
+        "lex": 0.2811669597361813,
+        "parse": 0.30320616176313614,
+        "preprocess": 0.533064420986399,
+        "serialise": 0.048348042988522535
+      },
+      "const-chain [json]": {
+        "serialise": 0.34462748674685056
+      },
+      "declarations": {
+        "check": 3.431963485738727,
+        "elaborate": 29.280728709394204,
+        "lex": 6.016219805947638,
+        "parse": 6.9341583935525986,
+        "preprocess": 8.905005515409378,
+        "serialise": 1.2251018662344388
+      },
+      "declarations [json]": {
+        "serialise": 10.109684129604089
+      },
+      "decls-block-chains": {
+        "check": 0.9846781260918626,
+        "elaborate": 10.212112012921926,
+        "lex": 2.788684151740966,
+        "parse": 4.846099652322338,
+        "preprocess": 5.634566147536758,
+        "serialise": 7.118439517260736
+      },
+      "decls-composite-chains": {
+        "check": 0.08192817317893501,
+        "elaborate": 5.976620166587661,
+        "lex": 0.04854292228166407,
+        "parse": 0.06531455271890024,
+        "preprocess": 0.17289113112570823,
+        "serialise": 2.160363197219024
+      },
+      "decls-deep-typedef": {
+        "check": 3.504249163728415,
+        "elaborate": 13.114863032275563,
+        "lex": 1.4016533315251785,
+        "parse": 2.88232867733478,
+        "preprocess": 3.080734110839888,
+        "serialise": 34.48446682035982
+      },
+      "decls-pointer-function-chain": {
+        "check": 13.761734495960601,
+        "elaborate": 32.16235179032231,
+        "lex": 5.144946113238097,
+        "parse": 9.100678574038781,
+        "preprocess": 9.547525481663884,
+        "serialise": 50.55647006572105
+      },
+      "decls-typedef-pointers": {
+        "check": 8.160011869639403,
+        "elaborate": 22.573663096263918,
+        "lex": 3.7911399989728194,
+        "parse": 6.1898628714255555,
+        "preprocess": 6.646461649080958,
+        "serialise": 36.79121989077649
+      },
+      "deep-typedef": {
+        "check": 7.606136010179556,
+        "elaborate": 27.454997879259153,
+        "lex": 2.795283472359678,
+        "parse": 5.866387671426552,
+        "preprocess": 6.170128658277958,
+        "serialise": 0.7273575569065461
+      },
+      "deep-typedef [json]": {
+        "serialise": 13.180147489172423
+      },
+      "def-chain-params": {
+        "check": 1.3150290153868625,
+        "elaborate": 2.4239167682532905,
+        "lex": 0.7701015117213176,
+        "parse": 0.9512215674488369,
+        "preprocess": 1.4335511125841953,
+        "serialise": 0.2542174833856715
+      },
+      "emit-c-block-chains": {
+        "check": 0.9706330680316112,
+        "elaborate": 10.050291081924797,
+        "lex": 2.743594791461597,
+        "parse": 4.800365610147088,
+        "preprocess": 5.53492701858987,
+        "serialise": 7.155277441853926
+      },
+      "emit-c-composite-chains": {
+        "check": 0.0817113057798312,
+        "elaborate": 5.9205301800050325,
+        "lex": 0.04656229271974567,
+        "parse": 0.06917156515175774,
+        "preprocess": 0.1752247203860845,
+        "serialise": 4.290352462203518
+      },
+      "emit-c-deep-typedef": {
+        "check": 3.493769682913242,
+        "elaborate": 13.140381095307937,
+        "lex": 1.3960514797003083,
+        "parse": 2.8867003194742886,
+        "preprocess": 3.0849790238411954,
+        "serialise": 25.36818559068636
+      },
+      "emit-c-fenv": {
+        "check": 0.5487153093946712,
+        "elaborate": 3.9585268051557296,
+        "lex": 0.7424567198113262,
+        "parse": 1.0690616640179174,
+        "preprocess": 1.1236900001696708,
+        "serialise": 4.842551169880043
+      },
+      "emit-c-functions": {
+        "check": 1.2588743097759063,
+        "elaborate": 4.65098270134545,
+        "lex": 1.5354527981157022,
+        "parse": 2.0424578088370904,
+        "preprocess": 2.7757174441987846,
+        "serialise": 4.401835412801226
+      },
+      "emit-c-knr-params": {
+        "check": 1.0380241967073676,
+        "elaborate": 3.415837539591051,
+        "lex": 1.175823437902206,
+        "parse": 1.3944667659007732,
+        "preprocess": 2.1413358552226613,
+        "serialise": 2.8642712448657544
+      },
+      "emit-c-members": {
+        "check": 0.031870127692866526,
+        "elaborate": 1.0868926206376262,
+        "lex": 0.3901533990891056,
+        "parse": 0.4390846349436978,
+        "preprocess": 0.6430970409902483,
+        "serialise": 2.675939534493839
+      },
+      "emit-c-pointer-function-chain": {
+        "check": 13.614770278448653,
+        "elaborate": 31.98997177617774,
+        "lex": 5.282922607903801,
+        "parse": 9.179687897692887,
+        "preprocess": 9.629119744797825,
+        "serialise": 51.237142323855636
+      },
+      "emit-c-typedef-pointers": {
+        "check": 8.152227800349882,
+        "elaborate": 22.33840683355462,
+        "lex": 3.798640355126021,
+        "parse": 6.106190202123234,
+        "preprocess": 6.634816254195468,
+        "serialise": 28.04065258395209
+      },
+      "emit-c-typeof-params": {
+        "check": 2.548974581412623,
+        "elaborate": 9.861992322826833,
+        "lex": 1.2501601773574422,
+        "parse": 2.093004927225615,
+        "preprocess": 2.6120702852574462,
+        "serialise": 8.01033073080565
+      },
+      "expressions": {
+        "check": 0.04697638348796858,
+        "elaborate": 0.08905427948158604,
+        "lex": 0.4373992267307896,
+        "parse": 0.9411512003526018,
+        "preprocess": 1.1815229944375945,
+        "serialise": 0.0013110985890347523
+      },
+      "expressions [json]": {
+        "serialise": 0.14143391457890253
+      },
+      "float-chains": {
+        "check": 0.0019118167395249565,
+        "elaborate": 1.4941618252998983,
+        "lex": 0.7045415634666088,
+        "parse": 0.47429605195575997,
+        "preprocess": 0.7170454156346661,
+        "serialise": 0.0005250362389143164
+      },
+      "float-chains [json]": {
+        "serialise": 0.005341507116374987
+      },
+      "function-typedefs": {
+        "check": 4.08697384443584,
+        "elaborate": 35.37354589990067,
+        "lex": 5.919849834177875,
+        "parse": 9.399033686301577,
+        "preprocess": 10.663019141091901,
+        "serialise": 1.8717698355246544
+      },
+      "functions": {
+        "check": 1.276752601649772,
+        "elaborate": 4.708199411116855,
+        "lex": 1.5448854824571263,
+        "parse": 2.0595288934840754,
+        "preprocess": 2.8103043312130542,
+        "serialise": 0.1477040300285451
+      },
+      "functions [json]": {
+        "serialise": 3.3742647765090092
+      },
+      "global-refs": {
+        "check": 2.6892599207017778,
+        "elaborate": 6.789320573732745,
+        "lex": 3.065421033123294,
+        "parse": 5.795127539845672,
+        "preprocess": 7.40010221158922,
+        "serialise": 0.06283204726443599
+      },
+      "jumps": {
+        "check": 0.4173274514183605,
+        "elaborate": 0.9842025910207728,
+        "lex": 0.3729059638150547,
+        "parse": 0.47207951753406296,
+        "preprocess": 0.6003294616930981,
+        "serialise": 0.007979673888764797
+      },
+      "jumps [json]": {
+        "serialise": 0.4186733721014513
+      },
+      "late-definition": {
+        "check": 3.7930839794509446,
+        "elaborate": 27.352615308934592,
+        "lex": 2.570895918698187,
+        "parse": 5.125709238689914,
+        "preprocess": 5.053904935462772,
+        "serialise": 0.5868164057040958
+      },
+      "macro-argument": {
+        "check": 0.0739868528056384,
+        "elaborate": 0.1156874039938556,
+        "lex": 0.16762108069034065,
+        "parse": 0.29985542604138427,
+        "preprocess": 1.5934761001174664,
+        "serialise": 0.003331977952471311
+      },
+      "macro-argument [json]": {
+        "serialise": 0.047583841505784
+      },
+      "macro-chain": {
+        "check": 0.0002702109334098931,
+        "elaborate": 0.0012384667781286766,
+        "lex": 0.0002702109334098931,
+        "parse": 0.00019139941116534095,
+        "preprocess": 7.401555964624885,
+        "serialise": 5.629394446039439e-05
+      },
+      "macro-chain [json]": {
+        "serialise": 0.0003669372593738357
+      },
+      "member-init": {
+        "check": 0.25514410122772363,
+        "elaborate": 1.1646057065082078,
+        "lex": 0.354944367907669,
+        "parse": 0.4074891695852076,
+        "preprocess": 0.5815337969802092,
+        "serialise": 0.03719687287333809
+      },
+      "member-init [json]": {
+        "serialise": 0.407555880862564
+      },
+      "nested-array-inits": {
+        "check": 0.10788160995812644,
+        "elaborate": 3.4855616319245817,
+        "lex": 0.9064881129441914,
+        "parse": 1.4795265771228518,
+        "preprocess": 1.71032881037915,
+        "serialise": 0.01931789579662723
+      },
+      "nested-array-inits [json]": {
+        "serialise": 0.26296610363715534
+      },
+      "nested-builtins": {
+        "check": 1.3936183277696523,
+        "elaborate": 3.5584521430405607,
+        "lex": 2.185906954415032,
+        "parse": 2.07199477497795,
+        "preprocess": 3.14422400607353,
+        "serialise": 0.08488986144759907
+      },
+      "nested-builtins [json]": {
+        "serialise": 3.525938270631819
+      },
+      "nested-subscripts": {
+        "check": 1.8364672203168844,
+        "elaborate": 2.415951928800204,
+        "lex": 1.4415634477480797,
+        "parse": 2.3024800884328673,
+        "preprocess": 3.368266205606417,
+        "serialise": 0.11223037895751253
+      },
+      "nested-subscripts [json]": {
+        "serialise": 9.233803529279534
+      },
+      "overridden-compound": {
+        "check": 0.08757964455731891,
+        "elaborate": 1.1791534042279441,
+        "lex": 0.4849157823486963,
+        "parse": 0.5495991899889798,
+        "preprocess": 0.91161481962151,
+        "serialise": 0.002265569497043572
+      },
+      "overridden-compound [json]": {
+        "serialise": 0.08619906418934266
+      },
+      "pointer-arrays": {
+        "check": 0.1243344991200909,
+        "elaborate": 1.0699304983181486,
+        "lex": 0.2804181239001136,
+        "parse": 0.4213706533603618,
+        "preprocess": 0.5244648147735627,
+        "serialise": 0.05264418257557194
+      },
+      "pointer-arrays [json]": {
+        "serialise": 0.7218976731858692
+      },
+      "pointer-conditions": {
+        "check": 0.478998672053796,
+        "elaborate": 3.6439917497810304,
+        "lex": 1.5456954765066537,
+        "parse": 2.204820162178962,
+        "preprocess": 3.037041222840675,
+        "serialise": 0.0007063543638572599
+      },
+      "qualified-array-typedefs": {
+        "check": 6.877184961930725,
+        "elaborate": 28.079096045197744,
+        "lex": 7.473424880204541,
+        "parse": 9.777866201595016,
+        "preprocess": 11.545793189860987,
+        "serialise": 2.5607104759647132
+      },
+      "qualified-array-typedefs [json]": {
+        "serialise": 15.800066992545657
+      },
+      "reconstruct-attributes": {
+        "lex": 0.350811233063016,
+        "parse": 0.24050376814526328,
+        "preprocess": 0.6923608652403351,
+        "reconstruct": 2.1111335907249114
+      },
+      "reconstruct-declarations": {
+        "lex": 0.31091199146206566,
+        "parse": 0.6184054740610218,
+        "preprocess": 0.6318071405146107,
+        "reconstruct": 5.767785973552415
+      },
+      "reconstruct-directives": {
+        "lex": 0.00024289119604143836,
+        "parse": 0.0001638103415163189,
+        "preprocess": 24.290260627901986,
+        "reconstruct": 3.2925878644780098
+      },
+      "reversed-typedef-pointers [json]": {
+        "serialise": 5.759446493224082
+      },
+      "separate-chains": {
+        "check": 2.5998299826670643,
+        "elaborate": 4.729650360458826,
+        "lex": 0.08218240431004979,
+        "parse": 0.12983693792159332,
+        "preprocess": 0.16777067532209455,
+        "serialise": 0.0088927897194714
+      },
+      "shared-tails [json]": {
+        "serialise": 3.461223648737601
+      },
+      "shared-types": {
+        "check": 0.2621138283582918,
+        "elaborate": 3.8772243375553654,
+        "lex": 1.0329307416493678,
+        "parse": 1.045202757457012,
+        "preprocess": 1.9070634858963402,
+        "serialise": 0.18218198772243377
+      },
+      "shared-types [json]": {
+        "serialise": 1.5491847459911061
+      },
+      "sibling-typedefs": {
+        "check": 0.30366582267235254,
+        "elaborate": 3.546591817697228,
+        "lex": 0.7543199182658138,
+        "parse": 1.3601856787491116,
+        "preprocess": 1.316542288557214,
+        "serialise": 0.08186744847192608
+      },
+      "sparse-init": {
+        "check": 0.8483189904399422,
+        "elaborate": 2.3048720928274307,
+        "lex": 1.1832802842755856,
+        "parse": 0.8979156491913527,
+        "preprocess": 1.8041900335135315,
+        "serialise": 0.19201513441901458
+      },
+      "sparse-init [json]": {
+        "serialise": 1.2104007499677223
+      },
+      "split-range": {
+        "check": 0.048348402720411,
+        "elaborate": 0.22745532935758017,
+        "lex": 0.10552343016216092,
+        "parse": 0.08966379612760131,
+        "preprocess": 0.18675666806232954,
+        "serialise": 0.0020482295827722393
+      },
+      "split-range [json]": {
+        "serialise": 0.17346522537222106
+      },
+      "stmt-expr-vla-chain": {
+        "check": 0.5261269215965949,
+        "elaborate": 3.3645543254318646,
+        "lex": 1.035924517195318,
+        "parse": 2.082133396726211,
+        "preprocess": 2.756554370712491,
+        "serialise": 0.040656342683782744
+      },
+      "stmt-expr-vla-chain [json]": {
+        "serialise": 1.2929052198968587
+      },
+      "strings": {
+        "check": 4.010873746860079,
+        "elaborate": 2.185600488809432,
+        "lex": 1.0506234583267329,
+        "parse": 0.0002941908619792256,
+        "preprocess": 0.1901095295209215,
+        "serialise": 0.8747312679626151
+      },
+      "strings [json]": {
+        "serialise": 2.209892661896084
+      },
+      "switch": {
+        "check": 0.288153997464454,
+        "elaborate": 1.3654142434010428,
+        "lex": 1.00620242298137,
+        "parse": 0.74692863518269,
+        "preprocess": 1.3964434135498212,
+        "serialise": 0.0065833233844422075
+      },
+      "switch [json]": {
+        "serialise": 0.3482124254590708
+      },
+      "typedef-chain": {
+        "check": 0.0896539582114643,
+        "elaborate": 0.2660370178955798,
+        "lex": 0.03686455357599232,
+        "parse": 0.06334160622909296,
+        "preprocess": 0.08925640486832465,
+        "serialise": 0.011307552945586307
+      },
+      "typedef-chain [json]": {
+        "serialise": 0.11580000111743705
+      },
+      "typedef-exprs": {
+        "check": 1.2640204538900106,
+        "elaborate": 1.1444140027064802,
+        "lex": 0.337722119928123,
+        "parse": 0.5496040109146572,
+        "preprocess": 0.7668489473567451,
+        "serialise": 0.041972624620094504
+      },
+      "typedef-exprs [json]": {
+        "serialise": 1.2850288389200035
+      },
+      "typedef-pointers": {
+        "check": 8.199895295620992,
+        "elaborate": 22.41838406241732,
+        "lex": 3.780481077216665,
+        "parse": 6.170009513462394,
+        "preprocess": 6.559211452182186,
+        "serialise": 0.48045799721914173
+      },
+      "typedef-pointers [json]": {
+        "serialise": 9.958649699579913
+      },
+      "typedef-shadowing": {
+        "check": 0.6426546013240244,
+        "elaborate": 2.5716577419281954,
+        "lex": 0.8191836688583113,
+        "parse": 1.3608079712600827,
+        "preprocess": 1.4821505230574572,
+        "serialise": 0.0212329695655121
+      },
+      "typedef-shadowing [json]": {
+        "serialise": 1.166232651147552
+      },
+      "typeof-arities [json]": {
+        "serialise": 2.1147313985361857
+      },
+      "typeof-derefs [json]": {
+        "serialise": 6.54518567017932
+      },
+      "wide-function-arrays [json]": {
+        "serialise": 2.115010364865937
+      },
+      "wide-prototypes": {
+        "check": 3.3881799865681668,
+        "elaborate": 34.34042361068,
+        "lex": 9.955849902083063,
+        "parse": 13.342460960206784,
+        "preprocess": 17.53202476423746,
+        "serialise": 2.27960223713394
+      },
+      "wide-prototypes [json]": {
+        "serialise": 9.275045279601539
+      }
     }
   }
 }
