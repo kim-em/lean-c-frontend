@@ -135,6 +135,7 @@
 # tests/interp/progs/alignof_call_result_redecl.c re-recorded with main's binary at 777a9b98: f3's and f6's values pass through an int local (GCC 15 for AArch64 has an internal compiler error on an over-aligned variadic argument)
 # issue-568 branch binary: tests/elab/warn/cpp-line-marker-last-line.c added (#568)
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c added (#571)
+# issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c re-recorded, its flag-2 markers name the includer by the empty name (Codex review)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1598,8 +1599,8 @@ tests/elab/warn/cpp-line-marker-macro-name.c 8e406e4f3609790f328b7ac8b8939261dcb
 tests/elab/warn/cpp-line-marker-macro-name.c@-std=gnu17,--erase-enums 8e406e4f3609790f328b7ac8b8939261dcb7e64f00ddbdc827fd9b1e0d440543
 tests/elab/warn/cpp-line-marker-nesting.c 13a624d42b0e348fa4c593eeb935085467e3c2cd004978df9983d16bc3aa9612
 tests/elab/warn/cpp-line-marker-nesting.c@-std=gnu17,--erase-enums 13a624d42b0e348fa4c593eeb935085467e3c2cd004978df9983d16bc3aa9612
-tests/elab/warn/cpp-line-marker-skipped.c 9c0e2407bb917cee25ecea24d9c96d8ccc5ed9dc3b21a281f5a735580a259064
-tests/elab/warn/cpp-line-marker-skipped.c@-std=gnu17,--erase-enums 9c0e2407bb917cee25ecea24d9c96d8ccc5ed9dc3b21a281f5a735580a259064
+tests/elab/warn/cpp-line-marker-skipped.c ea9a26d90ba79fbaf3918cf29e17907b864239a9612f137f34bfede9864d097e
+tests/elab/warn/cpp-line-marker-skipped.c@-std=gnu17,--erase-enums ea9a26d90ba79fbaf3918cf29e17907b864239a9612f137f34bfede9864d097e
 tests/elab/warn/cpp-line-out-of-range.c f126d89bf35a882c6e4370dc7fc61df538628db57aa84a6aac372fb67a5d97a1
 tests/elab/warn/cpp-line-out-of-range.c@-std=gnu17,--erase-enums f126d89bf35a882c6e4370dc7fc61df538628db57aa84a6aac372fb67a5d97a1
 tests/elab/warn/cpp-missing-whitespace.c 43dd253c8db7d69b575ef9fe8c72649d981f428d3c89573b1b9abbe8c6ee71cb

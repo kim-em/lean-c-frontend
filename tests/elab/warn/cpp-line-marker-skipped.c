@@ -6,7 +6,8 @@
    at the line after that #include, as after one that enters a file, with or
    without a final new-line, as GCC 14 and 15 count it. Each header after
    the first enters a presumed file and returns past it, as the includer's
-   chain is then empty. tests/cpp/agree.sh checks that both preprocessors
+   chain is then empty (to the presumed includer by its empty name, which
+   names it whatever path the file was given by). tests/cpp/agree.sh checks that both preprocessors
    put every token of this file at the same presumed file and line. */
 # 1 "renamed.c"
 # 7 "nowhere.c" 2
