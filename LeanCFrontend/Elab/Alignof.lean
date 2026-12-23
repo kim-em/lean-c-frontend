@@ -316,6 +316,16 @@ partial def offsetInert (st : State) (e : AExpr) : Bool :=
   | .cmp _ _ a b _ | .logAnd a b => offsetInert st a && offsetInert st b
   | _ => false
 
+/-- Whether the integer expression `e` has no conditional and no logical
+operator, through conversions and arithmetic (`offsetHoists`). -/
+partial def shortCircuitFree (e : AExpr) : Bool :=
+  match (stripParens e).unparen.rawNode with
+  | .cond .. | .logAnd .. | .logOr .. => false
+  | .conv .lvalue .. => true
+  | .conv _ x _ _ _ | .unary _ _ x | .logNot x => shortCircuitFree x
+  | .arith _ _ a b _ | .cmp _ _ a b _ => shortCircuitFree a && shortCircuitFree b
+  | _ => true
+
 /-- An offset with side effects that GCC 14 folds to a comma expression,
 moving them out of the pointer addition, when a conversion or the product
 by the size of the pointer's target reaches it (`offsetHoists`). -/
@@ -324,8 +334,15 @@ inductive ZeroForm where
   | and (a : AExpr)
   /-- `a * 0` or `0 * a`, with `a` having side effects. -/
   | mul (a : AExpr)
-  /-- An assignment of an integer constant expression, not to a bit-field. -/
-  | assign
+  /-- An assignment of an integer constant expression, of value `v`, not to
+  a bit-field. -/
+  | assign (v : Int)
+
+/-- Whether `e`, below its integer conversions, is a comparison or a logical
+operator, whose value GCC computes in a type of its own (`p + ((i++ == 1) &
+0UL)` is 8, `p + ((i++ == 1) & 0)` 1; Codex review). -/
+def compareLike (e : AExpr) : Bool :=
+  (intConvs e).2.rawNode matches .cmp .. | .logNot .. | .logAnd .. | .logOr ..
 
 /-- For `a & 0` (`ZeroForm.and`) in an unsigned type as wide as a pointer:
 whether `a`, below its integer conversions, has a type as wide as a
@@ -337,7 +354,7 @@ type other than a standard integer type. -/
 def andSourceSizeLike (st : State) (a : AExpr) : Option Bool :=
   if !offsetInert st a then none else
   let (cs, b) := intConvs a
-  if !(b.ty.ty matches .int _) then none else
+  if !(b.ty.ty matches .int _) || compareLike b then none else
   let ws := (b.ty.ty :: cs.map (·.2.2)).map fun t => (intInfo? st t).map (·.1)
   if ws.any (· == none) then none else some (ws.all (· == some (8 * st.target.pointer.size)))
 
@@ -424,8 +441,15 @@ def zeroHoists (st : State) (sz : Option Nat) (convs : List (ConvKind × CType �
           -- (Not through a promotion: `p + (_Bool)((short){0} & 0)` is 1.)
           if amb then none else
           match z with
-          | .and a => if (intConvs a).1.isEmpty then some false else none
-          | _ => if (intInfo? st f).any (·.1 ≥ st.target.intWidth .int) then some false else none
+          | .and a =>
+            -- (Nor a comparison: `p + (_Bool)((i++ < 1) & 0)` is 1; Codex
+            -- review.)
+            if (intConvs a).1.isEmpty && !(compareLike a) then some false else none
+          -- (An assignment of another value is moved out: `p + (_Bool)(i =
+          -- 1)` is 1; Codex review.)
+          | .assign v =>
+            if (intInfo? st f).any (·.1 ≥ st.target.intWidth .int) then some (v != 0) else none
+          | .mul _ => none
         else if f == t then
           match sizeLike? st f with
           | some false => go' amb r
@@ -479,17 +503,28 @@ partial def offsetHoistsIn (st : State) (sz : Option Nat) (outer : List (ConvKin
   let convs := own ++ outer
   let narrow : Bool := (intInfo? st c.ty.ty).any (·.1 < 8 * st.target.pointer.size)
   let ptrWide : Bool := (intInfo? st c.ty.ty).any (·.1 == 8 * st.target.pointer.size)
-  let zero : Option ZeroForm := match c.rawNode with
-    | .arith .bitAnd _ a b _ => if ice b == some 0 && effects a then some (.and a) else none
+  -- The operand of a mask or a product by 0: its side effects as GCC counts
+  -- them (`gccEffects`: none for a call of a `const` function, which GCC
+  -- folds away with the operation, `p + (cf () & 0)` being 8), and `none`
+  -- for one with a conditional or a logical operator, whose arms GCC may
+  -- discard (`p + ((0 ? i++ : 0) & 0)` is 8; Codex review).
+  let zeroOp (a : AExpr) (z : ZeroForm) : Option Bool :=
+    if !shortCircuitFree a then none else
+    match gccEffects st a with
+    | some true => zeroHoists st sz convs c z
+    | some false => some false
+    | none => none
+  let zero : Option (Option Bool) := match c.rawNode with
+    | .arith .bitAnd _ a b _ => if ice b == some 0 && effects a then some (zeroOp a (.and a)) else none
     | .arith .mul _ a b _ =>
-      if ice b == some 0 && effects a then some (.mul a)
-      else if ice a == some 0 && effects b then some (.mul b) else none
+      if ice b == some 0 && effects a then some (zeroOp a (.mul a))
+      else if ice a == some 0 && effects b then some (zeroOp b (.mul b)) else none
     | .assign l r =>
-      if !((stripParens l).unparen.rawNode matches .bitField ..) && (ice r).isSome then some .assign
-      else none
+      if (stripParens l).unparen.rawNode matches .bitField .. then none
+      else (ice r).map fun v => zeroHoists st sz convs c (.assign v)
     | _ => none
   match zero with
-  | some z => zeroHoists st sz convs c z
+  | some r => r
   | none =>
   match c.rawNode with
   | .conv .lvalue .. => some false
@@ -634,16 +669,17 @@ partial def ptrWalk (s : State) (p : AExpr) (acc : Array (PtrStep × AExpr) := #
         -- GCC merges the addition with another one beside it, which is
         -- refused, but for one of 0 (`p + (ul = 0) + 1`, `p + i + (ul = 0)`,
         -- `&p[ul = 0] + 1` and `&(p + 1)[ul = 0]` are 1, `p + (ul = 0) - 1`
-        -- and `p + (ul = 0) + 0` 8; #555).
-        let nonzero (j : AExpr) : Bool :=
-          ((evalIntConstExpr s j.toAstConst).run false).toOption.map (·.1) != some 0
+        -- and `p + (ul = 0) + 0` 8; #555). Additions of 0 between are looked
+        -- through (`p + (ul = 0) + 0 + 1` is 1; Codex review), and one below
+        -- is refused whatever its offset.
         let hoists :=
           if hoists != some false || offsetHoists s none i != none then hoists else
-          let parent := match (acc.toList.reverse.dropWhile (·.1 matches .amp false)).head? with
-            | some (.add b _ _, _) => b != some 0
+          let parent := match (acc.toList.reverse.dropWhile
+              (·.1 matches .amp false | .add (some 0) _ _)).head? with
+            | some (.add .., _) => true
             | _ => false
           let child : Bool := match (stripParens q).unparen.rawNode with
-            | .ptrAdd _ j _ _ | .vmPtrAdd _ j _ _ => nonzero j
+            | .ptrAdd .. | .vmPtrAdd .. => true
             | .addrOf x => match (stripParens x).unparen.rawNode with
               | .deref r _ => ((stripParens r).unparen.rawNode matches .ptrAdd .. | .vmPtrAdd ..)
               | _ => false

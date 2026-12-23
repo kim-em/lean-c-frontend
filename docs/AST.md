@@ -3112,13 +3112,19 @@ and such a conversion without a cast, are `unsupported.transparent-union`
     wide as a pointer and multiplies it by the size of the target, folding
     as it goes: the assignment and the mask are moved out by a conversion
     that changes their type (a cast, a promotion or that one), not by one
-    to `_Bool` (`p + (_Bool)(i = 0)` is 8), and are kept where the offset
+    to `_Bool` (`p + (_Bool)(i = 0)` is 8, but `p + (_Bool)(i = 1)` 1),
+    with the operand's side effects as GCC counts them (`p + (cf () & 0)`
+    is 8 for a `const` function `cf`) and refused for an operand with a
+    conditional, a logical operator or, in some of these places, a
+    comparison (`p + ((0 ? i++ : 0) & 0)` and `p + ((i++ == 1) & 0UL)` are
+    8, `p + ((i++ == 1) & 0)` 1), and are kept where the offset
     already has that type and so does the operand of `&` (`p + (ul = 0)`,
     `p + ((unsigned long){0} & 0)`, `p + (sizeof (vla) & 0)` are 8, 2 for
     a `short *`, where `p + ((long){0} & 0)`, `p + (l = 0)`, `p +
     ((int){0} & 0UL)`, `p + (long)((unsigned long){0} & 0)` are 1), but
     refused beside another addition, which GCC merges with them, moving
-    them out or not (`p + (ul = 0) + 1` is 1, `p + (ul = 0) - 1` 8), and
+    them out or not (`p + (ul = 0) + 1` and `p + (ul = 0) + 0 + 1` are 1,
+    `p + (ul = 0) - 1` 8), and
     under a cast to their own type, where GCC tells `size_t` from
     `unsigned long`; the product is moved out by a conversion to a
     narrower type or to `_Bool` (`p + (char)((int){0} * 0)`), or by the
