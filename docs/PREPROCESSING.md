@@ -1287,11 +1287,15 @@ the output as `#ident "..."`, as GCC), and the line markers `# N "file"
 flags` that GCC accepts in its input, with its rules (#538): the flags are
 1 or 2, then 3, then 4 (after 3 only), and any other is an error (one after
 4 a warning); flag 1 enters a presumed file, included from the line after
-the marker, and flag 2 returns to the presumed includer, at the line the
-marker names, only if it names the includer's presumed file: otherwise the
-marker is ignored, with the warning `cpp.line` outside a system header.
+the marker (when the marker is the file's last logical line, from the line
+the file's end goes on at, its last line below: `# 90 "g.h" 1` on line 2
+with a final new-line returns to line 2, #568), and flag 2 returns to the
+presumed includer, at the line the marker names, only if it names the
+includer's presumed file: otherwise the marker is ignored, with the
+warning `cpp.line` outside a system header.
 The end of an included file resumes the includer where that chain of
-presumed includers ends: at the line after its `#include`, in its own
+presumed includers ends: at the line after its `#include` (also when the
+`#include` is the last line and has no final new-line), in its own
 presumed file, unless line markers in the file left an entered file open
 (the includer goes on in the open file's includer) or returned past it
 (the includer goes on in the file's last presumed file, at its last line). The presumed includer of an `-include` file is
