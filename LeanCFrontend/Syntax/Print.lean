@@ -383,14 +383,16 @@ partial def declaration : Declaration → String
   | .staticAssert _ c m =>
     "_Static_assert(" ++ constExpr c ++ (match m with | some (_, s) => ", " ++ strLit s | none => "") ++ ");"
 
-/-- A declaration in a block or a `for` clause. Without specifiers, where
-an empty GNU attribute specifier made it one (`__attribute__(()) x;`, #389),
-the specifier is printed: without it the declarators would re-parse as an
-expression statement. -/
+/-- A declaration in a block or a `for` clause. Without specifiers but C23
+attributes, where an empty GNU attribute specifier made it one
+(`__attribute__(()) x;`, `__attribute__(()) [[maybe_unused]] x;`, #389), an
+empty GNU specifier is printed first: without it the declarators would
+re-parse as an expression statement. -/
 partial def blockDeclaration : Declaration → String
   | d@(.mk _ specs inits) =>
-    if specs.isEmpty && !inits.isEmpty then
-      "__attribute__(()) " ++ joinSep ", " (inits.map initDeclarator) ++ ";"
+    if !inits.isEmpty && specs.all (fun | .attr (.mk _ _ _ _ true) => true | _ => false) then
+      -- (Without specifiers, `declaration` starts with the space.)
+      (if specs.isEmpty then "__attribute__(())" else "__attribute__(()) ") ++ declaration d
     else declaration d
   | d => declaration d
 

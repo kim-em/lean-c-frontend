@@ -597,6 +597,8 @@ def reviewTests : List TestCase :=
      (roundTrips "void f(int x) { switch (x) { case 1: x++; __attribute__ ( ( ) ) fallthrough ; case 2: x++; } __attribute__(()) y = 1, z; }"),
    check "an empty GNU attribute specifier alone in a for clause"
      (roundTrips "void f(void) { for (__attribute__(()) i = 0; i < 2; i++) ; }"),
+   check "an empty GNU attribute specifier with C23 attributes before block declarators"
+     (roundTrips "void f(void) { __attribute__(()) [[maybe_unused]] x; [[maybe_unused]] __attribute__(()) [[deprecated]] y = 1; }" ⟨.c23, true⟩),
    check "an empty GNU attribute specifier alone gives a declaration"
      (match bodyOf "void f(void) { __attribute__(()) y; }" with
       | some #[.decl (.mk _ #[] #[_])] => true
