@@ -23,7 +23,6 @@ Usage: budget.py [--units=EXE] LIMIT MEGABYTES COMMAND...
        budget.py --self-test
 """
 import os
-import resource
 import signal
 import subprocess
 import sys
@@ -72,32 +71,60 @@ def rss_mb(pid):
 
 
 def run_capped(cmd, hard_s, hard_mb):
-    """Run `cmd`; return (returncode, stderr, reason), `reason` saying which
-    hard limit stopped it, if one did."""
-    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                         start_new_session=True)
-    t0 = time.monotonic()
-    reason = None
-    while p.poll() is None:
-        if time.monotonic() - t0 > hard_s:
-            reason = f"past the hard deadline of {hard_s:g} s"
-        elif rss_mb(p.pid) > hard_mb:
-            reason = f"past the hard memory cap of {hard_mb:g} MB"
+    """Run `cmd`; return (returncode, stderr, reason, peak MB), `reason`
+    saying which hard limit stopped it, if one did. The peak is this run's
+    alone (with the children it waited for), from wait4, so that earlier
+    runs, the calibration's among them, do not count."""
+    with tempfile.TemporaryFile(mode="w+") as errf:
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=errf, text=True,
+                             start_new_session=True)
+        t0 = time.monotonic()
+        reason = None
+        while True:
+            pid, status, ru = os.wait4(p.pid, os.WNOHANG)
+            if pid:
+                break
+            if time.monotonic() - t0 > hard_s:
+                reason = f"past the hard deadline of {hard_s:g} s"
+            elif rss_mb(p.pid) > hard_mb:
+                reason = f"past the hard memory cap of {hard_mb:g} MB"
+            if reason:
+                os.killpg(p.pid, signal.SIGKILL)
+                _, status, ru = os.wait4(p.pid, 0)
+                break
+            time.sleep(0.05)
+        # Reaped here, not by Popen.
+        p.returncode = os.waitstatus_to_exitcode(status)
+        errf.seek(0)
+        err = errf.read()
+    # On Linux ru_maxrss is in KiB.
+    return p.returncode, err, reason, ru.ru_maxrss / 1024
+
+
+# Caps on each calibration run, fixed because they cannot depend on the
+# calibration: it takes about 100 to 200 ms and 170 MB.
+CAL_HARD_S = 60.0
+CAL_HARD_MB = 2048.0
+
+
+def calibration_ms(exe, hard_s=CAL_HARD_S, hard_mb=CAL_HARD_MB):
+    """The calibration time on this machine, in ms: scaling.py's (the same
+    command, `calibrate`, and the best of its RUNS runs), each run under
+    the hard caps; exits with the failure otherwise."""
+    cmd = [exe, f"--calibrate={scaling.CALIBRATION_N}"]
+    best = None
+    for _ in range(scaling.RUNS):
+        rc, err, reason, _ = run_capped(cmd, hard_s, hard_mb)
         if reason:
-            os.killpg(p.pid, signal.SIGKILL)
-            break
-        time.sleep(0.05)
-    _, err = p.communicate()
-    return p.returncode, err, reason
-
-
-def calibration_ms(exe):
-    """The calibration time on this machine, in ms: scaling.py's, the best
-    of its RUNS runs."""
-    try:
-        return scaling.calibrate(exe, runs=scaling.RUNS)
-    except SystemExit as e:
-        raise SystemExit(f"FAIL calibration: {e}")
+            sys.exit(f"FAIL calibration: stopped {reason}")
+        if rc != 0:
+            sys.exit(f"FAIL calibration failed ({rc}): {err[:2000]}")
+        try:
+            c = scaling.parse_phases(err, ["calibrate"])["calibrate"]
+        except ValueError as e:
+            sys.exit(f"FAIL calibration: bad timing output: {e}\n{err[:2000]}")
+        best = c if best is None else min(best, c)
+    return best
 
 
 def units(seconds, cal_ms):
@@ -120,52 +147,73 @@ def report(best, mb, limit, limit_mb, cal_ms=None):
 
 
 def measure(limit, limit_mb, cmd, cal_ms=None, runs=3):
-    """Run `cmd` `runs` times; return (best time in s, peak MB), or exit
-    with the failure. The hard deadline is ten times the limit in seconds
-    (on this machine, when `limit` is in units)."""
+    """Run `cmd` `runs` times; return (best time in s, largest peak in MB),
+    or exit with the failure. The hard deadline is ten times the limit in
+    seconds (on this machine, when `limit` is in units)."""
     limit_s = limit if cal_ms is None else limit * cal_ms / 1000
     hard_s, hard_mb = max(30.0, 10 * limit_s), max(1024.0, 4 * limit_mb)
-    best = None
+    best, peak = None, 0.0
     for _ in range(runs):
         t0 = time.monotonic()
-        rc, err, reason = run_capped(cmd, hard_s, hard_mb)
+        rc, err, reason, mb = run_capped(cmd, hard_s, hard_mb)
         t = time.monotonic() - t0
         if reason:
             sys.exit(f"FAIL over budget: stopped {reason}")
         if rc != 0:
             sys.exit(f"FAIL command failed ({rc}): {err[:2000]}")
         best = t if best is None else min(best, t)
-    # The largest peak of any child so far; on Linux ru_maxrss is in KiB.
-    return best, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
+        peak = max(peak, mb)
+    return best, peak
+
+
+def stand_in(tmp, name, body):
+    """An executable stand-in for lean-cfront's calibration: a shell script
+    that checks its argument and runs `body`."""
+    exe = os.path.join(tmp, name)
+    with open(exe, "w") as f:
+        f.write('#!/bin/sh\n[ "$1" = --calibrate=%d ] || exit 3\n%s\n'
+                % (scaling.CALIBRATION_N, body))
+    os.chmod(exe, 0o755)
+    return exe
 
 
 def self_test():
-    # The conversion, and the verdicts either side of the limit.
+    # The conversion, and the verdicts either side of the limit (the
+    # boundary is tested here, on given times, not on measured ones).
     assert abs(units(2.36, 166) - 14.217) < 0.001
     assert abs(units(2.0, MEDIAN_CALIBRATION_MS) - 15.748) < 0.001
     line, over = report(2.36, 402, 15.75, 1024, cal_ms=166)
     assert line == ("2.36 s = 14.2 units (calibration 166 ms; limit 15.75 units = 2 s on the"
                     " median runner), peak 402 MB (limit 1024 MB)"), line
     assert not over
+    assert not report(2.36, 402, 15.75, 1024, cal_ms=150)[1]   # 15.7 units
     assert report(2.36, 402, 15.75, 1024, cal_ms=149)[1]   # 15.8 units
     assert report(2.0, 1025, 15.75, 1024, cal_ms=200)[1]   # memory
     assert report(1.99, 10, 2, 1024) == ("1.99 s (limit 2 s), peak 10 MB (limit 1024 MB)", False)
     assert report(2.01, 10, 2, 1024)[1]
-    # End to end, with a stand-in for lean-cfront whose calibration takes
-    # 50 ms: a 0.3 s command is 6 units.
     with tempfile.TemporaryDirectory() as tmp:
-        exe = os.path.join(tmp, "cal")
-        with open(exe, "w") as f:
-            f.write('#!/bin/sh\n[ "$1" = --calibrate=%d ] || exit 3\n'
-                    'echo "phase calibrate 50.0 ms" >&2\n' % scaling.CALIBRATION_N)
-        os.chmod(exe, 0o755)
+        # End to end, with a stand-in whose calibration takes 50 ms and
+        # 200 MB (written, so resident): a `sleep 0.3` measures 6 units
+        # or more, and its peak does not include the calibration's.
+        py = sys.executable
+        exe = stand_in(tmp, "cal", f'"{py}" -I -c \'b = b"x" * (200 << 20)\'\n'
+                                   'echo "phase calibrate 50.0 ms" >&2')
         cal = calibration_ms(exe)
         assert cal == 50.0, cal
-        best, mb = measure(7, 1024, ["sleep", "0.3"], cal_ms=cal, runs=1)
-        assert 0.3 <= best < 1.0, best
-        u = units(best, cal)
-        assert not report(best, mb, 7, 1024, cal_ms=cal)[1], u
-        assert report(best, mb, 5, 1024, cal_ms=cal)[1], u
+        best, mb = measure(100, 1024, ["sleep", "0.3"], cal_ms=cal, runs=1)
+        assert best >= 0.3, best
+        assert mb < 100, mb
+        assert not report(best, mb, 100, 1024, cal_ms=cal)[1], units(best, cal)
+        assert report(best, mb, 5, 1024, cal_ms=cal)[1], units(best, cal)
+        # A calibration that does not finish, or fails, fails the budget.
+        for body, hard_s in [("sleep 30", 0.5), ("exit 4", CAL_HARD_S),
+                             ('echo "phase calibrate x ms" >&2', CAL_HARD_S)]:
+            try:
+                calibration_ms(stand_in(tmp, "bad", body), hard_s=hard_s)
+            except SystemExit as e:
+                assert str(e).startswith("FAIL calibration"), e
+            else:
+                raise AssertionError(f"calibration {body!r} passed")
     print("budget self-tests passed")
 
 
