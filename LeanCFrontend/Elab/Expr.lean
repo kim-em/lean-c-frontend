@@ -394,7 +394,8 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
     return TypedSource.fillE e.span (atomicOpE (.load f (addrOfE e) size (.const .seqCst) tmp) vt e.loc)
   | ty =>
     if e.cat == .lvalue then
-      requireLongDouble e.loc ty
+      -- (Only a `long double` type has something to check.)
+      if ty matches .float .longDouble | .complex .longDouble then requireLongDouble e.loc ty
       if !(← isComplete ty) && !ty.isVoid then
         fail e.loc "expr.incomplete" s!"use of a value of incomplete type '{← showType e.ty}'"
       -- The value of a named constant of arithmetic or `nullptr_t` type (a
@@ -420,13 +421,18 @@ def lvalueConv (e : AExpr) : ElabM AExpr := do
       if (ty.isArithmetic || ty matches .nullptr) && !(e.node matches .bitField ..) then
         let s ← get
         -- A constant whose folding had a free floating result: its
-        -- initialiser, left for the run (`FnCtx.freeConstants`).
-        if let some (n, p) := localMemberPath e then
-          if let some leaves := s.fn.bind (·.freeConstants[n]?) then
-            match leaves.find? (·.1 == p) with
-            | some (_, .mk node _ _ loc span) => return folded (.mk node vt .rvalue loc span)
-            | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
-        let n? : Option ExprNode := match namedConstantT s e with
+        -- initialiser, left for the run (`FnCtx.freeConstants`). (Looked
+        -- up only in a function that has one.)
+        if s.fn.any (!·.freeConstants.isEmpty) then
+          if let some (n, p) := localMemberPath e then
+            if let some leaves := s.fn.bind (·.freeConstants[n]?) then
+              match leaves.find? (·.1 == p) with
+              | some (_, .mk node _ _ loc span) => return folded (.mk node vt .rvalue loc span)
+              | none => return mkE (.conv .lvalue e false false []) vt .rvalue e.loc e.span
+        -- (No named constant to look up, in almost every program, when
+        -- none is recorded.)
+        let noConstants := s.constants.isEmpty && s.fn.all (·.constants.isEmpty)
+        let n? : Option ExprNode := if noConstants then none else match namedConstantT s e with
           | some (.scalar (.mk n@(.intConst _) _ _ _))
           | some (.scalar (.mk n@(.floatConst _) _ _ _))
           | some (.scalar (.mk n@(.complexConst ..) _ _ _)) => some (TypedSource.ExprNode.ofAst n)

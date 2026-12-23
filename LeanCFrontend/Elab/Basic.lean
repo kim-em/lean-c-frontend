@@ -2514,7 +2514,27 @@ def recordArray (e : QualType) (len : ArrayLen) (c : CType) (hc : c = .array e l
 /-- `qualLayout` in the current state. -/
 def qualLayoutOf? (q : QualType) : ElabM (Option ScalarLayout) := return qualLayout (← get) q
 
-def isComplete (t : CType) : ElabM Bool := return (typeLayout (← get) t).isSome
+/-- Whether `t` is complete in `s`: `(typeLayout s t).isSome`
+(`State.complete_eq`), without making the layout for the types whose
+completeness their constructor or their table entry tells (ledger 72). -/
+def State.complete (s : State) : CType → Bool
+  | .void | .function _ => false
+  | .int _ | .float _ | .complex _ | .pointer _ | .nullptr => true
+  | .enum id => match s.enums[id]? with
+    | some e => e.complete
+    | none => false
+  | .composite id => match s.composites[id]? with
+    | some c => c.complete
+    | none => false
+  | t => (typeLayout s t).isSome
+
+theorem State.complete_eq (s : State) (t : CType) : s.complete t = (typeLayout s t).isSome := by
+  cases t <;> simp only [State.complete, typeLayout, TypedSource.layoutWith] <;>
+    first
+    | rfl
+    | (split <;> simp_all <;> split <;> simp_all)
+
+def isComplete (t : CType) : ElabM Bool := return (← get).complete t
 
 /-- Whether a type is a structure with a flexible array member, or a union
 with such a member (through unions). Each composite's answer is computed
