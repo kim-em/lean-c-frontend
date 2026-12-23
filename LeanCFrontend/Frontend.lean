@@ -171,9 +171,13 @@ the text is lexed again, as the external preprocessor's is, so that both
 give the parser the same tokens, and the provenance of each output token
 is joined to the token lexed at its place in the text (its offset and
 length, `InternalCpp.Provenance.outs`). Where the lexer reads the text
-differently from the preprocessor (a pp-number that is no constant is
-dropped with an error; `1é` is one pp-number but two tokens), the tokens
-concerned get no provenance, and the others are unaffected. -/
+differently from the preprocessor (`1é` is one pp-number but two tokens),
+the tokens concerned get no provenance, and the others are unaffected. (A
+pp-number that is no constant is an error, and a token all the same,
+`Syntax.errorConstant`, joined to its output token.) A lexer diagnostic
+about an output token, whether or not the lexer made a token of it (a
+stray character), has that token's column and expansion chain
+(`Syntax.LexDiag.pp`). -/
 def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalCpp.Provenance) :
     Array Syntax.Token × Array Syntax.LexDiag × Option TokenOrigins := Id.run do
   let some prov := prov? |
@@ -186,6 +190,9 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
       -- A pragma token gets no expansion notes, as before it had a provenance.
       if t.pp != 0 && prov.exps[t.pp - 1]! != 0 && !(t.kind matches .pragma _) then
         byPos := byPos.insert (t.pos.file, t.pos.offset) (t.pp - 1)
+    for ld in lexDiags do
+      if ld.pp != 0 && prov.exps[ld.pp - 1]! != 0 then
+        byPos := byPos.insert (ld.pos.file, ld.pos.offset) (ld.pp - 1)
     return byPos
   return (toks, lexDiags, some (TokenOrigins.ofProvenance prov byPos))
 

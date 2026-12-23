@@ -143,6 +143,8 @@
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c added (#571)
 # issue-571 branch binary: tests/elab/warn/cpp-line-marker-skipped.c re-recorded, its flag-2 markers name the includer by the empty name (Codex review)
 # issue-577 branch binary: tests/interp/multi/{tag_pointee_differs_ab,tag_pointee_differs_ba,tag_pointee_incomplete_ab,tag_pointee_incomplete_ba,tag_self_ref_same,ub_tag_pointee_differs_read} added (#577)
+# 19 entries re-recorded with the #583 branch binary: a rejected constant or literal is still a token, so each output differs from the recorded one only by the follow-on parse.expected-expression after the lexer's error, which is gone
+# 4 entries added (newer than the oracle) with the #583 branch binary: the recovery fixtures of #583
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -614,7 +616,7 @@ tests/elab/fail/c23-alignof-c17.c 3f6b4b898640a3e69816259e8c31310101328fabd80a91
 tests/elab/fail/c23-attribute-c17.c 740b96fb5992b5acf59c7ce48aa2ffc68e2f9b2d95c714217f51da3f528e8930
 tests/elab/fail/c23-binary-c17.c e8731b06ae6052d0b9430f56d24e6f8f4f2c6dd285f3b21bce6b13eeae9f0173
 tests/elab/fail/c23-bool-c17.c 14342a32631a82552223b66c71946bdd18016988561d5a5543702df343f255b2
-tests/elab/fail/c23-digit-separator-c17.c 7eb1a6196e2e07d2709d3c9bcb1242877fcf7ff824d9395090010633c5462ffe
+tests/elab/fail/c23-digit-separator-c17.c fa67425d9f81e6e121e81f839b3a7faa8fd013cf3d0acc1dd5bc55b27c7e2257
 tests/elab/fail/c23-empty-initializer-c17.c a83ba448dfe398a71190ec1522e6e6f62a58f28c1fe61dfcbe5d9881964d894e
 tests/elab/fail/c23-fixed-enum-c17.c d145c4680dee2288cd232268b63febe6358bab7f79c685b45b714183fafb35fa
 tests/elab/fail/c23-static-assert-c17.c 0afda32a879890546068cc83d5c67777a1b757da51db77be22536812ab485e54
@@ -655,9 +657,9 @@ tests/elab/fail/complex-imag-of-real-assign.c 2dd01dca719b9935e40bb07e4b8dcbd354
 tests/elab/fail/complex-imaginary-constant-c11.c 926c4ff3812a4f2c0c9e2f94094a5eb74c855283899846d5f480f6f50bae2a6c
 tests/elab/fail/complex-imaginary.c 44acf1bfe72ebbec49fc2b0337a2c1a90376cabede145874bd0f9a44645bc8f6
 tests/elab/fail/complex-incdec.c ff64ae06aa708968d54f6b0045cdeefedefaf889c839c515ac85c87fcc96fe46
-tests/elab/fail/complex-int-imaginary-constant.c 9e28a154a2202f9d2d69ffafb5be8957d7d2677c8e6a97098f8fe87827daaa78
+tests/elab/fail/complex-int-imaginary-constant.c 630e2147f348e96535e523a0c01e98fe74a121bc012bebad93fe355c7146b0a2
 tests/elab/fail/complex-int.c 5a261b6ef74431191d8e16da02fadbc65b1a47b343babef7c469cc47e6e25035
-tests/elab/fail/complex-long-double-imaginary.c 069da38f50aa1dab1e4d4537b7a09bdfb41918b9b62d9c24a7a2f866b5292dd8
+tests/elab/fail/complex-long-double-imaginary.c dde55bf26d0a8804850dd398e6120e4422ee1ce7f949e3458debb6a8d3e43ea7
 tests/elab/fail/complex-long-double-value.c 42bc0e44d0dee6f05c737443c4bf14286ca547e868510fcb764696a49d528927
 tests/elab/fail/complex-ordered.c a0e00fb87a87fdd94d1687365d8ac8bf551c32d6f6925abd77267e0a06c744a3
 tests/elab/fail/complex-part-address-static.c 8a71a2f6be8116e411622a016e92b5334363af3e40bc8c130c65449cefa17ea5
@@ -972,6 +974,10 @@ tests/elab/fail/qualified-function-generic.c 67288214189d4cc94c7be83653103f8b823
 tests/elab/fail/qualified-function-pointer-nested.c 82dd7a7aa65709066ce75f8f358e71996b93a5320164bd47a23825870e228fdb
 tests/elab/fail/qualified-function-pointer-redecl.c b41e4debe9ce0de9f8220d99764085bc1762f2d69379448d92abbec1580eb471
 tests/elab/fail/qualified-function-typeof-c23.c e5680b50d18dd3321718924ed1f0540d614f16b90c4cf3cf43e6a42510adb469
+tests/elab/fail/recovery-bad-number-macro.c c945aa8ffaa937051e7bbb247d636326f38859ffe42ebff7c9360f2cb2934cdb
+tests/elab/fail/recovery-bad-number.c ed49f421c8ee90b2b15807d8de23292978967323300926fdb6b55e498263ae1e
+tests/elab/fail/recovery-for-header.c 603d5c2e1ee247114ca5adde637fa0b5999410321a40d0e7054766642d51a727
+tests/elab/fail/recovery-typedef-shadow.c b6b96e5983985a8d01fa7509f991c27b0d559e3296a6c6f418ff34584ca49dc7
 tests/elab/fail/redeclared-kind.c 4311c4f1c839f642602a560cd0de1005b2282e5f693f28b644355d2c7d1a4a07
 tests/elab/fail/redefinition-function.c 40986ccb057cbef20b7cc52cb6844f3127e83062778c10e5f2154b7072ffb1dd
 tests/elab/fail/redefinition-object.c e853bf454851cafaaa1ed5c6e295b19a760b568aeac3f22b83b054bb010792c8
@@ -3779,8 +3785,8 @@ tests/parse/fail/assignment-operand.c 6b4dc00ebdae771ae1be8e73547fd27845eb4a15ad
 tests/parse/fail/attribute-mismatched-delimiters-c23.c f70bb9756de03b3824ab3d127d2ffaa6bb1af922a0afb35e9ba5b69e90f730cc
 tests/parse/fail/attribute-missing-comma-c23.c 23d2fd6a752c6c20266fbb56da27e2ac8ee905d7c1010e0549b73af9df80a94a
 tests/parse/fail/attribute-missing-comma.c 07be3e0a4f8c3f18311e13beb36379284e8f5e1bffd384faae00893993f8d3e0
-tests/parse/fail/bad-escape.c e6fd9c28dd07a9ec561bdc04d24f2180e3855b25e2382351573ca4e2dc10e430
-tests/parse/fail/bad-suffix.c 8f063272082920efaebfba6e1e8b827d7dbe260a8bb16de4da67ae20a8e23836
+tests/parse/fail/bad-escape.c b3089b1389f1ad170252123580baedc0db49b4f3802621365e9f358341e01aef
+tests/parse/fail/bad-suffix.c fb2626ee40f0d3afad18c60dc095fb73a5c596d95b8a39f2374a24ca145c7b7f
 tests/parse/fail/binary-c17.c d1d165848d61f25ae911281f8281b82ca5dc3da904146deef2b5c9216c752532
 tests/parse/fail/cast-after-increment.c 5f8172f0132681e24bac50be540873bf215938971efb555034c5fa5a543e33a7
 tests/parse/fail/computed-goto-c17.c 273cafe9a3bcb750196c64656d708c95a4bb4db5b8364a89801b40088e960ce1
@@ -3796,7 +3802,7 @@ tests/parse/fail/gnu-extension-scope-c17.c 753a2b88040e3caf1cc400e4f77722a328726
 tests/parse/fail/gnu-member-semicolon-c17.c 186f6d92a8ead8c981ddaaf941f1f4d77089b7a75fbfeeeff02442c50f41e2c5
 tests/parse/fail/gnu-range-designator-c17.c 3d2a9a6ec4f0d9b12a004f94323301d057533077dbf9d4608ed0b6c6f7b16758
 tests/parse/fail/gnu-statement-expression-c17.c ad05786dc046b6e1a5a7cf405b10164782d026ae9c3963757912e4351f697d5b
-tests/parse/fail/imaginary.c 1335109fda1c4111fd2e4b187969cb41b2a4cca192b79b6c27bda29a82a1429d
+tests/parse/fail/imaginary.c 34968646f2ec1d6e4f331ce69c1d02103f7b15d685c23136a8de5b47a84bac19
 tests/parse/fail/label-address-c17.c 7a8ee0b0a196bb07b9a5d57057b0685a3519026e5f549d2e708175903089193b
 tests/parse/fail/label-at-end.c 3a375ffa330208bc51a20189dc18a16cb38131d2dd4c6385a64a137d48661545
 tests/parse/fail/macro-hash-line.c 166f62d752db72c533505b95cdcfd4453db157143250c4c057d158002df72552
@@ -3945,11 +3951,11 @@ tests/profile/fail/bit-field-type-typeof.c a5bcb69582f4a207596a722fc83ffb3ae0e8f
 tests/profile/fail/bit-field-type-typeof.c@-std=gnu17,--reject=all ed42a506c05e107bf8c360629ed74a2c9c0db303fd72810c8df577f76c69435e
 tests/profile/fail/bit-field-type-typeof.c@-std=gnu17,--reject=bit-field-type ed42a506c05e107bf8c360629ed74a2c9c0db303fd72810c8df577f76c69435e
 tests/profile/fail/bit-field-type-typeof.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,complex,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr a5bcb69582f4a207596a722fc83ffb3ae0e8fb9c921c977a9cab389ab89bd45c
-tests/profile/fail/bitint-constant.c 6b472eb53c40fb69284b17577e65cb6362d47fc8e21f34859e85589b0370065f
-tests/profile/fail/bitint-constant.c@-std=c23,--reject=all 9f18fe0976527ccd47a3b1be80d0e297081fd3847c5dad65af473bfd4bcde2e2
-tests/profile/fail/bitint-constant.c@-std=c23,--reject=bitint 9f18fe0976527ccd47a3b1be80d0e297081fd3847c5dad65af473bfd4bcde2e2
-tests/profile/fail/bitint-constant.c@-std=c23,--reject=stmt-expr,switch,vla,atomics,thread-local,complex,int128,long-double,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr 6b472eb53c40fb69284b17577e65cb6362d47fc8e21f34859e85589b0370065f
-tests/profile/fail/bitint-constant.c@-std=gnu17 6b472eb53c40fb69284b17577e65cb6362d47fc8e21f34859e85589b0370065f
+tests/profile/fail/bitint-constant.c 18595a94eaf1a4b0595b2a5fce5f0076c8cd14be1a26ca70794a9d430561ec4b
+tests/profile/fail/bitint-constant.c@-std=c23,--reject=all 243a50a2d72e47d128b3b73fdbc35a5da30150520760109afbb6a7dbb0a582a2
+tests/profile/fail/bitint-constant.c@-std=c23,--reject=bitint 243a50a2d72e47d128b3b73fdbc35a5da30150520760109afbb6a7dbb0a582a2
+tests/profile/fail/bitint-constant.c@-std=c23,--reject=stmt-expr,switch,vla,atomics,thread-local,complex,int128,long-double,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr 18595a94eaf1a4b0595b2a5fce5f0076c8cd14be1a26ca70794a9d430561ec4b
+tests/profile/fail/bitint-constant.c@-std=gnu17 18595a94eaf1a4b0595b2a5fce5f0076c8cd14be1a26ca70794a9d430561ec4b
 tests/profile/fail/bitint.c a6aca92344d37222510d250f88beaaa7160e5b52f9b4685a71886ce133231049
 tests/profile/fail/bitint.c@-std=c23,--reject=all f1174f5ceec4fe50fc6caa176f66da7f60dcbce5b5f906b9e66b4e9c8c47135e
 tests/profile/fail/bitint.c@-std=c23,--reject=bitint f1174f5ceec4fe50fc6caa176f66da7f60dcbce5b5f906b9e66b4e9c8c47135e
@@ -3963,14 +3969,14 @@ tests/profile/fail/complex-h.c d492f7df07e5b7a129998ee25418d272893f45f4f5ba10ee7
 tests/profile/fail/complex-h.c@-std=gnu17,--reject=all 7488824b31efd9aff4a44d0d32771a2d2637fccf336e8593cafd95f14ec7b0ea host
 tests/profile/fail/complex-h.c@-std=gnu17,--reject=complex 7488824b31efd9aff4a44d0d32771a2d2637fccf336e8593cafd95f14ec7b0ea host
 tests/profile/fail/complex-h.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr d492f7df07e5b7a129998ee25418d272893f45f4f5ba10ee773d610043ace661 host
-tests/profile/fail/complex-imaginary-integer.c ba46f4115a29a9741f002808ed849fc4e7a1033f838138386195e3f80f050cab
-tests/profile/fail/complex-imaginary-integer.c@-std=gnu17,--reject=all 6ff333e32a9f8187fc830756e7f994a84343f97a340d07e01989e183c2e23301
-tests/profile/fail/complex-imaginary-integer.c@-std=gnu17,--reject=complex 6ff333e32a9f8187fc830756e7f994a84343f97a340d07e01989e183c2e23301
-tests/profile/fail/complex-imaginary-integer.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr ba46f4115a29a9741f002808ed849fc4e7a1033f838138386195e3f80f050cab
-tests/profile/fail/complex-imaginary-long-double.c 65b8869824ce0c639edef2e4c26c6a9afda94747f308dc110be12cc7b8eadd18
-tests/profile/fail/complex-imaginary-long-double.c@-std=gnu17,--reject=all c742a566126df10bb4ff39e22083bcfe7154994824d67a459a987075babb9fc3
-tests/profile/fail/complex-imaginary-long-double.c@-std=gnu17,--reject=complex c742a566126df10bb4ff39e22083bcfe7154994824d67a459a987075babb9fc3
-tests/profile/fail/complex-imaginary-long-double.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr 65b8869824ce0c639edef2e4c26c6a9afda94747f308dc110be12cc7b8eadd18
+tests/profile/fail/complex-imaginary-integer.c d834f2fdfd4087f8661a2aa0863a32d200ce2927d4a55451e1785bb80052c663
+tests/profile/fail/complex-imaginary-integer.c@-std=gnu17,--reject=all 55d92eaf3d95dd1131a226d158dc9b9741db1b47166cc7076e80c3f8db62000c
+tests/profile/fail/complex-imaginary-integer.c@-std=gnu17,--reject=complex 55d92eaf3d95dd1131a226d158dc9b9741db1b47166cc7076e80c3f8db62000c
+tests/profile/fail/complex-imaginary-integer.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr d834f2fdfd4087f8661a2aa0863a32d200ce2927d4a55451e1785bb80052c663
+tests/profile/fail/complex-imaginary-long-double.c c43719045d7520cb9a7f807815976e054e14e92ae05123c66ef8c80cfef683db
+tests/profile/fail/complex-imaginary-long-double.c@-std=gnu17,--reject=all 1ddd3cf5d084773cc09cb7aa6b8c66f0a8f66ecc0712a3b4383b5a55c820f46a
+tests/profile/fail/complex-imaginary-long-double.c@-std=gnu17,--reject=complex 1ddd3cf5d084773cc09cb7aa6b8c66f0a8f66ecc0712a3b4383b5a55c820f46a
+tests/profile/fail/complex-imaginary-long-double.c@-std=gnu17,--reject=stmt-expr,switch,vla,atomics,thread-local,int128,long-double,bitint,memcpy,asm-label,register-variable,nonscalar-cast,bit-field-type,mode,machine-constraint,libc-builtin,annex-f,nested-tag-body,array-self-init,alloca,alignof-expr c43719045d7520cb9a7f807815976e054e14e92ae05123c66ef8c80cfef683db
 tests/profile/fail/complex-imaginary.c 85e8091c35177b9f2c7ef57e7639e7b3d06b2ed9c724d398b003a5d56c1fc7fa
 tests/profile/fail/complex-imaginary.c@-std=gnu17,--reject=all 698acdf2c3b9ebc83cdfb4fc178515caa67ec2276f326720f5de99efe4065e54
 tests/profile/fail/complex-imaginary.c@-std=gnu17,--reject=complex 698acdf2c3b9ebc83cdfb4fc178515caa67ec2276f326720f5de99efe4065e54

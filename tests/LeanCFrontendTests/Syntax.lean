@@ -98,12 +98,23 @@ def lexerTests : List TestCase :=
    checkEq "ucn" (one "u'\\u00e9'") (some (.char { pfx := .utf16, elems := #[.codePoint 0xE9] })),
    checkEq "utf-8 source char" (one "U'é'") (some (.char { pfx := .utf32, elems := #[.codePoint 0xE9] })),
    checkEq "bad ucn" (errId "'\\u0041'") (some "lex.bad-ucn"),
+   -- As in GCC, one identifier, with one error (#583).
+   checkEq "a bad ucn stays in its identifier"
+     ((kinds Dialect.default "a\\u0001b \\u0002", (lex Dialect.default "t.c" "a\\u0001b \\u0002").2.size))
+     ([.ident "a\\u0001b", .ident "\\u0002"], 2),
    checkEq "gnu escape \\e" (one "'\\e'") (some (.char { pfx := .none, elems := #[.unit 27] })),
    checkEq "\\e tagged in c17" ((lex c17 "t.c" "'\\e'").1[0]?.map (·.gnuOnly.map (·.1)))
      (some (some "lex.bad-escape")),
    checkEq "u8 char c17" (errId "u8'a'" c17) (some "lex.u8-char"),
    checkEq "u8 char c23" (one "u8'a'" c23) (some (.char { pfx := .utf8, elems := #[.unit 97] })),
    checkEq "empty char" (errId "''") (some "lex.empty-char"),
+   -- A rejected constant or literal is still a token (#583).
+   checkEq "a rejected number is a token" (kinds Dialect.default "08 1abc 0x 1.0e 1'0")
+     [errorConstant, errorConstant, errorConstant, errorConstant, errorConstant],
+   checkEq "an empty char is a token" (one "''") (some (.char { pfx := .none, elems := #[.unit 0] })),
+   checkEq "a char with a bad escape is a token" ((one "'\\q'").isSome) true,
+   checkEq "a string with a bad escape is a token" ((one "\"a\\qb\"").isSome) true,
+   checkEq "an unterminated string is not" (kinds Dialect.default "\"abc") [],
    checkEq "string" (one "\"a\\tb\"") (some (.str { pfx := .none, elems := #[.unit 97, .unit 9, .unit 98] })),
    checkEq "u8 string" (one "u8\"x\"") (some (.str { pfx := .utf8, elems := #[.unit 120] })),
    checkEq "L prefix needs adjacency" (kinds Dialect.default "L \"x\"")
@@ -413,10 +424,14 @@ def parserTests : List TestCase :=
         c.elems == #[.unit 0x1234, .unit 0x61] && (checkRoundTrip Dialect.default tu).isNone
       | _ => false),
    checkEq "a lone zero prints as 0" (Print.intLit { value := 0, base := .octal, unsigned := false, long := .none }) "0",
-   checkEq "failed block declaration does not shadow a typedef"
-     ((parseText Dialect.default "t.c" "typedef int T; void f(void) { int T = ; T y; }").2.size) 1,
-   checkEq "failed file-scope declaration does not shadow a typedef"
-     ((parseText Dialect.default "t.c" "typedef int T; int T = ; T y;").2.size) 1,
+   -- As in GCC (#583): the declarator was read, so `T` is an object, and
+   -- `T y;` is a genuine error.
+   checkEq "failed block declaration still shadows a typedef"
+     ((parseText Dialect.default "t.c" "typedef int T; void f(void) { int T = ; T y; }").2.map (·.id))
+     #["parse.expected-expression", "parse.expected"],
+   checkEq "failed file-scope declaration still shadows a typedef"
+     ((parseText Dialect.default "t.c" "typedef int T; int T = ; T y;").2.map (·.id))
+     #["parse.expected-expression", "parse.expected"],
    checkEq "rollback restores an earlier binding in an enclosing scope"
      ((parseText Dialect.default "t.c"
        "typedef int T; void f(void) { int T; { typedef int T; } T = 1; { typedef long T; int q = ; } T = 2; }").2.size) 1,
@@ -604,7 +619,68 @@ def reviewTests : List TestCase :=
       | some #[.decl (.mk _ #[] #[_])] => true
       | _ => false)]
 
+/-- The diagnostics' IDs. -/
+def diagIds (s : String) (d : Dialect := Dialect.default) : Array String :=
+  (parseText d "t.c" s).2.map (·.id)
+
+/-- Recovery gives no follow-on errors (PLAN.md, *Diagnostics*: later
+diagnostics are genuine; #583). The syntax errors are GCC 14's (which adds
+errors of its own where it types the broken code, and for which `\q` is
+only a warning), but in an `if` or `while` body after an error in its
+condition, where GCC 14 reports no error in a declaration's initialiser. -/
+def recoveryTests : List TestCase :=
+  [checkEq "an error in a for declaration's initialiser"
+     (diagIds "void f(void) { for (int i = ; i < 2; i++) {} }") #["parse.expected-expression"],
+   checkEq "an error in a for condition"
+     (diagIds "void f(void) { for (int i = 0; i < ; i++) {} }") #["parse.expected-expression"],
+   checkEq "an error in a for's first expression"
+     (diagIds "void f(void) { int i; for (i = ; i < 2; i++) {} }") #["parse.expected-expression"],
+   checkEq "an error in a for's last declarator"
+     (diagIds "void f(void) { for (int i = 0, ; i < 2; i++) {} }") #["parse.expected"],
+   checkEq "a for's body is parsed after an error in its header"
+     (diagIds "void f(void) { for (int i = ; i < 2; i++) { int x = ; } }")
+     #["parse.expected-expression", "parse.expected-expression"],
+   checkEq "a for declaration's name is declared after an error in its initialiser"
+     (diagCount "typedef int T; void f(void) { for (int T = ; T < 2; T++) T++; }") 1,
+   checkEq "and goes out of scope after the for"
+     (diagCount "typedef int T; void f(void) { for (int T = 0; T < ; T++) T++; T x; }") 1,
+   checkEq "a header that cannot be skipped ends the statement"
+     (diagCount "void f(void) { for (int i = (1 + ; i < 2; i++) {} } int g;") 2,
+   checkEq "an if's, a while's and a switch's body are parsed after an error in the header"
+     (diagIds "void f(void) { if (1 + ) { int x; x = ; } while (1 + ) { int y; y = ; } switch (1 + ) { case 1: ; int z = ; } }")
+     #["parse.expected-expression", "parse.expected-expression", "parse.expected-expression",
+       "parse.expected-expression", "parse.expected-expression", "parse.expected-expression"],
+   checkEq "an if header with a missing ')'"
+     (diagIds "void f(int a) { if (a a) { int x = ; } }") #["parse.expected", "parse.expected-expression"],
+   checkEq "a block declaration shadows a typedef after an error in its initialiser"
+     (diagCount "typedef int T; void f(void) { int T = ; T = 1; T++; }") 1,
+   checkEq "after an error in a later declarator's initialiser"
+     (diagCount "typedef int T; void f(void) { int T = 1, U = ; T++; U++; }") 1,
+   checkEq "a typedef with an initialiser still declares a typedef name"
+     (diagCount "void f(void) { typedef int T, = ; T x; }") 1,
+   checkEq "an error in an array declarator's bound still declares the name"
+     (diagCount "typedef int T; void f(void) { int T[1 + ]; T[0]++; }") 1,
+   checkEq "an error in an array declarator's bound at file scope"
+     (diagCount "int a[1 + ], b = 1; int c = sizeof a;") 1,
+   checkEq "an error in a parameter's array bound"
+     (diagCount "void g(int n[1 + ]); int h;") 1,
+   checkEq "an error in a sizeof's array bound"
+     (diagCount "int a = sizeof (int[1 + ]); int b;") 1,
+   checkEq "an expression statement"
+     (diagCount "void f(int a) { a = ; a++; f(a + ); a++; a = a[1 + ]; a++; }") 3,
+   checkEq "initialisers"
+     (diagCount "int a[] = { 1, , 3 }; int b = 1 +, c = 2; struct S { int x; } s = { .x = }; int d;") 3,
+   checkEq "a rejected number gives no parse error"
+     (diagIds "void f(void) { int n = 08 + 09; switch (n) { case 08: break; } } int m = 1abc;")
+     #["lex.bad-number", "lex.bad-number", "lex.bad-number", "lex.bad-suffix"],
+   checkEq "a bad universal character name gives no parse error"
+     (diagIds "int a\\u0001b = 1; int c = a\\u0001b, \\u0002;") #["lex.bad-ucn", "lex.bad-ucn", "lex.bad-ucn"],
+   checkEq "a rejected character constant gives no parse error"
+     (diagIds "int c = ''; int d = '\\q'; char *s = \"\\q\";")
+     #["lex.empty-char", "lex.bad-escape", "lex.bad-escape"]]
+
 def suites : List (String × List TestCase) :=
-  [("lexer", lexerTests), ("parser", parserTests), ("review", reviewTests)]
+  [("lexer", lexerTests), ("parser", parserTests), ("review", reviewTests),
+   ("recovery", recoveryTests)]
 
 end LeanCFrontendTests.SyntaxTests

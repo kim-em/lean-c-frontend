@@ -350,15 +350,6 @@ Not yet complete, and what remains for each:
     not enforced) on every model, and their new sizes were measured on a
     development host only. A perf-baselines run is to record them and
     show the doubling check passing on the Xeon 6975P-C and 6973P-C.
-  - Recovery (PLAN.md, *Diagnostics*: later diagnostics genuine): after
-    `for (int i = ; i < 2; i++) {}` the parser resumes at the header's
-    first `;` and reports a spurious "expected ';' after expression,
-    found ')'"; and a lexing error drops its token, so `int n = 08;`
-    gives a spurious `parse.expected-expression` after `lex.bad-number`.
-  - The macro-expansion chain (PLAN.md, *Diagnostics*, machine-readable
-    output): a lexing error in a macro's expansion (`#define BAD 08`,
-    `int n = BAD;`) has an empty `expansion` with the built-in
-    preprocessor.
 
 ## Available
 
