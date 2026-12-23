@@ -725,8 +725,37 @@ partial def addsMayAlias (old new : QualType) : Bool :=
     addsMayAlias r r' || (ps.zip ps').any fun (a, b) => addsMayAlias a b
   | _, _ => false
 
+/-- Whether two types are both pointer types. -/
+def bothPointers : CType → CType → Bool
+  | .pointer _, .pointer _ => true
+  | _, _ => false
+
+/-- The qualifiers `gccMergeQ` gives two types `t` and `t'` (not the same
+type) qualified by `q` and `q'`: `q`'s, `may_alias` where either is
+(`Quals.withMayAliasOf`), without an alignment where both are pointer
+types. -/
+def gccMergeQuals (t t' : CType) (q q' : Quals) : Quals :=
+  let q2 := q.withMayAliasOf q'
+  if bothPointers t t' then { q2 with align := 0 } else q2
+
+/-- The typedef name `gccMergeQ` gives the same: none where both are
+pointer types, `w`, or `w'` where `w` is none and the alignments agree. -/
+def gccMergeWritten (t t' : CType) (q q' : Quals) (w w' : Option String) : Option String :=
+  if bothPointers t t' then none else if q.align == q'.align then w <|> w' else w
+
 open Ast.TypeIntern in
 mutual
+/-- The type GCC 14 gives a reference after a redeclaration, of the
+unqualified types `a`, the declaration it prefers, and `b` (`gccMergeQ`):
+the specification, by structural recursion. -/
+def gccMergeC (a b : CType) : CType :=
+  if eqC a b then a else
+  match a, b with
+  | .pointer p, .pointer q => .pointer (gccMergeQ p q)
+  | .array e n, .array f m => .array (gccMergeQ e f) (compLen n m)
+  | .function f, .function g => .function (gccMergeF f g)
+  | a, b => compSpecC a b
+termination_by structural a
 /-- The type GCC 14 gives a reference after a redeclaration (black-box
 tests, x86-64; GCC 15 on AArch64; #550): the composite of the
 declaration it prefers, `a`, with `b` (`compositeQual`, C11 6.2.7p3),
@@ -740,31 +769,219 @@ p;`, with `typedef long *P __attribute__((aligned(32)))`, gives
 static P p;` 32; and so with external linkage). The typedef names are
 `a`'s, or `b`'s where `a` has none, as in `compositeQual`, but where the
 two alignments differ, `a`'s alone (after `static L *p; static long
-*p;` the pointee has no name, not `L`). -/
-partial def gccMergeQ (a b : QualType) : QualType :=
+*p;` the pointee has no name, not `L`), and none on such a pointer
+type. The specification, by structural recursion; `gccMergeQM`
+computes it. -/
+def gccMergeQ (a b : QualType) : QualType :=
   if eqQ a b then a else
   match a, b with
-  | .mk t q w, .mk t' q' w' =>
-    let q := q.withMayAliasOf q'
-    let w := if q.align == q'.align then w <|> w' else w
-    match t, t' with
-    | .pointer p, .pointer p' => .mk (.pointer (gccMergeQ p p')) { q with align := 0 } none
-    | .array e n, .array f m => .mk (.array (gccMergeQ e f) (compLen n m)) q w
-    | .function f, .function g => .mk (.function (gccMergeF f g)) q w
-    | _, _ => .mk (compSpecC t t') q w
+  | .mk t q w, .mk t' q' w' => .mk (gccMergeC t t') (gccMergeQuals t t' q q') (gccMergeWritten t t' q q' w w')
+termination_by structural a
 /-- `gccMergeQ` of function types (as `compositeFun`). -/
-partial def gccMergeF : FunType → FunType → FunType
+def gccMergeF : FunType → FunType → FunType
   | .mk r ps v p, .mk r' ps' v' p' =>
     match p, p' with
     | true, true => .mk (gccMergeQ r r') (gccMergeL ps ps') v true
     | true, false => .mk (gccMergeQ r r') ps v true
     | false, true => .mk (gccMergeQ r r') ps' v' true
     | false, false => .mk (gccMergeQ r r') [] false false
+termination_by structural f => f
 /-- `gccMergeQ` of parameter lists (as far as the shorter goes). -/
-partial def gccMergeL : List QualType → List QualType → List QualType
+def gccMergeL : List QualType → List QualType → List QualType
   | a :: as, b :: bs => gccMergeQ a b :: gccMergeL as bs
   | _, _ => []
+termination_by structural l => l
 end
+
+/-- The merge of two unqualified types and whether they are equal: what
+the memo of `gccMergeCM` records. -/
+def gccMergePair (a b : CType) : CType × Bool := (gccMergeC a b, Ast.TypeIntern.eqC a b)
+
+theorem gccMergePair_refl (a : CType) : gccMergePair a a = (a, true) := by
+  unfold gccMergePair gccMergeC; simp [Ast.TypeIntern.eqC_refl]
+
+/-- Pairs of types and their merges, by the pair of their addresses
+(`Ast.PairMemo`). -/
+abbrev MergeMemo := Ast.PairMemo gccMergePair
+
+/-- What the walks of `gccMergeCM` return: the memo, and the result. -/
+abbrev MergeRes {γ : Type} (x : γ) := Ast.PairRes gccMergePair x
+
+open Ast.TypeIntern in
+/-- One level of a qualified type, from the merge of the unqualified types
+`x` (as `compQStep`). -/
+@[inline] def gccMergeQStep (a b : QualType) (x : CType × Bool)
+    (hx : x = gccMergePair a.ty b.ty) : { r : QualType × Bool // r = (gccMergeQ a b, eqQ a b) } :=
+  match ha : a, b with
+  | .mk t q w, .mk t' q' w' =>
+    let e := x.2 && decide (q = q') && decide (w = w')
+    if he : e = true then
+      ⟨(a, true), by
+        simp only [e, hx, gccMergePair, Bool.and_eq_true, decide_eq_true_eq, QualType.ty] at he
+        simp [gccMergeQ, eqQ, he, ha]⟩
+    else
+      ⟨(.mk x.1 (gccMergeQuals t t' q q') (gccMergeWritten t t' q q' w w'), false), by
+        simp only [e, hx, gccMergePair, QualType.ty] at he
+        have : eqQ (.mk t q w) (.mk t' q' w') = false := by simpa [eqQ] using he
+        simp [gccMergeQ, this, hx, gccMergePair, QualType.ty]⟩
+
+open Ast.TypeIntern in
+mutual
+/-- `gccMergePair`, with the pointer-equality shortcut at every type
+(`Ast.PairMemo.sameOr`), and each pair of the components of qualified types
+that have components of their own through the memo (`Ast.PairMemo.part`): two
+types built separately from shared components, a type exponentially
+larger as a tree than in memory (#258), are merged once per pair of their
+nodes. (Each a `partial def` whose result carries its proof, as
+`compCM`.) -/
+partial def gccMergeCM (S : Squash MergeMemo) (a b : CType) : MergeRes (gccMergePair a b) :=
+  Ast.PairMemo.sameOr (fun a => (a, true)) gccMergePair_refl S a b fun _ =>
+    match ha : a, b with
+    | .pointer p, .pointer q =>
+      let r := gccMergeQM S p q
+      have h := Prod.ext_iff.1 r.2
+      if he : r.1.2.2 = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : eqQ p q = true := by simpa [h.2] using he
+          show (a, true) = gccMergePair _ _
+          rw [ha]; unfold gccMergePair gccMergeC; simp [eqC, he]⟩
+      else
+        ⟨(r.1.1, (.pointer r.1.2.1, false)), by
+          have he : eqQ p q = false := by simpa [h.2] using he
+          show (_, false) = gccMergePair _ _
+          unfold gccMergePair gccMergeC; simp [eqC, he, h.1]⟩
+    | .array e n, .array f m =>
+      let r := gccMergeQM S e f
+      have h := Prod.ext_iff.1 r.2
+      if he : (r.1.2.2 && decide (n = m)) = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : (eqQ e f && decide (n = m)) = true := by simpa [h.2] using he
+          show (a, true) = gccMergePair _ _
+          rw [ha]; unfold gccMergePair gccMergeC; simp only [eqC, he]; simp⟩
+      else
+        ⟨(r.1.1, (.array r.1.2.1 (compLen n m), false)), by
+          have he : (eqQ e f && decide (n = m)) = false := by simpa [h.2] using he
+          show (_, false) = gccMergePair _ _
+          unfold gccMergePair gccMergeC; simp only [eqC, he, h.1]; simp⟩
+    | .function f, .function g =>
+      let r := gccMergeFM S f g
+      have h := Prod.ext_iff.1 r.2
+      if he : r.1.2.2 = true then
+        ⟨(r.1.1, (a, true)), by
+          have he : eqF f g = true := by simpa [h.2] using he
+          show (a, true) = gccMergePair _ _
+          rw [ha]; unfold gccMergePair gccMergeC; simp [eqC, he]⟩
+      else
+        ⟨(r.1.1, (.function r.1.2.1, false)), by
+          have he : eqF f g = false := by simpa [h.2] using he
+          show (_, false) = gccMergePair _ _
+          unfold gccMergePair gccMergeC; simp [eqC, he, h.1]⟩
+    | a, b => ⟨(S, gccMergePair a b), rfl⟩
+
+/-- `gccMergeQ` and `eqQ`: the unqualified types through the memo where
+they have components with components of their own. -/
+partial def gccMergeQM (S : Squash MergeMemo) (a b : QualType) :
+    MergeRes (gccMergeQ a b, eqQ a b) :=
+  let r := Ast.PairMemo.part (fun a => (a, true)) gccMergePair_refl S a.ty b.ty
+    (fun _ => ⟨gccMergePair a.ty b.ty, rfl⟩) fun S => gccMergeCM S a.ty b.ty
+  let x := gccMergeQStep a b r.1.2 r.2
+  ⟨(r.1.1, x.1), x.2⟩
+
+partial def gccMergeFM (S : Squash MergeMemo) (f g : FunType) : MergeRes (gccMergeF f g, eqF f g) :=
+  match f, g with
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    let x := gccMergeQM S r r'
+    let l := gccMergeLM x.1.1 ps ps'
+    ⟨(l.1.1, (compFNew (.mk r ps v p) x.1.2.1 l.1.2.1 ps' v' p',
+        x.1.2.2 && l.1.2.2 && decide (v = v') && decide (p = p'))), by
+      have hx := Prod.ext_iff.1 x.2; have hl := Prod.ext_iff.1 l.2
+      simp only at hx hl
+      cases p <;> cases p' <;> simp [compFNew, gccMergeF, eqF, hx.1, hx.2, hl.1, hl.2]⟩
+
+partial def gccMergeLM (S : Squash MergeMemo) (l l' : List QualType) :
+    MergeRes (gccMergeL l l', eqL l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, ([], true)), by simp [gccMergeL, eqL]⟩
+  | a :: as, b :: bs =>
+    let x := gccMergeQM S a b
+    let y := gccMergeLM x.1.1 as bs
+    ⟨(y.1.1, (x.1.2.1 :: y.1.2.1, x.1.2.2 && y.1.2.2)), by
+      have hx := Prod.ext_iff.1 x.2; have hy := Prod.ext_iff.1 y.2
+      simp only at hx hy
+      simp [gccMergeL, eqL, hx.1, hx.2, hy.1, hy.2]⟩
+  | [], _ :: _ => ⟨(S, ([], false)), by simp [gccMergeL, eqL]⟩
+  | _ :: _, [] => ⟨(S, ([], false)), by simp [gccMergeL, eqL]⟩
+end
+
+/-- Whether a node of a type has no component with an alignment of its own
+(`Quals.align`): its pointee, element, return or parameter types. -/
+def alignFreeHere : CType → Bool
+  | .pointer q | .array q _ => q.quals.align == 0
+  | .function (.mk r ps _ _) => r.quals.align == 0 && ps.all (·.quals.align == 0)
+  | _ => true
+
+/-- The components `alignFreeHere` walks (those of the checker's
+`tyChildren`). -/
+def alignFreeChildren : CType → List CType
+  | .array q _ | .pointer q => [q.ty]
+  | .function (.mk r ps _ _) => r.ty :: ps.map QualType.ty
+  | .atomic b _ _ => [b]
+  | _ => []
+
+open Ast.TypeMemo in
+/-- No component type, at any depth, has an alignment of its own, decided
+node by node through a memo (`TypeMemo.query`), so that a type
+exponentially larger as a tree than in memory is walked once per node. -/
+def alignFreeDag : DagProp where
+  here := alignFreeHere
+  children := alignFreeChildren
+  leaf := Ast.TypeMemo.isLeaf
+  leaf_children c h := by cases c <;> simp_all [Ast.TypeMemo.isLeaf, alignFreeChildren]
+  children_lt c := by
+    have hl : ∀ ps : List QualType, sizeSum (ps.map QualType.ty) < sizeOf ps := by
+      intro ps
+      induction ps with
+      | nil => simp [sizeSum]
+      | cons q qs ih =>
+        obtain ⟨t, _, _⟩ := q
+        simp only [List.map_cons, sizeSum, QualType.ty, List.cons.sizeOf_spec,
+          QualType.mk.sizeOf_spec]
+        omega
+    rcases c with _ | _ | _ | _ | _ | ⟨⟨t, _, _⟩⟩ | ⟨⟨t, _, _⟩, _⟩ | ⟨⟨⟨t, _, _⟩, ps, _, _⟩⟩ | _ | _ | _
+    all_goals simp only [alignFreeChildren, sizeSum, QualType.ty, CType.pointer.sizeOf_spec,
+      CType.array.sizeOf_spec, CType.function.sizeOf_spec, CType.atomic.sizeOf_spec,
+      FunType.mk.sizeOf_spec, QualType.mk.sizeOf_spec]
+    all_goals first | omega | (have := hl ps; omega) | (simp; omega) | simp
+
+/-- Whether no component of `c`, at any depth, has an alignment of its own
+(`alignFreeDag`). -/
+def alignFree (c : CType) : Bool :=
+  (Ast.TypeMemo.query alignFreeDag (Ast.TypeMemo.Cache.empty _) c).1.1
+
+/-- `gccMergeQ a b`: by the composite (`compQM`, which keeps the first
+type's nodes where it can, as the checker's and the JSON encoder's memos
+want) where no component of either type has an alignment of its own
+(`alignFree`), as `gccMergeQ` then only differs from it at the top; and
+otherwise by `gccMergeQM`. Both share their walks as the types share their
+nodes, so a type exponentially larger as a tree than in memory (#258) is
+merged in time linear in its nodes. -/
+def gccMerge (a b : QualType) : QualType :=
+  if !(alignFree a.ty && alignFree b.ty) then (gccMergeQM default a b).1.2.1 else
+  let r := compQM default a b
+  if r.1.2.2 then a else
+  let c := r.1.2.1
+  match a, b with
+  | .mk t q w, .mk t' q' _ =>
+    match t, t' with
+    | .pointer _, .pointer _ => .mk c.ty { c.quals with align := 0 } none
+    | _, _ => .mk c.ty c.quals (if q.align == q'.align then c.written else w)
+
+/-- `gccMerge` of function types: their result types' and parameters' (as
+`compositeFun`, `gccMergeF`). -/
+def gccMergeFun (f g : FunType) : FunType :=
+  match gccMerge (.ofType (.function f)) (.ofType (.function g)) with
+  | .mk (.function h) _ _ => h
+  | _ => (gccMergeFM default f g).1.2.1
 
 /-- Declare or redeclare a function. Returns its index. `written` is the
 typedef name the declarator is, for a function declared through a typedef
@@ -946,8 +1163,8 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       let pv := match ← visibleLinkedType? name (.function idx) with
         | some (.mk (.function pt) _ _) => pt
         | _ => f.type
-      if latest then pure (respellFun (gccMergeF ft pv) ft)
-      else pure (respellFun (gccMergeF pv ft) (if isDefinition then ft else pv))
+      if latest then pure (respellFun (gccMergeFun ft pv) ft)
+      else pure (respellFun (gccMergeFun pv ft) (if isDefinition then ft else pv))
     -- The alignment of a call's value: for a function with external
     -- linkage, the visible prior declaration's, as GCC keeps its result
     -- type (`L f (void); long f (void);` gives 16 for `typedef long L
@@ -971,7 +1188,7 @@ def declareFunction (name : String) (pos : SrcPos) (dt : DeclTokens) (ft : FunTy
       | some (.mk (.function pt) _ _) =>
         if pt.ret.ty.isPointer && ft.ret.ty.isPointer then
           let before ← visibleResultAlign? name idx
-          pure (if Ast.TypeIntern.eqQ pt.ret ft.ret && before == resultAlign then resultAlign
+          pure (if (compQM default pt.ret ft.ret).1.2.2 && before == resultAlign then resultAlign
             else some 0)
         else if latest then pure resultAlign
         else visibleResultAlign? name idx
@@ -1270,9 +1487,9 @@ def declareObject (H : Hooks) (name : String) (pos : SrcPos) (dt : DeclTokens) (
     let here : QualType ← if hidden then pure t else do
       let pv := (← visibleLinkedType? name (.global idx)).getD g.type
       if g.linkage == .internal then
-        pure ((gccMergeQ t pv).withWritten t.written)
+        pure ((gccMerge t pv).withWritten t.written)
       else
-        pure ((gccMergeQ pv t).withWritten
+        pure ((gccMerge pv t).withWritten
           (if status == .definition then t.written else pv.written))
     modify fun st => { st with globals := st.globals.set! idx g', redeclarations := st.redeclarations + 1 }
     if (← lookupOrdinaryHere name) != some (.global idx) then

@@ -152,3 +152,27 @@ out += ['__typeof__(*x%d) x%d;' % (i - 1, i) for i in range(1, n)]
 open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/typeof-derefs.c"
 echo -n "typeof-derefs chain: "
 python3 -I "$ROOT/tests/perf/budget.py" 4 384 "$BIN" --emit=json -o /dev/null "$work/typeof-derefs.c"
+# Two chains of 2000 typedefs of function types, each taking and returning
+# the one before twice, one built from an aligned typedef (`A`) and the
+# other from `int`, so that each is exponentially larger as a tree than in
+# memory, and an object and a function declared with each, both orders,
+# with internal and external linkage: the merge of a redeclaration's
+# aligned types (`Elab.gccMerge`, #550) walks the pairs of nodes through a
+# memo (`gccMergeQM`). Without it, 200 levels exhausted 8 GB in under 7 s;
+# with it, 2000 levels take about 0.2 s and 61 MB on an AMD EPYC 9R14 host
+# (Codex review of #550).
+python3 -I -c "
+import sys
+n = 2000
+out = ['typedef int __attribute__((aligned(8))) A;', 'typedef A *P0;', 'typedef int *Q0;']
+for i in range(1, n):
+    out.append('typedef P%d (*P%d)(P%d, P%d);' % (i - 1, i, i - 1, i - 1))
+    out.append('typedef Q%d (*Q%d)(Q%d, Q%d);' % (i - 1, i, i - 1, i - 1))
+m = n - 1
+out += ['static P%d x; static Q%d x;' % (m, m), 'static Q%d y; static P%d y;' % (m, m),
+        'P%d e; Q%d e;' % (m, m), 'static P%d f(void); static Q%d f(void);' % (m, m),
+        'Q%d g(void); P%d g(void);' % (m, m),
+        'int k = sizeof x + sizeof y + sizeof e + sizeof f() + sizeof g();']
+open(sys.argv[1], 'w').write('\n'.join(out) + '\n')" "$work/aligned-redecl-dag.c"
+echo -n "aligned redeclaration DAG chain: "
+python3 -I "$ROOT/tests/perf/budget.py" 3 256 "$BIN" "$work/aligned-redecl-dag.c"
