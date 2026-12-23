@@ -110,9 +110,11 @@ structure LexDiag where
   construct) the diagnostic is about. -/
   start : Nat := 0
   /-- With the built-in preprocessor: 1 + the index of the preprocessor's
-  output token that starts at `start`, as `Token.pp` (whether or not the
-  lexer made a token of it: a stray character is dropped), so that the
-  diagnostic gets that token's column and expansion chain; 0 otherwise. -/
+  output token that `start` is in, as `Token.pp` (whether or not the lexer
+  made a token of it: a stray character is dropped; or one of that start:
+  `1\u0001` is one pp-number), so that the diagnostic gets that token's
+  expansion chain, and its column if it starts there
+  (`Frontend.lexPreprocessed` gives the others theirs); 0 otherwise. -/
   pp : Nat := 0
   deriving Repr, Inhabited
 
@@ -804,20 +806,26 @@ where
         toks := toks.set! i { t with pp := k + 1 }
         k := k + 1
     return toks
-  /-- Join the diagnostics to the preprocessor's output tokens by where
-  they start (both are in text order), as `withCols` joins the tokens: a
-  diagnostic about an output token gets its column and `LexDiag.pp`. -/
+  /-- Join the diagnostics to the preprocessor's output tokens they are in
+  (both are in text order), as `withCols` joins the tokens: a diagnostic
+  in an output token gets `LexDiag.pp`, and, at its start, its column. -/
   diagCols (cols outs : Array Nat) (ds : Array LexDiag) : Array LexDiag := Id.run do
     let mut ds := ds
     let mut k := 0
     for i in [0:ds.size] do
       let d := ds[i]!
-      let here := 16777216 * d.start
-      while k < outs.size && outs[k]! < here do k := k + 1
-      if k < outs.size && outs[k]! / 16777216 == d.start then
-        let col := cols[k]?.getD 0
-        let d := if col != 0 && col != d.pos.col then { d with pos := { d.pos with col } } else d
-        ds := ds.set! i { d with pp := k + 1 }
+      -- Past the output tokens that start before the diagnostic and end
+      -- at or before it.
+      while k < outs.size && outs[k]! / 16777216 < d.start &&
+          outs[k]! / 16777216 + outs[k]! % 16777216 ≤ d.start do
+        k := k + 1
+      if k < outs.size then
+        let first := outs[k]! / 16777216
+        if first == d.start then
+          let col := cols[k]?.getD 0
+          let d := if col != 0 && col != d.pos.col then { d with pos := { d.pos with col } } else d
+          ds := ds.set! i { d with pp := k + 1 }
+        else if first < d.start then ds := ds.set! i { d with pp := k + 1 }
     return ds
   /-- The element for a source byte below 0x80, shared rather than allocated
   for each occurrence. -/

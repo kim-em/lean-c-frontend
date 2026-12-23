@@ -488,27 +488,29 @@ def declareName (name : String) (isTypedef : Bool) : P Unit := modify fun s =>
   { s with names, scopeNames }.logName name
 
 /-- What recovery restores: the position to resume from, the size of the
-scope stack, and the nesting depth and `__extension__` state. (Only these
-are kept, not the whole state: holding a state would share, and so copy on
-the next update, the binding table.) -/
+scope stack, the nesting depth and its peak (`measured`), and the
+`__extension__` state. (Only these are kept, not the whole state: holding
+a state would share, and so copy on the next update, the binding table.) -/
 structure Mark where
   pos : Nat
   scopes : Nat
   depth : Nat
+  peak : Nat
   ext : Bool
 
 def mark : P Mark := do
   let s ← get
-  return { pos := s.pos, scopes := s.scopeNames.size, depth := s.depth, ext := s.ext }
+  return { pos := s.pos, scopes := s.scopeNames.size, depth := s.depth, peak := s.peak, ext := s.ext }
 
-/-- Close the scopes opened since `m`, and restore its depth and
-`__extension__` state. The bindings made since `m` in the scopes that
+/-- Close the scopes opened since `m`, and restore its depth, peak and
+`__extension__` state (the peak keeps the heights measured before `m` of
+what the enclosing construct still holds, such as earlier parameters). The bindings made since `m` in the scopes that
 remain open are kept: a declarator that was read declared its name, as in
 GCC, even if its declaration then failed (after `int T = ;` the name `T`
 is an object, also where it was a typedef name). -/
 def rollback (m : Mark) : P Unit := do
   while (← get).scopeNames.size > m.scopes do popScope
-  modify fun s => { s with depth := m.depth, peak := m.depth, ext := m.ext }
+  modify fun s => { s with depth := m.depth, peak := m.peak, ext := m.ext }
 
 /-- Run `x` with GNU-only syntax allowed (after `__extension__`). -/
 def withExt (x : P α) : P α := do
@@ -694,61 +696,75 @@ def openSince (start : Nat) : P (Nat × Bool) := do
     | _ => pure ()
   return (braces, braces > 0 || others > 0)
 
-/-- The index of the `)` or `]` that closes the `(` or `[` at `openAt`
+/-- Where to resume after a syntax error inside the `(` or `[` at `openAt`
 (the parenthesised header of a `for`, `if`, `while` or `switch`, or an
-array declarator's brackets), when it is not yet consumed; `semis` is the
-number of `;` there can be inside at its own level (2 in a `for` header).
-None when, before it, there is a `}` that closes a block opened outside, a
-`;` outside the braces opened inside (but those `semis`), or the end of
-the input: then what is inside cannot be skipped. -/
-def bracketEnd (openAt semis : Nat) : P (Option Nat) := do
+array declarator's brackets), at or after the current token: the index of
+the `)` or `]` that closes it, and `true`; or, with `atSemi` (a clause of a
+`for` header), of the first `;` at its own level, and `false`, if that
+comes first. Brackets of every kind are matched, so that the search never
+crosses a `)`, `]` or `}` that closes a bracket opened outside, which
+gives none, as does a `;` at a level that cannot have one (but inside
+braces, and at the `for` header's own level before the current token: the
+clauses already read), or the end of the input: then what is inside cannot
+be skipped. -/
+def bracketEnd (openAt : Nat) (atSemi : Bool) : P (Option (Nat × Bool)) := do
   let s ← get
-  let (op, cl) := if s.toks[openAt]?.map (·.kind) == some (.punct .lbracket)
-    then (Punct.lbracket, Punct.rbracket) else (Punct.lparen, Punct.rparen)
-  let mut parens := 0
+  -- The closers of the brackets open, innermost last, and how many of them
+  -- are braces.
+  let mut open_ : Array Punct := #[]
   let mut braces := 0
-  let mut seen := 0
   for i in [openAt:s.toks.size] do
     match s.toks[i]!.kind with
     | .punct p =>
-      if p == op then parens := parens + 1
-      else if p == cl then
-        parens := parens - 1
-        if parens == 0 then return if i ≥ s.pos then some i else none
-      else if p == .lbrace then braces := braces + 1
-      else if p == .rbrace then
-        if braces == 0 then return none
-        braces := braces - 1
-      else if p == .semi && braces == 0 then
-        if parens == 1 && seen < semis then seen := seen + 1 else return none
+      match p with
+      | .lparen => open_ := open_.push .rparen
+      | .lbracket => open_ := open_.push .rbracket
+      | .lbrace => open_ := open_.push .rbrace; braces := braces + 1
+      | .rparen | .rbracket | .rbrace =>
+        if open_.back? != some p then return none
+        open_ := open_.pop
+        if p == .rbrace then braces := braces - 1
+        if open_.isEmpty then return if i ≥ s.pos then some (i, true) else none
+      | .semi =>
+        if braces == 0 && i ≥ s.pos then
+          if atSemi && open_.size == 1 then return some (i, false) else return none
+        else if braces == 0 && open_.size != 1 then return none
+      | _ => pure ()
     | .eof => return none
     | _ => pure ()
   return none
 
-/-- What follows the `(` or `[` at `openAt` (`bracketEnd`) up to and
-including the `)` or `]` that closes it: `x`, or, after a syntax error in
-it, none, with the error recorded and the tokens skipped to that `)` or
-`]`. So the body of a `for`, `if`, `while` or `switch` with an error in its
-header is parsed, as in GCC, and the rest of the header is not taken for
-statements (`for (int i = ; i < 2; i++)` would otherwise resume at
-`i < 2;` and then fail at `i++)`); and a declarator with an error in its
-array bound still declares its name, as in GCC (`int T[1 + ];`). The
-scopes opened inside are closed, but its declarations stay (`rollback`).
-An error where the brackets cannot be skipped ends the declaration or
-statement, as one elsewhere does. -/
-def bracketed (openAt semis : Nat) (x : P α) : P (Option α) := do
+/-- `x`, for what follows the `(` or `[` at `openAt` (`bracketEnd`); or,
+after a syntax error in it, none, with the error recorded and the tokens
+skipped up to and including the `)` or `]` that closes it (and `true`), or
+with `atSemi` the `;` that ends a `for` clause, if that comes first (and
+`false`). So the body of a `for`, `if`, `while` or `switch` with an error
+in its header is parsed, as in GCC, and the rest of a `for` header is read
+as its clauses, not as statements (`for (int i = ; i < 2; i++)` would
+otherwise resume at `i < 2;` and then fail at `i++)`); and a declarator
+with an error in its array bound still declares its name, as in GCC
+(`int T[1 + ];`). The scopes opened inside are closed, but its
+declarations stay (`rollback`). An error where the brackets cannot be
+skipped ends the declaration or statement, as one elsewhere does. -/
+def bracketedCore (openAt : Nat) (atSemi : Bool) (x : P α) : P (Option α × Bool) := do
   let m ← mark
   try
     let r ← x
-    pure (some r)
+    pure (some r, false)
   catch e =>
-    match ← bracketEnd openAt semis with
-    | some close =>
+    match ← bracketEnd openAt atSemi with
+    | some (stop, closes) =>
       modify fun s => { s with diags := s.diags.push e.diag }
       rollback m
-      while (← get).pos ≤ close do advance
-      pure none
+      -- (A GNU spelling skipped is reported, as by GCC 14, which reports
+      -- it in the tokens it skips, even after an `__extension__`.)
+      while (← get).pos ≤ stop do advance
+      pure (none, closes)
     | none => throw e
+
+/-- `bracketedCore` up to the closing `)` or `]`. -/
+def bracketed (openAt : Nat) (x : P α) : P (Option α) := do
+  return (← bracketedCore openAt false x).1
 
 /-- The operand that stands for a condition or controlling expression that
 `bracketed` skipped (the unit has an error, so it is never used). -/
@@ -1640,7 +1656,7 @@ partial def directDeclarator (abstractOk : Bool) : P (DirectDecl × Option Param
     if (← isPunct .lbracket) && !(← atStdAttr) then
       advance
       let openAt := (← get).pos - 1
-      let inside ← bracketed openAt 0 do
+      let inside ← bracketed openAt do
         let isStatic1 ← tryKw .static
         let (qs, _) ← qualifiers
         let isStatic ← if isStatic1 then pure true else tryKw .static
@@ -2082,7 +2098,7 @@ partial def statement : P Stmt := nest do
     withScope do
       expectPunct .lparen "after 'if'"
       let openAt := (← get).pos - 1
-      let c ← bracketed openAt 0 do
+      let c ← bracketed openAt do
         let c ← expr
         expectPunct .rparen "after the condition"
         pure c
@@ -2095,7 +2111,7 @@ partial def statement : P Stmt := nest do
     withScope do
       expectPunct .lparen "after 'switch'"
       let openAt := (← get).pos - 1
-      let e ← bracketed openAt 0 do
+      let e ← bracketed openAt do
         let e ← expr
         expectPunct .rparen
         pure e
@@ -2107,7 +2123,7 @@ partial def statement : P Stmt := nest do
     withScope do
       expectPunct .lparen "after 'while'"
       let openAt := (← get).pos - 1
-      let c ← bracketed openAt 0 do
+      let c ← bracketed openAt do
         let c ← expr
         expectPunct .rparen
         pure c
@@ -2129,31 +2145,40 @@ partial def statement : P Stmt := nest do
     withScope do
       expectPunct .lparen "after 'for'"
       let openAt := (← get).pos - 1
-      let clauses ← bracketed openAt 2 do
-        let init ← do
-          if (← tryPunct .semi) then pure ForInit.none
-          else if (← startsDeclSpec (← peek)) || (← isKw .staticAssert) then
-            pure (.decl (← declaration))
-          else if (← isKw .extension) && (← extensionStartsDecl) then
-            -- `__extension__` before a declaration, as in a block.
-            let first := (← loc).first
-            while (← isKw .extension) do advance
-            pure (.decl ((← withExt declaration).startAt first))
-          else if (← isKw .attribute) || (← atStdAttr) then
-            -- Attributes can only start a declaration here.
-            let start ← loc
-            let as ← attributes
-            pure (.decl (← declaration as start))
-          else
-            let e ← expr
-            expectPunct .semi "in 'for'"
-            pure (.expr e)
-        let c ← if (← isPunct .semi) then pure none else some <$> expr
-        expectPunct .semi "in 'for'"
-        let step ← if (← isPunct .rparen) then pure none else some <$> expr
-        expectPunct .rparen "after 'for' clauses"
-        pure (init, c, step)
-      let (init, c, step) := clauses.getD (.none, none, none)
+      -- Each clause is recovered apart, at the `;` that ends it or the
+      -- header's `)` (`bracketedCore`), so that the later clauses are
+      -- still read, and declare what they declare.
+      let (init, closed) ← bracketedCore openAt true do
+        if (← tryPunct .semi) then pure ForInit.none
+        else if (← startsDeclSpec (← peek)) || (← isKw .staticAssert) then
+          pure (.decl (← declaration))
+        else if (← isKw .extension) && (← extensionStartsDecl) then
+          -- `__extension__` before a declaration, as in a block.
+          let first := (← loc).first
+          while (← isKw .extension) do advance
+          pure (.decl ((← withExt declaration).startAt first))
+        else if (← isKw .attribute) || (← atStdAttr) then
+          -- Attributes can only start a declaration here.
+          let start ← loc
+          let as ← attributes
+          pure (.decl (← declaration as start))
+        else
+          let e ← expr
+          expectPunct .semi "in 'for'"
+          pure (.expr e)
+      let init := init.getD .none
+      let (c, closed) ← if closed then pure (none, true) else do
+        let (c, closed) ← bracketedCore openAt true do
+          let c ← if (← isPunct .semi) then pure none else some <$> expr
+          expectPunct .semi "in 'for'"
+          pure c
+        pure (c.getD none, closed)
+      let step ← if closed then pure none else do
+        let step ← bracketed openAt do
+          let step ← if (← isPunct .rparen) then pure none else some <$> expr
+          expectPunct .rparen "after 'for' clauses"
+          pure step
+        pure step.join
       let body ← withScope statement
       return .for (← fin l) init c step body
   | .kw .goto =>

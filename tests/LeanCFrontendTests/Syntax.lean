@@ -644,6 +644,21 @@ def recoveryTests : List TestCase :=
      (diagCount "typedef int T; void f(void) { for (int T = ; T < 2; T++) T++; }") 1,
    checkEq "and goes out of scope after the for"
      (diagCount "typedef int T; void f(void) { for (int T = 0; T < ; T++) T++; T x; }") 1,
+   checkEq "an error in a for's first clause, then a missing ';' in its second"
+     (diagIds "void f(void) { for (int i = ; i < 2 i++) {} }")
+     #["parse.expected-expression", "parse.expected"],
+   checkEq "a for's later clauses are read after an error in its first"
+     (diagCount "typedef int T; int f(void) { for (int i = ; sizeof (enum { T }); ) { return T; } return 0; }") 1,
+   checkEq "a for's later clause under __extension__ after an error in its first"
+     (diagIds "void f(void) { for (int i = ; __extension__ 0b1; i++) {} }" c17)
+     #["parse.expected-expression"],
+   -- GCC 14 reports a GNU spelling in the tokens it skips, even after an
+   -- `__extension__`.
+   checkEq "a GNU spelling in skipped tokens is reported, as by GCC"
+     (diagIds "void f(int a) { if (a b __extension__ 0b1) {} if (a b 0b1) {} }" c17)
+     #["parse.expected", "lex.binary-constant", "parse.expected", "lex.binary-constant"],
+   checkEq "recovery does not cross a bracket opened outside"
+     (diagIds "int a[sizeof (int[1)]; int b;") #["parse.expected"],
    checkEq "a header that cannot be skipped ends the statement"
      (diagCount "void f(void) { for (int i = (1 + ; i < 2; i++) {} } int g;") 2,
    checkEq "an if's, a while's and a switch's body are parsed after an error in the header"

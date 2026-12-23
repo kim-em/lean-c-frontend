@@ -500,6 +500,11 @@ def lexDiagnostics : List TestCase :=
    checkEq "a bad escape from a macro"
      (view "#define Q '\\q'\nint c = Q;\n")
      [("lex.bad-escape", 2, 9, ["Q"], ["in expansion of macro 'Q'"])],
+   checkEq "a bad universal character name inside a macro's pp-number"
+     -- (The lexer reads `1\u0001`, one pp-number, as two tokens.)
+     (((view "#define BAD 1\\u0001\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map
+       fun (i, l, c, e, _) => (i, l, c, e))
+     [("lex.bad-ucn", 2, 9, ["BAD"])],
    checkEq "a bad number in a macro's argument"
      ((view "#define F(x) x\nint n = F(08);\n").map fun (i, l, _, e, _) => (i, l, e))
      [("lex.bad-number", 2, ["F"])],
