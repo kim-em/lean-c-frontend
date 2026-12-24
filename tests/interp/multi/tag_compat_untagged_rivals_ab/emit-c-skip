@@ -1,0 +1,6 @@
+The --emit=c output names each untagged structure by a tag made from its
+members (__lcf_anon_HASH, docs/AST.md, Names), so the outputs' structure
+with an array of length 3 and the other unit's with an array of unknown
+length get different tags, which are not compatible across units (C11
+6.2.7p1), and the interpreter rightly reports the linked outputs as
+undefined.
