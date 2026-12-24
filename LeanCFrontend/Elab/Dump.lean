@@ -247,6 +247,42 @@ partial def countFuel (s : State) (q : QualType) (n : Nat) (dims : Bool) : Nat :
     | .atomic b _ _ => countFuel s (.ofType b) (n - 1) dims
     | _ => n - 1
 
+mutual
+/-- `n` minus the number of nodes of the tree of `q` above its nodes with
+a typedef name, these counting as one each, or `0` when that is `n` or
+more: fewer than `showQualType` prints (`countFuel`), found without a
+typedef name looked up or anything printed (`TypeNames.fuelC`). A type
+for which it is `0` from `TypeNames.limit + 1` is large, and neither
+`showSmall` nor `flatWalk` walks it: they would print as much of it as
+the fuel allows, to discard it (#616: 1.6 s for the 32000 chained
+function pointers of `typeof-pointer-chain`, 0.40 without). -/
+def fuelW : QualType → Nat → Nat
+  | _, 0 => 0
+  | .mk _ _ (some _), n + 1 => n
+  | .mk (.pointer p) _ none, n + 1 | .mk (.array p _) _ none, n + 1 => fuelW p n
+  | .mk (.atomic b _ _) _ none, n + 1 => fuelWC b n
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1 => fuelWL ps (fuelW r n)
+  | _, n + 1 => n
+termination_by structural q => q
+/-- `fuelW` of the type `t` without a typedef name. -/
+def fuelWC : CType → Nat → Nat
+  | _, 0 => 0
+  | .pointer p, n + 1 | .array p _, n + 1 => fuelW p n
+  | .atomic b _ _, n + 1 => fuelWC b n
+  | .function (.mk r ps _ _), n + 1 => fuelWL ps (fuelW r n)
+  | _, n + 1 => n
+termination_by structural t => t
+/-- `fuelW` of each type in turn. -/
+def fuelWL : List QualType → Nat → Nat
+  | _, 0 => 0
+  | [], n => n
+  | p :: ps, n => fuelWL ps (fuelW p n)
+termination_by structural l => l
+end
+
+/-- Whether `fuelW` finds `q` large: more than `TypeNames.limit` nodes. -/
+@[inline] def surelyLarge (q : QualType) : Bool := fuelW q (Emit.TypeNames.limit + 1) == 0
+
 /-- The fuel `showSmall` returns when it gives up: more than it starts
 with. -/
 def showSmall.gaveUp : Nat := Emit.TypeNames.limit + 2
@@ -425,7 +461,7 @@ partial def flatFun (s : State) (tdefs : Std.HashMap String CType) (f : FunType)
   let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
   -- (A return type too large rejects the type before its parameters are
   -- walked, each from its own fuel.)
-  if reset && countFuel s f.ret (Emit.TypeNames.limit + 1) true == 0 then
+  if reset && (surelyLarge f.ret || countFuel s f.ret (Emit.TypeNames.limit + 1) true == 0) then
     return ("", { k with fuel := 0 })
   let mut k := k
   let mut ps := ""
@@ -436,6 +472,9 @@ partial def flatFun (s : State) (tdefs : Std.HashMap String CType) (f : FunType)
         -- (Stopping at no fuel: a wide parameter list is not walked for
         -- each declaration of its type.)
         if k.fuel == 0 then break
+        if reset && surelyLarge x then
+          k := { k with fuel := 0 }
+          break
         let (t, k') := flatWalk s tdefs x "" false
           (if reset then { k with fuel := Emit.TypeNames.limit + 1 } else k) false
         k := k'
@@ -465,8 +504,10 @@ def flatParts (s : State) (tdefs : Std.HashMap String CType) (q : QualType) :
     (if q.written.isSome then q.quals.union (showQualType.elemQuals q) else q.quals)
   let (t, k) := match q.ty with
     | .pointer p =>
+      if surelyLarge p then ("", k) else
       flatWalk s tdefs p (if qs.isEmpty then "*" else "*" ++ qs) true { k with fuel } false
     | .array e len =>
+      if surelyLarge e then ("", k) else
       let l := match len with
         | .fixed n => toString n | .incomplete => "" | .variable _ | .unspecified => "*"
       let k := if (showQualType.quals q.quals).isEmpty then k else { k with arrayQuals := true }
@@ -477,6 +518,7 @@ def flatParts (s : State) (tdefs : Std.HashMap String CType) (q : QualType) :
         (qs ++ " __typeof__(" ++ b ++ ")", k)
       else flatFun s tdefs f "" false { k with fuel } true
     | .atomic b _ _ =>
+      if surelyLarge (.ofType b) then ("", k) else
       let (x, k) := flatWalk s tdefs (.ofType b) "" false { k with fuel } false
       let base := "_Atomic(" ++ x ++ ")"
       (if qs.isEmpty then base else qs ++ " " ++ base, k)
@@ -693,6 +735,7 @@ the same walk that counts its nodes),
 unless that would print more than `TypeNames.limit` nodes, and otherwise
 by its generated names (`largeType`); with the summary's names. -/
 def summaryTypeSlow (s : State) (q : QualType) (n : SumNames) : String × SumNames :=
+  if surelyLarge q then (largeType s q).run n else
   let (t, k) := showSmall s q
   if k == showSmall.gaveUp then
     if countFuel s q (Emit.TypeNames.limit + 1) false == 0 then (largeType s q).run n

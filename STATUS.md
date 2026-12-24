@@ -519,7 +519,11 @@ Not yet complete, and what remains for each:
     (`Elab.showSmall`); the text and the key of a large type's parts are
     made in one walk (`Elab.flatWalk`), and the map at the first large
     type. Those walks print what they may discard as little as the counts
-    did: a run of bare pointers is prepended at once (4000 objects of an
+    did: a type whose tree above its typedef names has more than
+    `TypeNames.limit` nodes is not printed before it is named
+    (`Elab.surelyLarge`: the 32000 function pointers of
+    `typeof-pointer-chain` took 1.6 s printing 257 nodes of each to
+    discard them, 0.49 with the counts, 0.40 now), a run of bare pointers is prepended at once (4000 objects of an
     unnamed chain of 512 pointers took 84 ms, 19 with the counts and
     now), a typedef name of an array type of 16 or more dimensions is
     counted before its qualifiers are collected from them (1000 functions
