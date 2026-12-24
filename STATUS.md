@@ -462,6 +462,37 @@ Not yet complete, and what remains for each:
     4000. Such keys are still compared in full at each lookup, so a chain
     of such conditionals takes time quadratic in its depth (7.6, 20 and
     73 ms at 100, 200 and 400 levels with a call `f()` in each arm).
+  - #526's generated names made `--emit=summary` slower on large types
+    (perf-baselines run 51537177482, on cf35ea8b): it hashed every large
+    type node by node (`TypeNames.query`, recording each node) and
+    compared it with the types of its hash (`TypeNames.samePrint`), and
+    printed its definition without typedef names. A prototype of 4000
+    parameters of a typedef of a pointer type 4000 deep (`def-chain-params`)
+    was walked, hashed and compared down each typedef's type, whose 3744
+    levels were named: its summary took 2.9 to 4.7 times its baseline on
+    every runner (176 ms at 128000 on an AMD EPYC 9R14 host, 44 before);
+    such a prototype is now defined with its typedef names
+    (`Elab.flatParts`, *Notes for consumers*): 42 ms. One of 256000 small
+    callbacks (`callback-params`) was hashed node by node, 2.6 and 2.2
+    times as long per doubling from 64000 to 256000 (2.3 s at 256000,
+    0.42 before); a type whose components each have at most 256 nodes
+    is classed by its text now (`Elab.partsSmall`): 0.45 s. The classes
+    of hashed types are found by the hash itself, not by its hexadecimal
+    text (the pointer chains of `composite-chains`, 15488 names: 34 ms at
+    8000, 11.5 now, 1.2 before the names), and the summary's listing is
+    built outside the state monad (`callback-globals`, 256000 objects:
+    233 ms, 212 before the names and 245 with them; what remains is
+    `printedFuel`'s walk of each type before `showQualType` prints it,
+    which looks each typedef name up a second time). The summary is
+    otherwise unchanged. Three shapes are resized (decision 75): the
+    checks of `callback-params` (2.83 and 2.58 per doubling from 64000 on
+    an Intel Xeon 6975P-C runner) and `compound-scalar-inits` (2.68 and
+    2.53 from 16000 on an AMD EPYC 9V74 runner) are steps of the caches,
+    their instructions doubling exactly, before #608 as after; they now
+    run from 128000 to 512000 and from 32000 to 256000, and
+    `int-pointer-conditions`, whose elaboration was under 40 ms at 128 on
+    fast runners, from 256 to 1024. Their baselines are in "default"
+    only, from the 9R14 host, until CI's are added from their logs.
 
 ## Available
 
@@ -1086,8 +1117,11 @@ requirement `hardwarefloat`).
   with more than 256 type nodes (a typedef name counting as one) is
   printed as `__lcf_tK`, defined by a line `type __lcf_tK: ...` after the
   listing, in which its parts of more than 256 nodes are named in turn;
-  the definitions print no typedef names. Summaries whose types print with
-  at most 256 nodes are unchanged.
+  the definitions print no typedef names, but for a type of the listing
+  whose parts each print with at most 256 nodes, one of them by a typedef
+  name, which is defined as the listing would print it, with its typedef
+  names. Summaries whose types print with at most 256 nodes are
+  unchanged.
 - **Typed source tree: a prototype's parameters listed once, not at each
   bound** (#546; the typed-JSON format changes, the AST and its JSON do
   not; docs/AST.md, *The typed source tree*). The written part

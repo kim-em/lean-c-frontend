@@ -151,6 +151,7 @@
 # 1 entry re-recorded with the issue-600 branch binary: tests/parse/fail/bad-escape.c, whose lex.bad-escape is now at the escape (column 11), not at the literal (column 10), the only difference from a build of main (b1b0870a) (#600)
 # perf-exp branch binary: tests/elab/ok/static-int-pointer-conditions.c and tests/elab/ok/summary-type-names.c added (#607, #526); summary-type-names.c's output the same as a build of main (c0927135) gives, and static-int-pointer-conditions.c's at 8 levels (main takes time exponential in its 40)
 # issue-611 branch binary at f3d467b9: tests/elab/ok/static-typeof-call-keys.c added (#611; main takes time exponential in its 30 links)
+# perf-regress branch binary: tests/elab/ok/summary-type-texts.c added (the summary's large types told apart by their text; its output the same as main's at f549712b gives but for the summary, which the oracle does not record)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1580,6 +1581,9 @@ tests/elab/ok/stmt-expr-reserved-bound-value.c@-std=gnu17,--target=x86_64-linux-
 tests/elab/ok/summary-type-names.c 67e544224447fe19b701d015d1a643a1453b8bc7475e9b2f357e7c7c418106ab
 tests/elab/ok/summary-type-names.c@-std=gnu17,--erase-enums 67e544224447fe19b701d015d1a643a1453b8bc7475e9b2f357e7c7c418106ab
 tests/elab/ok/summary-type-names.c@-std=gnu17,--target=x86_64-linux-ldbl64 dc9d57485d8ec24b4d7b49bda117fabee843c3e0c11e79f6e7a32e295609ae64
+tests/elab/ok/summary-type-texts.c 4843433ae6cd92f9381fe5421a31c102bb35ed294e08311404955a41c67649de
+tests/elab/ok/summary-type-texts.c@-std=gnu17,--erase-enums 4843433ae6cd92f9381fe5421a31c102bb35ed294e08311404955a41c67649de
+tests/elab/ok/summary-type-texts.c@-std=gnu17,--target=x86_64-linux-ldbl64 fb8c4c908adff0388645277e2d126a1ceeb5feb6b51f0cb16fc6d1ca85e9c2ac
 tests/elab/ok/thread-local.c 8c6a0d2c540eca384b34da97c18f776e85ddc19a9b9612fad9564f8b0707865a
 tests/elab/ok/thread-local.c@-std=gnu17,--erase-enums 8c6a0d2c540eca384b34da97c18f776e85ddc19a9b9612fad9564f8b0707865a
 tests/elab/ok/thread-local.c@-std=gnu17,--reject=atomics 3645dffc0870d12e8e4158ef0199a15d73fdb26d80944fcfd7f0387df9eb04bd
