@@ -1,0 +1,4 @@
+object s: const char [5], external linkage, definition, align 1, read-only
+  data: int1 65 int1 66 int1 195 int1 169 zeros 1
+object c: char, external linkage, definition, align 1
+  data: int1 127

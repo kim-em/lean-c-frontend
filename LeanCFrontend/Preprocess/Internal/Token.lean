@@ -108,7 +108,9 @@ structure Tok where
 /-- The identifier that a spelling with universal character names denotes
 (C11 6.4.3, 6.4.2.1): each `\uXXXX` and `\UXXXXXXXX` replaced by the
 character it names, so that `\u00E9`, `\U000000E9` and `é` are the same
-identifier. -/
+identifier; so is GCC 14's delimited `\u{E9}` (in the GNU dialects, the only
+ones where an identifier has one). A named one (`\N{...}`) is kept as
+written: it is refused (`unsupported.named-escape`). -/
 def ucnName (s : String) : String := Id.run do
   let cs := s.toList.toArray
   let hex (c : Char) : Option Nat :=
@@ -121,6 +123,18 @@ def ucnName (s : String) : String := Id.run do
   for _ in [0:cs.size + 1] do
     if i ≥ cs.size then break
     let c := cs[i]!
+    if c == '\\' && i + 2 < cs.size && cs[i+1]! == 'u' && cs[i+2]! == '{' then
+      -- `\u{...}`: hexadecimal digits and `}` (as the lexer read it).
+      let mut j := i + 3
+      let mut v := 0
+      while j < cs.size do
+        match hex cs[j]! with
+        | some h => v := min (v * 16 + h) 0x110000; j := j + 1
+        | none => break
+      if j > i + 3 && j < cs.size && cs[j]! == '}' then
+        o := o.push (Char.ofNat v)
+        i := j + 1
+        continue
     let k := if c == '\\' && i + 1 < cs.size then
         (if cs[i+1]! == 'u' then 4 else if cs[i+1]! == 'U' then 8 else 0) else 0
     if k > 0 && i + 2 + k ≤ cs.size then

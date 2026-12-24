@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Preprocess.Internal.Token
 import LeanCFrontend.Util.Str
+import LeanCFrontend.Syntax.Lexer
 
 /-!
 # Translation phases 1 to 3
@@ -43,6 +44,9 @@ structure LexCfg where
   /-- The C11 encoding prefixes `u`, `U` and `u8` (not in `c99`, where GCC
   reads them as identifiers). -/
   unicodePrefixes : Bool := true
+  /-- A GNU dialect: GCC 14's delimited and named universal character names
+  (`\u{e9}`, `\N{...}`) in identifiers and pp-numbers (`ucnEnd?`). -/
+  gnu : Bool := false
   /-- The presumed file id given to the tokens. -/
   sfile : Nat
   /-- Presumed line minus physical line (from `#line`). -/
@@ -376,10 +380,18 @@ def Src.lastLine (s : Src) : Nat × Nat := Id.run do
   if s.trigraphs then s.orig p - s.origStarts[l]! + 1 else p - s.lineStarts[l]! + 1
 
 /-- The buffer index after a universal character name (`\u` or `\U` and
-hexadecimal digits) at `i`, if there is one. -/
-def ucnEnd? (bs : ByteArray) (i : Nat) : Option Nat := Id.run do
+hexadecimal digits) at `i`, if there is one. With `gnu`, also GCC 14's
+delimited and named ones, `\u{...}` (hexadecimal digits) and `\N{...}`,
+which it reads in identifiers and pp-numbers in the GNU dialects only (in
+the ISO dialects `\u{` is a `\` and an identifier); an empty or
+unterminated one is none (GCC 14: separate tokens), as the lexer reads them
+(`Syntax.ucnLen`). -/
+def ucnEnd? (bs : ByteArray) (i : Nat) (gnu : Bool := false) : Option Nat := Id.run do
   if rawAt bs i != 92 then return none
   let u := rawAt bs (i + 1)
+  if rawAt bs (i + 2) == 123 && (u == 117 || u == 78) then
+    let len := if gnu then Syntax.delimitedUcnLen bs i else 0
+    return if len > 0 then some (i + len) else none
   let k := if u == 117 then 4 else if u == 85 then 8 else 0
   if k == 0 then return none
   for j in [i + 2 : i + 2 + k] do
@@ -388,37 +400,37 @@ def ucnEnd? (bs : ByteArray) (i : Nat) : Option Nat := Id.run do
 
 /-- The end of an identifier (or of the identifier characters of a
 pp-number) from `i`. -/
-partial def identEnd (bs : ByteArray) (i : Nat) : Nat :=
+partial def identEnd (bs : ByteArray) (gnu : Bool) (i : Nat) : Nat :=
   let b := rawAt bs i
-  if i < bs.size && isIdContB b then identEnd bs (i + 1)
+  if i < bs.size && isIdContB b then identEnd bs gnu (i + 1)
   else if b == 92 then
-    match ucnEnd? bs i with
-    | some j => identEnd bs j
+    match ucnEnd? bs i gnu with
+    | some j => identEnd bs gnu j
     | none => i
   else i
 
 /-- The end of a pp-number whose first character is at `i`. -/
-partial def numberEnd (bs : ByteArray) (c23 : Bool) (i : Nat) : Nat :=
+partial def numberEnd (bs : ByteArray) (c23 gnu : Bool) (i : Nat) : Nat :=
   if i ≥ bs.size then i else
   let x := rawAt bs i
   if x == 101 || x == 69 || x == 112 || x == 80 then
     let y := rawAt bs (i + 1)
-    if (y == 43 || y == 45) && i + 1 < bs.size then numberEnd bs c23 (i + 2)
-    else numberEnd bs c23 (i + 1)
-  else if isIdContB x || x == 46 then numberEnd bs c23 (i + 1)
+    if (y == 43 || y == 45) && i + 1 < bs.size then numberEnd bs c23 gnu (i + 2)
+    else numberEnd bs c23 gnu (i + 1)
+  else if isIdContB x || x == 46 then numberEnd bs c23 gnu (i + 1)
   else if x == 92 then
-    match ucnEnd? bs i with
+    match ucnEnd? bs i gnu with
     | some j =>
       -- As in GCC 14, a sign after a universal character name whose last
       -- hex digit is `e` or `E` continues the pp-number (`1\u00ee+2` is
       -- one), as the lexer reads it (`Syntax.lex`).
       let l := rawAt bs (j - 1)
       let y := rawAt bs j
-      if (l == 101 || l == 69) && (y == 43 || y == 45) && j < bs.size then numberEnd bs c23 (j + 1)
-      else numberEnd bs c23 j
+      if (l == 101 || l == 69) && (y == 43 || y == 45) && j < bs.size then numberEnd bs c23 gnu (j + 1)
+      else numberEnd bs c23 gnu j
     | none => i
   else if x == 39 && c23 && i + 1 < bs.size && isIdContB (rawAt bs (i + 1)) then
-    numberEnd bs c23 (i + 2)
+    numberEnd bs c23 gnu (i + 2)
   else i
 
 /-- The end of a character constant or string literal whose opening quote
@@ -526,10 +538,10 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
       | some j => go j l false { acc with toks := toks.push (mk .header j) }
       | none =>
       -- Identifiers, and literals with an encoding prefix.
-      let ucn0 := if ch == 92 then ucnEnd? bs i else none
+      let ucn0 := if ch == 92 then ucnEnd? bs i cfg.gnu else none
       let idEnd : Option Nat :=
-        if isIdStartB ch then some (identEnd bs (i + 1))
-        else ucn0.map (identEnd bs)
+        if isIdStartB ch then some (identEnd bs cfg.gnu (i + 1))
+        else ucn0.map (identEnd bs cfg.gnu)
       let qStart : Option Nat := match idEnd with
         | some d =>
           let q := rawAt bs d
@@ -546,7 +558,34 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         let t := mk .ident d
         -- An identifier with a universal character name (`\` is not
         -- otherwise part of one).
-        let t := if hasBackslash bs i d then { t with enc := Tok.encIf t.nonUtf8 .ucn } else t
+        let ucn := hasBackslash bs i d
+        let t := if ucn then { t with enc := Tok.encIf t.nonUtf8 .ucn } else t
+        -- A named universal character name (`\N{...}`, GNU) is not
+        -- supported: it needs the names of Unicode, which tell which
+        -- identifier it spells (`a\N{LATIN SMALL LETTER E WITH ACUTE}` is
+        -- `aé`), so it is refused where it is lexed, even in a macro name.
+        let named := ucn && (List.range (d - i)).any fun k =>
+          rawAt bs (i + k) == 92 && rawAt bs (i + k + 1) == 78 && rawAt bs (i + k + 2) == 123
+        let nd : LexDiag :=
+          { id := "unsupported.named-escape", line := l + 1, col := col, warning := false,
+            msg := s!"the named universal character in the identifier '{t.text}' is not supported" }
+        let acc := if named then { acc with diags := acc.diags.push nd } else acc
+        -- One that is not valid in an identifier (`\u0041`, `\u{41}`) is an
+        -- error, as in GCC 14, also in an unused macro definition, before
+        -- it can name a macro (`Tok.name` would read it as `A`).
+        let bad := if !ucn then none else (List.range (d - i)).findSome? fun k =>
+          let len := Syntax.ucnLen bs (i + k) cfg.gnu
+          if len == 0 then none else
+          match Syntax.ucnValue? bs (i + k) len with
+          | some v => if Syntax.validUcn v then none else some (bytesToString (bs.extract (i + k) (i + k + len)))
+          | none => none
+        let acc := match bad with
+          | some sp =>
+            let bd : LexDiag :=
+              { id := "lex.bad-ucn", line := l + 1, col := col, warning := false,
+                msg := s!"{sp} is not a valid universal character in an identifier" }
+            { acc with diags := acc.diags.push bd }
+          | none => acc
         go d l false { acc with toks := toks.push t }
       | _, some qi =>
         -- Character constants and string literals (possibly after a prefix).
@@ -563,7 +602,7 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
       | none, none =>
       -- Preprocessing numbers.
       if isDigitB ch || (ch == 46 && isDigitB (rawAt bs (i + 1)) && i + 1 < n) then
-        let j := numberEnd bs cfg.c23 (i + 1)
+        let j := numberEnd bs cfg.c23 cfg.gnu (i + 1)
         go j l false { acc with toks := toks.push (mk .number j) }
       else
       -- Punctuators.

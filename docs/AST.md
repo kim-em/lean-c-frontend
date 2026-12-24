@@ -432,7 +432,10 @@ an object of another type):
   definition. On a reference to a structure, union or enumeration
   (`struct __attribute__((may_alias)) S *p`, whether or not `S` is
   defined before or after) it is ignored silently, as GCC ignores every
-  GNU attribute before the tag of a specifier without a body;
+  GNU attribute before the tag of a specifier without a body (the C23
+  form, `struct [[gnu::may_alias]] S *p`, is a syntax error, as in GCC 14
+  and 15: standard attributes there are allowed only in a declaration of
+  the tag alone, `struct [[...]] S;`, C23 6.7.2.1, 6.7.2.3; #565);
   on a typedef or declaration of a structure, union or enumerated type
   (`typedef struct S T __attribute__((may_alias))`) it is ignored with
   GCC's warning ("ignoring attributes applied to 'struct S' after

@@ -907,6 +907,41 @@ def phases : List TestCase := [
       [("1\\u00e9", .number), ("1\\u00ee+2", .number), ("1\\U000000EE-x", .number),
        ("1\\u00e9", .number), ("+", .punct), ("2", .number)]
     if got == want then none else some s!"{repr got}",
+  -- GCC 14's delimited universal character names (#600): in the GNU
+  -- dialects, part of an identifier, which is the same as with `\u00e9`
+  -- (the spelling is kept), and of a pp-number; an empty one is not.
+  custom "delimited universal character names in identifiers (GNU)"
+      "#define a\\u{e9} 1\n#ifdef aé\nyes\n#endif\n#if defined(\\u{E9}z)\nno\n#else\nyes2\n#endif\n#define s(x) #x\ns(a\\u{e9}) aé a\\u00e9 1\\u{ee}+2 b\\u{}" fun r =>
+    let want := ["yes", "yes2", "\"a\\u{e9}\"", "1", "1", "1\\u{ee}", "+", "2", "b", "\\", "u", "{", "}"]
+    if r.ok && texts r == want then none else s!"{r.ok} {ids r} {texts r}",
+  -- In the ISO dialects, GCC 14 reads `\u{` there as `\` and an identifier.
+  custom "no delimited universal character names in c17 identifiers"
+      "#define u U\na\\u{e9} 1\\u{e9}" (s := { dialect := ⟨.c17, false⟩ }) fun r =>
+    let want := ["a", "\\", "U", "{", "e9", "}", "1", "\\", "U", "{", "e9", "}"]
+    if r.ok && texts r == want then none else s!"{r.ok} {ids r} {texts r}",
+  -- A named one is refused in an identifier (it needs the names of
+  -- Unicode), but not in a skipped group, nor in c17, where it is no part
+  -- of one.
+  fails "a named universal character in an identifier"
+    "int a\\N{LATIN SMALL LETTER E WITH ACUTE};" ["unsupported.named-escape"],
+  diags "a named universal character in a skipped group or in c17"
+    "#if 0\na\\N{LATIN SMALL LETTER E WITH ACUTE}\n#endif\n" [],
+  diags "a named universal character is no identifier's in c17"
+    "a\\N{LATIN SMALL LETTER E WITH ACUTE}\n" [] { dialect := ⟨.c17, false⟩ },
+  -- One that is not valid in an identifier is an error where it is lexed,
+  -- as in GCC 14, before it names a macro (`\u{41}` is no `A`), and so is a
+  -- named one where the identifier is read: a skipped group's directive
+  -- (whose `#elif` may be evaluated), `_Pragma`'s operand (before `GCC
+  -- poison` acts on it) and `-D` (#600).
+  fails "a universal character name not valid in a macro name"
+    "#define \\u{41} 7\n#define \\u0042 8\nint x = A + B;" ["lex.bad-ucn", "lex.bad-ucn"],
+  fails "a named universal character in an #elif after #if 0"
+    "#define aé 1\n#if 0\n#elif !defined(a\\N{LATIN SMALL LETTER E WITH ACUTE})\nno\n#endif"
+    ["unsupported.named-escape"],
+  fails "a named universal character in _Pragma's operand"
+    "_Pragma(\"GCC poison a\\\\N{LATIN SMALL LETTER E WITH ACUTE}\") int aé;" ["unsupported.named-escape"],
+  fails "a named universal character in -D" "int x;" ["unsupported.named-escape"]
+    { userMacros := #[.define "a\\N{LATIN SMALL LETTER E WITH ACUTE}=1"] },
   -- C11 6.4.3: `\u00E9`, `\U000000E9` and `é` are the same identifier; the
   -- spelling is kept for `#` and the output, as GCC does.
   pp "universal character names in macro names"

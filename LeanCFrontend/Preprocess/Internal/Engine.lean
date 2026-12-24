@@ -170,8 +170,15 @@ def reportNonUtf8 (t : Tok) (file line col : Nat) (bytes? : Option ByteArray := 
 evaluated rather than written to the output (`#if`). -/
 def refuseNonUtf8 (t : Tok) : PPM ω Unit := reportNonUtf8 t t.pfile t.pline t.pcol
 
+/-- The lexer's diagnostics about an identifier that the preprocessor cannot
+name as GCC 14 does: a named universal character name in one
+(`unsupported.named-escape`) and one not valid in an identifier
+(`lex.bad-ucn`). They are errors wherever the text is lexed: a skipped
+group's directive, `_Pragma`'s operand and `-D` too. -/
+def refusedIdent (id : String) : Bool := id == "unsupported.named-escape" || id == "lex.bad-ucn"
+
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
-  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
+  { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, gnu := cfg.dialect.gnu, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
     site := 2 * (f.source + 1) + (if f.sys then 1 else 0) }
 
 /-- Count tokens produced by replacement against the limit. -/
@@ -872,7 +879,11 @@ partial def readLine : PPM ω Bool := do
       let o := lexLine f.src cfg f.lp
       setLp o.next
       for d in o.diags do
-        if d.id == "cpp.unterminated-comment" then
+        -- (Also a named universal character name in an identifier, which
+        -- is refused, so that a skipped group's `#elif` that is evaluated
+        -- never reads one, and one not valid in an identifier, which GCC
+        -- 14 rejects in a skipped group too.)
+        if d.id == "cpp.unterminated-comment" || refusedIdent d.id then
           let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
                            sline := (Int.ofNat d.line + f.delta).toNat, col := d.col }
           err d.id d.msg (some t)
@@ -1168,7 +1179,7 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   if r.kind == .placemarker then return #[l]
   let text := l.text ++ r.text
   let st ← get
-  let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := l.sfile }
+  let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := l.sfile }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
     -- The range of the `##` and its operands in the replacement list, from
@@ -1608,7 +1619,11 @@ partial def pragmaOperator (t : Tok) : PPM ω Unit := do
   -- Remove the encoding prefix and the quotes, and undo the escapes.
   let text := destringise (stringContents s)
   let st ← get
-  let (ts, _, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, sfile := t.sfile }
+  let (ts, ds, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := t.sfile }
+  -- An identifier the preprocessor cannot name (`refusedIdent`) is an
+  -- error at the operator, before a pragma (`GCC poison`) acts on it.
+  for d in ds do
+    if refusedIdent d.id then err d.id d.msg (some t)
   let ts := ts.map fun x =>
     { x with sline := t.sline, col := t.col, pfile := t.pfile, pline := t.pline, pcol := t.pcol,
              sys := t.sys, exp := t.exp, site := t.site, enc := Tok.encIf s.nonUtf8 x.enc }

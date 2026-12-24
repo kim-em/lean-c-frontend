@@ -187,14 +187,18 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
   -- A diagnostic inside an output token (`LexDiag.pp`, not at its start):
   -- at the column of the outermost macro name for a token produced by
   -- macro replacement, as every diagnostic there, and at its place in the
-  -- token's spelling otherwise.
+  -- token's spelling otherwise, when the spelling is the token's text byte
+  -- for byte (as long as it: a splice or trigraph in it, which the text no
+  -- longer has, makes it longer); else at the token's column (an escape in
+  -- a literal, #600).
   let lexDiags := lexDiags.map fun ld => Id.run do
     if ld.pp == 0 then return ld
     let k := ld.pp - 1
     let first := prov.outs[k]! / 16777216
     let col := prov.cols[k]?.getD 0
     if first == ld.start || col == 0 then return ld
-    let col := if prov.exps[k]! != 0 then col else col + (ld.start - first)
+    let exact := (prov.spellEnds[k]?.getD 0) - (prov.spellBegs[k]?.getD 0) == prov.outs[k]! % 16777216
+    let col := if prov.exps[k]! != 0 || !exact then col else col + (ld.start - first)
     return { ld with pos := { ld.pos with col } }
   let byPos := Thunk.mk fun _ => Id.run do
     let mut byPos : Std.HashMap (String × Nat) Nat := {}

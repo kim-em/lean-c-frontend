@@ -23,8 +23,10 @@ works directly on the UTF-8 bytes. It understands:
 * dialect-dependent keywords, binary constants and digit separators.
 
 GNU spellings outside the GNU dialects (binary constants before C23, the
-`\e` escape) are lexed and tagged (`Token.gnuOnly`): whether they are
-allowed depends on `__extension__`, which only the parser sees.
+`\e` escape, GCC 14's delimited escapes `\x{41}`) are lexed and tagged
+(`Token.gnuOnly`): whether they are allowed depends on `__extension__`,
+which only the parser sees. A diagnostic about an escape in a literal is at
+the escape (docs/DIALECTS.md, *Escape sequences*).
 
 Columns are 1-based byte columns in the preprocessed text, and each token
 has its byte range in it (`Token.start` and `Token.stop`). Its offset in
@@ -181,14 +183,51 @@ def validUcn (cp : Nat) : Bool :=
   (cp ≥ 0xA0 || cp == 0x24 || cp == 0x40 || cp == 0x60) &&
     !(cp ≥ 0xD800 && cp ≤ 0xDFFF) && cp ≤ 0x10FFFF
 
+/-- A character of the name in a named universal character name
+(`\N{LATIN SMALL LETTER E WITH ACUTE}`): GCC 14 also reads lower case
+letters (and rejects the name). -/
+def isUcnNameChar (b : UInt8) : Bool :=
+  (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122) || (b ≥ 48 && b ≤ 57) || b == 32 || b == 45
+
+/-- The length of the delimited or named universal character name at `i`
+in `bs`, GCC 14's `\u{...}` with one or more hexadecimal digits and
+`\N{...}` with a name, or 0 if there is none there (an empty or
+unterminated one is none: GCC 14 reads its characters as separate
+tokens). -/
+def delimitedUcnLen (bs : ByteArray) (i : Nat) : Nat := Id.run do
+  let get (k : Nat) : UInt8 := if k < bs.size then bs.get! k else 0
+  let e := get (i + 1)
+  if get i != 92 || (e != 117 && e != 78) || get (i + 2) != 123 then return 0
+  let mut j := i + 3
+  while j < bs.size && (if e == 117 then isHexDigit (get j) else isUcnNameChar (get j)) do
+    j := j + 1
+  return if j > i + 3 && j < bs.size && get j == 125 then j + 1 - i else 0
+
 /-- The length of the universal character name at `i` in `bs` (`\u` and 4
-hex digits, or `\U` and 8), or 0 if there is none there. -/
-def ucnLen (bs : ByteArray) (i : Nat) : Nat :=
+hex digits, or `\U` and 8; with `gnu`, also a delimited or named one,
+`delimitedUcnLen`, which GCC 14 reads in identifiers and pp-numbers only in
+the GNU dialects), or 0 if there is none there. -/
+def ucnLen (bs : ByteArray) (i : Nat) (gnu : Bool := false) : Nat :=
   let get (k : Nat) : UInt8 := if k < bs.size then bs.get! k else 0
   if get i != 92 then 0 else
+  if get (i + 2) == 123 && (get (i + 1) == 117 || get (i + 1) == 78) then
+    if gnu then delimitedUcnLen bs i else 0
+  else
   let len := if get (i + 1) == 117 then 4 else if get (i + 1) == 85 then 8 else 0
   if len > 0 && i + 2 + len ≤ bs.size && (List.range len).all (fun t => isHexDigit (get (i + 2 + t)))
   then len + 2 else 0
+
+/-- The code point of the universal character name of length `len` at `i`
+in `bs` (`ucnLen`), or `none` for a named one, `\N{...}`. A value above
+U+10FFFF is 0x110000 (a delimited one has any number of digits: so the
+work stays linear in them). -/
+def ucnValue? (bs : ByteArray) (i len : Nat) : Option Nat := Id.run do
+  let get (k : Nat) : UInt8 := if k < bs.size then bs.get! k else 0
+  if get (i + 1) == 78 then return none
+  let (a, b) := if get (i + 2) == 123 then (i + 3, i + len - 1) else (i + 2, i + len)
+  let mut v := 0
+  for k in [a:b] do v := min (v * 16 + hexVal (get k)) 0x110000
+  return some v
 
 /-- Parse the suffix of an integer constant (C11 6.4.4.1). -/
 def parseIntSuffix (s : String) : Option (Bool × LongSuffix) :=
@@ -598,12 +637,40 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       i := j
       continue
     -- Identifiers, keywords and prefixed literals.
-    if isIdStart b || (b == 92 && (get (i + 1) == 117 || get (i + 1) == 85)) then
+    -- A universal character name in an identifier: `\u` or `\U` (also an
+    -- incomplete or invalid one, reported below), and in the GNU dialects
+    -- GCC 14's delimited and named ones (`\u{e9}`, `\N{...}`), which it
+    -- reads there only (in the ISO dialects `\u{` is a stray `\`).
+    let ucnAt (k : Nat) : Bool :=
+      get k == 92 &&
+        (if get (k + 2) == 123 && (get (k + 1) == 117 || get (k + 1) == 78) then
+          d.gnu && delimitedUcnLen bs k > 0
+        else get (k + 1) == 117 || get (k + 1) == 85)
+    if isIdStart b || ucnAt i then
       let mut j := i
       let mut name : ByteArray := .empty
-      while j < n && (isIdCont (get j) || (get j == 92 && (get (j + 1) == 117 || get (j + 1) == 85))) do
+      while j < n && (isIdCont (get j) || ucnAt j) do
         let c := get j
-        if c == 92 then
+        if c == 92 && get (j + 2) == 123 && (get (j + 1) == 117 || get (j + 1) == 78) then
+          -- A delimited or named universal character name (GNU): a valid
+          -- `\u{...}` is its character; an invalid one is reported and kept
+          -- as written, as the others are below; a named one is not
+          -- supported (it needs the names of Unicode).
+          let len := delimitedUcnLen bs j
+          match ucnValue? bs j len with
+          | some v =>
+            if validUcn v then
+              for x in encodeUtf8 v do name := name.push x
+            else
+              st := err st "lex.bad-ucn" "invalid universal character name in identifier"
+              for t in [0:len] do name := name.push (get (j + t))
+          | none =>
+            let sp := String.fromUTF8? (bs.extract j (j + len)) |>.getD "\\N{...}"
+            st := err st "unsupported.named-escape"
+              s!"the named universal character {sp} is not supported"
+            for t in [0:len] do name := name.push (get (j + t))
+          j := j + len
+        else if c == 92 then
           -- A universal character name.
           let len := if get (j + 1) == 117 then 4 else 8
           let mut v := 0
@@ -688,7 +755,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           ((get j == 43 || get j == 45) &&
             (let p := get (j - 1); p == 101 || p == 69 || p == 112 || p == 80)) ||
           (get j == 39 && isIdCont (get (j + 1))) ||
-          (get j == 92 && ucnLen bs j > 0)) do
+          (get j == 92 && ucnLen bs j d.gnu > 0)) do
         if get j == 39 then
           -- A digit separator (C23 6.4.4.1), validated below.
           hasSep := true
@@ -696,12 +763,11 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         else if get j == 92 then
           -- A universal character name continues the pp-number (C11
           -- 6.4.8), as in GCC (`1\u00e9` is one, with an invalid suffix),
-          -- kept as written. One that is not valid in an identifier is
-          -- also reported, as GCC reports it.
-          let len := ucnLen bs j
-          let mut v := 0
-          for t in [2:len] do v := v * 16 + hexVal (get (j + t))
-          if !validUcn v then
+          -- kept as written; in the GNU dialects, so do GCC 14's delimited
+          -- and named ones (`1\u{e9}`). One that is not valid in an
+          -- identifier is also reported, as GCC reports it.
+          let len := ucnLen bs j d.gnu
+          if !((ucnValue? bs j len).all validUcn) then
             st := err st "lex.bad-ucn" "invalid universal character name in identifier"
           for t in [0:len] do text := text.push (get (j + t))
           j := j + len
@@ -872,6 +938,13 @@ where
     let mut st := st
     let err (st : LexState) (id msg : String) : LexState :=
       { st with diags := st.diags.push { pos, id, message := msg, start } }
+    -- A diagnostic about the escape (or byte) at `k` in the literal is at
+    -- that place, not at the literal's start (#600). (A literal is on one
+    -- line.)
+    let errAt (st : LexState) (k : Nat) (id msg : String) : LexState :=
+      let here : SrcPos := { pos with col := pos.col + (k - start), offset := pos.offset + (k - start) }
+      { st with diags := st.diags.push { pos := here, id, message := msg, start := k } }
+    let spell (a b : Nat) : String := String.fromUTF8? (bs.extract a b) |>.getD "\\"
     if isChar && pfx == .utf8 && d.std != .c23 then
       st := err st "lex.u8-char" "'u8' character constants require C23"
     let mut j := i + 1
@@ -886,11 +959,12 @@ where
     let mut elems : Array StrElem := Array.mkEmpty bound
     let mut closed := false
     let mut bad := false
-    -- The first GNU escape (`\e`, `\E`, `\(`, `\[`, `\{`, `\%`) outside the
-    -- GNU dialects (see `Token.gnuOnly`): GCC 14 accepts them, and
-    -- `-pedantic` diagnoses them except under `__extension__` and in a
-    -- system header.
-    let mut gnuEscape : Option UInt8 := none
+    -- The first GNU escape outside the GNU dialects (see `Token.gnuOnly`),
+    -- as written: `\e`, `\E`, `\(`, `\[`, `\{`, `\%`, and GCC 14's
+    -- delimited escapes `\o{...}`, `\x{...}` and `\u{...}`. GCC 14 accepts
+    -- them, and `-pedantic` diagnoses them except under `__extension__` and
+    -- in a system header.
+    let mut gnuEscape : Option String := none
     while j < n && !closed do
       let c := get j
       if c == q then
@@ -912,7 +986,7 @@ where
         | some v =>
           if (e == 101 || e == 69 || e == 40 || e == 91 || e == 123 || e == 37) && !d.gnu &&
               gnuEscape.isNone then
-            gnuEscape := some e
+            gnuEscape := some (spell j (j + 2))
           elems := elems.push (.unit v)
           j := j + 2
         | none =>
@@ -926,6 +1000,65 @@ where
               cnt := cnt + 1
             elems := elems.push (.unit v)
             j := k
+          else if (e == 120 || e == 111 || e == 117) && get (j + 2) == 123 then
+            -- GCC 14's delimited escapes, in every dialect: `\o{...}` (octal),
+            -- `\x{...}` (hexadecimal) and `\u{...}` (a universal character
+            -- name), with one or more digits. A value out of range for the
+            -- code unit is as for `\x` (`const.escape-out-of-range`).
+            let digit (b : UInt8) := if e == 111 then b ≥ 48 && b ≤ 55 else isHexDigit b
+            let mut v := 0
+            let mut k := j + 3
+            let ucn := e == 117
+            while k < n && digit (get k) do
+              v := v * (if e == 111 then 8 else 16) + hexVal (get k)
+              -- (A universal character name above U+10FFFF is invalid
+              -- whatever its digits: the work stays linear in them.)
+              if ucn then v := min v 0x110000
+              k := k + 1
+            let what := if ucn then "lex.bad-ucn" else "lex.bad-escape"
+            if get k != 125 || k ≥ n then
+              st := errAt st j what
+                s!"'\\{Char.ofNat e.toNat}\{' not terminated with '}' after {spell j k}"
+              bad := true
+              j := k
+            else if k == j + 3 then
+              st := errAt st j what "empty delimited escape sequence"
+              bad := true
+              j := k + 1
+            else if ucn && !validUcn v then
+              st := errAt st j "lex.bad-ucn" "invalid universal character name"
+              bad := true
+              j := k + 1
+            else
+              if !d.gnu && gnuEscape.isNone then gnuEscape := some (spell j (k + 1))
+              elems := elems.push (if ucn && v ≥ 0x80 then .codePoint v else .unit v)
+              j := k + 1
+          else if e == 111 then
+            st := errAt st j "lex.bad-escape" "'\\o' not followed by '{'"
+            bad := true
+            j := j + 2
+          else if e == 78 then
+            -- A named universal character name, `\N{...}`: GCC 14 accepts it
+            -- in every dialect, and the frontend does not support it (it
+            -- needs the names of Unicode), as in a `#line` file name.
+            let mut k := j + 2
+            if get k == 123 then
+              k := k + 1
+              while k < n && isUcnNameChar (get k) do k := k + 1
+            if get (j + 2) != 123 then
+              st := errAt st j "lex.bad-escape" "'\\N' not followed by '{'"
+              j := j + 2
+            else if get k != 125 || k ≥ n then
+              st := errAt st j "lex.bad-escape" s!"'\\N\{' not terminated with '}' after {spell j k}"
+              j := k
+            else if k == j + 3 then
+              st := errAt st j "lex.bad-escape" "empty named universal character escape sequence"
+              j := k + 1
+            else
+              st := errAt st j "unsupported.named-escape"
+                s!"the named universal character {spell j (k + 1)} is not supported"
+              j := k + 1
+            bad := true
           else if e == 120 then
             let mut v := 0
             let mut k := j + 2
@@ -933,7 +1066,7 @@ where
               v := v * 16 + hexVal (get k)
               k := k + 1
             if k == j + 2 then
-              st := err st "lex.bad-escape" "\\x used with no following hex digits"
+              st := errAt st j "lex.bad-escape" "\\x used with no following hex digits"
               bad := true
             elems := elems.push (.unit v)
             j := k
@@ -945,23 +1078,22 @@ where
               let h := get (j + 2 + t)
               if isHexDigit h then v := v * 16 + hexVal h else good := false
             if !good || !validUcn v then
-              st := err st "lex.bad-ucn" "invalid universal character name"
+              st := errAt st j "lex.bad-ucn" "invalid universal character name"
               bad := true
               j := j + 2
             else
               elems := elems.push (if v < 0x80 then .unit v else .codePoint v)
               j := j + 2 + len
-          else if st.sysHeader && j + 1 < n && e != 10 && e < 0x80 && e != 111 && e != 78 then
+          else if st.sysHeader && j + 1 < n && e != 10 && e < 0x80 then
             -- An unknown escape in a system header: GCC 14 gives no
             -- diagnostic there (elsewhere it warns, in every dialect) and
-            -- takes the character itself. Not `\o` and `\N`, which GCC 14
-            -- reads as delimited escapes (`\o{101}`), which the lexer does
-            -- not support, and rejects malformed even in a system header.
+            -- takes the character itself. (Not a malformed `\o` or `\N`,
+            -- above, which GCC 14 rejects even in a system header.)
             elems := elems.push (.unit e.toNat)
             j := j + 2
           else
             let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}" else "\\"
-            st := err st "lex.bad-escape" s!"unknown escape sequence '{shown}'"
+            st := errAt st j "lex.bad-escape" s!"unknown escape sequence '{shown}'"
             bad := true
             j := j + 2
       else if c ≥ 0x80 then
@@ -970,7 +1102,7 @@ where
           elems := elems.push (.codePoint cp)
           j := j + len
         | none =>
-          st := err st "lex.bad-utf8" "invalid UTF-8 in literal"
+          st := errAt st j "lex.bad-utf8" "invalid UTF-8 in literal"
           bad := true
           j := j + 1
       else
@@ -989,8 +1121,7 @@ where
       elems := elems.push (.unit 0)
     let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
     let gnuOnly := gnuEscape.map fun e =>
-        ("lex.bad-escape",
-          s!"the escape sequence '\\{Char.ofNat e.toNat}' requires a GNU dialect or '__extension__'")
+        ("lex.bad-escape", s!"the escape sequence '{e}' requires a GNU dialect or '__extension__'")
     st := { st with tokens := st.tokens.push { kind, pos, start, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)
 

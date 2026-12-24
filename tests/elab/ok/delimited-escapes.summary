@@ -1,0 +1,9 @@
+object s: const char [7], external linkage, definition, align 1, read-only
+  data: int1 65 int1 66 int1 67 int1 195 int1 169 int1 36 zeros 1
+object c: char, external linkage, definition, align 1
+  data: int1 10
+object w: int, external linkage, definition, align 4
+  data: int4 4660
+object u: unsigned int, external linkage, definition, align 4
+  data: int4 128512
+function f: int (void), external linkage, external definition

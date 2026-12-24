@@ -1,0 +1,11 @@
+composite #1 struct S: size 4, align 4
+  x: int at byte 0
+composite #2 union U: incomplete
+composite #3 struct T: size 4, align 4
+  y: int at byte 0
+enum #0 E: compatible type int (fixed)
+  E0 = 0
+object p: struct S *, external linkage, tentative definition, align 8
+object e: enum E, external linkage, definition, align 4
+  data: zeros 4
+object t: struct T, external linkage, tentative definition, align 4
