@@ -427,6 +427,50 @@ def gen_nested_array_inits(n):
                    for i in range(max(1, n // d)))
 
 
+def gen_function_array_inits(n):
+    """About n arrays in one function: n / 6 chains 6 deep, each array's
+    initialiser a statement expression declaring the next, with a
+    designator that overrides either the statement expression (whose
+    objects are then dropped, `declareDropped`) or the element before it
+    (whose objects the tree then holds, `ITree.held`). Typing an outermost
+    list held the function's objects and names (`localCount`), and the
+    objects the tree holds were collected into arrays as long as the
+    function's objects (`TypedSource.Collected`), so that each list took
+    time in the size of the function (#370: 2.6 to 3.5 per doubling,
+    one chain per function grows linearly, `nested-array-inits`)."""
+    def nest(k, j):
+        if k == 0:
+            return "1"
+        x = nest(k - 1, j)
+        if (j + k) % 2:
+            return f"({{ int a{k}[1] = {{ {x}, [0] = 1 }}; a{k}[0]; }})"
+        return f"({{ int a{k}[1] = {{ 1, [0] = {x} }}; a{k}[0]; }})"
+    out = ["int f(void) {", "  int acc = 0;"]
+    out += [f"  {{ int a[1] = {{ {nest(6, j)} }}; acc += a[0]; }}" for j in range(max(1, n // 6))]
+    out += ["  return acc;", "}"]
+    return "\n".join(out) + "\n"
+
+
+def gen_discarded_operands(n):
+    """One function with n operands that are typed but not evaluated, each
+    a statement expression declaring an object: an automatic one under
+    `__builtin_constant_p`, a static one under `sizeof`, and a static one
+    under `__builtin_constant_p`, which is moved to the source-only
+    storage (`State.discarding`). The declarations each operand drops were
+    collected into arrays as long as the function's objects and scopes
+    (`TypedSource.Collected`), and the state's tables of written parts and
+    source-only objects were held while the operand was typed
+    (`keptCounts`), and so copied (#454: 0.9, 3.1 and 11.6 G elaborate
+    instructions at 4000, 8000 and 16000 operands of the first kind)."""
+    kinds = ["  x += __builtin_constant_p(({{ int s = {i}; s; }}));",
+             "  x += sizeof(({{ static int s = {i}; s; }}));",
+             "  x += __builtin_constant_p(({{ static int s = {i}; s; }}));"]
+    out = ["int f(void) {", "  int x = 0;"]
+    out += [kinds[i % 3].format(i=i) for i in range(n)]
+    out += ["  return x;", "}"]
+    return "\n".join(out) + "\n"
+
+
 def gen_deep_typedef(n):
     """One typedef of a pointer type n deep, and n objects of it: the JSON
     encoder, the elaborator and the checker find the type of each in a
@@ -902,10 +946,11 @@ def gen_constant_p_splits(n):
     sets an initialiser keeps (`State.initMultiReads`) are its own, not the
     translation unit's, which a state held across the operand copied at each
     insertion (#380, Codex's review: 24.8 to 29.2 G instructions at 16000).
-    Measured only when named (OPT_IN): a declaration in the operand of
-    `__builtin_constant_p` still costs time in the size of the translation
-    unit (#397; elaborate instructions 2.46, 2.74, 3.09 per doubling from
-    4000 to 32000 on main at a555bb92)."""
+    A declaration in the operand of `__builtin_constant_p` cost time in the
+    size of the translation unit (#397; elaborate instructions 2.46, 2.74,
+    3.09 per doubling from 4000 to 32000 on main at a555bb92), until #411
+    (2.72 to 2.00 per doubling); measured only when named (OPT_IN) until
+    then."""
     out = ["struct S { volatile int a, b; };", "struct O { struct S s; int c; };"]
     out += [f"int f{i}(int v) {{ return __builtin_constant_p(({{ struct O o = "
             f"{{ .s = (struct S){{ v, {i} }}, .s.a = 3 }}; o.c; }})); }}" for i in range(n)]
@@ -1026,7 +1071,8 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "reconstruct-declarations": ["--emit=reconstruct"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
         "sibling-typedefs": [], "array-typedefs": [], "late-definition": [],
-        "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"]}
+        "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"],
+        "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1177,6 +1223,20 @@ SHAPES = [
     # run at 64000.
     ("compound-scalar-inits", gen_compound_scalar_inits, [8000, 16000, 32000, 64000]),
     ("nested-array-inits", gen_nested_array_inits, [4000, 8000, 16000, 32000]),
+    # function-array-inits and discarded-operands: summary only, with
+    # --no-check (EMIT; their JSON encoding is other shapes' case). On an
+    # AMD EPYC 9R14 host their elaboration takes 68, 145, 315 and 680 ms
+    # at 4000 to 32000 (function-array-inits; 89, 232, 776 and 2706 ms
+    # before the fixes for #370) and 100, 213, 452 and 941 ms at 8000 to
+    # 64000 (discarded-operands; 234, 713 and 2403 ms at 8000 to 32000
+    # before the fixes for #454). Their checks grow by 2.2 to 2.9 per
+    # doubling there for exactly twice the checker's instructions (86M to
+    # 695M and 105M to 854M from 8000 to 64000: the step of the caches), so
+    # they are not run. 0.4 and 0.6 GB per run at their largest sizes.
+    # Only the 9R14's baselines are recorded, in "default"; the CI
+    # runners' come from the next perf-baselines dispatch.
+    ("function-array-inits", gen_function_array_inits, [4000, 8000, 16000, 32000]),
+    ("discarded-operands", gen_discarded_operands, [8000, 16000, 32000, 64000]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
     # and 215, 470 and 1250 ms (typeof-derefs) at 32000, 64000 and 128000
@@ -1395,8 +1455,8 @@ JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", 
 # shape (run.sh, CI): reproducers of a known superlinear cost, whose
 # baseline would accept it and whose missing baseline would fail every
 # run, until the fix (whose PR records the baseline and removes the shape
-# from here). constant-p-splits: #397.
-OPT_IN = {"constant-p-splits"}
+# from here). None now (constant-p-splits was, until #411 fixed #397).
+OPT_IN: set = set()
 # The phases each of these shapes is for, which must be long enough to
 # measure (MIN_MS) at MIN_SIZES sizes at least, so that their scaling is
 # checked over two pairs at least, and not skipped as too short or judged
@@ -1412,6 +1472,8 @@ COVERED = {
     "late-definition": {"elaborate"},
     "pointer-conditions": {"elaborate"},
     "constant-p-splits": {"elaborate"},
+    "function-array-inits": {"elaborate"},
+    "discarded-operands": {"elaborate"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},
@@ -1680,6 +1742,7 @@ def report(results, cals):
 def self_test():
     """The checks must catch a quadratic phase and a slowed phase, and
     pass a knee in the caches."""
+    global OPT_IN
     quad = {"s": [(n, {"parse": 30.0 * (n / 100) ** 2}) for n in (100, 200, 400)]}
     lin = {"s": [(n, {"parse": 30.0 * n / 100}) for n in (100, 200, 400)]}
     assert scaling_failures(quad), "a quadratic phase was not caught"
@@ -1732,10 +1795,17 @@ def self_test():
             pass
     assert OPT_IN <= {name for name, _, _ in SHAPES}, OPT_IN
     # A shape of OPT_IN is measured only when taken (Codex review: without
-    # a baseline it failed every run).
-    assert not any(v[1] in OPT_IN for v in measured_variants())
-    assert {v[0] for v in measured_variants({"constant-p-splits", "constant-p-splits [json]"})} == \
-        {"constant-p-splits", "constant-p-splits [json]"}
+    # a baseline it failed every run); checked with a shape made opt-in
+    # here, as OPT_IN may be empty.
+    saved = OPT_IN
+    OPT_IN = OPT_IN | {"constant-p-splits"}
+    try:
+        assert not any(v[1] in OPT_IN for v in measured_variants())
+        assert {v[0] for v in measured_variants({"constant-p-splits", "constant-p-splits [json]"})} == \
+            {"constant-p-splits", "constant-p-splits [json]"}
+    finally:
+        OPT_IN = saved
+    assert any(v[1] == "constant-p-splits" for v in measured_variants())
     assert all(len(sizes) >= MIN_SIZES for _, _, sizes in SHAPES), \
         [name for name, _, sizes in SHAPES if len(sizes) < MIN_SIZES]
     # Round by round (the review of PR #130): four rounds at 50, 120 and

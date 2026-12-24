@@ -149,6 +149,17 @@
     "const-chain [json]": {
       "serialise": 0.4685539271362885
     },
+    "constant-p-splits": {
+      "check": 0.4037903195239359,
+      "elaborate": 8.2735549406815,
+      "lex": 1.1070462039949969,
+      "parse": 1.5384982754046166,
+      "preprocess": 1.8249554637455938,
+      "serialise": 0.11962248417541599
+    },
+    "constant-p-splits [json]": {
+      "serialise": 0.9110815737505696
+    },
     "declarations": {
       "check": 6.667555896746954,
       "elaborate": 47.79616681432569,
@@ -218,6 +229,13 @@
       "parse": 1.3236698186205722,
       "preprocess": 1.613857230914504,
       "serialise": 0.4548458788288724
+    },
+    "discarded-operands": {
+      "elaborate": 7.14999240237046,
+      "lex": 1.7685913994833613,
+      "parse": 2.460545509800942,
+      "preprocess": 2.8968697766296914,
+      "serialise": 0.13860355569062452
     },
     "emit-c-block-chains": {
       "check": 1.6277204142707173,
@@ -320,6 +338,13 @@
     },
     "float-chains [json]": {
       "serialise": 0.0061840950093099084
+    },
+    "function-array-inits": {
+      "elaborate": 5.131362778406946,
+      "lex": 1.1273008682521708,
+      "parse": 1.8421370086101605,
+      "preprocess": 1.9325707814269537,
+      "serialise": 0.07031379585928195
     },
     "function-typedefs": {
       "check": 7.84224141269411,

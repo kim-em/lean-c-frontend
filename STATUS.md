@@ -393,6 +393,28 @@ Not yet complete, and what remains for each:
     still grows by 2.3 to 2.5 per doubling there, for the same reason
     (the tables of the function's objects, `insertFresh` and
     `buildVars`), which is why the shape does not check.
+  - Large functions of statement expressions (#370, #454) were typed in
+    time quadratic in their objects: an outermost aggregate initialiser
+    held the function's objects and unique names while it was typed (the
+    compiler moved its count of the objects after the list, `localCount`),
+    the declarations an initialiser's tree or a dropped operand holds were
+    collected into arrays as long as the function's objects and scopes
+    (`TypedSource.Collected` now holds them from the least index seen),
+    and a discarded operand that declares a static object held the
+    state's written parts and source-only storage while it was typed
+    (`keptCounts`). New shapes `function-array-inits` and
+    `discarded-operands` (one function each, typed only, `--no-check`;
+    COVERED elaborate): 68 to 680 ms at 4000 to 32000 and 100 to 941 ms
+    at 8000 to 64000 on an AMD EPYC 9R14 host (2.6 to 3.5 per doubling
+    before). Their baselines, and `constant-p-splits`', no longer opt-in
+    (#397 was fixed by #411), are in "default" only, from that host,
+    until CI's are added from their logs.
+  - `--emit=summary` prints each type in full, so a chain of
+    `__typeof__` function-pointer declarations, each type twice the one
+    before as a tree, has output exponential in its length (142 MB at 22
+    links, #526); `--emit=typed-coverage` on it is linear since #545.
+    Bounding it needs a change of the summary's format, such as the
+    generated type names of `--emit=c` (`Emit.TypeNames`).
 
 ## Available
 
@@ -4632,7 +4654,10 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   (its explicit casts and parentheses).
 - A shape of `OPT_IN` in `tests/perf/scaling.py` is measured only when
   named (`--shape=NAME`): a reproducer of a known superlinear cost,
-  without a baseline until its fix (`constant-p-splits`, #397).
+  without a baseline until its fix. None is now: `constant-p-splits`
+  was, until #411 fixed #397 (2.72 to 2.00 elaborate instructions per
+  doubling), and is measured in every run, with a baseline in "default"
+  from a development host until CI's are added from its logs.
 - The `measured:` line, and so the baseline, records every phase, also
   those under the 40 ms floor; the floor applies to the current
   measurement only. A shape without a baseline fails the performance
