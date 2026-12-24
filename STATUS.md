@@ -503,6 +503,28 @@ Not yet complete, and what remains for each:
     whose elaboration was under 40 ms at 128 on fast runners, runs from
     256 to 1024. Their baselines are in "default" only, from the 9R14
     host, until CI's are added from their logs.
+  - The summary after #615 was still slower than before #526's names on
+    five shapes (perf-baselines run 51582980636, on 355f1c2f, #616):
+    `typedef-pointers` 1.65 to 2.09 times its baseline, `array-typedefs`
+    and `qualified-array-typedefs` 1.29 to 2.00, `function-typedefs` 1.28
+    to 1.59 and `wide-prototypes` 1.27 to 1.34. Each type was walked
+    twice, once to count the nodes it prints (`printedFuel`, which looked
+    each typedef name of a pointer type up a second time) and once to
+    print it; the file's typedefs were put in a map before the first type
+    was printed; and the parts of a large type were walked once for its
+    key and again for its text. A type is now printed by `showQualType`
+    alone when it surely has at most `TypeNames.limit` nodes (16 as a
+    tree, or a typedef name of a type not a pointer: `Elab.surelySmall`),
+    and otherwise in one walk that counts its nodes as it prints them
+    (`Elab.showSmall`); the text and the key of a large type's parts are
+    made in one walk (`Elab.flatWalk`), and the map at the first large
+    type. A line is built around its type as before the names: one built
+    after its type was printed took 14% more time for the 160000 pointer
+    objects of `pointer-cond-inits` (148 ms, 130 before the names), in
+    as many instructions. The summary is unchanged. What remains is the
+    cost of the names themselves: `composite-chains` names 15490 levels
+    of its pointer chains (11 ms at 8000, 1.2 before the names, when its
+    output was a thirtieth of the size).
 
 ## Available
 
