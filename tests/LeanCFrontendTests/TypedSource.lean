@@ -184,7 +184,10 @@ def noLinkedRelations : TestCase :=
               match TypedSource.JsonCodec.decodeString (bad field) with
               | .ok _ => some s!"a composite with {field} entries decodes"
               | .error e =>
-                if (e.msg.splitOn "which only linking sets").length == 2 then none
+                -- (`linkedForward` on this complete entry is refused as on
+                -- any complete one.)
+                if (e.msg.splitOn "which only linking sets").length == 2 ||
+                    (field == "linkedForward" && (e.msg.splitOn "complete or untagged").length == 2) then none
                 else some s!"{field}: unexpected error {e.msg}"
         | _ => some "no composite with a definition range" }
 
