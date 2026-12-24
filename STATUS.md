@@ -428,12 +428,28 @@ Not yet complete, and what remains for each:
     before). Their baselines, and `constant-p-splits`', no longer opt-in
     (#397 was fixed by #411), are in "default" only, from that host,
     until CI's are added from their logs.
-  - `--emit=summary` prints each type in full, so a chain of
+  - `--emit=summary` printed each type in full, so a chain of
     `__typeof__` function-pointer declarations, each type twice the one
-    before as a tree, has output exponential in its length (142 MB at 22
-    links, #526); `--emit=typed-coverage` on it is linear since #545.
-    Bounding it needs a change of the summary's format, such as the
-    generated type names of `--emit=c` (`Emit.TypeNames`).
+    before as a tree, had output exponential in its length (142 MB at 22
+    links, #526); it now prints a type of more than 256 printed nodes by
+    generated names (*Notes for consumers*), and its summary takes 97,
+    211 and 464 ms at 8000, 16000 and 32000 links on an AMD EPYC 9R14
+    host (new shape `typeof-pointer-chain`, summary only, `--no-check`).
+    `--emit=typed-coverage` on it is linear since #545; its JSON encoding
+    takes time quadratic in its length (0.23, 0.95 and 4.1 s at 250, 500
+    and 1000 links there).
+  - A static initialiser whose conditionals nest in each other's
+    conditions through integers converted to pointers took time
+    exponential in the depth before it failed (`((int *)(long)X ? 1 : 0)`
+    from `X = 1`: 37 s at 16 levels, #607), and as long before a success
+    (`((int *)E ? (long)&g : 0)`): constant evaluation (`evalArith`)
+    evaluated each condition, failed at the arm, and the sum of addresses
+    (`addrSum`) evaluated it again, at every level. The value of each
+    integer converted to a pointer is now memoised (`Elab.IntPtrMemo`,
+    its keys found by address first), so both are linear in the depth:
+    16 levels of the first take 0.5 ms to elaborate, and 500 levels of
+    the second 8 ms (new shape `int-pointer-conditions`, 128 to 512
+    initialisers 24 deep).
 
 ## Available
 
@@ -1053,6 +1069,13 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **`--emit=summary` prints large types by generated names** (#526;
+  docs/AST.md, *Generated type names*). A type the summary would print
+  with more than 256 type nodes (a typedef name counting as one) is
+  printed as `__lcf_tK`, defined by a line `type __lcf_tK: ...` after the
+  listing, in which its parts of more than 256 nodes are named in turn;
+  the definitions print no typedef names. Summaries whose types print with
+  at most 256 nodes are unchanged.
 - **Typed source tree: a prototype's parameters listed once, not at each
   bound** (#546; the typed-JSON format changes, the AST and its JSON do
   not; docs/AST.md, *The typed source tree*). The written part

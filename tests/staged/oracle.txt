@@ -149,6 +149,7 @@
 # issue-591 branch binary: tests/elab/fail/recovery-ucn-suffix.c, tests/elab/fail/gnu-escape-paren-c17.c and tests/elab/ok/gnu-escapes-extension.c added (#591)
 # issue-600 branch binary: the delimited-escape, named-escape and delimited-UCN fixtures of #600 and the std-attribute tag fixtures of #565 added
 # 1 entry re-recorded with the issue-600 branch binary: tests/parse/fail/bad-escape.c, whose lex.bad-escape is now at the escape (column 11), not at the literal (column 10), the only difference from a build of main (b1b0870a) (#600)
+# perf-exp branch binary: tests/elab/ok/static-int-pointer-conditions.c and tests/elab/ok/summary-type-names.c added (#607, #526); summary-type-names.c's output the same as a build of main (c0927135) gives, and static-int-pointer-conditions.c's at 8 levels (main takes time exponential in its 40)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1553,6 +1554,9 @@ tests/elab/ok/sizeof-erased-vm.c 6170be3b6736a9974f55ad09960cd84eb12586c32b74970
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--erase-enums 6170be3b6736a9974f55ad09960cd84eb12586c32b74970d4a26778f57eb6528
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--reject=vla 3e41eb6783e5061cdc940a05fc8e78bb717cfbc1ea021574308f94451531edf9
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f551cf5a40d56c6853ff842c6f101cfe46bb21d2b96c437ba932b522c8f
+tests/elab/ok/static-int-pointer-conditions.c b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
+tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
+tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--target=x86_64-linux-ldbl64 f45846149767751480fe0b90068d6929a3d28bfd375f3564a8e563dd40a79cf6
 tests/elab/ok/std-attr-tag-declaration.c 220e2e349a12f540e4515e4aaf035fd421d2dedb31b59c273ec5f33729a5920e
 tests/elab/ok/std-attr-tag-declaration.c@-std=c23,--erase-enums 8d9495f9fb7e01a2c909be3e7f6def3eeb3cad129ef381be61799256e4731e9b
 tests/elab/ok/std-attr-tag-declaration.c@-std=c23,--target=x86_64-linux-ldbl64 a5854020e89689a1a5308a440a3f1d0aa46bedb0d7f37b8437f95a8554f1071a
@@ -1569,6 +1573,9 @@ tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--target=x86_64-linux-ldbl64 7459759
 tests/elab/ok/stmt-expr-reserved-bound-value.c 43625b0d9a71f84d80f0136a7c84163c4eaa31eb212c8b3dae72180d17f199a9
 tests/elab/ok/stmt-expr-reserved-bound-value.c@-std=gnu17,--erase-enums 43625b0d9a71f84d80f0136a7c84163c4eaa31eb212c8b3dae72180d17f199a9
 tests/elab/ok/stmt-expr-reserved-bound-value.c@-std=gnu17,--target=x86_64-linux-ldbl64 788ce6a7d310c1b0a092923468ad32b072e9cc958e753085a7ffff72f871ce6c
+tests/elab/ok/summary-type-names.c 67e544224447fe19b701d015d1a643a1453b8bc7475e9b2f357e7c7c418106ab
+tests/elab/ok/summary-type-names.c@-std=gnu17,--erase-enums 67e544224447fe19b701d015d1a643a1453b8bc7475e9b2f357e7c7c418106ab
+tests/elab/ok/summary-type-names.c@-std=gnu17,--target=x86_64-linux-ldbl64 dc9d57485d8ec24b4d7b49bda117fabee843c3e0c11e79f6e7a32e295609ae64
 tests/elab/ok/thread-local.c 8c6a0d2c540eca384b34da97c18f776e85ddc19a9b9612fad9564f8b0707865a
 tests/elab/ok/thread-local.c@-std=gnu17,--erase-enums 8c6a0d2c540eca384b34da97c18f776e85ddc19a9b9612fad9564f8b0707865a
 tests/elab/ok/thread-local.c@-std=gnu17,--reject=atomics 3645dffc0870d12e8e4158ef0199a15d73fdb26d80944fcfd7f0387df9eb04bd

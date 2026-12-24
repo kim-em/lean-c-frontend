@@ -1,0 +1,23 @@
+object t0: fp, external linkage, tentative definition, align 8
+object small: const int *volatile [3], external linkage, tentative definition, align 16
+object f0: int (*)(int), external linkage, tentative definition, align 8
+object f1: int (*(*)(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f2: int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f3: int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f4: int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f5: int (*(*(*(*(*(*)(int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f6: __lcf_t1, external linkage, tentative definition, align 8
+object f7: __lcf_t2, external linkage, tentative definition, align 8
+object f8: __lcf_t3, external linkage, tentative definition, align 8
+object f9: __lcf_t4, external linkage, tentative definition, align 8
+object arr: __lcf_t5, external linkage, tentative definition, align 16, read-only
+type __lcf_t1: __lcf_t6 *
+type __lcf_t2: __lcf_t7 *
+type __lcf_t3: __lcf_t8 *
+type __lcf_t4: __lcf_t9 *
+type __lcf_t5: __lcf_t10 [2]
+type __lcf_t6: int (*(*(*(*(*(*(int (*(*(*(*(*(*)(int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)
+type __lcf_t7: __lcf_t1 (__lcf_t1)
+type __lcf_t8: __lcf_t2 (__lcf_t2)
+type __lcf_t9: __lcf_t3 (__lcf_t3)
+type __lcf_t10: __lcf_t4 *const

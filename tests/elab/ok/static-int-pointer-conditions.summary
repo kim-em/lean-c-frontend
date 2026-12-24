@@ -1,0 +1,6 @@
+object g: int, external linkage, tentative definition, align 4
+object x: long, external linkage, definition, align 8
+  data: addr g+0
+object y: long, external linkage, definition, align 8
+  data: addr g+0
+function f: int (void), external linkage, no definition
