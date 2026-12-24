@@ -744,7 +744,8 @@ as directives, each ended by a line break:
   white space separated two tokens, nothing after the name when it is
   empty. A name is written with its ASCII letters, digits, `_` and `$` as
   themselves and every other character as a universal character name
-  (`-DA\u000AB=7` gives `#define A\u000aB 7`);
+  (`-DA\u00C0B=7` gives `#define A\u00c0B 7`; a name with one that is
+  not valid in an identifier, such as `\u000A`, is an error, as in GCC 14);
 - then one `#undef` line, sorted, for each macro name that the C standard
   reserves for the implementation (C11 6.10.8, C23 6.10.10: `__STDC__`,
   `__STDC_VERSION__`, `__STDC_UTF_16__`, `__STDC_EMBED_FOUND__`,

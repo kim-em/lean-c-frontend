@@ -885,9 +885,10 @@ def embedManifest : String :=
   manifestText ",\"macros\":[{\"define\":\"__STDC_EMBED_FOUND__=7\"},{\"undef\":\"__STDC_EMBED_EMPTY__\"}]"
 
 /-- A manifest with names that are spelled with universal character
-names. -/
+names. (Each valid in an identifier: one that is not, such as `\u000A`, is
+an error in a `-D`, as in GCC 14, #600.) -/
 def ucnManifest : String :=
-  manifestText ",\"macros\":[{\"define\":\"A\\\\u000AB=7\"},{\"define\":\"F(\\\\u00e9)=\\\\u00e9+1\"},{\"define\":\"G\\\\U0001F600=5\"}]"
+  manifestText ",\"macros\":[{\"define\":\"A\\\\u00C0B=7\"},{\"define\":\"F(\\\\u00e9)=\\\\u00e9+1\"},{\"define\":\"G\\\\U0001F600=5\"}]"
 
 /-- The set of a manifest text. -/
 def setOf (text : String) : Except String String := do (← Manifest.parse text).predefines
@@ -987,7 +988,7 @@ def predefinesTests : List TestCase :=
    ioCheck "names spelled with universal character names are written so, and expand" do
      let .ok u := setOf ucnManifest | return some "no set"
      let ls := lines u
-     for l in ["#define A\\u000aB 7", "#define F(\\u00e9) \\u00e9+1", "#define G\\U0001f600 5"] do
+     for l in ["#define A\\u00c0B 7", "#define F(\\u00e9) \\u00e9+1", "#define G\\U0001f600 5"] do
        if !ls.contains l then return some s!"no '{l}' in {ls.filter (!·.startsWith "#define __")}"
      unitPasses ucnManifest [] (extra := "#if F(1) != 2 || G\\U0001F600 != 5\n#error\n#endif\n"),
    ioCheck "the set read back by the frontend from a header gives the same macro table" do
