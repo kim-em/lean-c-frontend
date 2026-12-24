@@ -62,6 +62,8 @@ structure State where
   /-- The keys (`typeKey`) of the pointer types met, in order. -/
   keys : Array String := #[]
   keySet : Std.HashSet String := {}
+  /-- The first pointer type met of each key, in the order of `keys`. -/
+  keyTypes : Array CType := #[]
 
 instance : Inhabited State := ⟨{}⟩
 
@@ -84,7 +86,7 @@ def State.isDone (st : State) (c : CType) (h : UInt64) : State × Bool :=
 def State.addKey (p : Program) (st : State) (c : CType) : State :=
   let k := typeKey p c
   if st.keySet.contains k then st
-  else { st with keys := st.keys.push k, keySet := st.keySet.insert k }
+  else { st with keys := st.keys.push k, keySet := st.keySet.insert k, keyTypes := st.keyTypes.push c }
 
 /-- Meet each of `l` (the first on top). -/
 def pushEnters (l : List CType) (S : List Item) : List Item := l.foldr (fun c S => .enter c :: S) S

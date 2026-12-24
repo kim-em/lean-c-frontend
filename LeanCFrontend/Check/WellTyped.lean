@@ -693,7 +693,9 @@ with one prototyped, that one not variadic and each of its parameter types
 compatible with its default promotion (`SelfPromoting`); with neither,
 nothing more; atomic versions of compatible types; and, in a linked
 program, the entries of a structure or union that separate translation
-units declare with the same tag, one only incomplete (`linkedTag`). "Identically
+units declare with the same tag, one only incomplete, or of definitions of
+separate units compatible though not the same type (`linkedTag`, decision
+95a). "Identically
 qualified" compares the C qualifiers alone (`Quals.cvr`): the alignment of
 an aligned typedef (`Quals.align`) does not affect compatibility, as in
 GCC. -/
@@ -722,7 +724,14 @@ inductive Compatible (t : Target) (p : Program) : CType → CType → Prop
   | atomic : Compatible t p a b → Compatible t p (.atomic a sz al) (.atomic b sz al')
   /-- In a linked program, an entry standing for the forward declarations
   of units linked with several completions of its tag, and one of those
-  completions (6.2.7p1, across translation units; `Program.linkedTagCompat`). -/
+  completions (`Composite.linkedForward`); or two complete entries of
+  definitions of separate units, of one kind and tag, compatible though not
+  the same type (`Composite.linkedCompatible`, decision 95a: an array of
+  unknown and one of constant length, a function type with and one without
+  a prototype, an enumerated type and its compatible integer type, a
+  union's members in another order, or a composite reached through such
+  members or through a tag one unit leaves incomplete) (6.2.7p1, across
+  translation units, which is not transitive; `Program.linkedTagCompat`). -/
   | linkedTag : p.linkedTagCompat i j = true → Compatible t p (.composite i) (.composite j)
   /-- Their atomic versions, whatever their sizes: the atomic version of
   the incomplete entry has size 0 (docs/AST.md, *Atomic types*). -/

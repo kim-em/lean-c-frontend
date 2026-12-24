@@ -37,7 +37,7 @@ types of its objects, members and expressions), so that an object of one
 pointer type read through an lvalue of an incompatible one is detected
 (C11 6.5p7). Past the tags available, the rest share `Tag.ptr`, which
 agrees with every pointer tag. -/
-def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
+def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String × Std.HashMap UInt8 CType := Id.run do
   let mut st : PtrTypes.State := {}
   for g in p.globals do st := addPtrType p g.type.ty st
   for c in p.composites do
@@ -50,13 +50,16 @@ def pointerTags (p : Program) : PtrTags × Std.HashMap UInt8 String := Id.run do
       for e in exprsOfStmt b.body #[] do st := addPtrType p e.ty.ty st
   let mut tags : PtrTags := {}
   let mut names : Std.HashMap UInt8 String := {}
+  let mut types : Std.HashMap UInt8 CType := {}
   let mut next := Tag.firstPtr.toNat
-  for k in st.keys do
+  for h : n in [0:st.keys.size] do
     if next > 255 then break
+    let k := st.keys[n]
     tags := tags.insert k (UInt8.ofNat next)
     names := names.insert (UInt8.ofNat next) s!"'{k}'"
+    if let some c := st.keyTypes[n]? then types := types.insert (UInt8.ofNat next) c
     next := next + 1
-  return (tags, names)
+  return (tags, names, types)
 
 /-- The per-program context. -/
 def mkCtx (p : Program) (t : Target) : Ctx := Id.run do
@@ -81,9 +84,9 @@ def mkCtx (p : Program) (t : Target) : Ctx := Id.run do
   let fenvUsed := usesFenv p
   let floating := if fenvUsed then floatingFunctions p else {}
   let pure := pureFunctions p floating
-  let (ptrTags, ptrTagNames) := pointerTags p
+  let (ptrTags, ptrTagNames, ptrTagTypes) := pointerTags p
   return { prog := p, target := t, localInfo := info, funBySymbol := bySym, pureFns := pure,
-           readOnlyFns := readOnlyFunctions p pure floating, privateLocals := priv, ptrTags, ptrTagNames,
+           readOnlyFns := readOnlyFunctions p pure floating, privateLocals := priv, ptrTags, ptrTagNames, ptrTagTypes,
            fenvUsed }
 
 /-- The bytes a flattened static initialiser denotes (`denote`, whose

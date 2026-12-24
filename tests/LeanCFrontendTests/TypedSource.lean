@@ -164,6 +164,33 @@ def rmwOrderTmp : TestCase :=
           else none
         | ps => some s!"{ps.length - 1} orderTmp members" }
 
+/-- Linking's relations of composites (`linkedForward`, `linkedCompatible`,
+#580) are refused in a typed source tree, which no linking makes: the
+typed decoder does not check them as the AST's does. -/
+def noLinkedRelations : TestCase :=
+  { name := "the typed decoder refuses linking's relations of composites",
+    run := pure <| match typeSource env "struct S { int a; } s;\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        let key := "\"inFunction\":false,\"defRange\""
+        match j.splitOn key with
+        | pre :: rest@(_ :: _) =>
+          let bad (field : String) :=
+            pre ++ s!"\"inFunction\":false,\"{field}\":[0],\"defRange\"" ++ key.intercalate rest
+          if (TypedSource.JsonCodec.decodeString j).toOption.isNone then some "the encoding does not decode"
+          else
+            ["linkedCompatible", "linkedForward"].findSome? fun field =>
+              match TypedSource.JsonCodec.decodeString (bad field) with
+              | .ok _ => some s!"a composite with {field} entries decodes"
+              | .error e =>
+                -- (`linkedForward` on this complete entry is refused as on
+                -- any complete one.)
+                if (e.msg.splitOn "which only linking sets").length == 2 ||
+                    (field == "linkedForward" && (e.msg.splitOn "complete or untagged").length == 2) then none
+                else some s!"{field}: unexpected error {e.msg}"
+        | _ => some "no composite with a definition range" }
+
 /-- The marker of a size expression that `sizeof` drops, and the
 capabilities (#386): the typed source tree's encoding and the AST's both
 start with the capabilities and keep the marker; each decoder reads a
@@ -3699,7 +3726,7 @@ example : @elaborateFile = fun env opts file => finishFile <$> typeFile env opts
 def suites : List (String × List TestCase) :=
   [("typed source tree", [parens, spans, sizeofOperands, constructs, typedefNames, roundTrip, ownFormat,
       lowers, noLoweringDiagnostics, staticOnePass, overriddenNotLowered, nestedVlaSizeof, callParens, atomicLoadSpans, targetFacts, staticInits,
-      traversals, atomicSourceOperands, rmwOrderTmp, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
+      traversals, atomicSourceOperands, rmwOrderTmp, noLinkedRelations, designatedInits, vlaDeclarators, typeofOperands, typeofUnevaluated, typeofKept, offsetofNodes, expectFenv, builtinFloatFormat, stmtExprValuePlace, tempIds, namesPerOwner, namesPerOwnerOccurrence, staticTemps, genericSelections, blockTypedefs, selfReadingInits, builtinCalls, nanPayloads, atomicCompounds, atomicAccesses, atomicBuiltins,
       sourceOnlyStorage, nestedBuiltinArgs, splitRangeOnce, declarations, sharedDeclarations, droppedScopes,
       localsChecked, staticRangeBounds, treeGlobalInitNull, unmadeKindsRoundTrip, embedderRoundTrip, staticPointerRequired, initObjectTempsRefused,
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,

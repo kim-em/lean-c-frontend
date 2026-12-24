@@ -746,9 +746,16 @@ def effCheck (id : AllocId) (off n : Nat) (ty : CType) (loc : SrcPos) (mayAlias 
   if tag == Tag.char || tag == Tag.any then return
   let a ← getAlloc id
   let name (t : UInt8) : String := (s.ctx.ptrTagNames[t]?).getD (Tag.name t)
+  -- Two pointer tags of types that a linked program's related composites
+  -- make compatible (`linkedKeyCompat`).
+  let related (tg : UInt8) : Bool :=
+    tg ≥ Tag.firstPtr && tag ≥ Tag.firstPtr &&
+      match s.ctx.ptrTagTypes[tg]?, s.ctx.ptrTagTypes[tag]? with
+      | some x, some y => linkedKeyCompat s.ctx.prog x y
+      | _, _ => false
   for i in [off:off + n] do
     let tg := a.tags[i]!
-    if tg != Tag.none && tg != Tag.any && !Tag.allows tg tag then
+    if tg != Tag.none && tg != Tag.any && !Tag.allows tg tag && !related tg then
       ub "effective-type" loc s!"access to an object of effective type {name tg} in '{a.name}' through an lvalue of {name tag}"
 
 /-- Whether an access through `lv` is exempt from the effective-type rule
@@ -1761,7 +1768,8 @@ def promotionInvariant (p : Program) : CType → Bool
 mutual
 /-- Type compatibility (C11 6.2.7), within one translation unit, and of
 the entries of a linked program that stand for a tag's forward declarations
-and its completions in separate units (`Program.linkedTagCompat`): the
+and its completions in separate units, or for definitions of separate units
+compatible though not the same type (`Program.linkedTagCompat`): the
 specification, by structural recursion. -/
 def compatSpecC (p : Program) : CType → CType → Bool
   | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
@@ -1777,8 +1785,9 @@ def compatSpecC (p : Program) : CType → CType → Bool
   -- one of the completions, whatever their sizes: 0 for the incomplete one.)
   | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatSpecC p a b || p.linkedTagCompatTy a b
   -- In a linked program, the entry of forward declarations linked with
-  -- several completions of the tag and each of them (C11 6.2.7p1, across
-  -- units; `Program.linkedTagCompat`).
+  -- several completions of the tag and each of them, and two compatible
+  -- definitions of separate units (C11 6.2.7p1, across units;
+  -- `Program.linkedTagCompat`).
   | .composite i, .composite j => i == j || p.linkedTagCompat i j
   | a, b => a.same b
 termination_by structural a => a

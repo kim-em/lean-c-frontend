@@ -1463,6 +1463,12 @@ def decode (j : Json) : Except DecError Program := do
       -- not the rest of the program uses the type (a typedef's may not):
       -- in the program, or from `sourceIdBase` on in its source-only
       -- storage.
+      -- Linking's relations of composites (`linkedForward`,
+      -- `linkedCompatible`) are not those of a translation unit's tree.
+      for (path, cs) in [(".composites", composites), (".sourceOnly.composites", sourceOnly.composites)] do
+        for h : i in [0:cs.size] do
+          if !cs[i].linkedForward.isEmpty || !cs[i].linkedCompatible.isEmpty then
+            within s!"{path}[{i}]" (fail "a composite of a typed source lists linkedForward or linkedCompatible entries, which only linking sets")
       let inRange (id n m : Nat) : Bool := id < n || (sourceIdBase ≤ id && id - sourceIdBase < m)
       for h : i in [0:types.size] do
         match types[i].ty with

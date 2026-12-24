@@ -887,6 +887,18 @@ structure Composite where
   and with no completion of its own units. Empty in the table of one
   translation unit. -/
   linkedForward : Array CompositeId := #[]
+  /-- Set by linking only (`Link.link`; docs/AST.md, *The composite
+  table*): for a complete entry, the other complete entries, of the same
+  kind and tag (or both untagged), of definitions in other units that are
+  compatible with its own though not the same type (C11 6.2.7p1: an
+  array of unknown length and one of a constant length, a function type
+  with and one without a prototype, an enumerated type and its compatible
+  integer type, a union's members in another order, or a composite reached
+  through them, or one incomplete in one unit only, or such an entry
+  above; `Program.linkedTagCompat`). Compatibility across translation
+  units is not transitive: two entries that both list a third need not be
+  compatible. Empty in the table of one translation unit. -/
+  linkedCompatible : Array CompositeId := #[]
   deriving Repr, Inhabited, BEq
 
 /-- An entry of the enum table. -/

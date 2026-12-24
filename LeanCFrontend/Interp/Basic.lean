@@ -277,6 +277,10 @@ structure Ctx where
   `typeKey`), and the name of each such tag. -/
   ptrTags : Std.HashMap String UInt8 := {}
   ptrTagNames : Std.HashMap UInt8 String := {}
+  /-- A pointer type of each such tag (the first met of its key), for the
+  tags that a linked program's related composites make compatible
+  (`linkedKeyCompat`). -/
+  ptrTagTypes : Std.HashMap UInt8 CType := {}
   /-- Whether the program can observe the floating-point environment: it
   declares one of the `<fenv.h>` functions, or has an operation in the
   scope of `#pragma STDC FENV_ACCESS ON` (`docs/INTERP.md`, *The
@@ -445,7 +449,9 @@ partial def alignOf : CType → Nat
 end Types
 
 /-- A key identifying a type up to qualifiers, array lengths and function
-parameters: object pointer types with different keys are not compatible. -/
+parameters: object pointer types with different keys are not compatible,
+unless they are derived from composites of a linked program that it
+relates (`linkedKeyCompat`). -/
 partial def typeKey (p : Program) : CType → String
   | .void => "void"
   | .int k => IntKind.macroSpelling k
@@ -461,6 +467,20 @@ partial def typeKey (p : Program) : CType → String
     | none => s!"composite #{id}"
   | .nullptr => "nullptr_t"
   | .atomic b _ _ => s!"_Atomic({typeKey p b})"
+
+/-- Whether two types whose keys differ (`typeKey`) are compatible all the
+same, as far as the keys tell: of the same shape, up to what the keys
+leave out, with two composites one entry or related by the linked program
+(`Program.linkedTagCompat`: definitions of separate units compatible
+though not the same type, which a key cannot tell from others, since
+compatibility across units is not transitive). Never for the types of one
+translation unit, whose keys differ. -/
+partial def linkedKeyCompat (p : Program) : CType → CType → Bool
+  | .pointer a, .pointer b => linkedKeyCompat p a.ty b.ty
+  | .array a _, .array b _ => linkedKeyCompat p a.ty b.ty
+  | .atomic a _ _, .atomic b _ _ => linkedKeyCompat p a b
+  | .composite i, .composite j => i == j || p.linkedTagCompat i j
+  | a, b => typeKey p a == typeKey p b
 
 /-- The pointer types of a program, each with its own effective-type tag
 (from `Tag.firstPtr`; `Tag.ptr` is shared by the rest). -/

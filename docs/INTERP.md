@@ -69,10 +69,30 @@ their objects:
   definition (`inlineOnly`) is dropped when another unit has an external
   definition, so calls use the external one (C11 6.7.4p7 allows either);
 - a complete structure, union or enumeration of a later unit that is
-  compatible with one of an earlier unit (C11 6.2.7p1: the same tag, or
-  both untagged, and the same members, a structure contained by value
-  compared with its own members) is the same table entry, so effective
-  types and calls through function types compare as within one unit. A
+  the same type as one of an earlier unit (the same tag, or both untagged,
+  and the same members of the same types, a composite contained by value
+  or reached through a pointer compared with its own members) is the same
+  table entry, so effective types and calls through function types compare
+  as within one unit. A complete structure or union that is compatible
+  with another unit's (C11 6.2.7p1) though not the same type is an entry
+  of its own that lists the other (`Composite.linkedCompatible`, decision
+  95a): the two are compatible, so calls between the units are compared
+  pairwise, as C requires. These are members of compatible types that
+  differ (an array of unknown length and one of a constant length, a
+  function type without and with a prototype, an enumerated type and its
+  compatible integer type, a union's members in another order), a
+  composite reached through such members, and a structure pointing to a
+  tag that one unit leaves incomplete: a unit that leaves `struct H`
+  incomplete has a `struct S { struct H *h; }` compatible with those of two
+  units that complete `H` differently, which are not compatible with each
+  other. An object of a pointer type derived from one of two such entries
+  may be read through the corresponding pointer type derived from the
+  other (C11 6.5p7): their effective-type tags differ, but the check
+  compares the types of two pointer tags that differ, with the entries the
+  linked program relates (`linkedKeyCompat`), so that the two that are
+  not compatible with each other, and every other type, stay apart. Two
+  enumerations whose enumerators are the same, in another order, are one
+  entry. A
   forward declaration (`struct S;`, `enum E;`, C23 `enum E : T;`) is the
   definition of its tag, when one unit defines it or all define it alike.
   When other units define a structure or union tag differently, the

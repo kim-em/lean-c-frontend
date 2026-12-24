@@ -220,6 +220,46 @@ _Atomic struct H *h(void) { return 0; }
               | .ok () => if (JsonCodec.roundTrip p).toOption.isSome then none else some "the JSON round trip fails"
           | _, _ => some s!"expected one forward entry and two completions of H, got {fwd} and {full}" }
 
+/-- Definitions of a structure compatible across units without being the
+same type (#580): unit a leaves `struct H` incomplete, b and c complete it
+differently, and each defines `struct S { struct H *h; }`, so a's `S` is
+compatible with b's and c's, which are not compatible with each other.
+Three complete entries of `S`, a's listing the other two
+(`linkedCompatible`) and they listing a's only; the checker's `compatB`
+follows them, the linked program passes the checker, and its JSON encoding
+round-trips (the decoder checks the pairs). -/
+def linkedCompatibleNonTransitive : TestCase :=
+  { name := "a structure compatible with two definitions that are not compatible with each other",
+    run := pure <|
+      let (a, da) := elabSrc "struct H; struct S { struct H *h; }; int use(struct S *s) { return s->h != 0; }
+"
+      let (b, db) := elabSrc "struct H { int a; }; struct S { struct H *h; }; int use(struct S *);
+int fb(void) { struct S s = { 0 }; return use(&s); }
+"
+      let (c, dc) := elabSrc "struct H { long b; }; struct S { struct H *h; }; int use(struct S *);
+int main(void) { struct S s = { 0 }; return use(&s); }
+"
+      if !(da ++ db ++ dc).isEmpty then some s!"diagnostics: {(da ++ db ++ dc).toList.map (·.message)}"
+      else match Link.link #[a, b, c] with
+        | .error e => some s!"link: {e}"
+        | .ok p =>
+          let ids := (List.range p.composites.size).filter fun i => p.composites[i]!.tag == some "S"
+          let t := Target.x86_64_linux
+          match ids with
+          | [x, y, z] =>
+            let lc (i : Nat) := p.composites[i]!.linkedCompatible
+            if lc x != #[y, z] || lc y != #[x] || lc z != #[x] then
+              some s!"unexpected linkedCompatible lists {lc x}, {lc y}, {lc z}"
+            else if !(compatB t p (.composite x) (.composite y) && compatB t p (.composite z) (.composite x)) then
+              some "a's struct S is not compatible with each other definition"
+            else if compatB t p (.composite y) (.composite z) then some "b's and c's struct S are compatible"
+            else if a.composites.any (!·.linkedCompatible.isEmpty) then
+              some "linkedCompatible set in a unit's own table"
+            else match checkWellTyped t p with
+              | .error err => some s!"checker: {err}"
+              | .ok () => if (JsonCodec.roundTrip p).toOption.isSome then none else some "the JSON round trip fails"
+          | _ => some s!"expected three entries of S, got {ids}" }
+
 /-- Atomic versions of one structure laid out before and after its
 completion (alignments 4 and 8) are compatible, as in GCC: assignments,
 calls, comparisons and `?:` between them elaborate and pass the checker,
@@ -624,7 +664,7 @@ def elabTests : List TestCase :=
    shape "a va_arg order is evaluated (it has side effects)"
      "int x; int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __atomic_fetch_add(&x, 1, __builtin_va_arg(ap, int)); }" "f"
      (· matches .vaArg _) (fun _ => true),
-   linkedAtomicLayout, linkedParamMetadata, linkedForwardTwoCompletions,
+   linkedAtomicLayout, linkedParamMetadata, linkedForwardTwoCompletions, linkedCompatibleNonTransitive,
    atomicVariantsCompatible,
    scaledAddressLoop,
    crossUnitAtomicCall,

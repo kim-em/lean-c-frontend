@@ -53,27 +53,45 @@ compiler core links objects itself.
   made with, which need not be compatible with the entry's.
 - The composite and enum tables are merged (`linkTables`). A complete
   structure or union of a later unit is identified with an earlier unit's
-  entry when they are compatible (C11 6.2.7p1): the same kind and tag (or
-  both untagged), and the same members, of compatible types, at the same
+  entry when they are the same type (`crossCompat` with `strict`,
+  compared with the entry's first definition): the same kind and tag (or
+  both untagged), and the same members, of the same types, at the same
   offsets, recursively: a composite contained by value or reached through
   a pointer is compared with its members, unless it is tagged and
-  incomplete in one of the units, when its tag suffices (`crossCompat`,
-  which assumes a pair of composites met again compatible, so that a
-  structure with a pointer to itself is compared once; `linkKey` first
-  narrows the candidates). It shares the entry only when it is compatible
-  with every unit's definition that shares it already (compatibility
-  across units is not transitive), which is at once when it is identical
-  to the entry's first. Types compatible but not the same (an array of
-  unknown length and one of a constant length, a function type with and one
-  without a prototype, an enumerated type and its compatible integer type,
-  a union's members in another order) do not share an entry, nor do the
-  composites that contain them or point to them: the shared entry has one
-  unit's member types, and the units refer to members by position. Whether a union is transparent
+  incomplete in both units, when its tag suffices (`crossCompat` assumes a
+  pair of composites met again compatible, so that a structure with a
+  pointer to itself is compared once; `linkKey` first narrows the
+  candidates). A definition compatible with an earlier unit's entry (C11
+  6.2.7p1, `crossCompat`) though not the same type is an entry of its own,
+  and the two list each other (`Composite.linkedCompatible`, decision
+  95a): types compatible but not the same (an array of unknown length and
+  one of a constant length, a function type with and one without a
+  prototype, an enumerated type and its compatible integer type, a union's
+  members in another order, matched by name), the composites that contain
+  them or point to them, and a composite reached through a pointer to a
+  tag incomplete in one unit only, compared by its tag. One entry has one
+  unit's member types, which must be each unit's own (the checker compares
+  a member's type with the access), and the units refer to members by
+  position, so such definitions are not merged; each unit's objects keep
+  their types (issue #577), and the pair is compatible
+  (`Program.linkedTagCompat`), as C requires, and not transitively
+  (compatibility across units is not: a structure pointing to a tag one
+  unit leaves incomplete is compatible with those of two units that
+  complete it differently, which are not with each other). Two
+  definitions of one unit (untagged, or of prototype scope) are not
+  related through other units' entries: an entry is not shared by a unit
+  one of whose entries it is related to, nor when another definition of
+  the unit is compatible with it, or the definition with another entry of
+  one of the entry's units (each is then an entry of its own, compatible
+  with the others' of other units). The pairs are then narrowed to
+  those whose members, in the linked table, are compatible with the
+  table's relation (`pruneLinkedCompatible`, `linkedPairError?`, the check
+  of the JSON decoder). Whether a union is transparent
   (GCC's `transparent_union`) does not take part: it changes how arguments
   convert in the units that declare it so, not the type (GCC links such
   units, with `-flto -Werror=lto-type-mismatch` too), and the linked union is
   transparent when any unit's is. Enumerations likewise, by tag,
-  type and enumerators. A forward declaration (an incomplete tagged
+  type and enumerators (in any order, `enumKey`). A forward declaration (an incomplete tagged
   structure or union, `enum E;` or C23 `enum E : T;`) is bound to the
   definition of its tag, when there is one (for a structure or union, in
   another unit: a unit's own definition of the tag is another type, as one
@@ -357,6 +375,15 @@ def compositeKey (p : Program) (id : Nat) : String :=
   | some c => s!"{c.isUnion}|{c.tag.getD ""}|" ++ typeKey.membersKey p [id] c
   | none => ""
 
+/-- The key of an enum with its enumerators, in any order (C11 6.2.7p1:
+the members of two compatible enumerations have the same values). -/
+def enumKey (e : EnumInfo) : String :=
+  s!"{e.tag.getD ""}|{reprStr e.compatible}|{e.fixedUnderlying}|{reprStr (e.enumerators.qsort (·.1 < ·.1))}"
+
+/-- Whether an enum entry is only a forward declaration (`enum E;`, or C23
+`enum E : T;`), which another unit's definition completes. -/
+def enumForward (e : EnumInfo) : Bool := e.tag.isSome && (!e.complete || e.enumerators.isEmpty)
+
 /-- What the link knows of the compatibility (`crossCompat`) of the
 composites of two units, by the pair of units (`u`, `v`): the pairs of
 entries `(i, j)` found compatible, found incompatible, found identical
@@ -374,29 +401,29 @@ structure CompatRun where
   failed : Std.HashSet (Nat × Nat) := {}
 
 /-- The compatibility of types of two different units `pu` and `pv` (C11
-6.2.7p1), as far as the linked program can share one entry between them
-(the check that `linkKey`'s key only approximates): two structures or
-unions of the same kind and tag (or both untagged) whose members, in order,
-have the same names, offsets, widths and qualifiers and compatible types,
-those reached through pointers included; a tagged one incomplete in either
-unit is compatible with any of its tag (which binds it to the completion,
-`linkTables`).
+6.2.7p1; the check that `linkKey`'s key only approximates): two structures
+or unions of the same kind and tag (or both untagged) whose members, in
+order (for unions, by name and the unnamed ones in their order,
+`linkedMemberPairs`), have the same names,
+offsets, widths and qualifiers and compatible types, those reached through
+pointers included; a tagged one incomplete in either unit is compatible
+with any of its tag (which binds it to the completion, `linkTables`).
+Types that C makes compatible but that are not the same are compatible:
+an array of unknown length and one of a constant length (6.7.6.2p6), a
+function type without a prototype and a prototype whose parameter types
+the default argument promotions leave unchanged (6.7.6.3p15), an
+enumerated type and its compatible integer type (6.7.2.2p4). Two
+compatible composites that are not the same type stay two entries, which
+list each other (`Composite.linkedCompatible`): the entry that two
+composites share has one list of members, of the types of one unit, which
+must be each unit's own (the checker compares a member's type with the
+type of the access, `Check.WellTyped`), and the units refer to members by
+position, so that each unit's objects keep their own types (issue #577).
 
-Types that C makes compatible but that are not the same are not (an array
-of unknown length and one of a constant length, 6.7.6.2p6; a function type
-without a prototype and a prototype, 6.7.6.3p15; an enumerated type and its
-compatible integer type, 6.7.2.2p4; a union's members in another order),
-nor are the composites that contain them or point to them: the entry that
-two composites share has one list of members, of the types of one unit,
-which must be each unit's own (the checker compares a member's type with
-the type of the access, `Check.WellTyped`), and the units refer to members
-by position. Two such composites stay two entries, as the composites that
-point to them do, so that each unit's objects keep their own types
-(issue #577).
-
-`strict` checks instead that the two types are identical: compatible, and a
-tagged composite incomplete in one unit only when it is in the other.
-Identical types are compatible with the same types.
+`strict` checks instead that the two types are identical: the same types,
+members in the same order, and a tagged composite incomplete in one unit
+only when it is in the other. Identical types are compatible with the same
+types, and share one entry.
 
 The check is coinductive: a pair of composites met again while it is
 being compared (a structure with a pointer to itself) is assumed compatible
@@ -412,12 +439,23 @@ partial def crossCompat (strict : Bool) (pu pv : Program)
   match a, b with
   | .pointer q, .pointer q' => if qualKey q != qualKey q' then pure false else go q.ty q'.ty
   | .array e n, .array e' n' =>
-    if reprStr n != reprStr n' || qualKey e != qualKey e' then pure false else go e.ty e'.ty
+    -- 6.7.6.2p6: lengths that are not both constants.
+    if qualKey e != qualKey e' then pure false
+    else if n != n' && (strict || (n matches .fixed _) && (n' matches .fixed _)) then pure false
+    else go e.ty e'.ty
   | .function (.mk r ps v pr), .function (.mk r' ps' v' pr') => do
-    if ps.length != ps'.length || v != v' || pr != pr' then return false
+    if qualKey r != qualKey r' then return false
+    if strict || (pr && pr') then
+      if ps.length != ps'.length || v != v' || pr != pr' then return false
+    else if pr then
+      -- 6.7.6.3p15: a prototype and a function type without one.
+      if v || !ps.all (linkPromotionInvariant pu.enums ·.ty) then return false
+    else if pr' then
+      if v' || !ps'.all (linkPromotionInvariant pv.enums ·.ty) then return false
     if !(← go r.ty r'.ty) then return false
-    for (x, y) in ps.zip ps' do
-      if !(← go x.ty y.ty) then return false
+    if pr && pr' then
+      for (x, y) in ps.zip ps' do
+        if !(← go x.ty y.ty) then return false
     return true
   | .composite i, .composite j => do
     let (some c, some d) := (pu.composites[i]?, pv.composites[j]?) | return false
@@ -431,16 +469,27 @@ partial def crossCompat (strict : Bool) (pu pv : Program)
       modify fun s => { s with failed := s.failed.insert (i, j) }
       return false
     if c.size != d.size || c.align != d.align || c.members.size != d.members.size then return ← fail
-    for (m, n) in c.members.zip d.members do
+    -- The members of the same names of two unions, in any order
+    -- (`linkedMemberPairs`); identical ones are in the same order.
+    let pairs := if strict then some (c.members.zip d.members) else linkedMemberPairs c d
+    let some pairs := pairs | return ← fail
+    for (m, n) in pairs do
       if m.name != n.name || qualKey m.type != qualKey n.type || m.offset != n.offset ||
           m.bitField.map (·.width) != n.bitField.map (·.width) then return ← fail
       if !(← go m.type.ty n.type.ty) then return ← fail
     return true
+  -- Two enumerations: by tag when either is only declared (the forward
+  -- declaration is bound to the definition, `linkTables`), and otherwise
+  -- the same tag, compatible type and enumerators, in any order, the key
+  -- by which they share an entry (`enumKey`).
   | .enum i, .enum j =>
-    let k (p : Program) (id : Nat) : String := match p.enums[id]? with
-      | some e => e.tag.getD (reprStr e.enumerators)
-      | none => "?"
-    pure (k pu i == k pv j)
+    pure <| match pu.enums[i]?, pv.enums[j]? with
+      | some e, some f =>
+        if enumForward e || enumForward f then e.tag.isSome && e.tag == f.tag else enumKey e == enumKey f
+      | _, _ => false
+  -- 6.7.2.2p4: an enumerated type and its compatible integer type.
+  | .enum e, .int k => pure (!strict && (pu.enums[e]?.map (·.compatible)) == some k)
+  | .int k, .enum e => pure (!strict && (pv.enums[e]?.map (·.compatible)) == some k)
   | .atomic x _ _, .atomic y _ _ => go x y
   | .pointer _, _ | .array .., _ | .function _, _ | .composite _, _ | .enum _, _ | .atomic .., _ => pure false
   | _, .pointer _ | _, .array .. | _, .function _ | _, .composite _ | _, .enum _ | _, .atomic .. => pure false
@@ -479,17 +528,12 @@ entries it may share: its kind, tag, size and alignment, and its members'
 names, offsets and widths (a necessary condition of `crossCompat`). -/
 def linkKey (p : Program) (id : Nat) : String :=
   match p.composites[id]? with
-  | some c => s!"{c.isUnion}|{c.tag.getD ""}|{c.size},{c.align}|" ++ ";".intercalate (c.members.toList.map fun m =>
-      s!"{m.name.getD ""}:{m.offset}:{m.bitField.map (·.width)}")
+  | some c =>
+    let ms := c.members.toList.map fun m => s!"{m.name.getD ""}:{m.offset}:{m.bitField.map (·.width)}"
+    -- A union's members in any order (`linkedMemberPairs`).
+    let ms := if c.isUnion then (ms.toArray.qsort (· < ·)).toList else ms
+    s!"{c.isUnion}|{c.tag.getD ""}|{c.size},{c.align}|" ++ ";".intercalate ms
   | none => ""
-
-/-- The key of an enum with its enumerators. -/
-def enumKey (e : EnumInfo) : String :=
-  s!"{e.tag.getD ""}|{reprStr e.compatible}|{e.fixedUnderlying}|{reprStr e.enumerators}"
-
-/-- Whether an enum entry is only a forward declaration (`enum E;`, or C23
-`enum E : T;`), which another unit's definition completes. -/
-def enumForward (e : EnumInfo) : Bool := e.tag.isSome && (!e.complete || e.enumerators.isEmpty)
 
 /-- Whether a function provides a definition that a linker sees. -/
 def strongFunction (f : FunctionDecl) : Bool :=
@@ -527,13 +571,16 @@ each of its entries, and the linked entries with the unit and entry each
 is copied from (see the module documentation). -/
 def linkTables (units : Array Program) :
     Except String (Array (Array Nat) × Array (Array Nat) × Array (Nat × Nat) × Array (Nat × Nat) ×
-      Std.HashMap Nat (Array Nat)) := do
+      Std.HashMap Nat (Array Nat) × Std.HashMap Nat (Array Nat)) := do
   -- Composites. Entry 0 is the `va_list` structure of every unit.
   let mut cslots : Array (Array Slot) := #[]
   let mut csrc : Array (Nat × Nat) := #[(0, 0)]
   let mut byKey : Std.HashMap String (Array Nat) := {}
   -- The units' definitions that share each entry, as (unit, entry).
   let mut sharers : Std.HashMap Nat (Array (Nat × Nat)) := {}
+  -- The entries compatible with each complete entry, of definitions of
+  -- other units (`Composite.linkedCompatible`).
+  let mut compat : Std.HashMap Nat (Array Nat) := {}
   let mut memo : CompatMemo := {}
   let mut esrc : Array (Nat × Nat) := #[]
   let mut eslots : Array (Array Slot) := #[]
@@ -543,30 +590,51 @@ def linkTables (units : Array Program) :
     let mut slots : Array Slot := #[.shared 0]
     let mut claimed : Std.HashSet Nat := {}
     let mut newKeys : Array (String × Nat) := #[]
+    -- This unit's complete definitions by key (`linkKey`): two of one key
+    -- (untagged, or of prototype scope) are two types of the unit.
+    let mut ownByKey : Std.HashMap String (Array Nat) := {}
+    for h : i in [1:p.composites.size] do
+      let c := p.composites[i]
+      if c.complete && !c.inFunction then
+        let k := linkKey p i
+        ownByKey := ownByKey.insert k (((ownByKey[k]?).getD #[]).push i)
     for h : i in [1:p.composites.size] do
       let c := p.composites[i]!
       if !c.complete && c.tag.isSome && !c.inFunction then slots := slots.push .pending; continue
       let key := linkKey p i
-      -- The first unclaimed entry of the same key whose every definition
-      -- so far is compatible with this one (`crossCompat`): at once when
-      -- this one is identical to the entry's first (`strict`), which is
-      -- compatible with each of the others; otherwise compared with each.
+      -- The first unclaimed entry of the same key whose definitions are
+      -- identical to this one (`strict`, compared with the entry's first),
+      -- unless an entry compatible with it has a definition of this unit
+      -- (two types of one unit, which are not compatible with each other).
+      -- Nor when two types of one unit would then be compatible through
+      -- other units' definitions: another definition of this unit is
+      -- compatible with the entry, or this one with another entry of a unit
+      -- that has a definition sharing the entry. All are then entries of
+      -- their own, each compatible with the others' (two of one unit
+      -- excepted).
       let mut reuse := none
-      if !c.inFunction && c.complete then
-        for g in (byKey[key]?).getD #[] do
-          if claimed.contains g then continue
-          let ds := (sharers[g]?).getD #[]
-          let some (v₀, j₀) := ds[0]? | continue
-          let (same, m) := crossCompatMemo true units memo v₀ j₀ u i
+      let cands := if !c.inFunction && c.complete then (byKey[key]?).getD #[] else #[]
+      let rivals := ((ownByKey[key]?).getD #[]).filter (· != i)
+      for g in cands do
+        if claimed.contains g || ((compat[g]?).getD #[]).any claimed.contains then continue
+        let ds := (sharers[g]?).getD #[]
+        let some (v₀, j₀) := ds[0]? | continue
+        let (same, m) := crossCompatMemo true units memo v₀ j₀ u i
+        memo := m
+        if !same then continue
+        let mut contested := false
+        for i' in rivals do
+          let (r, m) := crossCompatMemo false units memo v₀ j₀ u i'
           memo := m
-          let mut ok := same
-          if !same then
-            ok := true
-            for (v, j) in ds do
-              let (r, m) := crossCompatMemo false units memo v j u i
-              memo := m
-              if !r then ok := false; break
-          if ok then reuse := some g; break
+          if r then contested := true; break
+        if !contested && cands.size > 1 then
+          for h in cands do
+            if h == g || !((sharers[h]?).getD #[]).any (fun (v, _) => ds.any (·.1 == v)) then continue
+            let some (v₁, j₁) := ((sharers[h]?).getD #[])[0]? | continue
+            let (r, m) := crossCompatMemo false units memo v₁ j₁ u i
+            memo := m
+            if r then contested := true; break
+        if !contested then reuse := some g; break
       match reuse with
       | some g =>
         claimed := claimed.insert g; slots := slots.push (.shared g)
@@ -574,9 +642,22 @@ def linkTables (units : Array Program) :
       | none =>
         let g := csrc.size
         csrc := csrc.push (u, i)
-        slots := slots.push (.fresh g)
+        -- (Claimed too: an entry of this unit, for the check above.)
+        slots := slots.push (.fresh g); claimed := claimed.insert g
         sharers := sharers.insert g #[(u, i)]
         if c.complete && !c.inFunction then newKeys := newKeys.push (key, g)
+        -- The entries of other units' definitions compatible with this one
+        -- though not identical (`Composite.linkedCompatible`; compared with
+        -- each entry's first definition, identical to the others), in both
+        -- directions: not those that have a definition of this unit.
+        for g' in cands do
+          if claimed.contains g' then continue
+          let some (v₀, j₀) := ((sharers[g']?).getD #[])[0]? | continue
+          let (ok, m) := crossCompatMemo false units memo v₀ j₀ u i
+          memo := m
+          if ok then
+            compat := compat.insert g (((compat[g]?).getD #[]).push g')
+            compat := compat.insert g' (((compat[g']?).getD #[]).push g)
     -- A unit's own entries become candidates for later units only.
     for (k, g) in newKeys do byKey := byKey.insert k (((byKey[k]?).getD #[]).push g)
     cslots := cslots.push slots
@@ -704,7 +785,7 @@ def linkTables (units : Array Program) :
           eslots := eslots.modify u (·.set! i (.fresh g))
   let cmaps := cslots.map (·.map fun s => s.id?.getD 0)
   let emaps := eslots.map (·.map fun s => s.id?.getD 0)
-  return (cmaps, emaps, csrc, esrc, several)
+  return (cmaps, emaps, csrc, esrc, several, compat)
 
 /-! ## The link check of the uses (C11 6.9p5) -/
 
@@ -794,13 +875,42 @@ structure Def where
   unit : Nat
   weak : Bool
 
+/-- The linked table `cs` with the compatible definitions of each complete
+entry (`Composite.linkedCompatible`) narrowed to those its relation keeps:
+of each pair, both list the other, and their members are compatible as
+the table relates the composites they reach (`linkedPairError?`, with the
+enums `es`), until no pair is dropped (the greatest such relation). The
+pairs `crossCompat` found are kept (the entries of the composites it
+compared are one or a pair it found too); this makes the table's relation
+the one the JSON decoder checks, whatever the units. -/
+partial def pruneLinkedCompatible (es : Array EnumInfo) (cs : Array Composite) : Array Composite := Id.run do
+  -- One memo for each relation (the table's, which an iteration narrows).
+  let mut S : Squash (LinkedCompatMemo es (linkedRel cs)) := default
+  let mut cs' := cs
+  let mut dropped := false
+  for h : i in [0:cs.size] do
+    let c := cs[i]
+    if c.linkedCompatible.isEmpty then continue
+    let mut keep : Array Nat := #[]
+    for j in c.linkedCompatible do
+      let ok ← match cs[j]? with
+        | some d =>
+          if j == i || !d.linkedCompatible.contains i then pure false
+          else
+            let (w, S') := linkedPairError? es (linkedRel cs) S c d
+            S := S'; pure w.isNone
+        | none => pure false
+      if ok then keep := keep.push j else dropped := true
+    cs' := cs'.set! i { c with linkedCompatible := keep }
+  return if dropped then pruneLinkedCompatible es cs' else cs
+
 /-- Link the elaborated units of one program (see the module documentation). -/
 def link (units : Array Program) : Except String Program := do
   let some first := units[0]? | throw "no translation units"
   for h : u in [0:units.size] do
     if units[u].target != first.target then
       throw s!"unit {u} is for target {units[u].target}, unit 0 for {first.target}"
-  let (cmaps, emaps, csrc, esrc, several) ← linkTables units
+  let (cmaps, emaps, csrc, esrc, several, compat) ← linkTables units
   -- Each unit's own names: internal (or no) linkage, and string literals.
   let syms : Array (String → String) := (List.range units.size).toArray.map fun u =>
     let p := units[u]!
@@ -849,8 +959,10 @@ def link (units : Array Program) : Except String Program := do
     { c with members := c.members.map (fun m => { m with type := mapQT (remap u) m.type }),
              transparentUnion := c.transparentUnion || transparent.contains g,
              mayAlias := c.mayAlias || mayAlias.contains g,
-             linkedForward := (several[g]?).getD #[] }
+             linkedForward := (several[g]?).getD #[],
+             linkedCompatible := (((compat[g]?).getD #[]).qsort (· < ·)) }
   let enums : Array EnumInfo := esrc.map fun (u, i) => units[u]!.enums[i]!
+  let comps := pruneLinkedCompatible enums comps
   let mut globals : Array (Nat × GlobalVar) := #[]
   let mut functions : Array (Nat × FunctionDecl) := #[]
   let mut strings : Array StringData := #[]
