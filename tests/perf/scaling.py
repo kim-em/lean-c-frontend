@@ -1240,16 +1240,33 @@ SHAPES = [
     # on a loaded AMD EPYC 9R14 host, 2.65, 2.7 and 2.15 per doubling, for
     # twice the checker's instructions (217M, 433M and 861M from 32000 to
     # 128000): a knee spanning two doublings, as callback-globals'.
-    # 1.8 GB and 9.5 s per run at 256000.
-    ("callback-params", gen_callback_params, [64000, 128000, 256000]),
+    # From 128000 since perf-baselines run 51537177482, where it grew by
+    # 2.83 and 2.58 from 64000 to 256000 on an Intel Xeon 6975P-C runner:
+    # 340, 787 and 1667 ms from 128000 to 512000 on the 9R14 host (2.32 and
+    # 2.12), for 837M, 1715M and 3461M instructions. Its summary took 2.6
+    # and 2.2 times as long per doubling from 64000 to 256000 on cf35ea8b
+    # (#526's names hashed the prototype's 256000 parameters node by node,
+    # recording each node, 5.4 times as long as before at 256000); it is
+    # printed in full now (`Elab.partsSmall`): 231, 473 and 947 ms. 3.6 GB
+    # and 19 s per run at 512000.
+    ("callback-params", gen_callback_params, [128000, 256000, 512000]),
     # callback-bounds: elaborating took 75, 163, 374 and 955 ms from 8000
     # to 64000 on a loaded AMD EPYC 9R14 host, for twice the instructions
     # per doubling (1.73 to 13.25 billion, the whole run with --no-check).
     # Run with --no-check (EMIT): its check, not what it is for, took 87
     # and 247 ms at 32000 and 64000 (2.93 per doubling, its only pair long
     # enough to measure), for 2.04 times the checker's instructions (116M
-    # to 992M from 8000 to 64000), in the step of the caches.
-    ("callback-bounds", gen_callback_bounds, [8000, 16000, 32000, 64000]),
+    # to 992M from 8000 to 64000), in the step of the caches. From 16000
+    # to 128000 since the nightly job of perf-baselines run 51537177482,
+    # where its summary grew by 2.64 per doubling from 32000 to 64000 on an
+    # Intel Xeon 6973P-C runner (its only pair past MIN_MS) on cf35ea8b,
+    # whose names hashed its prototype node by node (531M and 1068M
+    # instructions, the summary less --emit=layout, at 32000 and 64000).
+    # Printed in full now (`Elab.partsSmall`), it takes 92M, 185M, 374M
+    # and 742M from 16000 to 128000, and 9.5, 27, 77 and 172 ms on the
+    # 9R14 host: a step of the caches, 2.84 per doubling to 64000, 2.24
+    # past it. 0.7 GB and 3.7 s per run at 128000.
+    ("callback-bounds", gen_callback_bounds, [16000, 32000, 64000, 128000]),
     # pointer-cond-inits: its check took 70, 155, 346 and 698 ms from 20000
     # to 160000 there, for twice the checker's instructions per doubling
     # (505M, 1020M, 2052M and 4076M).
@@ -1299,9 +1316,15 @@ SHAPES = [
     # AMD EPYC 9V45 runner, was measured at one pair only, 2.63 to 2.76 per
     # doubling). The checker's instructions double exactly (386M, 786M,
     # 1599M from 16000 to 64000 on an AMD EPYC 9R14 host) while its time
-    # grows by 2.99 then 2.33: the step of the caches. 0.8 GB and 3.6 s per
-    # run at 64000.
-    ("compound-scalar-inits", gen_compound_scalar_inits, [8000, 16000, 32000, 64000]),
+    # grows by 2.99 then 2.33: the step of the caches. From 32000 to 256000
+    # since perf-baselines run 51537177482, where its check grew by 2.68
+    # and 2.53 per doubling from 16000 to 64000 on an AMD EPYC 9V74 runner
+    # (at 8000 it is under MIN_MS): on the 9R14 host it takes 136, 346, 866
+    # and 1996 ms from 32000 to 256000 (2.54, 2.50 and 2.30 per doubling,
+    # the same on f6fd06b9, before #608's checker changes), for 1.59, 3.27
+    # and 6.67 billion instructions from 64000 (2.04 per doubling), a step
+    # spanning several doublings. 2.2 GB and 12 s per run at 256000.
+    ("compound-scalar-inits", gen_compound_scalar_inits, [32000, 64000, 128000, 256000]),
     ("nested-array-inits", gen_nested_array_inits, [4000, 8000, 16000, 32000]),
     # function-array-inits and discarded-operands: summary only, with
     # --no-check (EMIT; their JSON encoding is other shapes' case). On an
@@ -1316,7 +1339,10 @@ SHAPES = [
     # Only the 9R14's baselines are recorded, in "default"; the CI
     # runners' come from the next perf-baselines dispatch.
     # int-pointer-conditions: summary only (#607). Its elaboration takes
-    # 46, 92 and 192 ms at 128, 256 and 512 on an AMD EPYC 9R14 host.
+    # 93, 195 and 409 ms at 256, 512 and 1024 on an AMD EPYC 9R14 host
+    # (from 256: at 128, 46 ms there and 34.5 and 39.4 ms on AMD EPYC 9V45
+    # and Intel Xeon 6975P-C runners, perf-baselines run 51537177482, so
+    # only two sizes were long enough to measure).
     # typeof-pointer-chain: summary only, with --no-check (EMIT; #526). Its
     # summary's phase takes 97, 211 and 464 ms at 8000, 16000 and 32000
     # there, its elaboration 135, 290 and 615 ms. Only the 9R14's baselines
@@ -1334,7 +1360,7 @@ SHAPES = [
     # 16000. Only the 9R14's baseline is recorded,
     # in "default"; the CI runners' come from the next perf-baselines
     # dispatch.
-    ("int-pointer-conditions", gen_int_pointer_conditions, [128, 256, 512]),
+    ("int-pointer-conditions", gen_int_pointer_conditions, [256, 512, 1024]),
     ("typeof-pointer-chain", gen_typeof_pointer_chain, [8000, 16000, 32000]),
     ("typeof-pointer-links", gen_typeof_pointer_chain, [4000, 8000, 16000]),
     ("function-array-inits", gen_function_array_inits, [4000, 8000, 16000, 32000]),
@@ -1501,7 +1527,12 @@ SHAPES = [
     ("separate-chains", gen_separate_chains, [500, 1000, 2000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
-    # that (56 ms at 32000 on an AMD EPYC 9R14 host).
+    # that (56 ms at 32000 on an AMD EPYC 9R14 host). Its summary took 2.9
+    # to 4.7 times its baseline on cf35ea8b (#526's names defined each
+    # prototype without its typedef names, so the summary walked, hashed
+    # and compared each typedef's deep pointer type, and named each of its
+    # levels); each prototype is defined with its typedef names now
+    # (`Elab.flatParts`): 42 ms at 128000 there, 44 before #526.
     ("def-chain-params", gen_def_chain_params, [32000, 64000, 128000]),
     # From where --emit=c's phase is past MIN_MS (89 and 80 ms at their
     # first sizes on an AMD EPYC 9R14 host).
