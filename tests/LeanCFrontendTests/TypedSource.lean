@@ -2384,6 +2384,31 @@ def boundParamNames (j : Json) (fs : Array (String × Json)) : Option (Array Str
       | _ => some (acc ++ names)
   go 64 (field fs "scope") ((nat (field fs "count")).getD 0) #[]
 
+/-- The typed decoder refuses a prototype bound or prototype whose
+reference has no target: a count past the record's parameters, an outer
+prototype that does not enclose it (here its own), and two records of one
+span that differ (#546, its Codex review). -/
+def prototypeRefsRefused : TestCase :=
+  { name := "#546: the typed decoder refuses dangling prototype references",
+    run := pure <| match typeSource env "void h(int n, void (*f)(int m, int b[n + m]));\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        let dec (s : String) := (TypedSource.JsonCodec.decodeString s).toOption.isSome
+        -- (The spans of `h`'s and `f`'s parameter declarations.)
+        let h := "[3,22]"
+        let f := "[12,21]"
+        let outer := s!"\"outer\":\{\"scope\":{h},\"count\":1}"
+        let bound := s!"\"scope\":{f},\"count\":1}"
+        let hRec := s!"\"kind\":\"prototypeParams\",\"span\":{h}"
+        if !dec j then some "the encoding does not decode"
+        else if (j.splitOn outer).length != 2 || (j.splitOn bound).length != 2 then some s!"unexpected encoding {j}"
+        else if dec (j.replace bound s!"\"scope\":{f},\"count\":3}") then some "a count past the parameters decodes"
+        else if dec (j.replace outer s!"\"outer\":\{\"scope\":{f},\"count\":1}") then some "a prototype its own outer decodes"
+        else if dec (j.replace hRec s!"\"kind\":\"prototypeParams\",\"span\":{f}") then
+          some "two different records of one span decode"
+        else none }
+
 /-- Each prototype bound's parameters in scope, by name (#508, the Codex
 review): its prototype's earlier ones, then those of the prototypes
 around it; a block-scope prototype's own `n`, not the function's. -/
@@ -3680,7 +3705,7 @@ def suites : List (String × List TestCase) :=
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,
-      prototypeBounds, callbackBoundParams, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
+      prototypeBounds, callbackBoundParams, prototypeRefsRefused, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
       typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview] ++ bitsBuiltins)]

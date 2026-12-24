@@ -1047,7 +1047,9 @@ requirement `hardwarefloat`).
   (innermost prototype first). Typing keeps one `prototypeParams` for each
   prototype a kept bound is in or is inside of, and the decoder refuses
   a `scope` or `outer` that no such part of the same `writtenParts` has
-  (with that many parameters at least). A definition with n
+  (with that many parameters at least), an `outer` whose span does not
+  strictly enclose the part's own, and two different such parts of one
+  span. A definition with n
   callback parameters such as `void (*p)(int[n])` kept Θ(n²) parameter
   entries, and took 585 ms to elaborate at 4000 (37 ms now).
 - **Internal-linkage redeclarations with different aligned types, and

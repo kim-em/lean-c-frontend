@@ -7346,7 +7346,9 @@ constructors, with the same fields and meaning, and in addition:
   has `m` and `b`, and `outer` `h`'s span and 1). Listing them once per
   prototype keeps the tree linear in the source: a definition with n
   callback parameters `void (*p)(int[n])` listed Θ(n²) at its bounds
-  (#546; the decoder refuses a `scope` or `outer` no such part has); `attrExpr attr index e value`, an expression argument
+  (#546; the decoder refuses a `scope` or `outer` no such part has, an
+  `outer` whose span does not strictly enclose the part's, and two
+  different such parts of one span); `attrExpr attr index e value`, an expression argument
   of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`,
   and `assume`'s, wherever it is written, #520, and GNU `fallthrough`'s,
   #544: *Attributes*), typed, not evaluated, with its value when it is an

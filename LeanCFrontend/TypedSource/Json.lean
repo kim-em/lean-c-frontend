@@ -1346,19 +1346,29 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
 /-- The written parts of a function body or of the program
 (`decWrittenPart`): each prototype bound's parameters, and each
 prototype's outer prototype's, are those of a `prototypeParams` part of
-the same parts, which has that many at least (#546). -/
+the same parts, which has that many at least (#546); two such parts with
+one span are the same part (a prototype typed twice), so that a reference
+has one target; and a prototype's outer prototype's span strictly
+encloses its own, so that following `outer` ends (the Codex review of
+#546). -/
 def decWrittenParts (j : Json) : DecM (Array WrittenPart) := do
   let ps ← decArrayOf decWrittenPart j
-  let sizes : Std.HashMap Span Nat := ps.foldl (init := {}) fun m p => match p with
-    | .prototypeParams sp params _ => m.insert sp (max params.size (m.getD sp 0))
-    | _ => m
-  let inScope (sc : Span) (n : Nat) : Bool := match sizes[sc]? with
-    | some k => n ≤ k
-    | none => false
+  let mut recs : Std.HashMap Span WrittenPart := {}
+  for p in ps do
+    if let .prototypeParams sp _ _ := p then
+      match recs[sp]? with
+      | some q => unless q == p do fail "two prototypeParams parts of the same written parts have one span"
+      | none => recs := recs.insert sp p
+  let inScope (sc : Span) (n : Nat) : Bool := match recs[sc]? with
+    | some (.prototypeParams _ params _) => n ≤ params.size
+    | _ => false
+  let encloses (o i : Span) : Bool :=
+    o != i && o.first ≤ i.first && i.last ≤ o.last
   unless ps.all (fun p => match p with
-      | .prototypeBound _ _ sc n | .prototypeParams _ _ (some (sc, n)) => inScope sc n
+      | .prototypeBound _ _ sc n => inScope sc n
+      | .prototypeParams sp _ (some (sc, n)) => encloses sc sp && inScope sc n
       | _ => true) do
-    fail "a prototype bound or prototype refers to parameters that no prototypeParams part of the same written parts has"
+    fail "a prototype bound or prototype refers to parameters that no prototypeParams part of the same written parts has (or to its own or an unrelated prototype)"
   return ps
 
 def decBody (j : Json) : DecM FunctionBody := do

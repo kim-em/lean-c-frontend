@@ -407,10 +407,14 @@ structure ProtoParams where
   deriving Inhabited
 
 /-- The prototypes being elaborated `old`, as a rollback restores them,
-with the records of their parameters marked used where they are in `new`
-(`ProtoParams.used`): the bounds kept since refer to them. -/
+with the record of the innermost one's parameters marked used if it is in
+`new` (`ProtoParams.used`): a bound kept since refers to it. (Only the
+innermost can be marked by code typed within it, which opens and closes
+its own prototypes: a prototype is marked by its own bounds and when one
+inside it ends. So the others are reused as they are, in constant time:
+the Codex review of #546.) -/
 def ProtoParams.keepUsed : List ProtoParams → List ProtoParams → List ProtoParams
-  | o :: os, n :: ns => { o with used := o.used || n.used } :: keepUsed os ns
+  | o :: os, n :: _ => if n.used && !o.used then { o with used := true } :: os else o :: os
   | os, _ => os
 
 /-- A declaration's provenance (`Ast.DeclProvenance`) from the token of its
