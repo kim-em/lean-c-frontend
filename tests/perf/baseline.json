@@ -360,11 +360,11 @@
       "serialise": 0.5274442179757685
     },
     "knr-wide-definitions": {
-      "elaborate": 18.941029075367204,
-      "lex": 5.461165121598845,
-      "parse": 8.018597540612546,
-      "preprocess": 8.137949975921021,
-      "serialise": 0.08849777269443776
+      "elaborate": 23.456555678838996,
+      "lex": 6.195306056321433,
+      "parse": 8.865273018273225,
+      "preprocess": 9.52918013977261,
+      "serialise": 0.09662172733910504
     },
     "late-definition": {
       "check": 6.287001097780914,
@@ -1013,6 +1013,13 @@
       "jumps [json]": {
         "serialise": 0.5274442179757685
       },
+      "knr-wide-definitions": {
+        "elaborate": 17.83232502346928,
+        "lex": 5.992720035614214,
+        "parse": 8.368884948367581,
+        "preprocess": 9.52918013977261,
+        "serialise": 0.09662172733910504
+      },
       "late-definition": {
         "check": 5.053765956236131,
         "elaborate": 36.28679180865794,
@@ -1658,6 +1665,13 @@
       },
       "jumps [json]": {
         "serialise": 0.4798921433010565
+      },
+      "knr-wide-definitions": {
+        "elaborate": 23.456555678838996,
+        "lex": 4.927957738872578,
+        "parse": 8.865273018273225,
+        "preprocess": 7.7228282748937085,
+        "serialise": 0.0787879382971829
       },
       "late-definition": {
         "check": 6.287001097780914,
@@ -2951,6 +2965,13 @@
       "jumps [json]": {
         "serialise": 0.4618687487819751
       },
+      "knr-wide-definitions": {
+        "elaborate": 14.334835630965005,
+        "lex": 6.195306056321433,
+        "parse": 7.205910510192059,
+        "preprocess": 9.435010899022034,
+        "serialise": 0.08546158831153529
+      },
       "late-definition": {
         "check": 3.2737360362544528,
         "elaborate": 26.930847988661156,
@@ -4229,6 +4250,13 @@
       "jumps [json]": {
         "serialise": 0.4387647980360806
       },
+      "knr-wide-definitions": {
+        "elaborate": 16.249910698338986,
+        "lex": 5.6276939334404945,
+        "parse": 7.01991427040543,
+        "preprocess": 8.398962612371255,
+        "serialise": 0.08002173007084598
+      },
       "late-definition": {
         "check": 3.2878310366451737,
         "elaborate": 25.902879837918668,
@@ -4874,6 +4902,13 @@
       },
       "jumps [json]": {
         "serialise": 0.4186733721014513
+      },
+      "knr-wide-definitions": {
+        "elaborate": 14.043262547476546,
+        "lex": 5.423041410021155,
+        "parse": 7.469449242992666,
+        "preprocess": 9.105341220401682,
+        "serialise": 0.08663612244182377
       },
       "late-definition": {
         "check": 3.7930839794509446,
