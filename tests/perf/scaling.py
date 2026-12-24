@@ -1256,8 +1256,17 @@ SHAPES = [
     # Run with --no-check (EMIT): its check, not what it is for, took 87
     # and 247 ms at 32000 and 64000 (2.93 per doubling, its only pair long
     # enough to measure), for 2.04 times the checker's instructions (116M
-    # to 992M from 8000 to 64000), in the step of the caches.
-    ("callback-bounds", gen_callback_bounds, [8000, 16000, 32000, 64000]),
+    # to 992M from 8000 to 64000), in the step of the caches. From 16000
+    # to 128000 since the nightly job of perf-baselines run 51537177482,
+    # where its summary grew by 2.64 per doubling from 32000 to 64000 on an
+    # Intel Xeon 6973P-C runner (its only pair past MIN_MS) on cf35ea8b,
+    # whose names hashed its prototype node by node (531M and 1068M
+    # instructions, the summary less --emit=layout, at 32000 and 64000).
+    # Printed in full now (`Elab.partsSmall`), it takes 92M, 185M, 374M
+    # and 742M from 16000 to 128000, and 9.5, 27, 77 and 172 ms on the
+    # 9R14 host: a step of the caches, 2.84 per doubling to 64000, 2.24
+    # past it. 0.7 GB and 3.7 s per run at 128000.
+    ("callback-bounds", gen_callback_bounds, [16000, 32000, 64000, 128000]),
     # pointer-cond-inits: its check took 70, 155, 346 and 698 ms from 20000
     # to 160000 there, for twice the checker's instructions per doubling
     # (505M, 1020M, 2052M and 4076M).

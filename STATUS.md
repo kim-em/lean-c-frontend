@@ -481,18 +481,25 @@ Not yet complete, and what remains for each:
     text (the pointer chains of `composite-chains`, 15488 names: 34 ms at
     8000, 11.5 now, 1.2 before the names), and the summary's listing is
     built outside the state monad (`callback-globals`, 256000 objects:
-    233 ms, 212 before the names and 245 with them; what remains is
-    `printedFuel`'s walk of each type before `showQualType` prints it,
-    which looks each typedef name up a second time). The summary is
-    otherwise unchanged. Three shapes are resized (decision 75): the
-    checks of `callback-params` (2.83 and 2.58 per doubling from 64000 on
-    an Intel Xeon 6975P-C runner) and `compound-scalar-inits` (2.68 and
-    2.53 from 16000 on an AMD EPYC 9V74 runner) are steps of the caches,
-    their instructions doubling exactly, before #608 as after; they now
-    run from 128000 to 512000 and from 32000 to 256000, and
-    `int-pointer-conditions`, whose elaboration was under 40 ms at 128 on
-    fast runners, from 256 to 1024. Their baselines are in "default"
-    only, from the 9R14 host, until CI's are added from their logs.
+    233 ms, 212 before the names and 245 with them; `block-statics`,
+    32000 objects of block-scope typedefs, 63 ms, 58 before and 69 with
+    them; what remains is `printedFuel`'s walk of each type before
+    `showQualType` prints it, which looks each typedef name up a second
+    time). The summary is otherwise unchanged. Four shapes are resized
+    (decision 75): the checks of `callback-params` (2.83 and 2.58 per
+    doubling from 64000 on an Intel Xeon 6975P-C runner) and
+    `compound-scalar-inits` (2.68 and 2.53 from 16000 on an AMD EPYC
+    9V74 runner) are steps of the caches, their instructions doubling
+    exactly, before #608 as after; they now run from 128000 to 512000 and
+    from 32000 to 256000. The summary of `callback-bounds` (2.64 from
+    32000 to 64000 on an Intel Xeon 6973P-C runner, the nightly job) was
+    hashed node by node too; its instructions double exactly now (185M
+    and 374M at 32000 and 64000, 531M and 1068M before), its time in a
+    step of the caches (2.84 per doubling to 64000 on the 9R14 host, 2.24
+    past it), and it runs from 16000 to 128000. `int-pointer-conditions`,
+    whose elaboration was under 40 ms at 128 on fast runners, runs from
+    256 to 1024. Their baselines are in "default" only, from the 9R14
+    host, until CI's are added from their logs.
 
 ## Available
 
