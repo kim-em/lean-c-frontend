@@ -45,17 +45,26 @@ def typeBounds : Ast.CType → List String
   | .atomic b _ _ => typeBounds b
   | _ => []
 
-/-- The declarations of a function body (`collectBody`). -/
+/-- The declarations of a function body (`collectBody`).
+
+The arrays by object and by scope hold the entries from an offset on
+(`declBase`, `scopeBase`), the least index or scope seen, rather than from
+0, so that collecting from an expression (`Expr.decls`, `Elab.dropped`)
+takes time in what it holds, not in the number of objects and scopes the
+function has made before it (#370, #454). -/
 structure Collected where
-  /-- By `LocalDecl.index`: each object's declaration, and the scope of
-  its first occurrence. -/
+  /-- By `LocalDecl.index`, from `declBase` on: each object's declaration,
+  and the scope of its first occurrence (`Collected.decl?`). -/
   decls : Array (Option (LocalDecl × Nat)) := #[]
-  /-- By scope: for a statement expression whose value has hidden bounds,
-  the enclosing scope and the bounds (`typeBounds`), which move there. -/
+  declBase : Nat := 0
+  /-- By scope, from `scopeBase` on: for a statement expression whose value
+  has hidden bounds, the enclosing scope and the bounds (`typeBounds`),
+  which move there (`Collected.keep?`). -/
   keeps : Array (Option (Nat × List String)) := #[]
-  /-- By scope: whether the body has the block or statement expression of
-  the scope (`checkDecls`). -/
+  /-- By scope, from `scopeBase` on: whether the body has the block or
+  statement expression of the scope (`checkDecls`, `Collected.scope?`). -/
   scopes : Array Bool := #[]
+  scopeBase : Nat := 0
   /-- The number of variable length array objects in scope (`vlaObject`
   and `vlaAlloc` statements of the enclosing bodies before the point
   reached). -/
@@ -67,51 +76,74 @@ structure Collected where
   vla : Bool := false
   deriving Inhabited
 
+/-- The array `a` of the entries from `base` on, with `f` applied to the
+entry `i` (`fill` until set), and the offset of the result: the first
+entry set, an empty array's offset; an entry before the offset moves it
+down by as many entries as `a` has at least (or to 0), so that entries
+set in decreasing order take linear time. -/
+def Collected.placeAt (a : Array α) (base i : Nat) (fill : α) (f : α → α) : Array α × Nat :=
+  if a.isEmpty then (#[f fill], i) else
+  if i < base then
+    let nb := min i (base - min base a.size)
+    ((Array.replicate (base - nb) fill ++ a).modify (i - nb) f, nb)
+  else if i - base < a.size then (a.modify (i - base) f, base)
+  else ((a ++ Array.replicate (i - base - a.size) fill).push (f fill), base)
+
+/-- The declaration of the object `i` in `c`, and its scope, if any. -/
+def Collected.decl? (c : Collected) (i : Nat) : Option (LocalDecl × Nat) :=
+  if i < c.declBase then none else c.decls[i - c.declBase]?.getD none
+
+/-- The enclosing scope and hidden bounds `c` records for the statement
+expression of the scope `s`, if any (`Collected.keeps`). -/
+def Collected.keep? (c : Collected) (s : Nat) : Option (Nat × List String) :=
+  if s < c.scopeBase then none else c.keeps[s - c.scopeBase]?.getD none
+
+/-- Whether `c` has the block or statement expression of the scope `s`. -/
+def Collected.scope? (c : Collected) (s : Nat) : Bool :=
+  if s < c.scopeBase then false else c.scopes[s - c.scopeBase]?.getD false
+
 /-- `c` with the declaration `d`, in scope `cur`, if no other has its
 index. -/
 def Collected.add (cur : Nat) (c : Collected) (d : LocalDecl) : Collected :=
-  match c with
-  | ⟨ds, ks, sc, dp, ls, v⟩ =>
-    if h : d.index < ds.size then
-      if ds[d.index].isSome then ⟨ds, ks, sc, dp, ls, v⟩ else ⟨ds.set d.index (some (d, cur)), ks, sc, dp, ls, v⟩
-    else ⟨(ds ++ Array.replicate (d.index - ds.size) none).push (some (d, cur)), ks, sc, dp, ls, v⟩
+  let (ds, b) := Collected.placeAt c.decls c.declBase d.index none fun
+    | some x => some x
+    | none => some (d, cur)
+  { c with decls := ds, declBase := b }
 
 /-- `Collected.add`, of a declaration if any. -/
 def Collected.addO (cur : Nat) (c : Collected) : Option LocalDecl → Collected
   | some d => c.add cur d
   | none => c
 
+/-- `c` with the scope `s` in its arrays by scope (`keeps`, `scopes`, of
+the same length and offset). -/
+def Collected.withScope (c : Collected) (s : Nat) (k : Option (Nat × List String) → Option (Nat × List String))
+    (e : Bool → Bool) : Collected :=
+  let (ks, b) := Collected.placeAt c.keeps c.scopeBase s none k
+  let (sc, _) := Collected.placeAt c.scopes c.scopeBase s false e
+  { c with keeps := ks, scopes := sc, scopeBase := b }
+
 /-- `c` with the statement expression `s` in the scope `cur`, of a value
 whose hidden bounds are `keep`. -/
 def Collected.keep (c : Collected) (s cur : Nat) (keep : List String) : Collected :=
-  if keep.isEmpty then c else
-  match c with
-  | ⟨ds, ks, sc, dp, ls, v⟩ =>
-    if s < ks.size then ⟨ds, ks.set! s (some (cur, keep)), sc, dp, ls, v⟩
-    else ⟨ds, (ks ++ Array.replicate (s - ks.size) none).push (some (cur, keep)), sc, dp, ls, v⟩
+  if keep.isEmpty then c else c.withScope s (fun _ => some (cur, keep)) id
 
 /-- `c` with the block or statement expression of the scope `s`. -/
 def Collected.enter (c : Collected) (s : Nat) : Collected :=
-  match c with
-  | ⟨ds, ks, sc, dp, ls, v⟩ =>
-    if s < sc.size then ⟨ds, ks, sc.set! s true, dp, ls, v⟩
-    else ⟨ds, ks, (sc ++ Array.replicate (s - sc.size) false).push true, dp, ls, v⟩
+  c.withScope s id fun _ => true
 
 /-- `c` with the variable length arrays in scope back to `depth`: at the
 end of a body. -/
 def Collected.leave (c : Collected) (depth : Nat) : Collected :=
-  match c with
-  | ⟨ds, ks, sc, _, ls, v⟩ => ⟨ds, ks, sc, depth, ls, v⟩
+  { c with depth }
 
 /-- `c` with one more variable length array in scope. -/
 def Collected.alloc (c : Collected) : Collected :=
-  match c with
-  | ⟨ds, ks, sc, dp, ls, _⟩ => ⟨ds, ks, sc, dp + 1, ls, true⟩
+  { c with depth := c.depth + 1, vla := true }
 
 /-- `c` with the label `n` at the current point. -/
 def Collected.label (c : Collected) (n : String) : Collected :=
-  match c with
-  | ⟨ds, ks, sc, dp, ls, v⟩ => ⟨ds, ks, sc, dp, ls.insert n dp, v⟩
+  { c with labels := c.labels.insert n c.depth }
 
 mutual
 
@@ -268,7 +300,7 @@ for a hidden bound of a statement expression's value, the enclosing scope's
 def Collected.owner (c : Collected) (name : String) : Nat → Nat → Nat
   | 0, s => s
   | fuel + 1, s =>
-    match c.keeps[s]?.getD none with
+    match c.keep? s with
     | some (p, keep) => if keep.contains name then c.owner name fuel p else s
     | none => s
 
@@ -302,11 +334,11 @@ scope's block: only the objects of a scope that typing dropped are listed
 in none. -/
 def checkDecls (locals : Array Ast.LocalVar) (owners : Array Nat) (body : Stmt) : Option String := Id.run do
   let c := collectBody body
-  if c.decls.size > locals.size then
-    return some s!"{c.decls.size} declarations for {locals.size} objects"
+  if c.declBase + c.decls.size > locals.size then
+    return some s!"{c.declBase + c.decls.size} declarations for {locals.size} objects"
   for h : i in [0:locals.size] do
     let v := locals[i]
-    match c.decls[i]?.getD none with
+    match c.decl? i with
     | none => return some s!"the object '{v.name}' (number {i}) is not declared"
     | some (d, s) =>
       if d.name != v.name then
@@ -316,7 +348,7 @@ def checkDecls (locals : Array Ast.LocalVar) (owners : Array Nat) (body : Stmt) 
         let o := c.owner d.name c.keeps.size s
         if o != o' then
           return some s!"the object '{v.name}' is listed in scope {o}, not {o'}"
-      else if o' != 0 && c.scopes[o']?.getD false then
+      else if o' != 0 && c.scope? o' then
         return some s!"the object '{v.name}' is listed in no scope, though the body has its scope {o'}"
   return none
 

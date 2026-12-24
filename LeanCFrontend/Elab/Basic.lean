@@ -1918,6 +1918,16 @@ def addSymbol (sym : String) (o : SymOwner) : ElabM Unit :=
 
 @[inline] def getFn : ElabM (Option FnCtx) := return (← get).fn
 
+/-- The number of automatic objects of the current function now (0 outside
+one), read by a call that is not inlined, as `vmSizeCount` is: from a
+`c ← getFn`, the compiler moves `c.locals.size` to where it is used, after
+the action in between, keeping `c`'s locals and unique names
+(`FnLocals`) alive meanwhile, so that each object the action declares
+copies them (`Elab.initList`: time quadratic in the objects of a
+function whose aggregate initialisers declare objects in statement
+expressions, #370). -/
+@[noinline] def localCount : ElabM Nat := return ((← get).fn.map (·.locals.size)).getD 0
+
 def modifyFn (f : FnCtx → FnCtx) : ElabM Unit :=
   modify fun s => { s with fn := s.fn.map f }
 
@@ -1996,7 +2006,7 @@ def droppedDeclares (ds : Array TypedSource.LocalDecl) (ss : Array TypedSource.S
   let c := match v with
     | some v => TypedSource.Expr.collect 0 c v
     | none => c
-  ds.filterMap fun d => if (c.decls[d.index]?.getD none).isSome then none else some (.declare d)
+  ds.filterMap fun d => if (c.decl? d.index).isSome then none else some (.declare d)
 
 /-- `declareDropped`, of the objects of a typed expression typing drops. -/
 def dropped (e : TypedSource.Expr) : ElabM Unit := do
@@ -2187,6 +2197,13 @@ def State.discarding (s0 : DiscardBase) (s1 : State) : State :=
              asmLabeledGlobals := eraseElems asmLabeled g0 hi, commonSeen := eraseElems commonSeen g0 hi,
              nocommonSeen := eraseElems nocommonSeen g0 hi }
 
+/-- `a` with `f` applied to its entries from the `i`-th on, in place. -/
+def mapSuffix (a : Array α) (i : Nat) (f : α → α) : Array α := Id.run do
+  let mut a := a
+  for j in [i:a.size] do
+    a := a.modify j f
+  return a
+
 /-- `s` with `m` applied to the `typeof` operands, constant expressions
 and written parts typed since there were `t0`, `c0` and `w0` of them:
 those kept of code whose objects `State.discarding` moved
@@ -2196,9 +2213,24 @@ def State.mapKeptSince (s : State) (m : TypedSource.IdMap) (t0 c0 w0 : Nat) : St
   let cs := s.constExprs
   let ws := s.writtenParts
   let s := { s with typeofOperands := #[], constExprs := #[], writtenParts := #[] }
-  { s with typeofOperands := ts.extract 0 t0 ++ (ts.extract t0 ts.size).map (·.map m.expr),
-           constExprs := cs.extract 0 c0 ++ (cs.extract c0 cs.size).map m.constExpr,
-           writtenParts := ws.extract 0 w0 ++ (ws.extract w0 ws.size).map (·.mapExpr m.expr m.qt) }
+  -- (In place: copying the entries before `t0`, `c0` and `w0` took time
+  -- in all of them for each such code, quadratic in a function with many,
+  -- #454.)
+  { s with typeofOperands := mapSuffix ts t0 (·.map m.expr),
+           constExprs := mapSuffix cs c0 m.constExpr,
+           writtenParts := mapSuffix ws w0 (·.mapExpr m.expr m.qt) }
+
+/-- The numbers of `typeof` operands, constant expressions and written parts
+now (`State.mapKeptSince`), read by a call that is not inlined, as
+`vmSizeCount` is: computed from a state `s` held while an action runs,
+they would be computed after it, keeping the part of `s` that holds those
+arrays and the source-only storage alive meanwhile, so that the action
+copied them at its first change of each (`discardedMoving`: time quadratic
+in a function with many discarded operands that declare a static object,
+#454). -/
+@[noinline] def keptCounts : ElabM (Nat × Nat × Nat) := do
+  let s ← get
+  return (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
 
 /-- `x`'s result, typed and checked in place but not evaluated (a generic
 selection's other associations, the operand of `__builtin_constant_p`, a
@@ -2222,8 +2254,9 @@ def discardedMoving (x : ElabM α) : ElabM (α × Option TypedSource.IdMap) := d
   let outer := s.symbolsBefore
   let outerLinked := s.linkedObjects
   let u0 := s.extUses
-  -- (Their sizes only, so that `s` is not held while `x` runs.)
-  let (t0, c0, w0) := (s.typeofOperands.size, s.constExprs.size, s.writtenParts.size)
+  -- (Their sizes only, so that `s` is not held while `x` runs; read by a
+  -- call, `keptCounts`.)
+  let (t0, c0, w0) ← keptCounts
   set { s with sourceDepth := s.sourceDepth + 1, symbolsBefore := some {}, linkedObjects := some #[], extUses := {} }
   let r ← try x catch e =>
     modify fun s1 => { s1 with sourceDepth := s0.sourceDepth,

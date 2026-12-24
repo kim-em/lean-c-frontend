@@ -4251,7 +4251,7 @@ partial def ITree.held (temps : Std.HashMap String (AExpr × TypedSource.LocalDe
         match temps[n]? with
         | some (v, d) =>
           -- The value once, however many elements read it.
-          if (c.decls[d.index]?.getD none).isSome then c else TypedSource.Expr.collect 0 (c.add 0 d) v
+          if (c.decl? d.index).isSome then c else TypedSource.Expr.collect 0 (c.add 0 d) v
         | none => c
       | _ => c
     | _ => c
@@ -4269,7 +4269,9 @@ partial def initList (t : QualType) (l : Syntax.Loc) (items : Array InitItem) :
     ElabM (ITree × TypedSource.Init) := do
   let some c ← getFn | initListItems t l items
   if c.initDepth > 0 then return ← initListItems t l items
-  let n0 := c.locals.size
+  -- (Not `c.locals.size`, which keeps `c` alive while the list is typed,
+  -- `localCount`.)
+  let n0 ← localCount
   modifyFn fun c => { c with initDepth := 1, initGone := false }
   let (tree, w) ← tryCatch (initListItems t l items) fun e => do
     modifyFn fun c => { c with initDepth := 0 }
@@ -4280,7 +4282,7 @@ partial def initList (t : QualType) (l : Syntax.Loc) (items : Array InitItem) :
     let held := tree.held c.rangeTemps {}
     declareDropped <| (Array.range (c.locals.size - n0)).filterMap fun k =>
       let i := n0 + k
-      if (held.decls[i]?.getD none).isSome then none
+      if (held.decl? i).isSome then none
       else c.locals[i]?.map fun v => { var := v, index := i, inBlock := (c.owners[i]?.getD 0) != 0 }
   return (tree, w)
 
