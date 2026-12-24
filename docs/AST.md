@@ -5513,12 +5513,16 @@ the listing, in the order of `K`: its structure in the summary's C syntax,
 without typedef names, with the qualifiers of an array on its elements and
 with its parts of more than 256 nodes by name. But a type of the listing
 whose parts (its pointee, element type, return and parameter types, or
-atomic type) each print with at most 256 nodes, one of them by a typedef
-name, is defined as the listing would print it, with its typedef names
-(`void (P, P, ...)` for thousands of parameters of a typedef `P` of a
-deep pointer type, which is not walked); two such types get the same name
-exactly when their definitions are the same text, and never the name of a
-type defined without typedef names. So a chain of `__typeof__`
+atomic type) each print with at most 256 nodes (a typedef name of an
+array type counting as its dimensions too), one of them by a typedef
+name, is defined as the listing would print it, with its typedef names,
+when each is the file-scope typedef of its type and none begins with
+`__lcf_t` (`void (P, P, ...)` for thousands of parameters of a typedef
+`P` of a deep pointer type, which is not walked); two such types get the
+same name exactly when their definitions are the same text with the same
+structures, unions and enums in it (two `struct <anonymous>` may be
+different), and `may_alias` qualifiers in the same places, and never the
+name of a type defined without typedef names. So a chain of `__typeof__`
 declarations without typedef names (`__typeof__(f0) (*f1)(__typeof__(f0));`,
 ...), whose types double as trees at each link, has a summary linear in
 its length: `object f9: __lcf_t4`, ..., `type __lcf_t4: __lcf_t11 *`,

@@ -187,20 +187,23 @@ prints them: `TypeNames.Mode.decls`), as `--emit=decls` names them
 (`docs/AST.md`, *Generated type names*). A type `showQualType` prints with
 at most `TypeNames.limit` nodes is printed by it, as before.
 
-Two kinds of large type are told apart by their text, not by their
-hashes (`TypeNames.query`, which records every node of the type, and
-`TypeNames.samePrint`): a type of the listing whose components each print
-with at most `TypeNames.limit` nodes, one of them by a typedef name, is
-defined as `showQualType` prints it (`flatParts`: the typedef names of a
-definition's own components are kept, and nothing of it is walked below
-them; #526's names had made a definition with thousands of parameters of
-a deep typedef walk the typedef's type for each); and a type whose
-components each have at most `TypeNames.limit` nodes as a tree
-(`partsSmall`) is printed in full, and its text is its class (a prototype
-of 256000 callbacks was hashed node by node). Neither text has a
-generated name in it, and only the first has typedef names, so the two
-kinds and the types classed by hash (which have a component by name) never
-print the same. -/
+Two kinds of large type are told apart by their text and its key
+(`TextKey`: the composites and enums of its tags, its `may_alias`
+qualifiers), not by their hashes (`TypeNames.query`, which records every
+node of the type, and `TypeNames.samePrint`): a type of the listing whose
+components each print with at most `TypeNames.limit` nodes (a typedef name
+of an array type counting as its dimensions too), one of them by a
+typedef name, each a file-scope typedef of its type not beginning with
+`__lcf_t`, is defined as `showQualType` prints it (`flatParts`: the
+typedef names of a definition's own components are kept, and nothing of
+it is walked below them; #526's names had made a definition with
+thousands of parameters of a deep typedef walk the typedef's type for
+each); and a type whose components each have at most `TypeNames.limit`
+nodes as a tree (`partsSmall`) is printed in full, and its text and key
+are its class (a prototype of 256000 callbacks was hashed node by node).
+Neither text has a generated name in it, and only the first has typedef
+names, so the two kinds and the types classed by hash (which have a
+component by name) never print the same. -/
 
 /-- `n` minus the number of nodes of a type that `showQualType` prints (a
 typedef name it prints counting as one), or 0 when that is `n` or more: a
@@ -223,44 +226,103 @@ partial def printedFuel (s : State) (q : QualType) (n : Nat) : Nat :=
     | .atomic b _ _ => printedFuel s (.ofType b) (n - 1)
     | _ => n - 1
 
-/-- `printedFuel s q n` times two, plus one when `showQualType` prints a
-typedef name in the part of `q` it counted: in one walk, without
-allocating. -/
-partial def printedFuel2 (s : State) (q : QualType) (n : Nat) : Nat :=
-  if n == 0 then 0 else
+/-- What the text of a type classed by its text (`flatParts`,
+`partsSmall`) leaves out: the composites and enums of its tags (`struct S`
+may be one of several, `struct <anonymous>` any of them), as `3 * id` and
+`3 * id + 1` in the order of the walk, and its `may_alias` qualifiers,
+which are not printed, as `3 * node + 2`; with whether a typedef name was
+met, and the fuel of the walk computing it (`flatWalk`). Its text and its
+key determine the type. -/
+structure TextKey where
+  fuel : Nat := 0
+  node : Nat := 0
+  ids : Array Nat := #[]
+  named : Bool := false
+
+/-- A node met with `may_alias` or not. -/
+@[inline] def TextKey.visit (k : TextKey) (mayAlias : Bool) : TextKey :=
+  { k with node := k.node + 1, ids := if mayAlias then k.ids.push (3 * k.node + 2) else k.ids }
+
+/-- A leaf type. -/
+@[inline] def TextKey.leaf (k : TextKey) : CType → TextKey
+  | .composite i => { k with ids := k.ids.push (3 * i) }
+  | .enum i => { k with ids := k.ids.push (3 * i + 1) }
+  | _ => k
+
+/-- `n` minus the number of array dimensions of `t`, or none when that is
+`n` or more (`showQualType` walks them, `showQualType.elemQuals`, to print
+a typedef name of an array type). -/
+partial def arrayDimsFuel (t : CType) (n : Nat) : Option Nat :=
+  match t with
+  | .array e _ => if n == 0 then none else arrayDimsFuel e.ty (n - 1)
+  | _ => some n
+
+/-- `printedFuel s q k.fuel` (a typedef name of an array type counting as
+one and its dimensions), with the key of `q`'s text (`TextKey`) added to
+`k`'s; no fuel left when `showQualType` would print a typedef name that is
+not one of the file's (`tdefs`, `Program.typedefs`) for this type, or that
+begins with `__lcf_t`, as the summary's generated names do: the text would
+not determine the type. With `extra`, `q` is the element of an array met
+with `may_alias` (`TypeNames.qv`); without a typedef name, the key is
+`plainKey`'s. (One structure, updated in place.) -/
+partial def flatWalk (s : State) (tdefs : Std.HashMap String CType) (q : QualType)
+    (k : TextKey) (extra : Bool := false) : TextKey :=
+  if k.fuel == 0 then k else
+  let m := q.quals.mayAlias || extra
+  let k := { k.visit m with fuel := k.fuel - 1 }
   match showQualType.shownName s q with
-  | some _ => 2 * (n - 1) + 1
+  | some nm =>
+    let ok := !nm.startsWith "__lcf_t" && match tdefs[nm]? with
+      | some t => sameCType t q.ty
+      | none => false
+    if !ok then { k with fuel := 0 } else
+    { k with fuel := (arrayDimsFuel q.ty k.fuel).getD 0, named := true }
   | none =>
     match q.ty with
-    | .pointer p | .array p _ => printedFuel2 s p (n - 1)
+    | .pointer p => flatWalk s tdefs p k
+    | .array p _ => flatWalk s tdefs p k m
     | .function f => Id.run do
-      let mut r := printedFuel2 s f.ret (n - 1)
+      let mut k := flatWalk s tdefs f.ret k
       for x in f.params do
-        if r / 2 == 0 then break
-        let r' := printedFuel2 s x (r / 2)
-        r := 2 * (r' / 2) + max (r % 2) (r' % 2)
-      return r
-    | .atomic b _ _ => printedFuel2 s (.ofType b) (n - 1)
-    | _ => 2 * (n - 1)
+        if k.fuel == 0 then break
+        k := flatWalk s tdefs x k
+      return k
+    | .atomic b _ _ => flatWalk s tdefs (.ofType b) k
+    | t => k.leaf t
 
 /-- For a type `showQualType` prints from its structure: whether each of
 its components (those `showQualType` prints it from: the pointee, the
 element type, the return and parameter types, the atomic type) prints
-with at most `TypeNames.limit` nodes (a typedef name counting as one),
-and if so whether one of them prints a typedef name. At most
-`TypeNames.limit + 1` steps per component. -/
-def flatParts (s : State) (q : QualType) : Option Bool := Id.run do
+with at most `TypeNames.limit` nodes (`flatWalk`: a typedef name counting
+as one, and the dimensions of its array type), each typedef name the
+file's for its type; and if so the key of its text, which records whether
+one of them is a typedef name. At most `TypeNames.limit + 1` steps per
+component. -/
+def flatParts (s : State) (tdefs : Std.HashMap String CType) (q : QualType) : Option TextKey := do
   let parts : List QualType := match q.ty with
     | .pointer p | .array p _ => [p]
     | .function f => f.ret :: f.params
     | .atomic b _ _ => [.ofType b]
     | _ => []
-  let mut named := false
+  let mut k : TextKey := ({} : TextKey).visit q.quals.mayAlias
   for c in parts do
-    let r := printedFuel2 s c (Emit.TypeNames.limit + 1)
-    if r / 2 == 0 then return none
-    named := named || r % 2 == 1
-  return some named
+    k := flatWalk s tdefs c { k with fuel := Emit.TypeNames.limit + 1 }
+      (q.ty matches .array .. && q.quals.mayAlias)
+    if k.fuel == 0 then none
+  return k
+
+/-- The key (`TextKey`) of the text `plainType` prints for the type `t`
+met with the qualifiers `qs`: a walk of its structure, as `plainType`'s. -/
+partial def plainKey (t : CType) (qs : Quals) (k : TextKey) : TextKey :=
+  let k := k.visit qs.mayAlias
+  match t with
+  | .pointer p => plainKey p.ty (Emit.TypeNames.qv p.quals {}) k
+  | .array e _ => plainKey e.ty (Emit.TypeNames.qv e.quals qs) k
+  | .function f =>
+    let k := plainKey f.ret.ty (Emit.TypeNames.qv f.ret.quals {}) k
+    f.params.foldl (fun k x => plainKey x.ty (Emit.TypeNames.qv x.quals {}) k) k
+  | .atomic b _ _ => plainKey b {} k
+  | t => k.leaf t
 
 /-- Whether each component of a type (`TypeNames.kids`) has at most
 `TypeNames.limit` nodes as a tree (`TypeNames.big`): at most
@@ -282,16 +344,18 @@ inductive SumRep where
 `TypeNames.samePrint`, and the types named, by number (from 1), with
 their numbers by hash (the class of `TypeNames.Info`, `h1` and `h2`; two
 types with the same hash that print differently get different numbers),
-or by the text of their definition (`printed`, of those defined with
-their typedef names, by `flatParts`, and `plain`, of those printed in
-full, by `partsSmall`). -/
+or by the text of their definition and its key (`TextKey`: `printed`, of
+those defined with their typedef names, by `flatParts`, and `plain`, of
+those printed in full, by `partsSmall`); and the file's typedefs
+(`Program.typedefs`), by name. -/
 structure SumNames where
   tmemo : Squash (Emit.TypeNames.Memo .decls) := default
   pmemo : Squash (Emit.TypeNames.PMemo true) := default
   tnums : Std.HashMap (UInt64 × UInt64) (Array Nat) := {}
-  printed : Std.HashMap String Nat := {}
-  plain : Std.HashMap String Nat := {}
+  printed : Std.HashMap (String × Array Nat) Nat := {}
+  plain : Std.HashMap (String × Array Nat) Nat := {}
   treps : Array SumRep := #[]
+  tdefs : Std.HashMap String CType := {}
 
 abbrev SumM := StateM SumNames
 
@@ -324,19 +388,19 @@ partial def plainType (s : State) (t : CType) (qs : Quals) (inner : String) (inn
     withInner (if q.isEmpty then base else q ++ " " ++ base)
   | t => withInner (if q.isEmpty then showQualType.baseName s t else q ++ " " ++ showQualType.baseName s t)
 
-/-- The name of the class whose definition is the text `d`, in the table
-`printed` (`flatParts`) or `plain` (`partsSmall`): a new number if none
-has it. -/
-def SumNames.nameOfText (d : String) (printed : Bool) : SumM String := do
+/-- The name of the class whose definition is the text `d` with the key
+`key` (`TextKey.ids`), in the table `printed` (`flatParts`) or `plain`
+(`partsSmall`): a new number if none has it. -/
+def SumNames.nameOfText (d : String) (key : Array Nat) (printed : Bool) : SumM String := do
   let tbl ← modifyGet fun s =>
     if printed then (s.printed, { s with printed := {} }) else (s.plain, { s with plain := {} })
-  let (tbl, k) ← match tbl[d]? with
+  let (tbl, k) ← match tbl[(d, key)]? with
     | some k => pure (tbl, k)
     | none => do
       let reps ← modifyGet fun s => (s.treps, { s with treps := #[] })
       let k := reps.size + 1
       modify fun s => { s with treps := reps.push (.text d) }
-      pure (tbl.insert d k, k)
+      pure (tbl.insert (d, key) k, k)
   modify fun s => if printed then { s with printed := tbl } else { s with plain := tbl }
   return s!"__lcf_t{k}"
 
@@ -347,7 +411,7 @@ otherwise by its hash. -/
 def SumNames.nameOf (s : State) (t : CType) (qs : Quals) : SumM (Option String) := do
   if t matches .function _ && partsSmall t then
     if !Emit.TypeNames.big t then return none
-    return some (← SumNames.nameOfText (plainType s t qs "" false) false)
+    return some (← SumNames.nameOfText (plainType s t qs "" false) (plainKey t qs {}).ids false)
   let S ← modifyGet fun s => (s.tmemo, { s with tmemo := default })
   let (S, i) := Emit.TypeNames.query S t qs
   modify fun s => { s with tmemo := S }
@@ -410,14 +474,16 @@ partial def namedType (s : State) (t : CType) (qs : Quals) (inner : String) (inn
 /-- A type `showQualType` would print with more than `TypeNames.limit`
 nodes, as the summary prints it: by its generated names, by its text with
 its typedef names (`flatParts`), or by `namedType`. -/
-def largeType (s : State) (q : QualType) : SumM String :=
-    match flatParts s q with
-    | some true => SumNames.nameOfText (showQualType s q) true
-    -- (Its parts print with their structure, so each has at most
-    -- `TypeNames.limit` nodes as a tree: `partsSmall`.)
-    | some false =>
-      if q.ty matches .function _ then
-        SumNames.nameOfText (plainType s q.ty (Emit.TypeNames.qv q.quals {}) "" false) false
+def largeType (s : State) (q : QualType) : SumM String := do
+    let tdefs ← modifyGet fun st => (st.tdefs, st)
+    match flatParts s tdefs q with
+    | some k =>
+      if k.named then SumNames.nameOfText (showQualType s q) k.ids true
+      -- (Its parts print with their structure, so each has at most
+      -- `TypeNames.limit` nodes as a tree: `partsSmall`.)
+      -- (`k` is then `plainKey`'s.)
+      else if q.ty matches .function _ then
+        SumNames.nameOfText (plainType s q.ty (Emit.TypeNames.qv q.quals {}) "" false) k.ids false
       else namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
     | none => namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
 
@@ -447,7 +513,7 @@ partial def summaryTypeDefs (s : State) : SumM String := do
 def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : String := Id.run do
   let s := tablesState opts p
   -- (The generated names, through every type printed: `summaryType`.)
-  let mut names : SumNames := {}
+  let mut names : SumNames := { tdefs := p.typedefs.foldl (fun m (n, t) => m.insert n t.ty) {} }
   let mut out := s!"translation unit {file}: {ndecls} external declarations\n"
   -- Entry 0 is `__builtin_va_list`'s structure.
   for h : i in [1:p.composites.size] do

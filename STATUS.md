@@ -1119,8 +1119,9 @@ requirement `hardwarefloat`).
   listing, in which its parts of more than 256 nodes are named in turn;
   the definitions print no typedef names, but for a type of the listing
   whose parts each print with at most 256 nodes, one of them by a typedef
-  name, which is defined as the listing would print it, with its typedef
-  names. Summaries whose types print with at most 256 nodes are
+  name (each a file-scope typedef of its type, none beginning with
+  `__lcf_t`), which is defined as the listing would print it, with its
+  typedef names. Summaries whose types print with at most 256 nodes are
   unchanged.
 - **Typed source tree: a prototype's parameters listed once, not at each
   bound** (#546; the typed-JSON format changes, the AST and its JSON do

@@ -143,6 +143,7 @@
 # perf-exp branch binary: tests/elab/ok/static-int-pointer-conditions.c and tests/elab/ok/summary-type-names.c added (#607, #526); summary-type-names.c's output the same as a build of main (c0927135) gives, and static-int-pointer-conditions.c's at 8 levels (main takes time exponential in its 40)
 # issue-611 branch binary at f3d467b9: tests/elab/ok/static-typeof-call-keys.c added (#611; main takes time exponential in its 30 links)
 # perf-regress branch binary: tests/elab/ok/summary-type-texts.c added (the summary's large types told apart by their text; its output the same as main's at f549712b gives but for the summary, which the oracle does not record)
+# perf-regress branch binary: tests/elab/ok/summary-type-keys.c added (the keys of the summary's large types told apart by their text, from the review; its output the same as main's at f549712b gives but for the summary)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1452,6 +1453,8 @@ tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--reject=bit-field-type 3525a4d85968
 tests/elab/ok/stmt-expr-lvalue.c@-std=gnu17,--reject=vla bf7503afd5eb59b92bfafc879b9a4a8311b788f1c3cb99641e16c7917f3a2db2
 tests/elab/ok/stmt-expr-reserved-bound-value.c c001dc292e3f870a0a1dece504ce4f58755b12834993c4c9d33c2e148d966529
 tests/elab/ok/stmt-expr-reserved-bound-value.c@-std=gnu17,--erase-enums c001dc292e3f870a0a1dece504ce4f58755b12834993c4c9d33c2e148d966529
+tests/elab/ok/summary-type-keys.c 09827c3134beedb2362ea5b47d5a7e59798d9382d782240a0808ec37e5fa3c82
+tests/elab/ok/summary-type-keys.c@-std=gnu17,--erase-enums 09827c3134beedb2362ea5b47d5a7e59798d9382d782240a0808ec37e5fa3c82
 tests/elab/ok/summary-type-names.c 39d8015284536b89db7bc1d6acc33823ffc2fd89007f370b4be648a1a5f45ccd
 tests/elab/ok/summary-type-names.c@-std=gnu17,--erase-enums 39d8015284536b89db7bc1d6acc33823ffc2fd89007f370b4be648a1a5f45ccd
 tests/elab/ok/summary-type-texts.c 176109242921d426f8b304545a2f6eb170e597f43c0b0b5e6f8b8a9c59b33781
