@@ -1360,6 +1360,114 @@ def scalarWritesC (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
   simp only [scalarWrites, scalarWritesC]
   congr 1
 
+/-! The checker's walks over a static initialiser ask whether a symbol is an
+undefined weak one of `wk`, the set `checkWellTyped` builds once
+(`weakUndefinedSymbols`), and not of the program: `ptrVal` (its code,
+`ptrValT`) asks the program once per evaluation, scanning its objects and
+functions (`anyWeak`), so that checking took time the number of
+initialisers with a pointer conditional times the number of symbols
+(40000 initialisers `&g ? &g : 0` took 3.25 s, #553). With `wk` the
+undefined weak symbols, each is the specification's
+(`scalarWritesW_weakUndefined`, `bitFieldInitW_weakUndefined`). -/
+
+/-- `ptrTruth`, with `wk` in place of `weakUndefined p` (`ptrValW`). -/
+def ptrTruthW (wk : String → Bool) (a : Expr) : Option Nat :=
+  match ptrValW t p wk true addrFuel a with
+  | some (.int v) => some (if v = 0 then 0 else 1)
+  | some (.addr _ _) | some (.label ..) => some 1
+  | none => none
+
+/-- `scalarWrites` (as `scalarWritesC`), with `wk` in place of
+`weakUndefined p` (`ptrValW`). -/
+def scalarWritesW (wk : String → Bool) (T : CType) (pos : Nat) (e : Expr) : Option (List Write) :=
+  if e.ty.ty.erase ≠ T.nonAtomic.erase then none else
+  let ptr (a : Expr) : Option (List Write) :=
+    match ptrValW t p wk true addrFuel a with
+    | some (.int v) => some (bytesAt pos (leBytes t.pointer.size (toBits (8 * t.pointer.size) v)) [])
+    | some (.addr s o) => if t.pointer.size = 8 then some (relocAt pos s o) else none
+    | some (.label f l) => if t.pointer.size = 8 then some (labelAt pos f l) else none
+    | none => none
+  match T.nonAtomic with
+  | .float .float =>
+    match e.node with
+    | .floatConst (.binary32 b) => some (bytesAt pos (leBytes 4 b.toNat) [])
+    | _ => none
+  | .float .double =>
+    match e.node with
+    | .floatConst (.binary64 b) => some (bytesAt pos (leBytes 8 b.toNat) [])
+    | _ => none
+  | .float .longDouble =>
+    match e.node with
+    | .floatConst v =>
+      if t.longDoubleValues && v.format = t.floatFormat .longDouble then
+        some (bytesAt pos (leBytes (t.floatLayout .longDouble).size v.toNat) [])
+      else none
+    | _ => none
+  | .complex .float =>
+    match e.node with
+    | .complexConst (.binary32 re) (.binary32 im) =>
+      some (bytesAt (pos + 4) (leBytes 4 im.toNat) (bytesAt pos (leBytes 4 re.toNat) []))
+    | _ => none
+  | .complex .double =>
+    match e.node with
+    | .complexConst (.binary64 re) (.binary64 im) =>
+      some (bytesAt (pos + 8) (leBytes 8 im.toNat) (bytesAt pos (leBytes 8 re.toNat) []))
+    | _ => none
+  | .pointer _ => ptr e
+  | .nullptr =>
+    match ptrValW t p wk true addrFuel e with
+    | some (.int 0) => some []
+    | _ => none
+  | ty =>
+    match intKindOf p ty, e.node with
+    | some k, .intConst v =>
+      let n := (t.intLayout k).size
+      some (bytesAt pos (leBytes n (toBits (8 * n) v)) [])
+    | some k, .conv .pointerToInt a _ _ _ =>
+      if (t.intLayout k).size = t.pointer.size then ptr a else none
+    | some .bool, .conv .toBool a _ _ _ => (ptrTruthW t p wk a).map fun v => bytesAt pos [v] []
+    | _, _ => none
+
+/-- `bitFieldInit`, with `wk` in place of `weakUndefined p` (`ptrValW`). -/
+def bitFieldInitW (wk : String → Bool) (base : Nat) (m : Member) (bf : BitFieldLayout) :
+    StaticInit → Option (List Write)
+  | .zero => some []
+  | .scalar e =>
+    if e.ty.ty.erase = m.type.ty.erase then
+      match e.node with
+      | .intConst v => some (bitFieldWrites base bf v)
+      | .conv .toBool a _ _ _ =>
+        if m.type.ty = .int .bool then (ptrTruthW t p wk a).map fun v => bitFieldWrites base bf v else none
+      | .conv .pointerToInt a _ _ _ =>
+        match intKindOf p m.type.ty with
+        | some k =>
+          if (t.intLayout k).size = t.pointer.size ∧ t.pointer.size = 8 ∧
+              bf.width = 8 * t.pointer.size ∧ bf.bitPos % 8 = 0 then
+            match ptrValW t p wk true addrFuel a with
+            | some (.addr s o) => some (relocAt (base + bf.unitOffset + bf.bitPos / 8) s o)
+            | some (.label f l) => some (labelAt (base + bf.unitOffset + bf.bitPos / 8) f l)
+            | _ => none
+          else none
+        | none => none
+      | _ => none
+    else none
+  | _ => none
+
+theorem ptrTruthW_weakUndefined : ptrTruthW t p (weakUndefined p) = ptrTruth t p := by
+  funext a
+  rw [ptrTruthW, ptrTruth, (ptrValW_weakUndefined t p).2]
+  rcases ptrVal t p true addrFuel a with _ | (_ | _ | _) <;> rfl
+
+theorem scalarWritesW_weakUndefined : scalarWritesW t p (weakUndefined p) = scalarWrites t p := by
+  funext T pos e
+  simp only [scalarWritesW, scalarWrites, ptrTruthW_weakUndefined, (ptrValW_weakUndefined t p).2]
+  congr 1
+
+theorem bitFieldInitW_weakUndefined : bitFieldInitW t p (weakUndefined p) = bitFieldInit t p := by
+  funext base m bf x
+  cases x <;> simp only [bitFieldInitW, bitFieldInit, ptrTruthW_weakUndefined, (ptrValW_weakUndefined t p).2]
+  congr 1
+
 /-! The walks over static initialisers below recurse on an element of an
 array, and along the array; their measure is a size (`sizeOf` of the
 initialiser, or of the elements from `i` on), a single `Nat`, so that they
@@ -1392,12 +1500,15 @@ macro "init_decreasing" : tactic => `(tactic| (
         StaticInit.union.sizeOf_spec]
        first | (have := sizeOf_toList_lt (α := StaticInit) ‹_›; omega) | omega)))
 
+variable (wk : String → Bool)
+
 mutual
 /-- `typedWrites`, iterating over the arrays of the initialiser in place
-rather than converting them to lists (`typedWritesA_eq`). -/
+rather than converting them to lists, and with `wk` in place of
+`weakUndefined p` (`typedWritesA_eq`). -/
 def typedWritesA : CType → Nat → StaticInit → Option (List Write)
   | _, _, .zero => some []
-  | T, pos, .scalar e => scalarWrites t p T pos e
+  | T, pos, .scalar e => scalarWritesW t p wk T pos e
   | T, pos, .string units =>
     match T.nonAtomic with
     | .array el (.fixed n) =>
@@ -1436,7 +1547,7 @@ def typedWritesA : CType → Nat → StaticInit → Option (List Write)
           match C.members[i]? with
           | some m =>
             match m.bitField with
-            | some bf => bitFieldInit t p pos m bf init
+            | some bf => bitFieldInitW t p wk pos m bf init
             | none => typedWritesA m.type.ty (pos + m.offset) init
           | none => none
         else none
@@ -1461,7 +1572,7 @@ def structWritesA (base : Nat) (ms : Array Member) (xs : Array StaticInit) (i : 
     match ms[i]? with
     | some m =>
       let w := match m.bitField with
-        | some bf => bitFieldInit t p base m bf xs[i]
+        | some bf => bitFieldInitW t p wk base m bf xs[i]
         | none => typedWritesA m.type.ty (base + m.offset) xs[i]
       match w with
       | some ws => structWritesA base ms xs (i + 1) (ws ++ acc)
@@ -1474,9 +1585,16 @@ end
 
 end
 
-/-- The contents part of `InitAgrees`, as it states it. -/
-def initContentsSlow (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
-  match typedContents t p T.ty gi.typed with
+/-- `typedContents`, from `typedWritesA` (`typedContentsW_eq`). -/
+def typedContentsW (t : Target) (p : Program) (wk : String → Bool) (T : CType) (init : StaticInit) :
+    Option (List (Nat × Cell)) :=
+  match typedWritesA t p wk T 0 init, sizeOfTy t p T with
+  | some ws, some n => if ws.all (·.pos < n) then contents ws else none
+  | _, _ => none
+
+/-- The contents part of `InitAgrees`, as it states it (`typedContentsW`). -/
+def initContentsSlow (t : Target) (p : Program) (wk : String → Bool) (T : QualType) (gi : GlobalInit) : Bool :=
+  match typedContentsW t p wk T.ty gi.typed with
   | some c => decide (some c = flatContents gi.flat.toList)
   | none => false
 
@@ -1521,42 +1639,42 @@ def leadZeros : List DataItem → Nat × List DataItem
 size `sz`) agree with the flattened items of the rest of the array, which
 are `z` zero bytes and then `F`. An element initialised to zero inside a run
 of zeros is passed over without building anything. -/
-def chunksAgree (t : Target) (p : Program) (el : CType) (sz : Nat) (xs : Array StaticInit) (i z : Nat)
+def chunksAgree (t : Target) (p : Program) (wk : String → Bool) (el : CType) (sz : Nat) (xs : Array StaticInit) (i z : Nat)
     (F : List DataItem) : Bool :=
   if h : i < xs.size then
-    if sz ≤ z && isZeroInit xs[i] then chunksAgree t p el sz xs (i + 1) (z - sz) F
+    if sz ≤ z && isZeroInit xs[i] then chunksAgree t p wk el sz xs (i + 1) (z - sz) F
     else
       match takeChunk sz (zerosPre z F) with
       | some (c, rest) =>
-        match typedWritesA t p el (i * sz) xs[i] with
+        match typedWritesA t p wk el (i * sz) xs[i] with
         | some w =>
           let A := runsAsc [] [] w
           let B := runsAsc [] [] (flatWrites (i * sz) [] c)
           inRangeB (i * sz) sz A && inRangeB (i * sz) sz B && strictAsc A && strictAsc B &&
-            eqNZ A B && chunksAgree t p el sz xs (i + 1) (leadZeros rest).1 (leadZeros rest).2
+            eqNZ A B && chunksAgree t p wk el sz xs (i + 1) (leadZeros rest).1 (leadZeros rest).2
         | none => false
       | none => false
   else z == 0 && F.isEmpty
 termination_by xs.size - i
 
 /-- The contents part of `InitAgrees` for an array, element by element. -/
-def chunkedOK (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+def chunkedOK (t : Target) (p : Program) (wk : String → Bool) (T : QualType) (gi : GlobalInit) : Bool :=
   match T.ty, gi.typed with
   | .array el (.fixed n), .array xs =>
     match sizeOfTy t p el.ty with
-    | some sz => decide (xs.size = n) && chunksAgree t p el.ty sz xs 0 0 gi.flat.toList
+    | some sz => decide (xs.size = n) && chunksAgree t p wk el.ty sz xs 0 0 gi.flat.toList
     | none => false
   | _, _ => false
 
 /-- The contents part of `InitAgrees` from the writes of the whole object. -/
-def wholeOK (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+def wholeOK (t : Target) (p : Program) (wk : String → Bool) (T : QualType) (gi : GlobalInit) : Bool :=
   match sizeOfTy t p T.ty with
   | some n =>
-    match (typedWritesA t p T.ty 0 gi.typed).map (runsAsc [] []) with
+    match (typedWritesA t p wk T.ty 0 gi.typed).map (runsAsc [] []) with
     | some A =>
       let B := runsAsc [] [] (flatWrites 0 [] gi.flat.toList)
       if A.all (·.pos < n) && strictAsc A && strictAsc B then eqNZ A B
-      else initContentsSlow t p T gi
+      else initContentsSlow t p wk T gi
     | none => false
   | none => false
 
@@ -1565,10 +1683,10 @@ element (`chunkedOK`), or else the whole object (`wholeOK`). When the writes
 of both forms are in order after `runsAsc`, their contents are compared
 without sorting or building them; otherwise as `InitAgrees` states it. Each
 list of writes is used only by `runsAsc`, which can then reuse its cells. -/
-def initAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+def initAgreesB (t : Target) (p : Program) (wk : String → Bool) (T : QualType) (gi : GlobalInit) : Bool :=
   let flat := gi.flat.toList
   flat.all (itemWF t) && zerosMerged flat && decide (some (flatSize flat) = sizeOfTy t p T.ty) &&
-  (chunkedOK t p T gi || wholeOK t p T gi)
+  (chunkedOK t p wk T gi || wholeOK t p wk T gi)
 
 /-- `contents W = flatContents F`, with `contents W` defined: when the
 writes of both, after `runsAsc`, are in order, compared without sorting or
@@ -1585,7 +1703,7 @@ def contentsEqB (W : List Write) (F : List DataItem) : Bool :=
 /-- Decide `FlexInitAgrees` (sound: `flexInitAgreesB_sound`): as it states
 it, with the typed writes built by `typedWritesA` and the contents compared
 by `contentsEqB`. -/
-def flexInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
+def flexInitAgreesB (t : Target) (p : Program) (wk : String → Bool) (T : QualType) (gi : GlobalInit) : Bool :=
   match flexMember? p T.ty, gi.typed with
   | some (off, e), .struct ⟨inits⟩ =>
     match inits.reverse with
@@ -1595,8 +1713,8 @@ def flexInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) 
        | .string us => decide (us.size = gi.flexCount)
        | _ => false) &&
       match sizeOfTy t p T.ty, sizeOfTy t p e.ty,
-          typedWritesA t p T.ty 0 (.struct ⟨rest.reverse ++ [.zero]⟩),
-          typedWritesA t p (.array e (.fixed gi.flexCount)) off last with
+          typedWritesA t p wk T.ty 0 (.struct ⟨rest.reverse ++ [.zero]⟩),
+          typedWritesA t p wk (.array e (.fixed gi.flexCount)) off last with
       | some n, some es, some ws, some fs =>
         gi.flat.toList.all (itemWF t) && zerosMerged gi.flat.toList &&
           decide (flatSize gi.flat.toList = n + gi.flexCount * es) &&
@@ -1610,8 +1728,8 @@ def flexInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) 
 /-- Decide `GlobalInitAgrees` (sound: `globalInitAgreesB_sound`): as
 `initAgreesB`, or for an initialised flexible array member as
 `flexInitAgreesB`. -/
-def globalInitAgreesB (t : Target) (p : Program) (T : QualType) (gi : GlobalInit) : Bool :=
-  if gi.flexCount = 0 then initAgreesB t p T gi else flexInitAgreesB t p T gi
+def globalInitAgreesB (t : Target) (p : Program) (wk : String → Bool) (T : QualType) (gi : GlobalInit) : Bool :=
+  if gi.flexCount = 0 then initAgreesB t p wk T gi else flexInitAgreesB t p wk T gi
 
 /-! ## Variably modified types -/
 
@@ -3830,6 +3948,22 @@ theorem checkInitW_eq (C : Ctx) (f : Expr → Bool) :
     rw [checkInitsW, checkInits, allScalarsA]
     simp [hi, Except.map, pure, Except.pure]
 
+/-- `scalarAddrsOK`, with `weak` in place of `weakUndefined p` in the
+pointer constant's evaluation too (`ptrValW`, `scalarAddrsOKW_eq`). -/
+def scalarAddrsOKW (t : Target) (p : Program) (tls weak : String → Bool) (e : Expr) : Bool :=
+  !(e.namesGlobal tls) &&
+  match e.node with
+  | .conv .toBool a _ _ _ =>
+    match ptrValW t p weak true addrFuel a with
+    | some (.addr s _) => !(weak s)
+    | _ => true
+  | _ => true
+
+theorem scalarAddrsOKW_eq (t : Target) (p : Program) (tls : String → Bool) (e : Expr) :
+    scalarAddrsOKW t p tls (weakUndefined p) e = scalarAddrsOK t p tls (weakUndefined p) e := by
+  simp only [scalarAddrsOKW, scalarAddrsOK, (ptrValW_weakUndefined t p).2]
+  rfl
+
 /-- `addrNotThreadLocal`, given the thread-local symbols (computed once per
 program). -/
 def addrOK (tls : List String) : DataItem → Bool
@@ -3858,9 +3992,9 @@ def checkGlobal (C : Ctx) (tls : List String) (tlsSet weak : KSet) (tys : TypeMe
     s!"object '{g.name}': a variably modified type with static storage or linkage (6.7.6.2p2)"
   match g.init with
   | some gi => do
-    req (globalInitAgreesB t p g.type gi) g.loc
+    req (globalInitAgreesB t p weak.contains g.type gi) g.loc
       s!"object '{g.name}': the flattened initialiser does not cover the object or disagrees with the typed one"
-    let addrsOK ← checkInitW C (fun e => scalarAddrsOK t p tlsSet.contains weak.contains e && staticLabelsOK p g e)
+    let addrsOK ← checkInitW C (fun e => scalarAddrsOKW t p tlsSet.contains weak.contains e && staticLabelsOK p g e)
       gi.typed
     req (gi.flat.toList.all (addrOK tls)) g.loc
       s!"object '{g.name}': the initialiser takes the address of a thread-local object, which is not an address constant (6.6p9)"

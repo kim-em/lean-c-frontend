@@ -1034,6 +1034,22 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Typed source tree: a prototype's parameters listed once, not at each
+  bound** (#546; the typed-JSON format changes, the AST and its JSON do
+  not; docs/AST.md, *The typed source tree*). The written part
+  `prototypeBound` no longer has `params`: it has `scope`, a span, and
+  `count`, and the parameters in scope there are the first `count` of
+  those of the new written part `prototypeParams` of the same
+  `writtenParts` whose `span` is `scope` (`span`, `params`, each with
+  `name` and `type`, and `outer`, `null` or `{scope, count}`, the
+  prototype around it and how many of its parameters are in scope),
+  followed by those its `outer` gives, as `params` listed them before
+  (innermost prototype first). Typing keeps one `prototypeParams` for each
+  prototype a kept bound is in or is inside of, and the decoder refuses
+  a `scope` or `outer` that no such part of the same `writtenParts` has
+  (with that many parameters at least). A definition with n
+  callback parameters such as `void (*p)(int[n])` kept Θ(n²) parameter
+  entries, and took 585 ms to elaborate at 4000 (37 ms now).
 - **Internal-linkage redeclarations with different aligned types, and
   attributes on labels** (#550, leftovers of #548; values and acceptance
   change; docs/AST.md, *Objects*, *Attributes*). Found by black-box tests
