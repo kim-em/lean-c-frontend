@@ -3,11 +3,14 @@ Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.Basic
+import LeanCFrontend.Emit.TypeNames
 
 /-!
 # Text dumps of an elaborated program
 
-`summary` is the human-readable `--emit=summary`. `layout` is the
+`summary` is the human-readable `--emit=summary`, which prints a type of
+more than `TypeNames.limit` nodes by generated names (`docs/AST.md`,
+*Generated type names*). `layout` is the
 line-oriented `--emit=layout` that the layout and enum cross-checks read
 (`tests/layout/crosscheck.py`); its format is documented in `docs/AST.md`.
 -/
@@ -165,98 +168,227 @@ def attrsSummary (a : SymbolAttrs) : String :=
     (if a.used then ["used"] else [])
   if parts.isEmpty then " none" else String.join (parts.map (" " ++ ·))
 
-def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : String := Id.run do
-  let s := tablesState opts p
-  let ty (q : QualType) := showQualType s q
-  let mut out := s!"translation unit {file}: {ndecls} external declarations\n"
-  -- Entry 0 is `__builtin_va_list`'s structure.
-  for h : i in [1:p.composites.size] do
-    let c := p.composites[i]
-    let kw := if c.isUnion then "union" else "struct"
-    if !c.complete then
-      out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: incomplete\n"
-      continue
-    out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: size {c.size}, align {c.align}" ++
-      (if c.packed then ", packed" else "") ++ (if c.transparentUnion then ", transparent" else "") ++
-        (if c.mayAlias then ", may_alias" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
-    for m in c.members do
-      let n := m.name.getD "<anonymous>"
-      match m.bitField with
-      | some b =>
-        out := out ++ s!"  {n}: {ty m.type} : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n"
-      | none => out := out ++ s!"  {n}: {ty m.type} at byte {m.offset}\n"
-  for h : i in [0:p.enums.size] do
-    let e := p.enums[i]
-    out := out ++ s!"enum #{i} {e.tag.getD "<anonymous>"}: " ++
-      (if e.complete then s!"compatible type {intKindSpelling e.compatible}" else "incomplete") ++
-      (if e.fixedUnderlying then " (fixed)" else "") ++ "\n"
-    for (n, v) in e.enumerators do out := out ++ s!"  {n} = {v}\n"
-  let objectLine (kw : String) (g : GlobalVar) : String :=
-    s!"{kw} {g.name}: {ty g.type}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
-      (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
-      (if g.readOnly then ", read-only" else "") ++
-      (if g.threadLocal then ", thread-local" else "") ++
-      (if g.common then ", common" else "") ++
-      (if g.nocommon then ", nocommon" else "") ++
-      (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++
-      (if g.attrs.weak then ", weak" else "") ++
-      (match g.init with
-       | some gi => if gi.flexCount == 0 then "" else
-         s!", flexible array member of {gi.flexCount} element{if gi.flexCount == 1 then "" else "s"}, extent {gi.flat.foldl (fun n it => n + dataItemSize opts.target it) 0}"
-       | none => "") ++
-      (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
-  for g in p.globals do
-    out := out ++ objectLine "object" g
-    if let some gi := g.init then
-      out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
-        | .zeros n => s!" zeros {n}"
-        | .int w v => s!" int{w} {v}"
-        | .float32 b => s!" f32 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-        | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-        | .float80 b => s!" f80 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-        | .float128 b => s!" f128 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
-        | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}"
-        | .labelAddr f l => s!" label {f}:&&{l}") ++ "\n"
-  for st in p.strings do
-    out := out ++ s!"string {st.symbol}: {st.units.size} units of {ty (.ofType (.int st.elem))}" ++
-      (if st.func then " (__func__)" else "") ++ "\n"
-  let functionLine (kw : String) (f : FunctionDecl) : String :=
-    s!"{kw} {f.name}: {ty (.mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none)}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
-      (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
-      (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
-      (match f.align with | some a => s!", align {a}" | none => "") ++
-      (if f.attrs.weak then ", weak" else "") ++
-      (match f.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
-  for f in p.functions do
-    out := out ++ functionLine "function" f
-    if let some b := f.body then
-      let all := stmtAtomics #[] b.body
-      let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
-      if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
-      -- (Through a memo of the types found not variably modified: the
-      -- parameters may share a deep type, #206.)
-      let (vmps, _) := b.params.foldl (fun (acc : Array Param × TypeMemo.Cache TypeMemo.vmDag) q =>
-        let r := TypeMemo.ask TypeMemo.vmDag acc.2 q.var.type.ty
-        ((if !r.1.1 && q.var.type.ty.isVM then acc.1.push q else acc.1), r.1.2))
-        (#[], TypeMemo.Cache.empty _)
-      if !vmps.isEmpty then
-        out := out ++ "  variably modified parameters: " ++
-          ", ".intercalate (vmps.toList.map fun q => s!"{q.var.name}: {ty q.var.type}") ++ "\n"
-      let vlas := b.locals.filter (·.type.ty.isVLA)
-      if !vlas.isEmpty then
-        out := out ++ "  variable length arrays: " ++
-          ", ".intercalate (vlas.toList.map fun v => s!"{v.name}: {ty v.type}") ++ "\n"
-      let regs := b.locals.filterMap fun v => v.asmRegister.map (v, ·)
-      if !regs.isEmpty then
-        out := out ++ "  register variables: " ++
-          ", ".intercalate (regs.toList.map fun (v, r) => s!"{v.name}: {ty v.type} in {r}") ++ "\n"
-      for a in all.filter fun a => a.startsWith "asm" || a.startsWith "pragma " do
-        out := out ++ "  " ++ a ++ "\n"
-  for g in p.sharedGlobals do out := out ++ objectLine "shared object" g
-  for f in p.sharedFunctions do out := out ++ functionLine "shared function" f
-  for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
-  for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
+/-! ## Generated type names in the summary
+
+`showQualType` prints a type from its structure, by the typedef names it
+was written with where it has them. A type it would print with more than
+`TypeNames.limit` nodes (a typedef name counting as one) is printed by
+generated names instead (#526: a chain of `__typeof__` declarations, each
+type twice the one before as a tree, printed in full, had output
+exponential in its length): the type, and each of its components of more
+than `TypeNames.limit` nodes as a tree, by a name `__lcf_tK` (the `K`-th
+such type the summary reaches), defined by a line `type __lcf_tK: ...`
+after the listing; what such a name stands for is printed from its
+structure, without typedef names, with the qualifiers of an array on its
+elements, and its components of more than `TypeNames.limit` nodes by
+name. Two types get the same name exactly when they print the same
+(`TypeNames.peC`, with variable length array bounds as `*`, as the summary
+prints them: `TypeNames.Mode.decls`), as `--emit=decls` names them
+(`docs/AST.md`, *Generated type names*). A type `showQualType` prints with
+at most `TypeNames.limit` nodes is printed by it, as before. -/
+
+/-- `n` minus the number of nodes of a type that `showQualType` prints (a
+typedef name it prints counting as one), or 0 when that is `n` or more: a
+bounded amount of work. -/
+partial def printedFuel (s : State) (q : QualType) (n : Nat) : Nat :=
+  if n == 0 then 0 else
+  match showQualType.shownName s q with
+  | some _ => n - 1
+  | none =>
+    match q.ty with
+    | .pointer p | .array p _ => printedFuel s p (n - 1)
+    | .function f => f.params.foldl (fun k x => printedFuel s x k) (printedFuel s f.ret (n - 1))
+    | .atomic b _ _ => printedFuel s (.ofType b) (n - 1)
+    | _ => n - 1
+
+/-- The summary's generated type names: the memos of `TypeNames.query` and
+`TypeNames.samePrint`, and the types named, by number (from 1), with
+their numbers by hash (`TypeNames.Info.classHex`): two types with the same
+hash that print differently get different numbers. -/
+structure SumNames where
+  tmemo : Squash (Emit.TypeNames.Memo .decls) := default
+  pmemo : Squash (Emit.TypeNames.PMemo true) := default
+  tnums : Std.HashMap String (Array Nat) := {}
+  treps : Array (CType × Quals) := #[]
+
+abbrev SumM := StateM SumNames
+
+/-- The generated name of the type `t` met with the qualifiers `qs`
+(`TypeNames.kids`), if it has more than `TypeNames.limit` nodes as a
+tree. -/
+def SumNames.nameOf (t : CType) (qs : Quals) : SumM (Option String) := do
+  let S ← modifyGet fun s => (s.tmemo, { s with tmemo := default })
+  let (S, i) := Emit.TypeNames.query S t qs
+  modify fun s => { s with tmemo := S }
+  let i := i.1
+  if !i.named true then return none
+  let hex := i.classHex
+  let ks ← modifyGet fun s => (s.tnums.getD hex #[], s)
+  for k in ks do
+    if let some (t', qs') ← modifyGet (fun s => (s.treps[k - 1]?, s)) then
+      let P ← modifyGet fun s => (s.pmemo, { s with pmemo := default })
+      let (P, r) := Emit.TypeNames.samePrint P t' qs' t qs
+      modify fun s => { s with pmemo := P }
+      if r.1 then return some s!"__lcf_t{k}"
+  -- (Each table is taken out of the state before it is extended, so that
+  -- it is not shared, and copied.)
+  let (nums, reps) ← modifyGet fun s => ((s.tnums, s.treps), { s with tnums := {}, treps := #[] })
+  let k := reps.size + 1
+  modify fun s => { s with tnums := nums.insert hex (ks.push k), treps := reps.push (t, qs) }
+  return some s!"__lcf_t{k}"
+
+/-- The type `t` met with the qualifiers `qs` (`TypeNames.kids`) in C
+syntax around `inner`, as `showQualType` prints it but without typedef
+names and with the qualifiers of an array on its elements, and with each
+part of more than `TypeNames.limit` nodes as a tree printed by its
+generated name (`SumNames.nameOf`); `t` itself from its structure when
+`root` (the type a name stands for). Below a part of at most that many
+nodes (`small`), nothing is named. -/
+partial def namedType (s : State) (t : CType) (qs : Quals) (inner : String) (innerIsPtr : Bool)
+    (root small : Bool) : SumM String := do
+  let withInner (base : String) : String := if inner.isEmpty then base else base ++ " " ++ inner
+  let small ← if root || small then pure small else do
+    match ← SumNames.nameOf t qs with
+    | some n => return withInner n
+    | none => pure true
+  let q := showQualType.quals qs
+  match t with
+  | .pointer p =>
+    let star := if q.isEmpty then "*" else "*" ++ q ++ (if inner.isEmpty then "" else " ")
+    namedType s p.ty (Emit.TypeNames.qv p.quals {}) (star ++ inner) true false small
+  | .array e n =>
+    let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+    let len := match n with
+      | .fixed k => toString k | .incomplete => "" | .variable _ | .unspecified => "*"
+    namedType s e.ty (Emit.TypeNames.qv e.quals qs) (i ++ "[" ++ len ++ "]") false false small
+  | .function f =>
+    if !q.isEmpty then
+      return withInner (q ++ " __typeof__(" ++ (← namedType s t {} "" false false small) ++ ")")
+    let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+    let ps ← if !f.prototyped then pure "" else
+      if f.params.isEmpty && !f.variadic then pure "void" else do
+        let ps ← f.params.mapM fun x => namedType s x.ty (Emit.TypeNames.qv x.quals {}) "" false false small
+        pure (", ".intercalate (ps ++ (if f.variadic then ["..."] else [])))
+    namedType s f.ret.ty (Emit.TypeNames.qv f.ret.quals {}) (i ++ "(" ++ ps ++ ")") false false small
+  | .atomic b _ _ =>
+    let base := "_Atomic(" ++ (← namedType s b {} "" false false small) ++ ")"
+    return withInner (if q.isEmpty then base else q ++ " " ++ base)
+  | t => return withInner (if q.isEmpty then showQualType.baseName s t else q ++ " " ++ showQualType.baseName s t)
+
+/-- A type as the summary prints it: by `showQualType`, unless that would
+print more than `TypeNames.limit` nodes, and otherwise by its generated
+names (`namedType`). -/
+def summaryType (s : State) (q : QualType) : SumM String :=
+  if printedFuel s q (Emit.TypeNames.limit + 1) != 0 then pure (showQualType s q)
+  else namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
+
+/-- The definitions of the generated type names the summary used
+(`summaryType`), `type __lcf_tK: ...` in the order of `K`, with those of
+the names they use in turn. -/
+partial def summaryTypeDefs (s : State) : SumM String := do
+  let mut out := ""
+  let mut k := 0
+  while true do
+    let some (t, qs) ← modifyGet (fun st => (st.treps[k]?, st)) | break
+    k := k + 1
+    out := out ++ s!"type __lcf_t{k}: {← namedType s t qs "" false true false}\n"
   return out
+
+def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : String :=
+  (go).run' {}
+where
+  go : SumM String := do
+    let s := tablesState opts p
+    let ty (q : QualType) : SumM String := summaryType s q
+    let mut out := s!"translation unit {file}: {ndecls} external declarations\n"
+    -- Entry 0 is `__builtin_va_list`'s structure.
+    for h : i in [1:p.composites.size] do
+      let c := p.composites[i]
+      let kw := if c.isUnion then "union" else "struct"
+      if !c.complete then
+        out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: incomplete\n"
+        continue
+      out := out ++ s!"composite #{i} {kw} {c.tag.getD "<anonymous>"}: size {c.size}, align {c.align}" ++
+        (if c.packed then ", packed" else "") ++ (if c.transparentUnion then ", transparent" else "") ++
+          (if c.mayAlias then ", may_alias" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
+      for m in c.members do
+        let n := m.name.getD "<anonymous>"
+        match m.bitField with
+        | some b =>
+          out := out ++ s!"  {n}: {← ty m.type} : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n"
+        | none => out := out ++ s!"  {n}: {← ty m.type} at byte {m.offset}\n"
+    for h : i in [0:p.enums.size] do
+      let e := p.enums[i]
+      out := out ++ s!"enum #{i} {e.tag.getD "<anonymous>"}: " ++
+        (if e.complete then s!"compatible type {intKindSpelling e.compatible}" else "incomplete") ++
+        (if e.fixedUnderlying then " (fixed)" else "") ++ "\n"
+      for (n, v) in e.enumerators do out := out ++ s!"  {n} = {v}\n"
+    let objectLine (kw : String) (g : GlobalVar) : SumM String := do
+      return s!"{kw} {g.name}: {← ty g.type}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
+        (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
+        (if g.readOnly then ", read-only" else "") ++
+        (if g.threadLocal then ", thread-local" else "") ++
+        (if g.common then ", common" else "") ++
+        (if g.nocommon then ", nocommon" else "") ++
+        (match g.tlsModel with | some m => s!", tls model {tlsModelName m}" | none => "") ++
+        (if g.attrs.weak then ", weak" else "") ++
+        (match g.init with
+         | some gi => if gi.flexCount == 0 then "" else
+           s!", flexible array member of {gi.flexCount} element{if gi.flexCount == 1 then "" else "s"}, extent {gi.flat.foldl (fun n it => n + dataItemSize opts.target it) 0}"
+         | none => "") ++
+        (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
+    for g in p.globals do
+      out := out ++ (← objectLine "object" g)
+      if let some gi := g.init then
+        out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
+          | .zeros n => s!" zeros {n}"
+          | .int w v => s!" int{w} {v}"
+          | .float32 b => s!" f32 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+          | .float64 b => s!" f64 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+          | .float80 b => s!" f80 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+          | .float128 b => s!" f128 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+          | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}"
+          | .labelAddr f l => s!" label {f}:&&{l}") ++ "\n"
+    for st in p.strings do
+      out := out ++ s!"string {st.symbol}: {st.units.size} units of {← ty (.ofType (.int st.elem))}" ++
+        (if st.func then " (__func__)" else "") ++ "\n"
+    let functionLine (kw : String) (f : FunctionDecl) : SumM String := do
+      return s!"{kw} {f.name}: {← ty (.mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none)}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
+        (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
+        (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
+        (match f.align with | some a => s!", align {a}" | none => "") ++
+        (if f.attrs.weak then ", weak" else "") ++
+        (match f.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
+    for f in p.functions do
+      out := out ++ (← functionLine "function" f)
+      if let some b := f.body then
+        let all := stmtAtomics #[] b.body
+        let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
+        if !ops.isEmpty then out := out ++ "  atomic operations: " ++ ", ".intercalate ops.toList ++ "\n"
+        -- (Through a memo of the types found not variably modified: the
+        -- parameters may share a deep type, #206.)
+        let (vmps, _) := b.params.foldl (fun (acc : Array Param × TypeMemo.Cache TypeMemo.vmDag) q =>
+          let r := TypeMemo.ask TypeMemo.vmDag acc.2 q.var.type.ty
+          ((if !r.1.1 && q.var.type.ty.isVM then acc.1.push q else acc.1), r.1.2))
+          (#[], TypeMemo.Cache.empty _)
+        if !vmps.isEmpty then
+          out := out ++ "  variably modified parameters: " ++
+            ", ".intercalate (← vmps.toList.mapM fun q => return s!"{q.var.name}: {← ty q.var.type}") ++ "\n"
+        let vlas := b.locals.filter (·.type.ty.isVLA)
+        if !vlas.isEmpty then
+          out := out ++ "  variable length arrays: " ++
+            ", ".intercalate (← vlas.toList.mapM fun v => return s!"{v.name}: {← ty v.type}") ++ "\n"
+        let regs := b.locals.filterMap fun v => v.asmRegister.map (v, ·)
+        if !regs.isEmpty then
+          out := out ++ "  register variables: " ++
+            ", ".intercalate (← regs.toList.mapM fun (v, r) => return s!"{v.name}: {← ty v.type} in {r}") ++ "\n"
+        for a in all.filter fun a => a.startsWith "asm" || a.startsWith "pragma " do
+          out := out ++ "  " ++ a ++ "\n"
+    for g in p.sharedGlobals do out := out ++ (← objectLine "shared object" g)
+    for f in p.sharedFunctions do out := out ++ (← functionLine "shared function" f)
+    for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
+    for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
+    return out ++ (← summaryTypeDefs s)
 
 /-- A member path of a composite, for `offsetof`. -/
 inductive PathFact where

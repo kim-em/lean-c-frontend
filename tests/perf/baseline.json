@@ -380,6 +380,14 @@
       "preprocess": 9.069543977098693,
       "serialise": 0.07197949779453437
     },
+    "int-pointer-conditions": {
+      "check": 0.08639097006873551,
+      "elaborate": 1.4516097391671758,
+      "lex": 0.21735817168036095,
+      "parse": 0.307287776243615,
+      "preprocess": 0.40368349970197,
+      "serialise": 0.002942574526358677
+    },
     "jumps": {
       "check": 0.5654122356080524,
       "elaborate": 1.1943099321116037,
@@ -679,6 +687,13 @@
     },
     "typeof-derefs [json]": {
       "serialise": 9.447857383648298
+    },
+    "typeof-pointer-chain": {
+      "elaborate": 4.573427406150457,
+      "lex": 0.7096171593581614,
+      "parse": 1.0502738828852967,
+      "preprocess": 1.227970289660921,
+      "serialise": 3.4519737429668664
     },
     "wide-function-arrays [json]": {
       "serialise": 3.1504123272290836

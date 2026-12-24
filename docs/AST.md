@@ -5501,6 +5501,23 @@ may change; `--emit=decls` prints large variably modified types by name,
 so its listing is linear in the size of the types in memory for these
 too.
 
+`--emit=summary` (`Elab.summaryType`, #526) prints a type as it did before
+names were generated, from its structure with the typedef names it was
+written with, unless that would print more than 256 type nodes (a typedef
+name counting as one): such a type is printed by name instead, and so is
+every part of it of more than 256 nodes as a tree, classed as
+`--emit=decls` classes them (variable length array bounds are `*`, as the
+summary prints them). A named type is printed as `__lcf_tK`, the `K`-th
+class the summary reaches, and defined by a line `type __lcf_tK: ...` after
+the listing, in the order of `K`: its structure in the summary's C syntax,
+without typedef names, with the qualifiers of an array on its elements and
+with its parts of more than 256 nodes by name. So a chain of `__typeof__`
+declarations without typedef names (`__typeof__(f0) (*f1)(__typeof__(f0));`,
+...), whose types double as trees at each link, has a summary linear in
+its length: `object f9: __lcf_t4`, ..., `type __lcf_t4: __lcf_t11 *`,
+`type __lcf_t11: __lcf_t3 (__lcf_t3)`. A summary whose types all print
+with at most 256 nodes is unchanged.
+
 ### Expressions
 
 - Every conversion node is a cast to the node's type, except lvalue

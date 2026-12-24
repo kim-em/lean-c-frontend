@@ -1,0 +1,3 @@
+object g: int, external linkage, tentative definition, align 4
+object x: long, external linkage, definition, align 8
+  data: addr g+0

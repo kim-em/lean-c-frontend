@@ -1077,6 +1077,38 @@ def gen_stmt_expr_vla_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_int_pointer_conditions(n):
+    """n static initialisers, each a conditional 24 deep in the conditions
+    of conditionals, each condition the conditional before converted from
+    an integer to a pointer (`((int *)E ? (long)&g : 0)`, from `E =
+    (long)&g`). Constant evaluation (`evalArith`) of each level fails at
+    its arm, an address, after evaluating the condition, a pointer
+    converted from the level below, which the sum of addresses
+    (`addrSum`) then evaluates again; the parts of the integers converted
+    to pointers are memoised (`Elab.IntPtrMemo`). Evaluating each again
+    took time exponential in the depth: on main at c0927135, 2.8, 36 and
+    563 ms for one initialiser 8, 12 and 16 deep on an AMD EPYC 9R14 host,
+    and one that fails, `((int *)(long)X ? 1 : 0)` 16 deep from `X = 1`,
+    37 s (#607). Now linear in the depth: a key of the memo is found by
+    its address first (`withPtrEq`)."""
+    e = "(long)&g"
+    for _ in range(24):
+        e = f"((int *){e} ? (long)&g : 0)"
+    return "\n".join(["int g;"] + [f"long x{k} = {e};" for k in range(n)]) + "\n"
+
+
+def gen_typeof_pointer_chain(n):
+    """A chain of n objects, each a pointer to a function taking and
+    returning the type of the one before (`__typeof__(f0) (*f1)(__typeof__(f0));`),
+    without typedef names: the k-th type is about 2^k nodes as a tree. The
+    summary prints each type of more than `TypeNames.limit` nodes by
+    generated names (`Elab.summaryType`); printed in full, its output was
+    exponential in n (142 MB at 22 links, #526)."""
+    out = ["int (*f0)(int);"]
+    out += [f"__typeof__(f{i - 1}) (*f{i})(__typeof__(f{i - 1}));" for i in range(1, n)]
+    return "\n".join(out) + "\n"
+
+
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
@@ -1086,7 +1118,12 @@ def gen_stmt_expr_vla_chain(n):
 # tests the elaborator and the checker, and
 # function-typedefs, which tests the elaborator and the summary;
 # knr-wide-definitions and callback-bounds with `--no-check`, which test the
-# elaborator only).
+# elaborator only; int-pointer-conditions, which tests the elaborator; and
+# typeof-pointer-chain with `--no-check`, which tests the summary, its JSON
+# encoding taking time quadratic in n, 0.23, 0.95 and 4.1 s at 250, 500
+# and 1000 on an AMD EPYC 9R14 host, and its check growing by 2.5 to 2.8
+# per doubling from 8000 to 64000 there for exactly twice the checker's
+# instructions, the step of the caches).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
         "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
@@ -1096,7 +1133,8 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "sibling-typedefs": [], "array-typedefs": [], "late-definition": [],
         "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"],
         "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"],
-        "callback-bounds": ["--no-check"]}
+        "callback-bounds": ["--no-check"], "int-pointer-conditions": [],
+        "typeof-pointer-chain": ["--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1278,6 +1316,15 @@ SHAPES = [
     # they are not run. 0.4 and 0.6 GB per run at their largest sizes.
     # Only the 9R14's baselines are recorded, in "default"; the CI
     # runners' come from the next perf-baselines dispatch.
+    # int-pointer-conditions: summary only (#607). Its elaboration takes
+    # 46, 92 and 192 ms at 128, 256 and 512 on an AMD EPYC 9R14 host.
+    # typeof-pointer-chain: summary only, with --no-check (EMIT; #526). Its
+    # summary's phase takes 97, 211 and 464 ms at 8000, 16000 and 32000
+    # there, its elaboration 135, 290 and 615 ms. Only the 9R14's baselines
+    # are recorded, in "default"; the CI runners' come from the next
+    # perf-baselines dispatch.
+    ("int-pointer-conditions", gen_int_pointer_conditions, [128, 256, 512]),
+    ("typeof-pointer-chain", gen_typeof_pointer_chain, [8000, 16000, 32000]),
     ("function-array-inits", gen_function_array_inits, [4000, 8000, 16000, 32000]),
     ("discarded-operands", gen_discarded_operands, [8000, 16000, 32000, 64000]),
     # JSON only (the summary spells each type in full, quadratic output).
@@ -1517,6 +1564,8 @@ COVERED = {
     "constant-p-splits": {"elaborate"},
     "function-array-inits": {"elaborate"},
     "discarded-operands": {"elaborate"},
+    "int-pointer-conditions": {"elaborate"},
+    "typeof-pointer-chain": {"elaborate", "serialise"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},
