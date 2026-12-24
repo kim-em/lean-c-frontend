@@ -384,7 +384,10 @@ Not yet complete, and what remains for each:
     took 0.83 to 1.08 times theirs for the three serialisations, and
     earlier 6975P-C baselines were 8.63 to 8.79 units for
     `emit-c-block-chains` serialisation (8.83 now, 6.44 in that job).
-    These 6975P-C entries are unchanged pending a decision.
+    Decision 96a raised these four 6975P-C entries to the larger of the
+    two 6975P-C readings, from that run and the nightly job of run
+    51473116804 on f6fd06b9, which repeated them (3.57, 8.83, 8.84 and 9.52
+    units), so this item is resolved.
   - Elaborating a few K&R definitions with very many parameters (#593)
     grew by 2.5 to 2.8 per doubling past 204800 parameters in 8
     definitions. Its work was linear (user-space instructions 2.0 per
