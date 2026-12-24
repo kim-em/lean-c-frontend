@@ -514,12 +514,16 @@ Not yet complete, and what remains for each:
     was printed; and the parts of a large type were walked once for its
     key and again for its text. A type is now printed by `showQualType`
     alone when it surely has at most `TypeNames.limit` nodes, found
-    without a typedef name looked up (16 as a tree, or a typedef name of
-    a type not a pointer: `Elab.surelySmall`; or as many above its
-    typedef names of types not pointers: `Elab.fuelU`), and named
-    without being printed when it surely has more (as many above all its
-    typedef names: `Elab.surelyLarge`); otherwise in one walk that counts
-    its nodes as it prints them (`Elab.showSmall`). The text and the key
+    without a typedef name looked up and without walking below one
+    (`Elab.surelySmall`, `Elab.fuelU`: a count of 17 nodes of the tree
+    walked the 32000 pointers to block-scope typedefs of
+    `block-statics` below their names, 105 ms, 55 before the names and
+    now), or when it is unqualified pointers to a typedef name of a
+    pointer type (`Elab.namedTextUnder`), and named without being
+    printed when it surely has more (as many above its typedef names:
+    `Elab.surelyLarge`); otherwise in one walk that counts its nodes as
+    it prints them (`Elab.showSmall`, a parameter printed by a typedef
+    name without a pair returned). The text and the key
     of a large type's parts are made in one walk (`Elab.flatWalk`), and
     the map at the first large type. Those walks print what they may
     discard as little as the counts did: a part surely large is not

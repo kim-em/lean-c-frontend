@@ -285,30 +285,41 @@ mutual
 types not pointers with a typedef name, these counting as one each, or
 `0` when that is `n` or more: as many as `showQualType` prints (`countFuel`)
 or more, found without a typedef name looked up or anything printed
-(`TypeNames.fuelC`). A type for which it is not `0` from
-`TypeNames.limit + 1` is small (`summaryTypeSlow`). -/
-def fuelU : QualType → Nat → Nat
-  | _, 0 => 0
-  | .mk (.pointer p) _ _, n + 1 => fuelU p n
-  | .mk _ _ (some _), n + 1 => n
-  | .mk (.array p _) _ none, n + 1 => fuelU p n
-  | .mk (.atomic b _ _) _ none, n + 1 => fuelUC b n
-  | .mk (.function (.mk r ps _ _)) _ none, n + 1 => fuelUL ps (fuelU r n)
-  | _, n + 1 => n
+(`TypeNames.fuelC`). A pointer type with a typedef name counts as `n`:
+its count would need its name looked up, and its pointee's tree walked,
+which no other walk of the type touches (#616: a count of the trees of
+32000 pointers to block-scope typedefs of pointer types,
+`block-statics`, took longer than printing them); with `peek`, as two
+nodes when its pointee has a typedef name of a type not a pointer (a
+parameter adjusted from a function typedef, `void (F *)`, whose
+pointee `showQualType` prints). A type for which it is not `0` from
+`TypeNames.limit + 1` is small (`surelySmall`, `summaryTypeSlow`). -/
+def fuelU : QualType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .mk (.pointer p) _ none, n + 1, k => fuelU p n k
+  | .mk (.pointer _) _ (some _), _ + 1, false => 0
+  | .mk (.pointer (.mk (.pointer _) _ _)) _ (some _), _ + 1, true => 0
+  | .mk (.pointer (.mk _ _ (some _))) _ (some _), n + 1, true => n - 1
+  | .mk (.pointer _) _ (some _), _ + 1, true => 0
+  | .mk _ _ (some _), n + 1, _ => n
+  | .mk (.array p _) _ none, n + 1, k => fuelU p n k
+  | .mk (.atomic b _ _) _ none, n + 1, k => fuelUC b n k
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1, k => fuelUL ps (fuelU r n k) k
+  | _, n + 1, _ => n
 termination_by structural q => q
 /-- `fuelU` of the type `t` without a typedef name. -/
-def fuelUC : CType → Nat → Nat
-  | _, 0 => 0
-  | .pointer p, n + 1 | .array p _, n + 1 => fuelU p n
-  | .atomic b _ _, n + 1 => fuelUC b n
-  | .function (.mk r ps _ _), n + 1 => fuelUL ps (fuelU r n)
-  | _, n + 1 => n
+def fuelUC : CType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .pointer p, n + 1, k | .array p _, n + 1, k => fuelU p n k
+  | .atomic b _ _, n + 1, k => fuelUC b n k
+  | .function (.mk r ps _ _), n + 1, k => fuelUL ps (fuelU r n k) k
+  | _, n + 1, _ => n
 termination_by structural t => t
 /-- `fuelU` of each type in turn. -/
-def fuelUL : List QualType → Nat → Nat
-  | _, 0 => 0
-  | [], n => n
-  | p :: ps, n => fuelUL ps (fuelU p n)
+def fuelUL : List QualType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | [], n, _ => n
+  | p :: ps, n, k => fuelUL ps (fuelU p n k) k
 termination_by structural l => l
 end
 
@@ -318,6 +329,12 @@ end
 /-- The fuel `showSmall` returns when it gives up: more than it starts
 with. -/
 def showSmall.gaveUp : Nat := Emit.TypeNames.limit + 2
+
+/-- What `showQualType` prints for `q` when it prints it by the typedef
+name `nm` (`shownName`): one node. -/
+@[inline] def namedText (q : QualType) (nm : String) : String :=
+  let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
+  if qs.isEmpty then nm else qs ++ " " ++ nm
 
 /-- `showQualType s q inner` and the fuel left (`go`) when it prints at
 most `TypeNames.limit` nodes (a typedef name it prints counting as one),
@@ -380,16 +397,24 @@ where
     let mut ps := ""
     if f.prototyped then
       if f.params.isEmpty && !f.variadic then ps := "void" else
-        let mut first := true
         for x in f.params do
           -- (Stopping at no fuel: a wide parameter list is not walked for
           -- each declaration of its type.)
           if k == 0 || k == showSmall.gaveUp then break
-          let (t, k') := go x "" false k
-          k := k'
-          ps := if first then t else ps ++ ", " ++ t
-          first := false
-        if f.variadic then ps := if first then "..." else ps ++ ", ..."
+          -- (A parameter printed by a typedef name, as `go` prints it,
+          -- without a pair returned: #616. The text of a parameter is not
+          -- empty.)
+          let t ← match (if x.written.isSome && !(x.ty matches .array ..) then
+              showQualType.shownName s x else none) with
+            | some nm =>
+              k := k - 1
+              pure (namedText x nm)
+            | none =>
+              let (t, k') := go x "" false k
+              k := k'
+              pure t
+          ps := if ps.isEmpty then t else ps ++ ", " ++ t
+        if f.variadic then ps := if ps.isEmpty then "..." else ps ++ ", ..."
     if k == 0 || k == showSmall.gaveUp then return ("", k)
     go f.ret (i ++ "(" ++ ps ++ ")") false k
 
@@ -748,19 +773,22 @@ def largeType (s : State) (q : QualType) : SumM String := do
 /-- Whether `showQualType` prints `q` with at most `TypeNames.limit`
 nodes, decided without looking a typedef name up and in at most 17
 steps: a type printed by a typedef name not of a pointer type
-(`shownName`), or of at most 16 nodes as a tree (`TypeNames.fuelC`: the
-nodes it prints are some of them). -/
+(`shownName`), or of at most 16 nodes by `fuelU` (which, unlike a count
+of the tree, stops at most typedef names, as `showQualType` does). -/
 @[inline] def surelySmall (q : QualType) : Bool :=
   match q.ty with
-  | .pointer _ => q.written.isNone && Emit.TypeNames.fuelC q.ty 17 != 0
-  | .array .. | .function _ | .atomic .. => q.written.isSome || Emit.TypeNames.fuelC q.ty 17 != 0
+  | .pointer _ => q.written.isNone && fuelU q 17 false != 0
+  | .array .. | .function _ | .atomic .. => q.written.isSome || fuelU q 17 false != 0
   | _ => true
 
-/-- What `showQualType` prints for `q` when it prints it by the typedef
-name `nm` (`shownName`): one node. -/
-@[inline] def namedText (q : QualType) (nm : String) : String :=
-  let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
-  if qs.isEmpty then nm else qs ++ " " ++ nm
+/-- What `showQualType` prints for `c` unqualified pointers without a
+typedef name (`ptrRun`) down to `q`, printed by the typedef name `nm`:
+`c + 1` nodes, at most `TypeNames.limit`. (#616: the 32000 pointers to
+block-scope typedefs of pointer types of `block-statics` were not small
+by `surelySmall`, and `showSmall`, which counts as it prints, took 13%
+longer than `showQualType`.) -/
+@[inline] def namedTextUnder (q : QualType) (c : Nat) (nm : String) : String :=
+  if c == 0 then namedText q nm else namedText q nm ++ " " ++ "".pushn '*' c
 
 /-- A type as the summary prints it: by `showQualType` (`showSmall`, in
 the same walk that counts its nodes),
@@ -771,7 +799,7 @@ def summaryTypeSlow (s : State) (q : QualType) (n : SumNames) : String × SumNam
   -- (#616: the prototypes of `function-typedefs` and `wide-prototypes`,
   -- of parameters of function typedefs, are small by `fuelU`, and
   -- `showSmall` takes 9% longer than `showQualType`.)
-  if fuelU q (Emit.TypeNames.limit + 1) != 0 then (showQualType s q, n) else
+  if fuelU q (Emit.TypeNames.limit + 1) true != 0 then (showQualType s q, n) else
   let (t, k) := showSmall s q
   if k == showSmall.gaveUp then
     if countFuel s q (Emit.TypeNames.limit + 1) false == 0 then (largeType s q).run n
@@ -781,8 +809,9 @@ def summaryTypeSlow (s : State) (q : QualType) (n : SumNames) : String × SumNam
 
 /-- `sumtype t ← s q n` sets the variable `t` to the type `q` as the
 summary prints it: by `showQualType` when it surely prints at most
-`TypeNames.limit` nodes (`surelySmall`), or by a typedef name of a pointer
-type (`namedText`), as before names were generated, and otherwise by
+`TypeNames.limit` nodes (`surelySmall`), or as unqualified pointers to a
+typedef name of a pointer type (`namedTextUnder`), as before names were
+generated, and otherwise by
 `summaryTypeSlow`, which updates the summary's names `n`. (A `doElem`
 that assigns `t` and `n`, without returning them, so that these types
 take no more than `showQualType` does: #616, a pair of the text and the
@@ -796,9 +825,11 @@ syntax "sumtype " ident " ← " term:max term:max ident : doElem
 
 macro_rules
   | `(doElem| sumtype $t:ident ← $s $q $n:ident) =>
-    `(doElem| if surelySmall $q then $t:ident := showQualType $s $q else
-        match (if ($q).written.isSome then showQualType.shownName $s $q else none) with
-        | some nm => $t:ident := namedText $q nm
+    `(doElem| if surelySmall $q then $t:ident := showQualType $s $q else do
+        let c := ptrRun $q (Emit.TypeNames.limit - 1) 0
+        let r := dropPtrs $q c
+        match (if r.written.isSome then showQualType.shownName $s r else none) with
+        | some nm => $t:ident := namedTextUnder r c nm
         | none =>
           let (t', n') := summaryTypeSlow $s $q $n
           $t:ident := t'
