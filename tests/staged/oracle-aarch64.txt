@@ -141,6 +141,7 @@
 # issue-600 branch binary: the delimited-escape, named-escape and delimited-UCN fixtures of #600 and the std-attribute tag fixtures of #565 added
 # 1 entry re-recorded with the issue-600 branch binary: tests/parse/fail/bad-escape.c, whose lex.bad-escape is now at the escape (column 11), not at the literal (column 10), the only difference from a build of main (b1b0870a) (#600)
 # perf-exp branch binary: tests/elab/ok/static-int-pointer-conditions.c and tests/elab/ok/summary-type-names.c added (#607, #526); summary-type-names.c's output the same as a build of main (c0927135) gives, and static-int-pointer-conditions.c's at 8 levels (main takes time exponential in its 40)
+# issue-611 branch binary at f3d467b9: tests/elab/ok/static-typeof-call-keys.c added (#611; main takes time exponential in its 30 links)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1436,6 +1437,8 @@ tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--erase-enums f16543ed1c0c61b528c54d
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--reject=vla 3e41eb6783e5061cdc940a05fc8e78bb717cfbc1ea021574308f94451531edf9
 tests/elab/ok/static-int-pointer-conditions.c 7a5c6d6b591af671dc4762d7baa881a35cb5a0bf91df2ca830672de999f1e407
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums 7a5c6d6b591af671dc4762d7baa881a35cb5a0bf91df2ca830672de999f1e407
+tests/elab/ok/static-typeof-call-keys.c 4576f66f162b4e905fd2865954e3a88d154bccd7e68aff29aa463d2eb1877da7
+tests/elab/ok/static-typeof-call-keys.c@-std=gnu17,--erase-enums 4576f66f162b4e905fd2865954e3a88d154bccd7e68aff29aa463d2eb1877da7
 tests/elab/ok/std-attr-tag-declaration.c 4cc068a665f0efc90277bf8c150b1f22b5b66d42d8549030d30df4f717858704
 tests/elab/ok/std-attr-tag-declaration.c@-std=c23,--erase-enums 49ddf22544ed915b82b52915e488be3b67af97b207e7f4095cd7b034f95a0f2d
 tests/elab/ok/stdatomic.c 4dda2cd41617af6ff18450ffaa312ba3549930c364180c472ea7d76e9227766e host
