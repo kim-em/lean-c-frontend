@@ -85,11 +85,14 @@ their objects:
   tag that one unit leaves incomplete: a unit that leaves `struct H`
   incomplete has a `struct S { struct H *h; }` compatible with those of two
   units that complete `H` differently, which are not compatible with each
-  other. The pointer types derived from two such entries have one
-  effective-type tag, unless one of them is compatible with two entries
-  that are not compatible with each other: a pointer type derived from that
-  one has the generic pointer effective type (as for `linkedForward`,
-  below), and those derived from the other two still differ. A
+  other. An object of a pointer type derived from one of two such entries
+  may be read through the corresponding pointer type derived from the
+  other (C11 6.5p7): their effective-type tags differ, but the check
+  compares the types of two pointer tags that differ, with the entries the
+  linked program relates (`linkedKeyCompat`), so that the two that are
+  not compatible with each other, and every other type, stay apart. Two
+  enumerations whose enumerators are the same, in another order, are one
+  entry. A
   forward declaration (`struct S;`, `enum E;`, C23 `enum E : T;`) is the
   definition of its tag, when one unit defines it or all define it alike.
   When other units define a structure or union tag differently, the

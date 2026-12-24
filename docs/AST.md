@@ -791,9 +791,10 @@ Each entry (`Composite`) has:
   translation units compatible, though they are not the same type, so that
   linking keeps them apart (each unit's members keep that unit's types).
   They are complete and not local to a function, of the same size and
-  alignment, and their members correspond, by position (by name, for a
-  union whose members all have distinct names: their order may differ),
-  with the same names, offsets, bit-field widths and qualifiers, and with
+  alignment, and their members correspond, by position (for a union, by
+  name, in any order, and its unnamed members, anonymous structures and
+  unions and unnamed bit-fields, in their order among those), with the
+  same names, offsets, bit-field widths and qualifiers, and with
   compatible types: compatible as `Compatible` makes types compatible
   within a program (an array of unknown length and one of a constant
   length, a function type without a prototype and a prototype whose
@@ -815,10 +816,10 @@ Each entry (`Composite`) has:
   structure or union with a flexible array member and one with an array of
   constant length there are of different sizes and are not linked, nor
   are alignment specifiers compared (only the members' offsets and the
-  composite's alignment). In the interpreter's effective types, the
-  pointer types derived from the entries of such a pair have one tag, and
-  a pointer type derived from an entry compatible with two entries that
-  are not compatible with each other has the generic pointer tag
+  composite's alignment). In the interpreter's effective types, an object
+  of a pointer type derived from one entry of such a pair may be read
+  through the corresponding pointer type derived from the other, and
+  through nothing else that its own type does not allow
   (docs/INTERP.md). The table of one translation unit has none.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
@@ -6624,7 +6625,8 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
   (absent means empty; the decoder rejects it on an incomplete entry, and
   an entry it names that is the entry itself, does not list the entry in
   turn, or is not a compatible definition of the entry's kind and tag as
-  *The composite table* describes, `Ast.linkedPairError?`).
+  *The composite table* describes, `Ast.linkedPairError?`). The typed
+  source tree's decoder refuses both lists, which only linking sets.
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`, and the optional `"alignas":N`, `"gnuAligned":N`

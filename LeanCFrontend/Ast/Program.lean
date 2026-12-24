@@ -683,7 +683,7 @@ def Program.linkedTagCompat (p : Program) (i j : Nat) : Bool :=
 
 /-- Whether the default argument promotions (C11 6.5.2.2p6) leave a type
 unchanged (for an atomic type, its base), with the compatible integer
-types of the enums `es` (`linkedTypeCompat`). -/
+types of the enums `es` (`linkedCompatC`). -/
 def linkPromotionInvariant (es : Array EnumInfo) : CType → Bool
   | .float .float => false
   | .atomic b _ _ => linkPromotionInvariant es b
@@ -693,6 +693,12 @@ def linkPromotionInvariant (es : Array EnumInfo) : CType → Bool
     | none => true
   | _ => true
 
+/-- Whether an array length is a constant (`ArrayLen.fixed`). -/
+def ArrayLen.isFixedLen : ArrayLen → Bool
+  | .fixed _ => true
+  | _ => false
+
+mutual
 /-- The compatibility of the types of two members of composites that a
 linked table relates (C11 6.2.7p1, `linkedPairError?`), with the composites
 `rel` relates and the compatible integer types of the enums `es`: as
@@ -700,57 +706,182 @@ linked table relates (C11 6.2.7p1, `linkedPairError?`), with the composites
 (6.7.2.2p4), pointers to compatible, identically qualified types, arrays
 whose lengths agree when both are constants (6.7.6.2p6), functions whose
 parameters agree as 6.7.6.3p15 requires, atomic versions of compatible
-types, and two composites that are one entry or that `rel` relates. -/
-partial def linkedTypeCompat (es : Array EnumInfo) (rel : Nat → Nat → Bool) : CType → CType → Bool
-  | .pointer a, .pointer b => a.quals.cvr == b.quals.cvr && linkedTypeCompat es rel a.ty b.ty
-  | .array a n, .array b m =>
-    a.quals.cvr == b.quals.cvr && linkedTypeCompat es rel a.ty b.ty &&
-      (n == m || !(n matches .fixed _) || !(m matches .fixed _))
-  | .function (.mk r ps v pr), .function (.mk r' ps' v' pr') =>
-    r.quals.cvr == r'.quals.cvr && linkedTypeCompat es rel r.ty r'.ty &&
-      match pr, pr' with
-      | true, true => v == v' && ps.length == ps'.length &&
-          (ps.zip ps').all fun (x, y) => linkedTypeCompat es rel x.ty y.ty
-      | true, false => !v && ps.all (linkPromotionInvariant es ·.ty)
-      | false, true => !v' && ps'.all (linkPromotionInvariant es ·.ty)
-      | false, false => true
+types, and two composites that are one entry or that `rel` relates. The
+specification, by structural recursion; `linkedCompatCM` decides it. -/
+def linkedCompatC (es : Array EnumInfo) (rel : Nat → Nat → Bool) : CType → CType → Bool
   | .enum e, .int k | .int k, .enum e => (es[e]?.map (·.compatible)) == some k
+  | .pointer a, .pointer b => linkedCompatQ es rel a b
+  | .array a n, .array b m =>
+    linkedCompatQ es rel a b && (n == m || !n.isFixedLen || !m.isFixedLen)
+  | .function f, .function g => linkedCompatF es rel f g
   | .composite i, .composite j => i == j || rel i j
-  | .atomic a _ _, .atomic b _ _ => linkedTypeCompat es rel a b
+  | .atomic a _ _, .atomic b _ _ => linkedCompatC es rel a b
   | a, b => a.same b
+termination_by structural a => a
+def linkedCompatQ (es : Array EnumInfo) (rel : Nat → Nat → Bool) : QualType → QualType → Bool
+  | .mk t q _, .mk t' q' _ => q.cvr == q'.cvr && linkedCompatC es rel t t'
+termination_by structural a => a
+def linkedCompatF (es : Array EnumInfo) (rel : Nat → Nat → Bool) : FunType → FunType → Bool
+  | .mk r ps v pr, .mk r' ps' v' pr' =>
+    linkedCompatQ es rel r r' &&
+    match pr, pr' with
+    | true, true => linkedCompatL es rel ps ps' && v == v'
+    | true, false => !v && ps.all (linkPromotionInvariant es ·.ty)
+    | false, true => !v' && ps'.all (linkPromotionInvariant es ·.ty)
+    | false, false => true
+termination_by structural f => f
+def linkedCompatL (es : Array EnumInfo) (rel : Nat → Nat → Bool) : List QualType → List QualType → Bool
+  | [], [] => true
+  | .mk t _ _ :: as, .mk t' _ _ :: bs => linkedCompatC es rel t t' && linkedCompatL es rel as bs
+  | _, _ => false
+termination_by structural l => l
+end
+
+mutual
+theorem linkedCompatC_refl (es : Array EnumInfo) (rel : Nat → Nat → Bool) :
+    ∀ t : CType, linkedCompatC es rel t t = true
+  | .void | .int _ | .enum _ | .float _ | .complex _ | .nullptr => by
+    simp [linkedCompatC, CType.same_refl]
+  | .composite _ => by simp [linkedCompatC]
+  | .pointer a => by simp [linkedCompatC, linkedCompatQ_refl es rel a]
+  | .array a n => by simp [linkedCompatC, linkedCompatQ_refl es rel a]
+  | .function f => by simp [linkedCompatC, linkedCompatF_refl es rel f]
+  | .atomic a _ _ => by simp [linkedCompatC, linkedCompatC_refl es rel a]
+theorem linkedCompatQ_refl (es : Array EnumInfo) (rel : Nat → Nat → Bool) :
+    ∀ a : QualType, linkedCompatQ es rel a a = true
+  | .mk t _ _ => by simp [linkedCompatQ, linkedCompatC_refl es rel t]
+theorem linkedCompatF_refl (es : Array EnumInfo) (rel : Nat → Nat → Bool) :
+    ∀ f : FunType, linkedCompatF es rel f f = true
+  | .mk r ps _ pr => by
+    cases pr <;> simp [linkedCompatF, linkedCompatQ_refl es rel r, linkedCompatL_refl es rel ps]
+theorem linkedCompatL_refl (es : Array EnumInfo) (rel : Nat → Nat → Bool) :
+    ∀ l : List QualType, linkedCompatL es rel l l = true
+  | [] => by simp [linkedCompatL]
+  | .mk t _ _ :: as => by simp [linkedCompatL, linkedCompatC_refl es rel t, linkedCompatL_refl es rel as]
+end
+
+/-- The memo of `linkedCompatC`, for the enums `es` and the relation `rel`:
+pairs of function types found compatible or not, by the pair of their
+addresses (`PairMemo`). -/
+abbrev LinkedCompatMemo (es : Array EnumInfo) (rel : Nat → Nat → Bool) := PairMemo (linkedCompatC es rel)
+
+/-- What the walks return: the memo, and the result with its proof. -/
+abbrev LinkedCompatRes (es : Array EnumInfo) (rel : Nat → Nat → Bool) (x : Bool) :=
+  PairRes (linkedCompatC es rel) x
+
+mutual
+/-- `linkedCompatC`, with the pointer-equality shortcut at every type
+(`PairMemo.sameOr`, the relation being reflexive), and through the memo
+of pairs of function types, so that a pair of nodes met along several
+paths (typedefs of function types each taking and returning the one
+before) is compared once. (Each a `partial def` whose result carries its
+proof.) -/
+partial def linkedCompatCM (es : Array EnumInfo) (rel : Nat → Nat → Bool)
+    (S : Squash (LinkedCompatMemo es rel)) (a b : CType) :
+    LinkedCompatRes es rel (linkedCompatC es rel a b) :=
+  PairMemo.sameOr (fun _ => true) (linkedCompatC_refl es rel) S a b fun _ =>
+    match ha : a, hb : b with
+    | .pointer x, .pointer y =>
+      let r := linkedCompatQM es rel S x y
+      ⟨r.1, by simp [linkedCompatC, r.2]⟩
+    | .array x n, .array y m =>
+      let r := linkedCompatQM es rel S x y
+      ⟨(r.1.1, r.1.2 && (n == m || !n.isFixedLen || !m.isFixedLen)),
+        by simp [linkedCompatC, r.2]⟩
+    | .function f, .function g =>
+      let r := PairMemo.through S a b fun S =>
+        let r := linkedCompatFM es rel S f g
+        ⟨r.1, by rw [r.2, ha, hb]; simp [linkedCompatC]⟩
+      ⟨r.1, by rw [r.2, ha, hb]⟩
+    | .atomic x _ _, .atomic y _ _ =>
+      let r := linkedCompatCM es rel S x y
+      ⟨r.1, by simp [linkedCompatC, r.2]⟩
+    | a, b => ⟨(S, linkedCompatC es rel a b), rfl⟩
+
+partial def linkedCompatQM (es : Array EnumInfo) (rel : Nat → Nat → Bool)
+    (S : Squash (LinkedCompatMemo es rel)) (a b : QualType) :
+    LinkedCompatRes es rel (linkedCompatQ es rel a b) :=
+  match a, b with
+  | .mk t q _, .mk t' q' _ =>
+    if hq : (q.cvr == q'.cvr) = true then
+      let r := linkedCompatCM es rel S t t'
+      ⟨r.1, by simp only [linkedCompatQ, r.2, hq, Bool.true_and]⟩
+    else ⟨(S, false), by simp only [linkedCompatQ]; simp [hq]⟩
+
+partial def linkedCompatFM (es : Array EnumInfo) (rel : Nat → Nat → Bool)
+    (S : Squash (LinkedCompatMemo es rel)) (f g : FunType) :
+    LinkedCompatRes es rel (linkedCompatF es rel f g) :=
+  match f, g with
+  | .mk r ps v pr, .mk r' ps' v' pr' =>
+    let rr := linkedCompatQM es rel S r r'
+    if hr : rr.1.2 = true then
+      match pr, pr' with
+      | true, true =>
+        let rl := linkedCompatLM es rel rr.1.1 ps ps'
+        ⟨(rl.1.1, rl.1.2 && v == v'), by simp [linkedCompatF, ← rr.2, hr, rl.2]⟩
+      | true, false =>
+        ⟨(rr.1.1, !v && ps.all (linkPromotionInvariant es ·.ty)), by simp [linkedCompatF, ← rr.2, hr]⟩
+      | false, true =>
+        ⟨(rr.1.1, !v' && ps'.all (linkPromotionInvariant es ·.ty)), by simp [linkedCompatF, ← rr.2, hr]⟩
+      | false, false => ⟨(rr.1.1, true), by simp [linkedCompatF, ← rr.2, hr]⟩
+    else ⟨(rr.1.1, false), by simp [linkedCompatF, ← rr.2, hr]⟩
+
+partial def linkedCompatLM (es : Array EnumInfo) (rel : Nat → Nat → Bool)
+    (S : Squash (LinkedCompatMemo es rel)) (l l' : List QualType) :
+    LinkedCompatRes es rel (linkedCompatL es rel l l') :=
+  match l, l' with
+  | [], [] => ⟨(S, true), by simp [linkedCompatL]⟩
+  | .mk t _ _ :: as, .mk t' _ _ :: bs =>
+    let r := linkedCompatCM es rel S t t'
+    if hr : r.1.2 = true then
+      let rs := linkedCompatLM es rel r.1.1 as bs
+      ⟨rs.1, by simp [linkedCompatL, ← r.2, hr, rs.2]⟩
+    else ⟨(r.1.1, false), by simp [linkedCompatL, ← r.2, hr]⟩
+  | [], _ :: _ | _ :: _, [] => ⟨(S, false), by simp [linkedCompatL]⟩
+end
 
 /-- The pairs of members of two compatible structures or unions that C11
-6.2.7p1 compares: in order, for structures; for unions whose members all
-have distinct names, the members of the same name (in another order,
-when the second has them all), and otherwise in order. -/
+6.2.7p1 compares: in order, for structures; for unions, the members of the
+same names (in any order: each name once in each), and the unnamed members
+(anonymous structures and unions, unnamed bit-fields) in their order among
+the unnamed ones. None when the members do not correspond so. -/
 def linkedMemberPairs (c d : Composite) : Option (Array (Member × Member)) :=
   if c.members.size != d.members.size then none
-  else if c.isUnion && c.members.all (·.name.isSome) &&
-      (c.members.map (·.name)).toList.Nodup then
-    c.members.mapM fun m => (d.members.find? (·.name == m.name)).map (m, ·)
-  else some (c.members.zip d.members)
+  else if !c.isUnion then some (c.members.zip d.members)
+  else
+    let named (x : Composite) := x.members.filter (·.name.isSome)
+    let unnamed (x : Composite) := x.members.filter (·.name.isNone)
+    if !(named c |>.map (·.name)).toList.Nodup || !(named d |>.map (·.name)).toList.Nodup ||
+        (unnamed c).size != (unnamed d).size then none
+    else do
+      let ps ← (named c).mapM fun m => (d.members.find? (·.name == m.name)).map (m, ·)
+      return ps ++ (unnamed c).zip (unnamed d)
 
 /-- Why two complete entries of a linked table are not compatible as
 definitions of separate translation units (C11 6.2.7p1), given the
 relation `rel` of the composites their members reach and the enums `es`
-(`linkedTypeCompat`): the same kind and tag (or both untagged), complete
-and not local to a function, the same size and alignment, and pairs of
-members (`linkedMemberPairs`) of the same names, offsets, bit-field
-widths and qualifiers, of compatible types. None when they are. -/
-def linkedPairError? (es : Array EnumInfo) (rel : Nat → Nat → Bool) (c d : Composite) : Option String :=
+(`linkedCompatC`, through the memo `S`, which it returns): the same kind
+and tag (or both untagged), complete and not local to a function, the same
+size and alignment, and pairs of members (`linkedMemberPairs`) of the same
+names, offsets, bit-field widths and qualifiers, of compatible types. None
+when they are. -/
+def linkedPairError? (es : Array EnumInfo) (rel : Nat → Nat → Bool) (S : Squash (LinkedCompatMemo es rel))
+    (c d : Composite) : Option String × Squash (LinkedCompatMemo es rel) := Id.run do
   if !c.complete || !d.complete || c.inFunction || d.inFunction then
-    some "not two complete definitions outside a function"
-  else if c.isUnion != d.isUnion || c.tag != d.tag then some "not of the same kind and tag"
-  else if c.size != d.size || c.align != d.align then some "not of the same size and alignment"
-  else match linkedMemberPairs c d with
-    | none => some "not of corresponding members"
-    | some ps =>
-      match ps.findIdx? fun (m, n) =>
-          !(m.name == n.name && m.offset == n.offset &&
-            m.bitField.map (·.width) == n.bitField.map (·.width) &&
-            m.type.quals.cvr == n.type.quals.cvr && linkedTypeCompat es rel m.type.ty n.type.ty) with
-      | some k => some s!"member {k} differs or is not of a compatible type"
-      | none => none
+    return (some "not two complete definitions outside a function", S)
+  if c.isUnion != d.isUnion || c.tag != d.tag then return (some "not of the same kind and tag", S)
+  if c.size != d.size || c.align != d.align then return (some "not of the same size and alignment", S)
+  let some ps := linkedMemberPairs c d | return (some "not of corresponding members", S)
+  let mut S := S
+  for h : k in [0:ps.size] do
+    let (m, n) := ps[k]
+    if !(m.name == n.name && m.offset == n.offset && m.bitField.map (·.width) == n.bitField.map (·.width) &&
+        m.type.quals.cvr == n.type.quals.cvr) then
+      return (some s!"member {k} differs", S)
+    let r := linkedCompatCM es rel S m.type.ty n.type.ty
+    S := r.1.1
+    if !r.1.2 then return (some s!"member {k} is not of a compatible type", S)
+  return (none, S)
 
 /-- `linkedTagCompat` of two types: of two composite types. -/
 def Program.linkedTagCompatTy (p : Program) : CType → CType → Bool

@@ -1149,7 +1149,11 @@ requirement `hardwarefloat`).
   incomplete in one of the units), which are two entries listing each
   other. With it, calls and accesses between such units are no longer
   reported as `ub incompatible-call` or `ub effective-type`, and the
-  linked program passes the checker (`--erase-enums`).
+  linked program passes the checker (`--erase-enums`). Linking also makes
+  one entry of two enumerations whose enumerators differ only in their
+  order. The typed source tree's decoder (`--emit=typed-json`'s format)
+  now refuses `linkedCompatible` and `linkedForward` lists, which only
+  linking sets.
 - **`--emit=summary` prints large types by generated names** (#526;
   docs/AST.md, *Generated type names*). A type the summary would print
   with more than 256 type nodes (a typedef name counting as one) is

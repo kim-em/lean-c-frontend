@@ -2948,15 +2948,18 @@ def decode (j : Json) : Except DecError Program := do
       -- other entries compatible with it as C11 6.2.7p1 requires of
       -- definitions in separate units, the composites their members reach
       -- related as the table relates them (`linkedPairError?`).
+      let mut S : Squash (LinkedCompatMemo enums (linkedRel composites)) := default
       for h : i in [0:composites.size] do
         let c := composites[i]
         for j in c.linkedCompatible do
-          let why := match composites[j]? with
+          let why ← match composites[j]? with
             | some d =>
-              if j == i then some "the composite itself"
-              else if !d.linkedCompatible.contains i then some s!"it does not list {i} in turn"
-              else linkedPairError? enums (linkedRel composites) c d
-            | none => some "out of range"
+              if j == i then pure (some "the composite itself")
+              else if !d.linkedCompatible.contains i then pure (some s!"it does not list {i} in turn")
+              else
+                let (w, S') := linkedPairError? enums (linkedRel composites) S c d
+                S := S'; pure w
+            | none => pure (some "out of range")
           if let some w := why then
             within s!".composites[{i}].linkedCompatible"
               (fail s!"entry {j} is not a compatible definition of the composite's kind and tag: {w}")

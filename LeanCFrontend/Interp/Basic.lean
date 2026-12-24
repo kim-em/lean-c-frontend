@@ -277,6 +277,10 @@ structure Ctx where
   `typeKey`), and the name of each such tag. -/
   ptrTags : Std.HashMap String UInt8 := {}
   ptrTagNames : Std.HashMap UInt8 String := {}
+  /-- A pointer type of each such tag (the first met of its key), for the
+  tags that a linked program's related composites make compatible
+  (`linkedKeyCompat`). -/
+  ptrTagTypes : Std.HashMap UInt8 CType := {}
   /-- Whether the program can observe the floating-point environment: it
   declares one of the `<fenv.h>` functions, or has an operation in the
   scope of `#pragma STDC FENV_ACCESS ON` (`docs/INTERP.md`, *The
@@ -444,30 +448,10 @@ partial def alignOf : CType → Nat
 
 end Types
 
-/-- The entries a complete entry of a linked program is compatible with as
-another unit's definition (`Composite.linkedCompatible`, which linking
-lists on both entries of a pair), when they are compatible with each other
-too, each pair of them: then the entry, those and itself are compatible
-with each other, and with no other entry (`typeKey`). None when it is
-compatible with two entries that are not compatible with each other
-(`Composite.linkedCompatible`: compatibility across units is not
-transitive), so that no key may stand for its pointer types. -/
-def linkedClique? (p : Program) (id : Nat) : Option (Array Nat) :=
-  match p.composites[id]? with
-  | none => some #[id]
-  | some c =>
-    let r := c.linkedCompatible
-    if r.isEmpty then some #[id]
-    else if r.all fun y => r.all fun z => y == z || p.linkedTagCompat y z then
-      some ((r.push id).qsort (· < ·))
-    else none
-
 /-- A key identifying a type up to qualifiers, array lengths and function
-parameters: object pointer types with different keys are not compatible.
-A complete composite of a linked program is keyed by itself and the
-entries compatible with it (`linkedClique?`), so that the pointer types of
-two compatible definitions of separate units have one key, and those of
-two definitions compatible with the same ones only. -/
+parameters: object pointer types with different keys are not compatible,
+unless they are derived from composites of a linked program that it
+relates (`linkedKeyCompat`). -/
 partial def typeKey (p : Program) : CType → String
   | .void => "void"
   | .int k => IntKind.macroSpelling k
@@ -479,12 +463,24 @@ partial def typeKey (p : Program) : CType → String
   | .array e _ => s!"{typeKey p e.ty} []"
   | .function _ => "function"
   | .composite id => match p.composites[id]? with
-    | some c =>
-      let ids := ",".intercalate (((linkedClique? p id).getD #[id]).toList.map toString)
-      s!"{if c.isUnion then "union" else "struct"} {c.tag.getD "<anonymous>"} #{ids}"
+    | some c => s!"{if c.isUnion then "union" else "struct"} {c.tag.getD "<anonymous>"} #{id}"
     | none => s!"composite #{id}"
   | .nullptr => "nullptr_t"
   | .atomic b _ _ => s!"_Atomic({typeKey p b})"
+
+/-- Whether two types whose keys differ (`typeKey`) are compatible all the
+same, as far as the keys tell: of the same shape, up to what the keys
+leave out, with two composites one entry or related by the linked program
+(`Program.linkedTagCompat`: definitions of separate units compatible
+though not the same type, which a key cannot tell from others, since
+compatibility across units is not transitive). Never for the types of one
+translation unit, whose keys differ. -/
+partial def linkedKeyCompat (p : Program) : CType → CType → Bool
+  | .pointer a, .pointer b => linkedKeyCompat p a.ty b.ty
+  | .array a _, .array b _ => linkedKeyCompat p a.ty b.ty
+  | .atomic a _ _, .atomic b _ _ => linkedKeyCompat p a b
+  | .composite i, .composite j => i == j || p.linkedTagCompat i j
+  | a, b => typeKey p a == typeKey p b
 
 /-- The pointer types of a program, each with its own effective-type tag
 (from `Tag.firstPtr`; `Tag.ptr` is shared by the rest). -/
@@ -503,16 +499,13 @@ def allows (obj acc : UInt8) : Bool := agree obj acc || partOf obj == acc && obj
 end Tag
 
 /-- Whether a type is, or is derived (by pointers, arrays and `_Atomic`)
-from, a linked program's entry compatible with entries that are not
-compatible with each other: an entry of forward declarations compatible
-with several completions of its tag (`Composite.linkedForward`), or a
-complete entry compatible with two definitions of other units that are not
-(`Composite.linkedCompatible`, `linkedClique?`). -/
+from, a linked program's entry of forward declarations compatible with
+several completions of its tag (`Composite.linkedForward`). -/
 partial def reachesLinkedForward (p : Program) : CType → Bool
   | .pointer q => reachesLinkedForward p q.ty
   | .array e _ => reachesLinkedForward p e.ty
   | .atomic b _ _ => reachesLinkedForward p b
-  | .composite id => (p.composites[id]?).any (!·.linkedForward.isEmpty) || (linkedClique? p id).isNone
+  | .composite id => (p.composites[id]?).any (!·.linkedForward.isEmpty)
   | _ => false
 
 /-- The effective-type tag of a scalar type. A complex object's bytes have
@@ -529,8 +522,7 @@ def scalarTag (p : Program) (pt : PtrTags) : CType → UInt8
   | .complex _ => Tag.complex64
   | .nullptr => Tag.ptr
   -- A pointer type derived from an entry compatible with several
-  -- completions, or with several definitions that are not compatible with
-  -- each other (`reachesLinkedForward`), is compatible with the pointer
+  -- completions (`reachesLinkedForward`) is compatible with the pointer
   -- types derived from each, which are not with each other: the generic
   -- tag, which agrees with every pointer tag (C11 6.5p7, 6.2.7p1).
   | ty@(.pointer _) => if reachesLinkedForward p ty then Tag.ptr else (pt[typeKey p ty]?).getD Tag.ptr
