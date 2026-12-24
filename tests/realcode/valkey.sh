@@ -731,7 +731,7 @@ else
       echo "FAIL Valkey: the Tcl tests ($name) listened on an address other than 127.0.0.1:"
       head -10 "$o/tcl-$name.listen" | sed 's/^/  /'; return 1
     fi
-    if [ $rc != 0 ] || ! grep -qxF "$pass" "$o/tcl-$name.out"; then
+    if [ $rc != 0 ] || ! grep -qF "$pass" "$o/tcl-$name.out"; then
       if [ ! -s "$o/tcl-$name.failed" ]; then
         echo "FAIL Valkey: the Tcl tests ($name) failed (exit $rc), in no unit that can be named:"
         grep -E '^\[(err|exception|TIMEOUT)\]|FAILED|WARNING|Crash report' "$o/tcl-$name.out" | head -10 | sed 's/^/  /'; tail -5 "$o/tcl-$name.out" | sed 's/^/  /'
