@@ -844,7 +844,10 @@ def keepAttrArgsFailing (xs : Array (String × Nat × ElabM AExpr)) :
       modify fun s => { s with declaredTypesAll := s0.declaredTypesAll }
       throw e
   modify fun s =>
-    { s with extUses := s0.extUses, addrTaken := s0.addrTaken, protoParams := s0.protoParams,
+    { s with extUses := s0.extUses, addrTaken := s0.addrTaken,
+             -- (With the records of the prototypes' parameters that bounds
+             -- kept in the arguments refer to, #546.)
+             protoParams := ProtoParams.keepUsed s0.protoParams s.protoParams,
              declaredTypesAll := s0.declaredTypesAll,
              globals := s0.globals, functions := s0.functions, redeclarations := s0.redeclarations,
              fn := match s.fn, c1? with
@@ -1748,21 +1751,6 @@ inductive DirectPre where
 /-- The pointers' attributes of a declarator, and what its direct
 declarator gives (`DirectPre`). -/
 abbrev DeclaratorPre := Array AttrInfo × DirectPre
-
-/-- The parameters in scope in the prototypes being typed, as a
-prototype's bound refers to them (`TypedSource.WrittenPart.prototypeBound`,
-#508): those of the innermost prototype scope, in order, then those of each
-prototype scope around it, by their names and adjusted types. -/
-def prototypeBindings (s : State) : Array (String × QualType) := Id.run do
-  let mut out := #[]
-  let mut d := s.scopes.size - 1
-  while d > 0 do
-    let some sc := s.scopes[d]? | break
-    if sc.kind != .prototype then break
-    for n in sc.ordinaryNames do
-      if let some (.local u t) := s.ordinary.findAt? d n then out := out.push (u, t)
-    d := d - 1
-  return out
 
 /-- The type `t` with the alignment `al` of an `aligned` attribute at the
 start of a parenthesised declarator that does not hold just a name (#543):
@@ -3087,7 +3075,17 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
   | .prototype params variadic =>
     -- The parameters whose addresses later declarators take
     -- (`ProtoParams`).
-    modify fun s => { s with protoParams := {} :: s.protoParams }
+    -- The record of its parameters, for the bounds as written that refer
+    -- to them (`ProtoParams`, `TypedSource.WrittenPart.prototypeParams`):
+    -- the span of its parameter declarations, and the prototype it is in,
+    -- if any, with how many of that one's parameters are in scope.
+    let pspan : TypedSource.Span := match (params[0]? : Option Syntax.ParamDecl), params.back? with
+      | some (.mk l0 ..), some (.mk l1 ..) => .ofPair l0.first l1.last
+      | _, _ => {}
+    let st ← get
+    let outer := if (st.scopes.back?.map (·.kind)) == some .prototype then
+      st.protoParams.head?.map fun pp => (pp.span, pp.locals.size) else none
+    set { st with protoParams := { span := pspan, outer } :: st.protoParams }
     let popProto : ElabM ProtoParams := do
       let s ← get
       set { s with protoParams := s.protoParams.tail }
@@ -3130,8 +3128,14 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
         -- keeping and then dropping them would be quadratic in the number
         -- of parameters, #539.)
         if !bounds.isEmpty && !own then
-          let params := prototypeBindings (← get)
-          for (b, x, _) in bounds do keepWritten (.prototypeBound b x params)
+          -- (Each refers to the record of the prototype's parameters,
+          -- kept once when it ends, by its span, and to those declared so
+          -- far, by their number: listing them at each bound was quadratic
+          -- in the number of parameters, #546.)
+          let (sc, k) ← modifyGet fun st => match st.protoParams with
+            | pp :: rest => ((pp.span, pp.locals.size), { st with protoParams := { pp with used := true } :: rest })
+            | [] => (({}, 0), st)
+          for (b, x, _) in bounds do keepWritten (.prototypeBound b x sc k)
         -- The GNU attributes after the declarator, with the parameter's
         -- others, as after a K&R parameter's declarator.
         let ta ← processAttrs H .param attrs { s.attrs.merge d.attrs with modes := #[] }
@@ -3186,7 +3190,7 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
           if let some (msg, _) := ta.deprecated then noteDeclaration nm p (some msg)
           modify fun st => { st with protoParams := match st.protoParams with
             | pp :: rest =>
-              { pp with declared := pp.declared.insert nm,
+              { pp with declared := pp.declared.insert nm, locals := pp.locals.push (nm, adj),
                         registers := if s.storage == some .register then pp.registers.insert nm
                                      else pp.registers.erase nm } :: rest
             | [] => [] }
@@ -3226,6 +3230,15 @@ partial def funParams (H : Hooks) (ret : QualType) (ps : Params) (pos : SrcPos) 
       modify fun st => { st with paramScopeDeps := deps }
       return (ft, infos, none, (ords, tags))) fun e => do let _ ← popProto; throw e
     let pp ← popProto
+    -- The record of its parameters, when a bound as written refers to it
+    -- (or to a prototype in it), and then the prototype around it is
+    -- referred to too (`TypedSource.WrittenPart.prototypeParams`, #546).
+    if pp.used then
+      keepWritten (.prototypeParams pp.span pp.locals pp.outer)
+      if pp.outer.isSome then
+        modify fun st => { st with protoParams := match st.protoParams with
+          | o :: rest => { o with used := true } :: rest
+          | [] => [] }
     let (ft, infos, kr, binds) := r
     return (ft, infos.map fun i => { i with addrTaken := i.name.any pp.addrTaken.contains }, kr, binds)
 

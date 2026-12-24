@@ -388,12 +388,34 @@ def builtinSpelling (opts : Options) (n : String) : Bool :=
 being elaborated, for `LocalVar.notRegisterable`: the names of those
 declared so far, which a later parameter's declarator may refer to (by
 their C names, `Elab/Types.lean`, `funParams`), those declared `register`,
-and those whose address the declarators take. -/
+and those whose address the declarators take. And, for the bounds as
+written that typing keeps (`TypedSource.WrittenPart.prototypeBound`), the
+prototype's record of its parameters (`TypedSource.WrittenPart.prototypeParams`):
+the span of its parameter declarations (`span`), the parameters bound so
+far (`locals`, by name and adjusted type), the prototype it is in and how
+many of that one's parameters are in scope (`outer`), and whether a bound
+kept refers to it (`used`), so that it is kept when the prototype ends
+(#546). -/
 structure ProtoParams where
   declared : Std.HashSet String := {}
   registers : Std.HashSet String := {}
   addrTaken : Std.HashSet String := {}
+  span : TypedSource.Span := {}
+  locals : Array (String × QualType) := #[]
+  outer : Option (TypedSource.Span × Nat) := none
+  used : Bool := false
   deriving Inhabited
+
+/-- The prototypes being elaborated `old`, as a rollback restores them,
+with the record of the innermost one's parameters marked used if it is in
+`new` (`ProtoParams.used`): a bound kept since refers to it. (Only the
+innermost can be marked by code typed within it, which opens and closes
+its own prototypes: a prototype is marked by its own bounds and when one
+inside it ends. So the others are reused as they are, in constant time:
+the Codex review of #546.) -/
+def ProtoParams.keepUsed : List ProtoParams → List ProtoParams → List ProtoParams
+  | o :: os, n :: _ => if n.used && !o.used then { o with used := true } :: os else o :: os
+  | os, _ => os
 
 /-- A declaration's provenance (`Ast.DeclProvenance`) from the token of its
 identifier, given the digests of the physical files computed so far, by

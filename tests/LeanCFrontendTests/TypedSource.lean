@@ -2362,18 +2362,75 @@ def foldedTraversal : TestCase :=
         else if evals != 1 then some s!"the evaluation traversal saw {evals}"
         else none }
 
+/-- The names of the parameters in scope at a prototype bound `fs` (#508,
+#546): the first `count` of those of the record of its prototype's
+parameters (`prototypeParams`) whose span is its `scope`, then those its
+`outer` gives, following each record (none when one is missing). -/
+def boundParamNames (j : Json) (fs : Array (String × Json)) : Option (Array String) :=
+  let recs := ofKind' j "prototypeParams"
+  let nat (v : Option Json) : Option Nat := (v.bind (·.int?)).bind fun i => if i < 0 then none else some i.toNat
+  let rec go (fuel : Nat) (sc : Option Json) (k : Nat) (acc : Array String) : Option (Array String) :=
+    match fuel with
+    | 0 => none
+    | fuel + 1 => do
+      let r ← recs.find? fun r => field r "span" == sc
+      let ps ← match field r "params" with | some (.arr ps) => some ps | _ => none
+      let names := (ps.extract 0 k).filterMap fun p => match p with
+        | .obj o => match field o "name" with | some (.str n) => some n | _ => none
+        | _ => none
+      if names.size != k then none else
+      match field r "outer" with
+      | some (.obj o) => go fuel (field o "scope") (← nat (field o "count")) (acc ++ names)
+      | _ => some (acc ++ names)
+  go 64 (field fs "scope") ((nat (field fs "count")).getD 0) #[]
+
+/-- The typed decoder refuses a prototype bound or prototype whose
+reference has no target: a count past the record's parameters, an outer
+prototype that does not enclose it (here its own), and two records of one
+span that differ (#546, its Codex review). -/
+def prototypeRefsRefused : TestCase :=
+  { name := "#546: the typed decoder refuses dangling prototype references",
+    run := pure <| match typeSource env "void h(int n, void (*f)(int m, int b[n + m]));\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let j := TypedSource.JsonCodec.encodeString t.program
+        let dec (s : String) := (TypedSource.JsonCodec.decodeString s).toOption.isSome
+        -- (The spans of `h`'s and `f`'s parameter declarations.)
+        let h := "[3,22]"
+        let f := "[12,21]"
+        let outer := s!"\"outer\":\{\"scope\":{h},\"count\":1}"
+        let bound := s!"\"scope\":{f},\"count\":1}"
+        let hRec := s!"\"kind\":\"prototypeParams\",\"span\":{h}"
+        if !dec j then some "the encoding does not decode"
+        else if (j.splitOn outer).length != 2 || (j.splitOn bound).length != 2 then some s!"unexpected encoding {j}"
+        else if dec (j.replace bound s!"\"scope\":{f},\"count\":3}") then some "a count past the parameters decodes"
+        else if dec (j.replace outer s!"\"outer\":\{\"scope\":{f},\"count\":1}") then some "a prototype its own outer decodes"
+        else if dec (j.replace hRec s!"\"kind\":\"prototypeParams\",\"span\":{f}") then
+          some "two different records of one span decode"
+        else none }
+
 /-- Each prototype bound's parameters in scope, by name (#508, the Codex
 review): its prototype's earlier ones, then those of the prototypes
 around it; a block-scope prototype's own `n`, not the function's. -/
 def prototypeParams : TestCase := keptLowered "#508: a prototype bound has the parameters in scope"
     ("void h(int n, void (*f)(int m, int b[n + m]));\n" ++
      "int k(int n) { void q(int n, int c[n]); return n; }\n") fun j =>
-  let names := (ofKind' j "prototypeBound").map fun fs => match field fs "params" with
-    | some (.arr ps) => ps.filterMap fun p => match p with
-      | .obj o => match field o "name" with | some (.str n) => some n | _ => none
-      | _ => none
-    | _ => #[]
-  if names != #[#["n"], #["m", "n"]] then some s!"parameters {names}" else none
+  let names := (ofKind' j "prototypeBound").map (boundParamNames j)
+  if names != #[some #["n"], some #["m", "n"]] then some s!"parameters {names}" else none
+
+/-- A definition's callback parameters' bounds (`void (*p)(int[n])`) have
+the definition's earlier parameters in scope, listed once, in the record
+of its parameters, not once per bound (#546): its record, and one for each
+callback's prototype, with no parameters. -/
+def callbackBoundParams : TestCase := keptLowered "#546: callback bounds share the parameters' record"
+    "void d(int n, void (*p0)(int[n]), void (*p1)(int[n * 2])) {}\n" fun j =>
+  let names := (ofKind' j "prototypeBound").map (boundParamNames j)
+  let sizes := (ofKind' j "prototypeParams").map fun r => match field r "params" with
+    | some (.arr ps) => ps.size
+    | _ => 0
+  if names != #[some #["n"], some #["n", "p0"]] then some s!"parameters {names}"
+  else if sizes.qsort (· < ·) != #[0, 0, 3] then some s!"records of {sizes} parameters"
+  else none
 
 /-- The operators around a `malloc` deallocator's name are kept (#508,
 the Codex review). -/
@@ -3648,7 +3705,7 @@ def suites : List (String × List TestCase) :=
       writtenInits, writtenStatic, writtenFlex, writtenBraces, flexReplay, resolveOrder, erasedVMMarker,
       constExprRepro, constExprSites, constExprRefs, constexprSpan, unevaluatedBoundsRepro,
       unevaluatedBoundsCast, stringInitsWritten, keptNotDecisive, stringInitTraversal,
-      prototypeBounds, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
+      prototypeBounds, callbackBoundParams, prototypeRefsRefused, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
       typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview] ++ bitsBuiltins)]

@@ -7328,12 +7328,27 @@ constructors, with the same fields and meaning, and in addition:
   that is not a definition's (`void g(int n, int a[n++]);`, the
   parameter types of a function pointer's, in a declarator or a type
   name, `sizeof (void (*)(int, int[n++]))`), typed and not evaluated, with
-  its hidden bound's name and `params`, the parameters in scope there,
-  which its `local` references name (those before it in its prototype,
-  then those of each prototype around it, innermost first, each by name
-  and adjusted type: in `int k(int n) { void q(int n, int c[n]); }`,
-  `q`'s `n`; a definition's own parameters' bounds are in its
-  parameters); `attrExpr attr index e value`, an expression argument
+  its hidden bound's name and the parameters in scope there, which its
+  `local` references name (those before it in its prototype, then those
+  of each prototype around it, innermost first, each by name and
+  adjusted type: in `int k(int n) { void q(int n, int c[n]); }`, `q`'s
+  `n`; a definition's own parameters' bounds are in its parameters), by
+  reference, `scope count`: the first `count` parameters of the
+  `prototypeParams span params outer` part of the same `writtenParts`
+  whose `span` is `scope`, then those its `outer` gives. That part, kept
+  once for each prototype a bound is in (or that is around one), lists the
+  prototype's parameters (`params`, those its declarations name, in order,
+  by name and adjusted type), its `span` that of its parameter
+  declarations (from the first's first token to the last's last), and
+  `outer`, for a prototype in a parameter declaration of another
+  prototype, the other's span and how many of its parameters are in scope
+  there (in `void h(int n, void (*f)(int m, int b[n + m]));`, `f`'s part
+  has `m` and `b`, and `outer` `h`'s span and 1). Listing them once per
+  prototype keeps the tree linear in the source: a definition with n
+  callback parameters `void (*p)(int[n])` listed Θ(n²) at its bounds
+  (#546; the decoder refuses a `scope` or `outer` no such part has, an
+  `outer` whose span does not strictly enclose the part's, and two
+  different such parts of one span); `attrExpr attr index e value`, an expression argument
   of an attribute (`alloc_size`, `alloc_align`, the index of `malloc`,
   and `assume`'s, wherever it is written, #520, and GNU `fallthrough`'s,
   #544: *Attributes*), typed, not evaluated, with its value when it is an
@@ -7975,8 +7990,10 @@ which `tests/json/run.sh` checks is up to date):
   `caseLow` or `caseHigh`), then `e`, the expression, and `value`, an
   integer; the decoder refuses an `enum` that names no enumeration;
 - `writtenParts`, after `constExprs`, when not empty: an array of
-  objects, each with `kind` `prototypeBound` (with `bound`, `size` and
-  `params`, each with `name` and `type`), `attrExpr` (with `attribute`,
+  objects, each with `kind` `prototypeBound` (with `bound`, `size`,
+  `scope`, a span, and `count`), `prototypeParams` (with `span`, `params`,
+  each with `name` and `type`, and `outer`, `null` or with `scope`, a
+  span, and `count`), `attrExpr` (with `attribute`,
   `index`, `e` and `value`, an integer or `null`) or `attrName` (with
   `attribute`, `index`, `name`, `wrappers`, each with `kind`, `paren`,
   `addrOf` or `deref`, and `span`, `loc` and `span`), `star` (with `loc`

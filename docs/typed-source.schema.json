@@ -10999,7 +10999,7 @@
       ]
     },
     "writtenPart": {
-      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there, innermost prototype first, by name and type), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a variable length array declarator, the id or name of its bound (null for [*]), its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, the message of _Static_assert, owner _Static_assert and index 1, or a declarator's assembler name, owner asm and index 0), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's), of the operand of sizeof, _Alignof or typeof (at the type name's span), or of the specifiers of a declaration that declares nothing (at the declaration's span); or the parentheses around a compound literal taken as its object's initialiser list, an attribute's string argument or a declarator; or the type of one declaration of an object or function as written, when it has a typedef name below the outermost ones its spelling records (declaredType); or a parameter declaration as written, its identifier (null for none), its type before the adjustment, its type after it with its qualifiers, and whether its outermost array declarator has static (param).",
+      "description": "TypedSource.WrittenPart: a part of a declaration or type name as written, typed and not evaluated, that the AST does not hold: a bound of a parameter of a prototype that is not a definition's (its name and size expression, and the parameters in scope there: the first count of those of the record of its prototype's parameters whose span is its scope, then those of that record's outer prototype), or the record of a prototype's parameters (the span of its parameter declarations, its parameters, by name and type, and, for a prototype in a parameter declaration of another, the other's span and how many of its parameters are in scope there, or null), or an argument of an attribute (its name and the argument's index), an expression, with its value when it is an integer constant (null otherwise), or an identifier, with the operators around it (outermost first), its position and span; the * of a [*] declarator, its position and span; a variable length array declarator, the id or name of its bound (null for [*]), its position and span; a typeof (type-name) or typeof_unqual (type-name) specifier, its operand's type as written, position and span; or a string literal typing reads as text (an attribute's argument, the message of _Static_assert, owner _Static_assert and index 1, or a declarator's assembler name, owner asm and index 0), its text, position and span; or a size expression the tree holds nowhere else, with its bound's name (in the type name of a compound literal taken as its object's initialiser list, which nothing evaluates, or one that reads a bound); or the assignment as written that sets a hidden bound from a __vla_bound object of the --emit=c output; or the type name as written of an expression whose node does not hold it (va_arg's), of the operand of sizeof, _Alignof or typeof (at the type name's span), or of the specifiers of a declaration that declares nothing (at the declaration's span); or the parentheses around a compound literal taken as its object's initialiser list, an attribute's string argument or a declarator; or the type of one declaration of an object or function as written, when it has a typedef name below the outermost ones its spelling records (declaredType); or a parameter declaration as written, its identifier (null for none), its type before the adjustment, its type after it with its qualifiers, and whether its outermost array declarator has static (param).",
       "oneOf": [
         {
           "type": "object",
@@ -11012,6 +11012,31 @@
             },
             "size": {
               "$ref": "#/$defs/expr"
+            },
+            "scope": {
+              "$ref": "#/$defs/span"
+            },
+            "count": {
+              "$ref": "#/$defs/nat"
+            }
+          },
+          "required": [
+            "kind",
+            "bound",
+            "size",
+            "scope",
+            "count"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "prototypeParams"
+            },
+            "span": {
+              "$ref": "#/$defs/span"
             },
             "params": {
               "type": "array",
@@ -11031,13 +11056,36 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "outer": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "scope": {
+                      "$ref": "#/$defs/span"
+                    },
+                    "count": {
+                      "$ref": "#/$defs/nat"
+                    }
+                  },
+                  "required": [
+                    "scope",
+                    "count"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
             }
           },
           "required": [
             "kind",
-            "bound",
-            "size",
-            "params"
+            "span",
+            "params",
+            "outer"
           ],
           "additionalProperties": false
         },

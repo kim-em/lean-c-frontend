@@ -1149,24 +1149,24 @@ theorem drop_toList_ge {α} (xs : Array α) {i : Nat} (h : ¬ i < xs.size) : xs.
 
 set_option linter.unusedSimpArgs false in
 theorem typedWritesA_eq (t : Target) (p : Program) :
-    (∀ T pos x, typedWritesA t p T pos x = typedWrites t p T pos x) ∧
-    (∀ base ms xs i acc, structWritesA t p base ms xs i acc =
+    (∀ T pos x, typedWritesA t p (weakUndefined p) T pos x = typedWrites t p T pos x) ∧
+    (∀ base ms xs i acc, structWritesA t p (weakUndefined p) base ms xs i acc =
       structWrites t p base acc (ms.toList.drop i) (xs.toList.drop i)) ∧
-    (∀ el sz xs i pos acc, arrayWritesA t p el sz xs i pos acc =
+    (∀ el sz xs i pos acc, arrayWritesA t p (weakUndefined p) el sz xs i pos acc =
       arrayWrites t p el sz pos acc (xs.toList.drop i)) := by
-  apply typedWritesA.mutual_induct t p
-      (fun T pos x => typedWritesA t p T pos x = typedWrites t p T pos x)
-      (fun base ms xs i acc => structWritesA t p base ms xs i acc =
+  apply typedWritesA.mutual_induct t p (weakUndefined p)
+      (fun T pos x => typedWritesA t p (weakUndefined p) T pos x = typedWrites t p T pos x)
+      (fun base ms xs i acc => structWritesA t p (weakUndefined p) base ms xs i acc =
         structWrites t p base acc (ms.toList.drop i) (xs.toList.drop i))
-      (fun el sz xs i pos acc => arrayWritesA t p el sz xs i pos acc =
+      (fun el sz xs i pos acc => arrayWritesA t p (weakUndefined p) el sz xs i pos acc =
         arrayWrites t p el sz pos acc (xs.toList.drop i))
   all_goals intros
   all_goals first
-    | (rw [typedWritesA]; simp_all [typedWrites_array, typedWrites_struct, typedWrites]; done)
-    | (rw [typedWritesA, typedWrites_struct]; simp_all; done)
-    | (rw [typedWritesA, typedWrites]; simp_all; done)
+    | (rw [typedWritesA]; simp_all [typedWrites_array, typedWrites_struct, typedWrites, scalarWritesW_weakUndefined, bitFieldInitW_weakUndefined]; done)
+    | (rw [typedWritesA, typedWrites_struct]; simp_all [scalarWritesW_weakUndefined, bitFieldInitW_weakUndefined]; done)
+    | (rw [typedWritesA, typedWrites]; simp_all [scalarWritesW_weakUndefined, bitFieldInitW_weakUndefined]; done)
     | (rename_i T _ _ hT; rw [typedWritesA]; cases T <;>
-        (try rename_i q l; try cases l) <;> simp_all [typedWrites_array, typedWrites_struct, typedWrites]; done)
+        (try rename_i q l; try cases l) <;> simp_all [typedWrites_array, typedWrites_struct, typedWrites, scalarWritesW_weakUndefined, bitFieldInitW_weakUndefined]; done)
     | skip
   case case12 hT _ hC h =>
     rw [typedWritesA, typedWrites_struct]; simp only [hT, hC]; rw [ite_neg' h, ite_neg' h]
@@ -1177,13 +1177,13 @@ theorem typedWritesA_eq (t : Target) (p : Program) :
     rw [structWritesA, dite_pos' h, drop_toList_lt xs h, drop_toList_lt ms hi, hm']
     simp only [hm, structWrites]
     subst w
-    cases hb : m.bitField <;> simp_all
+    cases hb : m.bitField <;> simp_all [bitFieldInitW_weakUndefined]
   case case22 base ms xs i acc h m hm w hw ih1 =>
     obtain ⟨hi, hm'⟩ := Array.getElem?_eq_some_iff.1 hm
     rw [structWritesA, dite_pos' h, drop_toList_lt xs h, drop_toList_lt ms hi, hm']
     simp only [hm, structWrites]
     subst w
-    cases hb : m.bitField <;> simp_all
+    cases hb : m.bitField <;> simp_all [bitFieldInitW_weakUndefined]
   case case23 base ms xs i acc h hm =>
     rw [structWritesA, dite_pos' h, drop_toList_lt xs h, hm, drop_toList_ge ms (by simpa using hm)]
     simp [structWrites]
@@ -1201,8 +1201,14 @@ theorem typedWritesA_eq (t : Target) (p : Program) :
   case case28 el sz xs i pos acc h =>
     rw [arrayWritesA, dite_neg' h, drop_toList_ge xs h, arrayWrites]
 
+theorem typedContentsW_eq (t : Target) (p : Program) :
+    typedContentsW t p (weakUndefined p) = typedContents t p := by
+  funext T x
+  rw [typedContentsW, typedContents, (typedWritesA_eq t p).1]
+  rfl
+
 theorem wholeOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
-    (h4 : wholeOK t p T gi = true) :
+    (h4 : wholeOK t p (weakUndefined p) T gi = true) :
     (typedContents t p T.ty gi.typed).isSome ∧
       typedContents t p T.ty gi.typed = flatContents gi.flat.toList := by
   unfold wholeOK at h4
@@ -1229,6 +1235,7 @@ theorem wholeOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit
           eqNZ_sound _ _ h4]
         simp
       · unfold initContentsSlow at h4
+        rw [typedContentsW_eq] at h4
         split at h4
         · next c hc =>
           simp only [decide_eq_true_eq] at h4
@@ -1328,7 +1335,7 @@ theorem nzCells_append (A B : List Write) : nzCells (A ++ B) = nzCells A ++ nzCe
   simp [nzCells]
 
 theorem typedWritesA_zero (t : Target) (p : Program) (T : CType) (pos : Nat) :
-    typedWritesA t p T pos .zero = some [] := by rw [typedWritesA]
+    typedWritesA t p (weakUndefined p) T pos .zero = some [] := by rw [typedWritesA]
 
 theorem isZeroInit_eq {x : StaticInit} (h : isZeroInit x = true) : x = .zero := by
   cases x <;> simp_all [isZeroInit]
@@ -1337,7 +1344,7 @@ theorem isZeroInit_eq {x : StaticInit} (h : isZeroInit x = true) : x = .zero := 
 and the remaining items' writes (`Hr`), rearranged into strictly ascending
 lists `G` and `H` above the current element, with the same nonzero cells. -/
 theorem chunksAgree_sound (t : Target) (p : Program) (el : CType) (sz : Nat) (xs : Array StaticInit) :
-    ∀ (i z : Nat) (F : List DataItem), chunksAgree t p el sz xs i z F = true →
+    ∀ (i z : Nat) (F : List DataItem), chunksAgree t p (weakUndefined p) el sz xs i z F = true →
     ∃ Wr Hr G H : List Write,
       (∀ acc, arrayWrites t p el sz (i * sz) acc (xs.toList.drop i) = some (Wr ++ acc)) ∧
       (∀ acc, flatWrites (i * sz + z) acc F = Hr ++ acc) ∧
@@ -1420,7 +1427,7 @@ theorem chunksAgree_sound (t : Target) (p : Program) (el : CType) (sz : Nat) (xs
 termination_by i => xs.size - i
 
 theorem chunkedOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
-    (h : chunkedOK t p T gi = true) :
+    (h : chunkedOK t p (weakUndefined p) T gi = true) :
     (typedContents t p T.ty gi.typed).isSome ∧
       typedContents t p T.ty gi.typed = flatContents gi.flat.toList := by
   unfold chunkedOK at h
@@ -1455,7 +1462,7 @@ theorem chunkedOK_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalIn
   · simp at h
 
 theorem initAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
-    (h : initAgreesB t p T gi = true) : InitAgrees t p T gi := by
+    (h : initAgreesB t p (weakUndefined p) T gi = true) : InitAgrees t p T gi := by
   unfold initAgreesB at h
   simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
@@ -1482,7 +1489,7 @@ theorem contentsEqB_sound {W : List Write} {F : List DataItem} (h : contentsEqB 
     · simp at h
 
 theorem flexInitAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
-    (h : flexInitAgreesB t p T gi = true) : FlexInitAgrees t p T gi := by
+    (h : flexInitAgreesB t p (weakUndefined p) T gi = true) : FlexInitAgrees t p T gi := by
   unfold flexInitAgreesB at h
   unfold FlexInitAgrees
   split at h
@@ -1508,7 +1515,7 @@ theorem flexInitAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : Gl
   · simp at h
 
 theorem globalInitAgreesB_sound {t : Target} {p : Program} {T : QualType} {gi : GlobalInit}
-    (h : globalInitAgreesB t p T gi = true) : GlobalInitAgrees t p T gi := by
+    (h : globalInitAgreesB t p (weakUndefined p) T gi = true) : GlobalInitAgrees t p T gi := by
   unfold globalInitAgreesB at h
   unfold GlobalInitAgrees
   by_cases h0 : gi.flexCount = 0
@@ -1607,14 +1614,26 @@ theorem addrOK_sound {p : Program} {it : DataItem} (h : addrOK (threadLocalSymbo
     addrNotThreadLocal p it := by
   cases it <;> simp_all [addrOK, addrNotThreadLocal]
 
+theorem weakUndefinedSymbols_contains (p : Program) (s : String) :
+    (weakUndefinedSymbols p).contains s = weakUndefined p s := by
+  have : weakUndefinedSymbols p = weakUndefinedList p := by
+    simp [weakUndefinedSymbols, weakUndefinedList, Array.toList_map]
+  rw [this, weakUndefinedList_contains]
+
+/-- The set of the undefined weak symbols `checkWellTyped` builds asks
+`weakUndefined`. -/
+theorem weakSet_contains (p : Program) :
+    (KSet.ofList (weakUndefinedSymbols p)).contains = weakUndefined p := by
+  funext s; rw [KSet.contains_ofList, weakUndefinedSymbols_contains]
+
 theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.env.target C.env.prog)
     {tys : TypeMemo.Cache (tyDag C.env.target C.env.prog)} {vms : TypeMemo.Cache TypeMemo.vmDag}
     (g : GlobalVar)
     (h : checkGlobal C (threadLocalSymbols C.env.prog) (.ofList (threadLocalSymbols C.env.prog))
       (.ofList (weakUndefinedSymbols C.env.prog)) tys vms g = .ok ()) :
     GlobalWT C.env.target C.env.prog g := by
-  simp only [checkGlobal, (checkInitW_eq _ _).1, map_const_bind, tyOKQ_eq, isVMTyQ_eq, bind_ok,
-    req_ok, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+  simp only [checkGlobal, weakSet_contains, scalarAddrsOKW_eq, (checkInitW_eq _ _).1, map_const_bind,
+    tyOKQ_eq, isVMTyQ_eq, bind_ok, req_ok, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
   obtain ⟨h1, h2, h3, h5, hc, hnc, hvm, h4⟩ := h
   refine ⟨h1, fun hs => ?_, fun hd => ?_, fun gi hgi => ?_,
     fun gi hgi => ?_, fun gi hgi => ?_, fun hs => ?_, fun hs => ?_, fun hs => ?_,
@@ -1641,7 +1660,8 @@ theorem checkGlobal_sound {C : Ctx} (hC : C.Valid) (hE : C.env = Env.global C.en
     intro e he
     rcases (allScalars_sound _).1 _ h4.2.2.2 [] e he with he | he
     · simp at he
-    · simpa only [hs] using he
+    · simpa only [hs, show (weakUndefinedSymbols C.env.prog).contains = weakUndefined C.env.prog from
+        funext (weakUndefinedSymbols_contains _)] using he
   · rcases h5 with h5 | h5
     · simp [h5] at hs
     · exact h5

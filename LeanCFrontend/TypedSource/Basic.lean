@@ -1173,13 +1173,29 @@ inductive WrittenPart where
   not evaluated (a prototype's bounds are `[*]`, C11 6.7.6.2p5,
   6.7.6.3p12), with the name of its hidden bound (an empty one for the
   operand of a `typeof` of variably modified type, as
-  `ExprNode.typesCompatible`'s), and `params`, the parameters in scope
-  where it is written, which its `local` references name: those declared
-  before it in its prototype (in order), then those of each prototype
-  around it, innermost first (`void h(int n, void (*f)(int m, int b[n +
-  m]));` has `m`, then `n`), each by its name and its type as adjusted
-  (C11 6.7.6.3p7). -/
-  | prototypeBound (bound : String) (size : Expr) (params : Array (String × QualType))
+  `ExprNode.typesCompatible`'s), and the parameters in scope where it is
+  written, which its `local` references name: the first `count` of the
+  parameters of its prototype, those declared before it, of the
+  `prototypeParams` part of the same written parts whose span is `scope`,
+  then those that part's `outer` gives (`void h(int n, void (*f)(int m,
+  int b[n + m]));` has `m`, then `n`). The parameters are listed once per
+  prototype, not once per bound: a definition with n parameters `void
+  (*p)(int[n])` listed Θ(n²) of them (#546). -/
+  | prototypeBound (bound : String) (size : Expr) (scope : Span) (count : Nat)
+  /-- The parameters of a prototype that a `prototypeBound` part of the
+  same written parts is in, or that is around such a prototype
+  (`prototypeBound`'s `scope`), with the span `span` of its parameter
+  declarations (from the first one's first token to the last one's last):
+  `params`, those its declarations name, in order, each by its name and
+  its type as adjusted (C11 6.7.6.3p7); and, for a prototype in a
+  parameter declaration of another prototype, `outer`: the span of the
+  other's parameter declarations (its `prototypeParams` part) and how many
+  of its parameters are in scope there, those declared before (`void
+  h(int n, void (*f)(int m, int b[n + m]));` has `f`'s `m`, with `h`'s
+  span and 1, and `h`'s `n` and `f`). Not for a prototype inside a
+  function body or a statement expression that is in another prototype:
+  the parameters of a prototype around a block are not in scope there. -/
+  | prototypeParams (span : Span) (params : Array (String × QualType)) (outer : Option (Span × Nat))
   /-- The argument `index` (from 0) of the GNU attribute `attr`
   (normalised: `alloc_size`, not `__alloc_size__`) that typing types as an
   expression, typed and not evaluated, and its value when it is an integer
@@ -1332,16 +1348,18 @@ inductive WrittenPart where
 /-- The span of a written part (`WrittenPart`): its expression's, or its
 name's. -/
 def WrittenPart.span : WrittenPart → Span
-  | .prototypeBound _ (.mk _ _ _ _ sp) _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
+  | .prototypeBound _ (.mk _ _ _ _ sp) _ _ | .attrExpr _ _ (.mk _ _ _ _ sp) _ | .attrName _ _ _ _ _ sp
+  | .prototypeParams sp _ _
   | .boundSize _ (.mk _ _ _ _ sp)
   | .star _ sp | .vlaDeclarator _ _ sp | .typeofType _ _ _ sp | .text _ _ _ _ sp | .boundAssign _ _ _ sp | .typeName _ _ _ sp
   | .atomicBase _ _ sp | .modeBase _ _ sp | .voidParam _ _ sp | .declaredType _ _ sp | .param _ _ _ _ _ sp => sp
   | .parens sps => sps[0]?.getD default
 
 /-- `f` applied to the expression of a written part (`WrittenPart`), and
-`t` to the types of a prototype bound's parameters. -/
+`t` to its types (those of a prototype's parameters, `prototypeParams`). -/
 def WrittenPart.mapExpr (f : Expr → Expr) (t : QualType → QualType := id) : WrittenPart → WrittenPart
-  | .prototypeBound b x ps => .prototypeBound b (f x) (ps.map fun (n, q) => (n, t q))
+  | .prototypeBound b x sc n => .prototypeBound b (f x) sc n
+  | .prototypeParams sp ps o => .prototypeParams sp (ps.map fun (n, q) => (n, t q)) o
   | .attrExpr a i e v => .attrExpr a i (f e) v
   | .boundSize b x => .boundSize b (f x)
   | p@(.attrName ..) | p@(.star ..) | p@(.vlaDeclarator ..) | p@(.text ..) | p@(.boundAssign ..) | p@(.parens ..) => p

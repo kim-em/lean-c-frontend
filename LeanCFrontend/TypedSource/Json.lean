@@ -410,7 +410,9 @@ def wConstExpr (c : ConstExpr) : EncM Unit := do
   close
 
 /-- A written part (`WrittenPart`): `kind` (`prototypeBound` with `bound`,
-`size` and `params`, each with `name` and `type`, `attrExpr` with
+`size`, `scope`, a span, and `count`, `prototypeParams` with `span`,
+`params`, each with `name` and `type`, and `outer`, `null` for none or
+with `scope` and `count`, `attrExpr` with
 `attribute`, `index`, `e` and `value`, `null` when it is not an integer
 constant, `attrName` with `attribute`, `index`, `name`, `wrappers`,
 each with `kind` and `span`, `loc` and `span`, `star` with `loc` and
@@ -424,9 +426,13 @@ and `span`, `parens` with `spans`, `atomicBase`, `modeBase`,
 with `name`, `null` for none, `type`, `adjusted`, `static`, `loc` and
 `span`). -/
 def wWrittenPart : WrittenPart → EncM Unit
-  | .prototypeBound b x ps => do
+  | .prototypeBound b x sc n => do
     kindObj "prototypeBound"; key "bound"; wStr b; key "size"; wExpr x
+    key "scope"; wSpan sc; key "count"; wNat n; close
+  | .prototypeParams sp ps o => do
+    kindObj "prototypeParams"; key "span"; wSpan sp
     key "params"; wArr ps fun (n, t) => do openObj "name"; wStr n; key "type"; typeRef t; close
+    key "outer"; wOpt (fun (sc, n) => do openObj "scope"; wSpan sc; key "count"; wNat n; close) o
     close
   | .attrExpr a i x v => do
     kindObj "attrExpr"; key "attribute"; wStr a; key "index"; wNat i; key "e"; wExpr x
@@ -1255,12 +1261,19 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
   let w := "a written part"
   match ← kindOf j w with
   | "prototypeBound" =>
-    let fs ← fields j w #["kind", "bound", "size", "params"]
+    let fs ← fields j w #["kind", "bound", "size", "scope", "count"]
+    return .prototypeBound (← fld fs "bound" decStr) (← fld fs "size" decExpr) (← fld fs "scope" decSpan)
+      (← fld fs "count" decNat)
+  | "prototypeParams" =>
+    let fs ← fields j w #["kind", "span", "params", "outer"]
     let param (j : Json) : DecM (String × QualType) := do
-      let fs ← fields j "a prototype bound's parameter" #["name", "type"]
+      let fs ← fields j "a prototype's parameter" #["name", "type"]
       return (← fld fs "name" decStr, ← fld fs "type" decTypeRef)
-    return .prototypeBound (← fld fs "bound" decStr) (← fld fs "size" decExpr)
-      (← fld fs "params" (decArrayOf param))
+    let outer (j : Json) : DecM (Span × Nat) := do
+      let fs ← fields j "a prototype's outer prototype" #["scope", "count"]
+      return (← fld fs "scope" decSpan, ← fld fs "count" decNat)
+    return .prototypeParams (← fld fs "span" decSpan) (← fld fs "params" (decArrayOf param))
+      (← fld fs "outer" (decOpt outer))
   | "attrExpr" =>
     let fs ← fields j w #["kind", "attribute", "index", "e", "value"]
     return .attrExpr (← fld fs "attribute" decStr) (← fld fs "index" decNat) (← fld fs "e" decExpr)
@@ -1330,6 +1343,34 @@ def decWrittenPart (j : Json) : DecM WrittenPart := do
       (← fld fs "loc" decPos) (← fld fs "span" decSpan)
   | k => within ".kind" (fail s!"unknown written part kind \"{k}\"")
 
+/-- The written parts of a function body or of the program
+(`decWrittenPart`): each prototype bound's parameters, and each
+prototype's outer prototype's, are those of a `prototypeParams` part of
+the same parts, which has that many at least (#546); two such parts with
+one span are the same part (a prototype typed twice), so that a reference
+has one target; and a prototype's outer prototype's span strictly
+encloses its own, so that following `outer` ends (the Codex review of
+#546). -/
+def decWrittenParts (j : Json) : DecM (Array WrittenPart) := do
+  let ps ← decArrayOf decWrittenPart j
+  let mut recs : Std.HashMap Span WrittenPart := {}
+  for p in ps do
+    if let .prototypeParams sp _ _ := p then
+      match recs[sp]? with
+      | some q => unless q == p do fail "two prototypeParams parts of the same written parts have one span"
+      | none => recs := recs.insert sp p
+  let inScope (sc : Span) (n : Nat) : Bool := match recs[sc]? with
+    | some (.prototypeParams _ params _) => n ≤ params.size
+    | _ => false
+  let encloses (o i : Span) : Bool :=
+    o != i && o.first ≤ i.first && i.last ≤ o.last
+  unless ps.all (fun p => match p with
+      | .prototypeBound _ _ sc n => inScope sc n
+      | .prototypeParams sp _ (some (sc, n)) => encloses sc sp && inScope sc n
+      | _ => true) do
+    fail "a prototype bound or prototype refers to parameters that no prototypeParams part of the same written parts has (or to its own or an unrelated prototype)"
+  return ps
+
 def decBody (j : Json) : DecM FunctionBody := do
   let fs ← fieldsOpt j "a function body" #["params", "knr", "body", "start", "ret"]
     #["typeofOperands", "constExprs", "writtenParts", "addressTaken"]
@@ -1338,7 +1379,7 @@ def decBody (j : Json) : DecM FunctionBody := do
            addressTaken := ← fldD fs "addressTaken" #[] (decArrayOf decStr),
            typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr),
            constExprs := ← fldD fs "constExprs" #[] (decArrayOf decConstExpr),
-           writtenParts := ← fldD fs "writtenParts" #[] (decArrayOf decWrittenPart) }
+           writtenParts := ← fldD fs "writtenParts" #[] decWrittenParts }
 
 def decFunction (j : Json) : DecM FunctionDecl := do
   let fs ← fieldsOpt j "a function" #["name", "symbol", "type", "linkage", "definition", "isInline",
@@ -1467,7 +1508,7 @@ def decode (j : Json) : Except DecError Program := do
                earlyAtomics := ← fldD fs "earlyAtomics" false decBool, sourceOnly,
                typeofOperands := ← fldD fs "typeofOperands" #[] (decArrayOf decExpr),
                constExprs,
-               writtenParts := ← fldD fs "writtenParts" #[] (decArrayOf decWrittenPart),
+               writtenParts := ← fldD fs "writtenParts" #[] decWrittenParts,
                usedExternals := ← fldD fs "usedExternals" #[] decUsedExternals, replacedFunctions, sections }
   m { types := #[], files := #[] }
 

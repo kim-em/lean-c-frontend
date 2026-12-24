@@ -902,10 +902,11 @@ def constExpr (ix : Index) (c : ConstExpr) : Index :=
   if c.site == .arrayBound then ix.addTag c.expr.span "arrayBound" else ix
 
 def part (ix : Index) : WrittenPart → Index
-  | .prototypeBound b x ps =>
-    let ix := ps.foldl (fun ix (_, q) => ix.addType q) (ix.expr x)
+  | .prototypeBound b x _ _ =>
+    let ix := ix.expr x
     -- (A bound without a name is the operand of a `typeof`, #530.)
     if b.isEmpty then ix.addTag x.span "typeofOperand" else ix
+  | .prototypeParams _ ps _ => ps.foldl (fun ix (_, q) => ix.addType q) ix
   | .boundSize b x =>
     let ix := ix.expr x
     if b.isEmpty then ix.addTag x.span "typeofOperand" else ix

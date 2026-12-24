@@ -575,7 +575,12 @@ def derive(ast):
         "description": ("TypedSource.WrittenPart: a part of a declaration or type name as written, typed "
                         "and not evaluated, that the AST does not hold: a bound of a parameter of a "
                         "prototype that is not a definition's (its name and size expression, and the "
-                        "parameters in scope there, innermost prototype first, by name and type), or an "
+                        "parameters in scope there: the first count of those of the record of its "
+                        "prototype's parameters whose span is its scope, then those of that record's outer "
+                        "prototype), or the record of a prototype's parameters (the span of its parameter "
+                        "declarations, its parameters, by name and type, and, for a prototype in a parameter "
+                        "declaration of another, the other's span and how many of its parameters are in scope "
+                        "there, or null), or an "
                         "argument of an attribute (its name and the argument's index), an expression, with "
                         "its value when it is an integer constant (null otherwise), or an identifier, with "
                         "the operators around it (outermost first), its position and span; the * of a [*] "
@@ -598,11 +603,15 @@ def derive(ast):
                         "(declaredType); or a parameter declaration as written, its identifier (null for none), "
                         "its type before the adjustment, its type after it with its qualifiers, and whether its "
                         "outermost array declarator has static (param)."),
-        "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex, params={
+        "oneOf": [obj("prototypeBound", bound={"type": "string"}, size=ex, scope=span, count=nat),
+                  obj("prototypeParams", span=span, params={
                       "type": "array", "items": {
                           "type": "object", "properties": {"name": {"type": "string"},
                                                          "type": {"$ref": "#/$defs/typeRef"}},
-                          "required": ["name", "type"], "additionalProperties": False}}),
+                          "required": ["name", "type"], "additionalProperties": False}},
+                      outer={"oneOf": [{"type": "null"}, {
+                          "type": "object", "properties": {"scope": span, "count": nat},
+                          "required": ["scope", "count"], "additionalProperties": False}]}),
                   obj("attrExpr", attribute={"type": "string"}, index=nat, e=ex,
                       value={"oneOf": [{"type": "null"}, {"$ref": "#/$defs/int"}]}),
                   obj("attrName", attribute={"type": "string"}, index=nat, name={"type": "string"},

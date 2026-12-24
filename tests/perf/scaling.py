@@ -851,11 +851,33 @@ def gen_array_lengths(n):
 def gen_callback_params(n):
     """A prototype with n callback parameters, each taking a pointer to a
     distinct struct: the checker's memo of function types must not compare
-    each with all the others."""
+    each with all the others. (Sized for its check phase, #546: at 500 to
+    4000 it took 3 ms at most, and nothing was over MIN_MS at three sizes.)"""
     out = [f"struct s{i} {{ int v; }};" for i in range(n)]
     params = ", ".join(f"void (*cb{i})(struct s{i} *)" for i in range(n))
     out.append(f"void f({params});")
     return "\n".join(out) + "\n"
+
+
+def gen_callback_bounds(n):
+    """A definition with n callback parameters, each taking an array of
+    the first parameter's length (`void (*p)(int[n])`): the parameters in
+    scope at each callback's bound are listed once, in the record of the
+    definition's parameters (`TypedSource.WrittenPart.prototypeParams`),
+    not at each bound, which took time and space quadratic in n (#546: 0.6
+    and 2.4 s elaborating at 4000 and 8000)."""
+    params = ", ".join(f"void (*p{i})(int[n])" for i in range(n))
+    return f"void f(int n, {params}) {{}}\n"
+
+
+def gen_pointer_cond_inits(n):
+    """n objects, each initialised by a pointer conditional on an address
+    (`int *q = &g ? &g : 0;`): the checker asks whether the address may be
+    null of the set of undefined weak symbols built once for the program,
+    not of the program's objects and functions for each initialiser, which
+    took time quadratic in n (#553: 0.85 and 3.3 s checking at 20000 and
+    40000)."""
+    return "int g;\n" + "".join(f"int *q{i} = &g ? &g : 0;\n" for i in range(n))
 
 
 def gen_const_chain(n):
@@ -1063,7 +1085,8 @@ def gen_stmt_expr_vla_chain(n):
 # pointer-conditions, which test the elaborator, separate-chains, which
 # tests the elaborator and the checker, and
 # function-typedefs, which tests the elaborator and the summary;
-# knr-wide-definitions with `--no-check`, which tests the elaborator only).
+# knr-wide-definitions and callback-bounds with `--no-check`, which test the
+# elaborator only).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
         "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
@@ -1072,7 +1095,8 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "reconstruct-attributes": ["--emit=reconstruct"], "function-typedefs": [],
         "sibling-typedefs": [], "array-typedefs": [], "late-definition": [],
         "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"],
-        "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"]}
+        "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"],
+        "callback-bounds": ["--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1173,7 +1197,26 @@ SHAPES = [
     ("pointer-conditions", gen_pointer_conditions, [250, 500, 1000]),
     ("composite-chains", gen_composite_chains, [1000, 2000, 4000, 8000]),
     ("pointer-arrays", gen_pointer_arrays, [2000, 4000, 8000, 16000]),
-    ("callback-params", gen_callback_params, [500, 1000, 2000, 4000]),
+    # callback-params from 64000 (500 to 4000 before #546: its check took
+    # 3 ms at most there, and no phase was long enough to measure at three
+    # sizes): its check takes 52, 137, 369 and 800 ms from 32000 to 256000
+    # on a loaded AMD EPYC 9R14 host, 2.65, 2.7 and 2.15 per doubling, for
+    # twice the checker's instructions (217M, 433M and 861M from 32000 to
+    # 128000): a knee spanning two doublings, as callback-globals'.
+    # 1.8 GB and 9.5 s per run at 256000.
+    ("callback-params", gen_callback_params, [64000, 128000, 256000]),
+    # callback-bounds: elaborating took 75, 163, 374 and 955 ms from 8000
+    # to 64000 on a loaded AMD EPYC 9R14 host, for twice the instructions
+    # per doubling (1.73 to 13.25 billion, the whole run with --no-check).
+    # Run with --no-check (EMIT): its check, not what it is for, took 87
+    # and 247 ms at 32000 and 64000 (2.93 per doubling, its only pair long
+    # enough to measure), for 2.04 times the checker's instructions (116M
+    # to 992M from 8000 to 64000), in the step of the caches.
+    ("callback-bounds", gen_callback_bounds, [8000, 16000, 32000, 64000]),
+    # pointer-cond-inits: its check took 70, 155, 346 and 698 ms from 20000
+    # to 160000 there, for twice the checker's instructions per doubling
+    # (505M, 1020M, 2052M and 4076M).
+    ("pointer-cond-inits", gen_pointer_cond_inits, [20000, 40000, 80000, 160000]),
     # The JSON encoder takes seconds on these when it walks each type
     # again; the elaborator and the checker took time quadratic in n (each
     # use of a typedef walked its chain: 4 to 5.5 times as long per
@@ -1488,6 +1531,9 @@ COVERED = {
     "block-statics": {"check"},
     "block-pointer-locals": {"elaborate"},
     "callback-globals": {"check"},
+    "callback-params": {"check"},
+    "callback-bounds": {"elaborate"},
+    "pointer-cond-inits": {"check"},
     "emit-c-fenv": {"serialise"},
     "block-chain-params": {"check"},
     "global-refs": {"check"},
