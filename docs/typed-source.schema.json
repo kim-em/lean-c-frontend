@@ -1130,6 +1130,13 @@
           "items": {
             "$ref": "#/$defs/nat"
           }
+        },
+        "linkedCompatible": {
+          "description": "Set by linking only: of a complete entry, the entries of other units' definitions of its kind and tag (or both untagged) compatible with it though not the same type (C11 6.2.7p1; compatibility across units is not transitive; docs/AST.md, The composite table); optional, absent when empty.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nat"
+          }
         }
       },
       "required": [

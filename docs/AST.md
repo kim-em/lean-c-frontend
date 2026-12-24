@@ -783,7 +783,43 @@ Each entry (`Composite`) has:
   incompatible with each other (compatibility across units is not
   transitive). A pointer type derived from such an entry has the generic
   pointer tag in the interpreter's effective types (docs/INTERP.md). The
-  table of one translation unit has none.
+  table of one translation unit has none;
+- `linkedCompatible` (default empty; set by linking only, `Link.link`;
+  decision 95a): for a complete entry of a linked program, the entries of
+  other units' definitions of the same kind and tag (or both untagged)
+  that are compatible with it as C11 6.2.7p1 makes definitions in separate
+  translation units compatible, though they are not the same type, so that
+  linking keeps them apart (each unit's members keep that unit's types).
+  They are complete and not local to a function, of the same size and
+  alignment, and their members correspond, by position (by name, for a
+  union whose members all have distinct names: their order may differ),
+  with the same names, offsets, bit-field widths and qualifiers, and with
+  compatible types: compatible as `Compatible` makes types compatible
+  within a program (an array of unknown length and one of a constant
+  length, a function type without a prototype and a prototype whose
+  parameter types the default argument promotions leave unchanged, an
+  enumerated type and its compatible integer type), with two composites
+  compatible when they are one entry or the table relates them
+  (`linkedForward` or `linkedCompatible`: a structure whose member points
+  to a tag one unit leaves incomplete, or to two such compatible
+  definitions). Each entry of a pair lists the other. The two entries are
+  compatible (`Program.linkedTagCompat`; `Compatible.linkedTag` and
+  `Compatible.atomicLinkedTag`); nothing else is: compatibility across
+  units is not transitive, so two entries that list a third need not list
+  each other, and are then incompatible (a unit that leaves `struct H`
+  incomplete and two units that complete it differently, each with a
+  `struct S { struct H *h; }`: the first unit's `S` is compatible with
+  each of the others', which are not with each other). Definitions that
+  are the same type (identical, a composite they reach incomplete in one
+  unit only when it is in the other) share one entry, as before; a
+  structure or union with a flexible array member and one with an array of
+  constant length there are of different sizes and are not linked, nor
+  are alignment specifiers compared (only the members' offsets and the
+  composite's alignment). In the interpreter's effective types, the
+  pointer types derived from the entries of such a pair have one tag, and
+  a pointer type derived from an entry compatible with two entries that
+  are not compatible with each other has the generic pointer tag
+  (docs/INTERP.md). The table of one translation unit has none.
 
 Each `Member` has a name (none for unnamed bit-fields and anonymous
 members), a type, a byte offset and an alignment (`align`): the alignment
@@ -6584,7 +6620,11 @@ elsewhere (`FunctionDecl.type`, `call`'s `fnType`).
   means false; *May-alias types*), and the optional
   `"linkedForward":[N...]` (absent means empty; the decoder rejects it on a
   complete or untagged entry, and an entry it names that is not a
-  completion of the tag).
+  completion of the tag), and the optional `"linkedCompatible":[N...]`
+  (absent means empty; the decoder rejects it on an incomplete entry, and
+  an entry it names that is the entry itself, does not list the entry in
+  turn, or is not a compatible definition of the entry's kind and tag as
+  *The composite table* describes, `Ast.linkedPairError?`).
 - `Member`: `name` (string or null), `type` (type reference), `offset`,
   `bitField` (null, or `{"unitOffset","unitSize","bitPos","width",
   "signed"}`), `align`, and the optional `"alignas":N`, `"gnuAligned":N`

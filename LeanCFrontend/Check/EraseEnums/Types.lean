@@ -707,7 +707,7 @@ theorem SelfPromoting_eraseEnums (ty : CType) :
 composites: their kinds, tags, completeness and flags. -/
 theorem Program.linkedTagCompat_eraseEnums (i j : Nat) :
     p.eraseEnums.linkedTagCompat i j = p.linkedTagCompat i j := by
-  simp only [Program.linkedTagCompat, Program.eraseEnums_composites, Array.getElem?_map]
+  simp only [Program.linkedTagCompat, linkedRel, Program.eraseEnums_composites, Array.getElem?_map]
   cases p.composites[i]? <;> cases p.composites[j]? <;> rfl
 
 mutual

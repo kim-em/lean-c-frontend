@@ -1122,6 +1122,34 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **WellTyped loosening: compatible definitions of separate units**
+  (#580, decision 95a; the AST and its JSON gain a field, `WellTyped`
+  accepts more linked programs; docs/AST.md, *The composite table*). A
+  linked program's complete composite entry may list other complete
+  entries (`Composite.linkedCompatible`, JSON `"linkedCompatible":[N...]`,
+  absent when empty, set by linking only) of definitions of other units
+  compatible with its own as C11 6.2.7p1 makes them, though not the same
+  type: members of compatible types that differ (an array of unknown and
+  one of constant length, a function type without and with a prototype
+  whose parameters the default argument promotions leave unchanged, an
+  enumerated type and its compatible integer type), a union's members in
+  another order, and composites reached through such members or through a
+  tag one unit leaves incomplete. `Program.linkedTagCompat`, and so
+  `Compatible.linkedTag` and `Compatible.atomicLinkedTag`, now also hold of
+  such a pair, and of nothing else: two entries that list a third need not
+  be compatible (compatibility across units is not transitive). The
+  decoder refuses the list on an incomplete entry, and an entry it names
+  that does not list the entry in turn or is not compatible with it in
+  that sense (same kind, tag, size, alignment and corresponding members'
+  names, offsets, widths and qualifiers, and member types compatible with
+  the table's related composites). Tables of one translation unit, and
+  linked programs without such definitions, are unchanged; linking no
+  longer shares one entry between a definition and another unit's that
+  is compatible but not the same (such as a structure pointing to a tag
+  incomplete in one of the units), which are two entries listing each
+  other. With it, calls and accesses between such units are no longer
+  reported as `ub incompatible-call` or `ub effective-type`, and the
+  linked program passes the checker (`--erase-enums`).
 - **`--emit=summary` prints large types by generated names** (#526;
   docs/AST.md, *Generated type names*). A type the summary would print
   with more than 256 type nodes (a typedef name counting as one) is

@@ -1761,7 +1761,8 @@ def promotionInvariant (p : Program) : CType → Bool
 mutual
 /-- Type compatibility (C11 6.2.7), within one translation unit, and of
 the entries of a linked program that stand for a tag's forward declarations
-and its completions in separate units (`Program.linkedTagCompat`): the
+and its completions in separate units, or for definitions of separate units
+compatible though not the same type (`Program.linkedTagCompat`): the
 specification, by structural recursion. -/
 def compatSpecC (p : Program) : CType → CType → Bool
   | .enum e, .int k | .int k, .enum e => intKindOf? p (.enum e) == some k
@@ -1777,8 +1778,9 @@ def compatSpecC (p : Program) : CType → CType → Bool
   -- one of the completions, whatever their sizes: 0 for the incomplete one.)
   | .atomic a sz _, .atomic b sz' _ => sz == sz' && compatSpecC p a b || p.linkedTagCompatTy a b
   -- In a linked program, the entry of forward declarations linked with
-  -- several completions of the tag and each of them (C11 6.2.7p1, across
-  -- units; `Program.linkedTagCompat`).
+  -- several completions of the tag and each of them, and two compatible
+  -- definitions of separate units (C11 6.2.7p1, across units;
+  -- `Program.linkedTagCompat`).
   | .composite i, .composite j => i == j || p.linkedTagCompat i j
   | a, b => a.same b
 termination_by structural a => a

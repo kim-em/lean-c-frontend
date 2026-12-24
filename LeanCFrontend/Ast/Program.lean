@@ -658,16 +658,99 @@ def sectionsError? (secs : Array (String × Nat)) : Option String := Id.run do
 /-- The index of the program's sections (`Program.sections`). -/
 def Program.sectionIndex (p : Program) : SectionIndex := .of p.sections
 
+/-- Whether the composite entries `i` and `j` of a table are linked as
+compatible types of separate translation units (`Program.linkedTagCompat`):
+one lists the other among its `linkedForward` or `linkedCompatible`
+entries. -/
+def linkedRel (cs : Array Composite) (i j : Nat) : Bool :=
+  match cs[i]?, cs[j]? with
+  | some c, some d =>
+    c.linkedForward.contains j || d.linkedForward.contains i ||
+      c.linkedCompatible.contains j || d.linkedCompatible.contains i
+  | _, _ => false
+
 /-- Whether the composite entries `i` and `j` of a linked program are
 compatible as types of separate translation units although they are not
 the same entry: one stands for forward declarations linked with several
 completions of its tag in other units, and the other is one of those
-completions (`Composite.linkedForward`). Always false for a program of one
-translation unit, whose `linkedForward` lists are empty. -/
+completions (`Composite.linkedForward`); or both are complete, and one
+lists the other as a definition of another unit compatible with its own
+though not the same type (`Composite.linkedCompatible`, decision 95a).
+Always false for a program of one translation unit, whose lists are
+empty. -/
 def Program.linkedTagCompat (p : Program) (i j : Nat) : Bool :=
-  match p.composites[i]?, p.composites[j]? with
-  | some c, some d => c.linkedForward.contains j || d.linkedForward.contains i
-  | _, _ => false
+  linkedRel p.composites i j
+
+/-- Whether the default argument promotions (C11 6.5.2.2p6) leave a type
+unchanged (for an atomic type, its base), with the compatible integer
+types of the enums `es` (`linkedTypeCompat`). -/
+def linkPromotionInvariant (es : Array EnumInfo) : CType → Bool
+  | .float .float => false
+  | .atomic b _ _ => linkPromotionInvariant es b
+  | .int k => !(k matches .bool | .char | .schar | .uchar | .short | .ushort)
+  | .enum id => match es[id]? with
+    | some e => !(e.compatible matches .bool | .char | .schar | .uchar | .short | .ushort)
+    | none => true
+  | _ => true
+
+/-- The compatibility of the types of two members of composites that a
+linked table relates (C11 6.2.7p1, `linkedPairError?`), with the composites
+`rel` relates and the compatible integer types of the enums `es`: as
+`Check.Compatible`, of the enumerated type and its compatible integer type
+(6.7.2.2p4), pointers to compatible, identically qualified types, arrays
+whose lengths agree when both are constants (6.7.6.2p6), functions whose
+parameters agree as 6.7.6.3p15 requires, atomic versions of compatible
+types, and two composites that are one entry or that `rel` relates. -/
+partial def linkedTypeCompat (es : Array EnumInfo) (rel : Nat → Nat → Bool) : CType → CType → Bool
+  | .pointer a, .pointer b => a.quals.cvr == b.quals.cvr && linkedTypeCompat es rel a.ty b.ty
+  | .array a n, .array b m =>
+    a.quals.cvr == b.quals.cvr && linkedTypeCompat es rel a.ty b.ty &&
+      (n == m || !(n matches .fixed _) || !(m matches .fixed _))
+  | .function (.mk r ps v pr), .function (.mk r' ps' v' pr') =>
+    r.quals.cvr == r'.quals.cvr && linkedTypeCompat es rel r.ty r'.ty &&
+      match pr, pr' with
+      | true, true => v == v' && ps.length == ps'.length &&
+          (ps.zip ps').all fun (x, y) => linkedTypeCompat es rel x.ty y.ty
+      | true, false => !v && ps.all (linkPromotionInvariant es ·.ty)
+      | false, true => !v' && ps'.all (linkPromotionInvariant es ·.ty)
+      | false, false => true
+  | .enum e, .int k | .int k, .enum e => (es[e]?.map (·.compatible)) == some k
+  | .composite i, .composite j => i == j || rel i j
+  | .atomic a _ _, .atomic b _ _ => linkedTypeCompat es rel a b
+  | a, b => a.same b
+
+/-- The pairs of members of two compatible structures or unions that C11
+6.2.7p1 compares: in order, for structures; for unions whose members all
+have distinct names, the members of the same name (in another order,
+when the second has them all), and otherwise in order. -/
+def linkedMemberPairs (c d : Composite) : Option (Array (Member × Member)) :=
+  if c.members.size != d.members.size then none
+  else if c.isUnion && c.members.all (·.name.isSome) &&
+      (c.members.map (·.name)).toList.Nodup then
+    c.members.mapM fun m => (d.members.find? (·.name == m.name)).map (m, ·)
+  else some (c.members.zip d.members)
+
+/-- Why two complete entries of a linked table are not compatible as
+definitions of separate translation units (C11 6.2.7p1), given the
+relation `rel` of the composites their members reach and the enums `es`
+(`linkedTypeCompat`): the same kind and tag (or both untagged), complete
+and not local to a function, the same size and alignment, and pairs of
+members (`linkedMemberPairs`) of the same names, offsets, bit-field
+widths and qualifiers, of compatible types. None when they are. -/
+def linkedPairError? (es : Array EnumInfo) (rel : Nat → Nat → Bool) (c d : Composite) : Option String :=
+  if !c.complete || !d.complete || c.inFunction || d.inFunction then
+    some "not two complete definitions outside a function"
+  else if c.isUnion != d.isUnion || c.tag != d.tag then some "not of the same kind and tag"
+  else if c.size != d.size || c.align != d.align then some "not of the same size and alignment"
+  else match linkedMemberPairs c d with
+    | none => some "not of corresponding members"
+    | some ps =>
+      match ps.findIdx? fun (m, n) =>
+          !(m.name == n.name && m.offset == n.offset &&
+            m.bitField.map (·.width) == n.bitField.map (·.width) &&
+            m.type.quals.cvr == n.type.quals.cvr && linkedTypeCompat es rel m.type.ty n.type.ty) with
+      | some k => some s!"member {k} differs or is not of a compatible type"
+      | none => none
 
 /-- `linkedTagCompat` of two types: of two composite types. -/
 def Program.linkedTagCompatTy (p : Program) : CType → CType → Bool

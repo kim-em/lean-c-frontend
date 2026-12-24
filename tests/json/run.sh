@@ -600,6 +600,24 @@ grep -qF "a composite with linkedForward entries is complete or untagged" "$WORK
 edit 'd["composites"].append(dict(d["composites"][1], tag="__lcf_t474", complete=False, members=[], linkedForward=[0]))' "$WORK/linkedfwd2.json"
 refuse "linkedForward naming another tag's entry" json.decode "$WORK/linkedfwd2.json"
 grep -qF "is not a completion of the composite's tag" "$WORK/err" || bad "linkedForward target: unclear message"
+# Linking's compatible definitions of other units (`linkedCompatible`,
+# #580) are complete, list each other, and are compatible (C11 6.2.7p1):
+# a copy of a complete entry listed with it is accepted; the list on an
+# incomplete entry, a copy of another tag, or one that does not list the
+# entry in turn is refused.
+lc='k = next(i for i, c in enumerate(d["composites"]) if c["complete"] and not c["inFunction"]); n = len(d["composites"])'
+edit "$lc"'; d["composites"].append(dict(d["composites"][k], linkedCompatible=[k])); d["composites"][k]["linkedCompatible"] = [n]' "$WORK/linkedcompat.json"
+if "$BIN" --decode-json "$WORK/linkedcompat.json" > /dev/null 2> "$WORK/err"; then ok
+else bad "linkedCompatible: a compatible copy refused"; head -3 "$WORK/err"; fi
+edit 'd["composites"].append(dict(d["composites"][1], tag="__lcf_t580", complete=False, members=[], linkedCompatible=[0]))' "$WORK/linkedcompat1.json"
+refuse "linkedCompatible on an incomplete composite" json.decode "$WORK/linkedcompat1.json"
+grep -qF "a composite with linkedCompatible entries is incomplete" "$WORK/err" || bad "linkedCompatible incomplete: unclear message"
+edit "$lc"'; d["composites"].append(dict(d["composites"][k], tag="__lcf_t580", linkedCompatible=[k])); d["composites"][k]["linkedCompatible"] = [n]' "$WORK/linkedcompat2.json"
+refuse "linkedCompatible naming another tag's entry" json.decode "$WORK/linkedcompat2.json"
+grep -qF "is not a compatible definition of the composite's kind and tag: not of the same kind and tag" "$WORK/err" || bad "linkedCompatible tag: unclear message"
+edit "$lc"'; d["composites"].append(dict(d["composites"][k])); d["composites"][k]["linkedCompatible"] = [n]' "$WORK/linkedcompat3.json"
+refuse "linkedCompatible not listed in turn" json.decode "$WORK/linkedcompat3.json"
+grep -qF "does not list $(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(i for i, c in enumerate(d["composites"]) if c["complete"] and not c["inFunction"]))' "$WORK/sample.json") in turn" "$WORK/err" || bad "linkedCompatible asymmetric: unclear message"
 printf '{"format": "cfrontend/ast", "version": 1, ' > "$WORK/trunc.json"; refuse "truncated" json.parse "$WORK/trunc.json"
 printf '\xff\xfe' > "$WORK/binary.json"; refuse "binary" json.parse "$WORK/binary.json"
 python3 -c "import sys; sys.stdout.write('[' * 1000000)" > "$WORK/deep.json"; refuse "a million brackets" json.parse "$WORK/deep.json"

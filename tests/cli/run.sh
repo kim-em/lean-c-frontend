@@ -1073,6 +1073,16 @@ printf 'enum E : int;\nenum E get(void);\nint main(void) { enum E e = get(); ret
 printf 'enum E : int { A = 5, B };\nenum E get(void) { return B; }\n' > tu_edef.c
 expect run-linked-enum-fixed 10 "" "observation 1: exit 10" -- -std=c23 --run tu_efwd.c tu_edef.c
 expect run-linked-enum-fixed-reversed 10 "" "observation 1: exit 10" -- -std=c23 --run tu_edef.c tu_efwd.c
+# Compatibility across units is not transitive (#580): a struct S compatible
+# with two others that are not compatible with each other
+# (Composite.linkedCompatible), in each of the six orders of the units, run
+# and, with --erase-enums, checked (tests/interp/multi/tag_nontransitive_calls).
+NT="$ROOT/tests/interp/multi/tag_nontransitive_calls"
+for o in "a b c" "a c b" "b a c" "b c a" "c a b" "c b a"; do
+  read -r x y z <<< "$o"
+  expect "run-linked-nontransitive-$x$y$z" 9 "" "observation 1: exit 9" -- --run "$NT/$x.c" "$NT/$y.c" "$NT/$z.c"
+  expect "run-linked-nontransitive-$x$y$z-erased" 9 "" "observation 1: exit 9" -- --run --erase-enums "$NT/$x.c" "$NT/$y.c" "$NT/$z.c"
+done
 
 # -fpermissive (#45): a character array initialised from a longer string
 # literal keeps the literal's first elements, with a warning, as GCC does;
