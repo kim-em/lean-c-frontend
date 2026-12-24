@@ -927,6 +927,27 @@ where
   /-- The element for a source byte below 0x80, shared rather than allocated
   for each occurrence. -/
   asciiUnit (c : UInt8) : StrElem := asciiUnits[c.toNat]!
+  /-- Push the element of each byte of the run of plain bytes from `j` (below
+  0x80, and not the quote `q`, a backslash or a newline) to `elems`, and
+  return the index after it, with `elems`. Most of a literal is such runs:
+  they are lexed here rather than one byte per round of `lexQuoted`'s loop,
+  whose state for the escapes is rebuilt on every round. -/
+  asciiRun (bs : ByteArray) (q : UInt8) (j : Nat) (elems : Array StrElem) :
+      Nat × Array StrElem :=
+    if h : j < bs.size then
+      let c := bs[j]
+      if c < 0x80 && c != q && c != 92 && c != 10 then asciiRun bs q (j + 1) (elems.push (asciiUnit c))
+      else (j, elems)
+    else (j, elems)
+  termination_by bs.size - j
+  /-- A diagnostic about the escape (or byte) at `k` in the literal whose
+  token is at `pos` and at `start` in the text: it is at that place, not at
+  the literal's start (#600). (A literal is on one line.) -/
+  errAtPos (pos : SrcPos) (start : Nat) (st : LexState) (k : Nat) (id msg : String) : LexState :=
+    let here : SrcPos := { pos with col := pos.col + (k - start), offset := pos.offset + (k - start) }
+    { st with diags := st.diags.push { pos := here, id, message := msg, start := k } }
+  /-- The bytes from `a` to `b` in `bs`, as written (for a diagnostic). -/
+  spellAt (bs : ByteArray) (a b : Nat) : String := String.fromUTF8? (bs.extract a b) |>.getD "\\"
   /-- Lex a character constant or string literal whose opening quote is at
   `i`. -/
   lexQuoted (d : Dialect) (bs : ByteArray) (i : Nat) (pfx : EncPrefix) (pos : SrcPos) (start : Nat)
@@ -938,13 +959,6 @@ where
     let mut st := st
     let err (st : LexState) (id msg : String) : LexState :=
       { st with diags := st.diags.push { pos, id, message := msg, start } }
-    -- A diagnostic about the escape (or byte) at `k` in the literal is at
-    -- that place, not at the literal's start (#600). (A literal is on one
-    -- line.)
-    let errAt (st : LexState) (k : Nat) (id msg : String) : LexState :=
-      let here : SrcPos := { pos with col := pos.col + (k - start), offset := pos.offset + (k - start) }
-      { st with diags := st.diags.push { pos := here, id, message := msg, start := k } }
-    let spell (a b : Nat) : String := String.fromUTF8? (bs.extract a b) |>.getD "\\"
     if isChar && pfx == .utf8 && d.std != .c23 then
       st := err st "lex.u8-char" "'u8' character constants require C23"
     let mut j := i + 1
@@ -986,7 +1000,7 @@ where
         | some v =>
           if (e == 101 || e == 69 || e == 40 || e == 91 || e == 123 || e == 37) && !d.gnu &&
               gnuEscape.isNone then
-            gnuEscape := some (spell j (j + 2))
+            gnuEscape := some (spellAt bs j (j + 2))
           elems := elems.push (.unit v)
           j := j + 2
         | none =>
@@ -1017,24 +1031,24 @@ where
               k := k + 1
             let what := if ucn then "lex.bad-ucn" else "lex.bad-escape"
             if get k != 125 || k ≥ n then
-              st := errAt st j what
-                s!"'\\{Char.ofNat e.toNat}\{' not terminated with '}' after {spell j k}"
+              st := errAtPos pos start st j what
+                s!"'\\{Char.ofNat e.toNat}\{' not terminated with '}' after {spellAt bs j k}"
               bad := true
               j := k
             else if k == j + 3 then
-              st := errAt st j what "empty delimited escape sequence"
+              st := errAtPos pos start st j what "empty delimited escape sequence"
               bad := true
               j := k + 1
             else if ucn && !validUcn v then
-              st := errAt st j "lex.bad-ucn" "invalid universal character name"
+              st := errAtPos pos start st j "lex.bad-ucn" "invalid universal character name"
               bad := true
               j := k + 1
             else
-              if !d.gnu && gnuEscape.isNone then gnuEscape := some (spell j (k + 1))
+              if !d.gnu && gnuEscape.isNone then gnuEscape := some (spellAt bs j (k + 1))
               elems := elems.push (if ucn && v ≥ 0x80 then .codePoint v else .unit v)
               j := k + 1
           else if e == 111 then
-            st := errAt st j "lex.bad-escape" "'\\o' not followed by '{'"
+            st := errAtPos pos start st j "lex.bad-escape" "'\\o' not followed by '{'"
             bad := true
             j := j + 2
           else if e == 78 then
@@ -1046,17 +1060,17 @@ where
               k := k + 1
               while k < n && isUcnNameChar (get k) do k := k + 1
             if get (j + 2) != 123 then
-              st := errAt st j "lex.bad-escape" "'\\N' not followed by '{'"
+              st := errAtPos pos start st j "lex.bad-escape" "'\\N' not followed by '{'"
               j := j + 2
             else if get k != 125 || k ≥ n then
-              st := errAt st j "lex.bad-escape" s!"'\\N\{' not terminated with '}' after {spell j k}"
+              st := errAtPos pos start st j "lex.bad-escape" s!"'\\N\{' not terminated with '}' after {spellAt bs j k}"
               j := k
             else if k == j + 3 then
-              st := errAt st j "lex.bad-escape" "empty named universal character escape sequence"
+              st := errAtPos pos start st j "lex.bad-escape" "empty named universal character escape sequence"
               j := k + 1
             else
-              st := errAt st j "unsupported.named-escape"
-                s!"the named universal character {spell j (k + 1)} is not supported"
+              st := errAtPos pos start st j "unsupported.named-escape"
+                s!"the named universal character {spellAt bs j (k + 1)} is not supported"
               j := k + 1
             bad := true
           else if e == 120 then
@@ -1066,7 +1080,7 @@ where
               v := v * 16 + hexVal (get k)
               k := k + 1
             if k == j + 2 then
-              st := errAt st j "lex.bad-escape" "\\x used with no following hex digits"
+              st := errAtPos pos start st j "lex.bad-escape" "\\x used with no following hex digits"
               bad := true
             elems := elems.push (.unit v)
             j := k
@@ -1078,7 +1092,7 @@ where
               let h := get (j + 2 + t)
               if isHexDigit h then v := v * 16 + hexVal h else good := false
             if !good || !validUcn v then
-              st := errAt st j "lex.bad-ucn" "invalid universal character name"
+              st := errAtPos pos start st j "lex.bad-ucn" "invalid universal character name"
               bad := true
               j := j + 2
             else
@@ -1093,7 +1107,7 @@ where
             j := j + 2
           else
             let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}" else "\\"
-            st := errAt st j "lex.bad-escape" s!"unknown escape sequence '{shown}'"
+            st := errAtPos pos start st j "lex.bad-escape" s!"unknown escape sequence '{shown}'"
             bad := true
             j := j + 2
       else if c ≥ 0x80 then
@@ -1102,12 +1116,14 @@ where
           elems := elems.push (.codePoint cp)
           j := j + len
         | none =>
-          st := errAt st j "lex.bad-utf8" "invalid UTF-8 in literal"
+          st := errAtPos pos start st j "lex.bad-utf8" "invalid UTF-8 in literal"
           bad := true
           j := j + 1
       else
-        elems := elems.push (asciiUnit c)
-        j := j + 1
+        -- A run of plain bytes, in one call (`asciiRun`).
+        let (j', elems') := asciiRun bs q j elems
+        elems := elems'
+        j := j'
     if !closed then
       st := err st (if isChar then "lex.unterminated-char" else "lex.unterminated-string")
         (if isChar then "missing terminating ' character" else "missing terminating \" character")
