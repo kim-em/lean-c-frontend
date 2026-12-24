@@ -379,6 +379,11 @@ fi
 #
 # Loopback only: every server and test client is on 127.0.0.1, and
 # nothing listens on another address (not even ::1).
+# - Connections: tests/sentinel's sentinel.conf, the start of each
+#   sentinel's configuration, monitors a primary at 10.0.0.1 (that no test
+#   uses, and that would be another host where the suite has the host's
+#   network): the extracted copy's is at 127.0.0.1, port 1, where nothing
+#   listens.
 # - Servers: tests/assets/default.conf has `bind 127.0.0.1`; the extracted
 #   copy's minimal.conf and minimal-cluster.conf, which have no `bind` (so
 #   all interfaces), get `bind 127.0.0.1`; and instances.tcl, which writes
@@ -414,7 +419,8 @@ fi
 #   list of the units it would run is checked before the run; the units
 #   that each runner started are checked after it.
 # - Where an unprivileged network namespace is available (unshare -rn), the
-#   suite runs in one, with only its loopback interface; locally, run the
+#   suite runs in one, with only its loopback interface, and with no IPv6
+#   address on it (as in a container with no network); locally, run the
 #   harness in a container with no network (`docker run --network=none`),
 #   as a user whose group has a name there (unit/other's unixsocketgroup
 #   test names the group of a new file: a group without a name in the
@@ -467,6 +473,8 @@ declare -A TCL_EXCLUDED=(
   # needs:other-server tag), which the pinned build does not provide.
   [integration/cross-version-replication]=other-server
   [unit/moduleapi/cross-version-cluster]=other-server
+  # (And, where localhost is not 127.0.0.1 first, tests/sentinel's
+  # 08-hostname-conf, localhost-not-127.0.0.1: see below.)
 )
 # The tests skipped in the units that run, each with its reason (--skiptest,
 # test_helper.tcl's units only):
@@ -549,7 +557,20 @@ else
   [ "$lgot" = ";b;b,c;a,b,c;b,c;" ] ||
     { echo "FAIL Valkey: the self-test of the older runners' failures (legacy_failed) gives $lgot, expected ;b;b,c;a,b,c;b,c;"; tok=0; }
   ns=()
-  if unshare -rn sh -c 'ip link set lo up' 2> /dev/null; then ns=(unshare -rn sh -c 'ip link set lo up && exec "$@"' sh); fi
+  nsup='ip link set lo up && { [ ! -e /proc/sys/net/ipv6/conf/lo/disable_ipv6 ] || echo 1 > /proc/sys/net/ipv6/conf/lo/disable_ipv6; }'
+  if unshare -rn sh -c "$nsup" 2> /dev/null; then ns=(unshare -rn sh -c "$nsup"' && exec "$@"' sh); fi
+  # tests/sentinel's 08-hostname-conf has the sentinels resolve `localhost`
+  # (resolve-hostnames, announce-hostnames), and Valkey takes the first
+  # address getaddrinfo gives: where that is ::1 (with IPv6 on loopback, in
+  # the host's network), the sentinels look for the servers at ::1, where
+  # they do not listen, with either build. There it is left out (it needs
+  # localhost to be 127.0.0.1); in a namespace of the suite's own, or in a
+  # container with no network, it runs.
+  lhost=$("${ns[@]}" python3 -I -c 'import socket; print(socket.getaddrinfo("localhost", None, 0, socket.SOCK_STREAM)[0][4][0])' 2>&1)
+  if [ "$lhost" != 127.0.0.1 ]; then
+    TCL_EXCLUDED[sentinel/tests/08-hostname-conf]=localhost-not-127.0.0.1
+    echo "note: localhost is $lhost first here, not 127.0.0.1: tests/sentinel's 08-hostname-conf is left out"
+  fi
   # The units: all_tests and the --moduleapi units (test_helper.tcl), and
   # the older runners' (DIR/tests/*.tcl, as instances.tcl's run_tests finds
   # them), but the excluded ones.
@@ -584,6 +605,7 @@ else
   sed -i 's/^\( *\$::VALKEY_SERVER_BIN --port \$port\) --dir /\1 --bind 127.0.0.1 --dir /' "$T/unit/moduleapi/check-rdb-module-eof.tcl"
   sed -i 's/^\( *catch {exec src\/valkey-server\) --/\1 --bind 127.0.0.1 --/' "$T/unit/moduleapi/moduleconfigs.tcl"
   sed -i 's/^\( *\)puts \$cfg "dir \.\/\$dirname"$/\1puts $cfg "bind 127.0.0.1"\n&/' "$T/instances.tcl"
+  sed -i 's/^sentinel monitor setmaster 10\.0\.0\.1 30000 2$/sentinel monitor setmaster 127.0.0.1 1 2/' "$T/sentinel/tests/includes/sentinel.conf"
   for c in minimal minimal-cluster; do
     # (minimal-cluster.conf's last line has no newline.)
     grep -q '^bind' "$T/assets/$c.conf" || printf '\nbind 127.0.0.1\n' >> "$T/assets/$c.conf"
@@ -621,8 +643,10 @@ else
     [ "$(grep -c 'VALKEY_SERVER_BIN --port 0 --bind 127\.0\.0\.1 ' "$T/unit/cluster/misc.tcl" "$T/unit/cluster/replicaof-cycle.tcl" | grep -c ':1$')" = 2 ] &&
     [ "$(grep -c 'VALKEY_SERVER_BIN --port \$port --bind 127\.0\.0\.1 --dir ' "$T/unit/moduleapi/check-rdb-module-eof.tcl")" = 1 ] &&
     [ "$(grep -c 'exec src/valkey-server --bind 127\.0\.0\.1 --' "$T/unit/moduleapi/moduleconfigs.tcl")" = 3 ] &&
-    [ "$(grep -c '^ *puts \$cfg "bind 127\.0\.0\.1"$' "$T/instances.tcl")" = 1 ] ||
-    { echo "FAIL Valkey: tests/support/util.tcl, tests/helpers, tests/test_helper.tcl, tests/unit/cluster, tests/unit/moduleapi or tests/instances.tcl is not as expected"; tok=0; }
+    [ "$(grep -c '^ *puts \$cfg "bind 127\.0\.0\.1"$' "$T/instances.tcl")" = 1 ] &&
+    [ "$(grep -c '^sentinel monitor ' "$T/sentinel/tests/includes/sentinel.conf")" = 1 ] &&
+    grep -qx 'sentinel monitor setmaster 127\.0\.0\.1 1 2' "$T/sentinel/tests/includes/sentinel.conf" ||
+    { echo "FAIL Valkey: tests/support/util.tcl, tests/helpers, tests/test_helper.tcl, tests/unit/cluster, tests/unit/moduleapi, tests/instances.tcl or tests/sentinel is not as expected"; tok=0; }
   for c in default minimal minimal-cluster; do
     [ "$(grep -c '^[ \t]*bind' "$T/assets/$c.conf")" = 1 ] && grep -qx 'bind 127\.0\.0\.1' "$T/assets/$c.conf" ||
       { echo "FAIL Valkey: tests/assets/$c.conf does not bind 127.0.0.1 only"; tok=0; }
