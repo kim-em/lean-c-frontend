@@ -361,22 +361,14 @@ Not yet complete, and what remains for each:
   from that run as decision 94b directs (#575), and the doubling limit
   only on `nested-subscripts` (too short to judge on fast runners) and
   `block-deep-chains [json]` (a cache step on the 6973P-C), both
-  reshaped by #576.
+  reshaped by #576. Their checks are now confirmed on every runner model:
+  perf-baselines run 51316299393 on c5bf5c9d recorded their baselines on the
+  AMD EPYC 7763, 9V45 and 9V74 and the Intel Xeon 6975P-C and Platinum
+  8573C, and the nightly job of run 51537177482 on cf35ea8b, on an Intel
+  Xeon 6973P-C, recorded them there (with `knr-wide-definitions`'s), all
+  within the doubling limit (`block-deep-chains [json]` 2.64, 2.44 and
+  2.20 per doubling, `nested-subscripts [json]` 2.05 to 2.13).
   What remains (PLAN.md, milestone 7):
-  - Testing 11's checks on #576's reshaped shapes are not yet confirmed
-    on the Intel Xeon 6973P-C. Perf-baselines run 51316299393 on c5bf5c9d
-    recorded the baselines of `nested-subscripts`, `nested-subscripts
-    [json]` and `block-deep-chains [json]` on the AMD EPYC 7763, 9V45 and
-    9V74 and the Intel Xeon 6975P-C and Platinum 8573C, and all three
-    shapes were within the doubling limit on each (`block-deep-chains
-    [json]` 2.08 to 2.47 per doubling, `nested-subscripts [json]` 1.95 to
-    2.43). The run used no 6973P-C runner, where `block-deep-chains
-    [json]` failed the doubling check before #576, so on that model the
-    three shapes still have only the `default` baseline (reported, not
-    enforced). Perf-baselines run 51367327154 on 962a6079 passed on all
-    six shards (AMD EPYC 9V45 twice, 9V74 twice, Intel Xeon Platinum
-    8573C, and Platinum 8370C, a model new to CI whose baselines it
-    recorded), but again used no 6973P-C runner.
   - Two shards of run 51316299393 failed Testing 11, on code the failing
     phases share with the baselines' runs. On the EPYC 9V45, `emit-c-knr-params`
     checking grew by 2.74 per doubling from 102400 to 204800 after three

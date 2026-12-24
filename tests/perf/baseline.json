@@ -3317,6 +3317,9 @@
       "block-chains [json]": {
         "serialise": 2.5255621244427213
       },
+      "block-deep-chains [json]": {
+        "serialise": 31.410810651411047
+      },
       "block-pointer-locals": {
         "check": 2.2044087847538414,
         "elaborate": 2.8578589418588436,
@@ -3621,6 +3624,13 @@
       "jumps [json]": {
         "serialise": 0.44350182333873583
       },
+      "knr-wide-definitions": {
+        "elaborate": 16.7703125,
+        "lex": 5.4918720657277005,
+        "parse": 6.863959800469484,
+        "preprocess": 8.891571302816901,
+        "serialise": 0.07802963615023475
+      },
       "late-definition": {
         "check": 3.397421104019237,
         "elaborate": 25.778260132817984,
@@ -3683,6 +3693,17 @@
       },
       "nested-builtins [json]": {
         "serialise": 3.4867539610213125
+      },
+      "nested-subscripts": {
+        "check": 1.5546106122801089,
+        "elaborate": 2.285054959274782,
+        "lex": 1.3956564560074187,
+        "parse": 1.912748107517451,
+        "preprocess": 3.1376174489407127,
+        "serialise": 0.12883259167667124
+      },
+      "nested-subscripts [json]": {
+        "serialise": 9.277014391413937
       },
       "overridden-compound": {
         "check": 0.09099746407438716,
