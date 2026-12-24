@@ -297,26 +297,42 @@ Not yet complete, and what remains for each:
   HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
   SAVE) with the same 334 lines of replies as the reference and no error
   reply; valkey-check-rdb accepts each build's RDB file, and
-  valkey-benchmark runs. Valkey's own Tcl test suite runs every unit of
-  its `all_tests` (the 134 files of `tests/unit`, `unit/type`,
-  `unit/cluster` and `integration`) but those excluded in `valkey.sh`,
-  each with its reason, with the `--emit=c` build: 130 units, about 4200
-  tests, pass. The four excluded: `unit/networking` binds every
-  interface, `unit/cluster/announce-client-ip` binds `::1` as well as
-  127.0.0.1, `unit/tls` needs TLS (not built) and
-  `integration/cross-version-replication` needs another server version;
-  one test of `unit/introspection` that connects from a non-loopback
-  address is skipped. Every server and client is on 127.0.0.1: the
-  extracted copy's `minimal.conf` and Tcl listeners are bound to it,
-  every line of the units that could open a listener is checked against
-  those reviewed in `tests/realcode/valkey-tcl-listeners.txt`,
-  `valkey-listen.py` fails the run if anything of it listens on another
-  address, and the suite runs in a network namespace where it can. A unit that fails is run
-  again once, and, if it fails again, with the reference build too; only
-  a failure on the second run counts (#584). The nightly workflow
-  installs tcl; locally without `tclsh` the suite is skipped with a note.
-  About 520 s with 8 jobs in a container with no network, 430 s of it the
-  Tcl tests (64 s for the 28 units that ran before #584). Valkey uses glibc's `<sys/socket.h>` with
+  valkey-benchmark runs. Valkey's 46 test modules (`tests/modules`, for
+  the module API tests) go through the same checks, and each build's
+  modules are linked from its own objects. Valkey's own Tcl test suite
+  runs, with the `--emit=c` build's programs and test modules, every unit
+  of its three runners but those excluded in `valkey.sh`, each with its
+  reason: `test_helper.tcl`'s `all_tests` (the 134 files of `tests/unit`,
+  `unit/type`, `unit/cluster` and `integration`) and its `--moduleapi`
+  units (the 48 of `tests/unit/moduleapi`), in one run, and then the older
+  runners of `tests/sentinel` (18 units) and `tests/cluster` (6 units).
+  177 units of `test_helper.tcl` (about 4600 tests) and all 24 of the older
+  runners (about 480 tests) pass. The five excluded: `unit/networking`
+  binds every interface, `unit/cluster/announce-client-ip` binds `::1` as
+  well as 127.0.0.1, `unit/tls` needs TLS (not built), and
+  `integration/cross-version-replication` and
+  `unit/moduleapi/cross-version-cluster` need another server version; one
+  test of `unit/introspection` that connects from a non-loopback address
+  is skipped. `tests/rdma`, Valkey's one other suite, is not run: it needs
+  a server built with RDMA (librdmacm and libibverbs) and a soft-RoCE
+  device, which only root can make, on a network interface. Every server
+  and client is on 127.0.0.1: the extracted copy's `minimal.conf`, the
+  older runners' instance configurations (`instances.tcl`), the servers
+  that tests start by hand and the Tcl listeners are bound to it, every
+  line of the units and runners that could open a listener is checked
+  against those reviewed in `tests/realcode/valkey-tcl-listeners.txt`,
+  each run is checked to start only the units asked for, and
+  `valkey-listen.py` stops and fails a run as soon as anything of it
+  listens on another address; the suite runs in a network namespace where
+  it can. A unit that fails is run again once, and, if it fails again,
+  with the reference build too; only a failure on the second run counts
+  (#584). The nightly workflow installs tcl; locally without `tclsh` the
+  suite is skipped with a note. In a container with no network with 8
+  clients, the Tcl tests take about 15 minutes: 8 for `test_helper.tcl`
+  (430 s before the module API tests), 3 for `tests/sentinel` and 4.5 for
+  `tests/cluster`, which run one unit at a time; about 21 minutes are
+  expected in CI, within the Tcl tests' 40-minute budget for first runs
+  and re-runs. Valkey uses glibc's `<sys/socket.h>` with
   `_GNU_SOURCE`, whose socket address parameters are transparent unions
   (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
   composites by their first reference, the bodies included, rather than

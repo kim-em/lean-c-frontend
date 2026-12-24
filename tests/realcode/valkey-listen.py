@@ -13,7 +13,9 @@ with other programs) only one that ROOT-PID or a descendant of it holds.
 Each failure is a line `PID COMMAND ADDRESS:PORT` in OUT (PID `?` when the
 holder is not known). If /proc/ROOT-PID/net/tcp cannot be read while
 ROOT-PID is alive, that is a failure too, so that the guard cannot pass
-without looking. Exits 1 if there was a failure, else 0. It samples, so a
+without looking. At the first failure it stops the run: it kills ROOT-PID's
+process group (valkey.sh makes ROOT-PID the leader of one), so that nothing
+goes on listening. Exits 1 if there was a failure, else 0. It samples, so a
 listener that opens and closes between two samples is not seen; valkey.sh
 also checks the units before they run.
 
@@ -30,6 +32,7 @@ the suite left behind, before valkey.sh kills it).
 """
 
 import os
+import signal
 import sys
 import time
 
@@ -141,6 +144,17 @@ def own_namespace(root):
         return False
 
 
+def halt(root, o):
+    """Kills root's process group, if root leads one."""
+    try:
+        if os.getpgid(root) == root:
+            os.killpg(root, signal.SIGKILL)
+            o.write(f"? the run (process group {root}) is stopped\n")
+            o.flush()
+    except OSError:
+        pass
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--group":
         for d in os.listdir("/proc"):
@@ -191,6 +205,9 @@ def main():
                         continue
                     o.flush()
                     bad = 1
+            if bad:
+                halt(root, o)
+                break
             time.sleep(0.1)
     return bad
 
