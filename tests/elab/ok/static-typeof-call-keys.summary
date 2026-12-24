@@ -1,0 +1,84 @@
+object g: int, external linkage, tentative definition, align 4
+object f0: int (*)(int), external linkage, tentative definition, align 8
+object f1: int (*(*)(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f2: int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f3: int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f4: int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f5: int (*(*(*(*(*(*)(int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int), external linkage, tentative definition, align 8
+object f6: __lcf_t1, external linkage, tentative definition, align 8
+object f7: __lcf_t2, external linkage, tentative definition, align 8
+object f8: __lcf_t3, external linkage, tentative definition, align 8
+object f9: __lcf_t4, external linkage, tentative definition, align 8
+object f10: __lcf_t5, external linkage, tentative definition, align 8
+object f11: __lcf_t6, external linkage, tentative definition, align 8
+object f12: __lcf_t7, external linkage, tentative definition, align 8
+object f13: __lcf_t8, external linkage, tentative definition, align 8
+object f14: __lcf_t9, external linkage, tentative definition, align 8
+object f15: __lcf_t10, external linkage, tentative definition, align 8
+object f16: __lcf_t11, external linkage, tentative definition, align 8
+object f17: __lcf_t12, external linkage, tentative definition, align 8
+object f18: __lcf_t13, external linkage, tentative definition, align 8
+object f19: __lcf_t14, external linkage, tentative definition, align 8
+object f20: __lcf_t15, external linkage, tentative definition, align 8
+object f21: __lcf_t16, external linkage, tentative definition, align 8
+object f22: __lcf_t17, external linkage, tentative definition, align 8
+object f23: __lcf_t18, external linkage, tentative definition, align 8
+object f24: __lcf_t19, external linkage, tentative definition, align 8
+object f25: __lcf_t20, external linkage, tentative definition, align 8
+object f26: __lcf_t21, external linkage, tentative definition, align 8
+object f27: __lcf_t22, external linkage, tentative definition, align 8
+object f28: __lcf_t23, external linkage, tentative definition, align 8
+object f29: __lcf_t24, external linkage, tentative definition, align 8
+object f30: __lcf_t25, external linkage, tentative definition, align 8
+object y: long, external linkage, definition, align 8
+  data: addr g+0
+type __lcf_t1: __lcf_t26 *
+type __lcf_t2: __lcf_t27 *
+type __lcf_t3: __lcf_t28 *
+type __lcf_t4: __lcf_t29 *
+type __lcf_t5: __lcf_t30 *
+type __lcf_t6: __lcf_t31 *
+type __lcf_t7: __lcf_t32 *
+type __lcf_t8: __lcf_t33 *
+type __lcf_t9: __lcf_t34 *
+type __lcf_t10: __lcf_t35 *
+type __lcf_t11: __lcf_t36 *
+type __lcf_t12: __lcf_t37 *
+type __lcf_t13: __lcf_t38 *
+type __lcf_t14: __lcf_t39 *
+type __lcf_t15: __lcf_t40 *
+type __lcf_t16: __lcf_t41 *
+type __lcf_t17: __lcf_t42 *
+type __lcf_t18: __lcf_t43 *
+type __lcf_t19: __lcf_t44 *
+type __lcf_t20: __lcf_t45 *
+type __lcf_t21: __lcf_t46 *
+type __lcf_t22: __lcf_t47 *
+type __lcf_t23: __lcf_t48 *
+type __lcf_t24: __lcf_t49 *
+type __lcf_t25: __lcf_t50 *
+type __lcf_t26: int (*(*(*(*(*(*(int (*(*(*(*(*(*)(int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*(*)(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*(*)(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*(*)(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)))(int (*(*)(int (*)(int)))(int)))(int (*)(int)))(int)
+type __lcf_t27: __lcf_t1 (__lcf_t1)
+type __lcf_t28: __lcf_t2 (__lcf_t2)
+type __lcf_t29: __lcf_t3 (__lcf_t3)
+type __lcf_t30: __lcf_t4 (__lcf_t4)
+type __lcf_t31: __lcf_t5 (__lcf_t5)
+type __lcf_t32: __lcf_t6 (__lcf_t6)
+type __lcf_t33: __lcf_t7 (__lcf_t7)
+type __lcf_t34: __lcf_t8 (__lcf_t8)
+type __lcf_t35: __lcf_t9 (__lcf_t9)
+type __lcf_t36: __lcf_t10 (__lcf_t10)
+type __lcf_t37: __lcf_t11 (__lcf_t11)
+type __lcf_t38: __lcf_t12 (__lcf_t12)
+type __lcf_t39: __lcf_t13 (__lcf_t13)
+type __lcf_t40: __lcf_t14 (__lcf_t14)
+type __lcf_t41: __lcf_t15 (__lcf_t15)
+type __lcf_t42: __lcf_t16 (__lcf_t16)
+type __lcf_t43: __lcf_t17 (__lcf_t17)
+type __lcf_t44: __lcf_t18 (__lcf_t18)
+type __lcf_t45: __lcf_t19 (__lcf_t19)
+type __lcf_t46: __lcf_t20 (__lcf_t20)
+type __lcf_t47: __lcf_t21 (__lcf_t21)
+type __lcf_t48: __lcf_t22 (__lcf_t22)
+type __lcf_t49: __lcf_t23 (__lcf_t23)
+type __lcf_t50: __lcf_t24 (__lcf_t24)

@@ -1281,33 +1281,99 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     else ⟨false, fun e => absurd (congrArg ExprNode.ctorIdx e) h⟩
 end
 
+/-- Whether two function types are the same, their components by
+`sameQualType` (by address first, then `TypeMemo.typeEqDag`): `FunType`'s
+`==` walks the types as trees, exponentially larger than in memory for a
+chain of `__typeof__` function pointers (#611). -/
+def sameFunType : Ast.FunType → Ast.FunType → Bool
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    v == v' && p == p' && sameQualType r r' && ps.length == ps'.length &&
+      (ps.zip ps').all fun (x, y) => sameQualType x y
+
 mutual
-/-- Whether the expression `a` is `b`, for any `b`: as `sameExprC`, but the
-nodes of the constructors it does not compare exactly by the derived `==`
-(and nothing shown of it when `a = b`, so no shortcut by address). -/
+/-- Whether the expression `a` is `b`, for any `b`: as `sameExprC`, but
+every node with only expressions, types and scalars as fields compared
+exactly, its types by `sameQualType` and `sameFunType` (by address first,
+#611: the derived `==` compares types as trees, exponentially larger than in
+memory for a chain of `__typeof__` function pointers, the type of a call in
+an unselected arm, say), the others by the derived `==` (and nothing shown
+of it when `a = b`, so no shortcut by address). -/
 partial def sameExprX (a b : AExpr) : Bool :=
   match a, b with
   | .mk n t c l s, .mk n' t' c' l' s' =>
     s == s' && l == l' && c == c' && sameQualType t t' && sameNodeX n n'
 
+/-- `sameExprX` of two arrays of expressions. -/
+partial def sameArrX (as bs : Array AExpr) : Bool :=
+  as.size == bs.size && (as.zip bs).all fun (x, y) => sameExprX x y
+
+/-- `sameExprX` of two arrays of named expressions (the bounds of a
+variably modified type). -/
+partial def sameBoundsX (as bs : Array (String × AExpr)) : Bool :=
+  as.size == bs.size && (as.zip bs).all fun ((n, x), (m, y)) => n == m && sameExprX x y
+
 /-- `sameExprX` of two nodes. -/
 partial def sameNodeX (n n' : ExprNode) : Bool :=
   match n, n' with
   | .paren x i, .paren x' i' => i == i' && sameExprX x x'
+  | .sizeofExpr x v, .sizeofExpr x' v' | .alignofExpr x v, .alignofExpr x' v'
+  | .folded x v, .folded x' v' | .assign x v, .assign x' v' | .comma x v, .comma x' v' =>
+    sameExprX x x' && sameExprX v v'
+  | .offsetof t ds is v, .offsetof t' ds' is' v' =>
+    sameQualType t t' && ds == ds' && sameArrX is is' && sameExprX v v'
+  | .typesCompatible a b ab bb v, .typesCompatible a' b' ab' bb' v' =>
+    sameQualType a a' && sameQualType b b' && sameBoundsX ab ab' && sameBoundsX bb bb' && sameExprX v v'
+  | .unevaluatedBounds bs x, .unevaluatedBounds bs' x' => sameBoundsX bs bs' && sameExprX x x'
+  | .foldedArgs as x, .foldedArgs as' x' => sameArrX as as' && sameExprX x x'
+  | .extension x, .extension x' | .plus x, .plus x' | .staticCompoundLit x, .staticCompoundLit x'
+  | .logNot x, .logNot x' | .addrOf x, .addrOf x' | .vaArg x, .vaArg x' => sameExprX x x'
+  | .calleeWrappers ws x, .calleeWrappers ws' x' => ws == ws' && sameExprX x x'
+  | .realImag i x, .realImag i' x' | .complexPart i x, .complexPart i' x' => i == i' && sameExprX x x'
+  | .generic c x ts os i, .generic c' x' ts' os' i' =>
+    i == i' && sameExprX c c' && sameExprX x x' && ts.size == ts'.size &&
+      (ts.zip ts').all (fun
+        | (some t, some t') => sameQualType t t'
+        | (none, none) => true
+        | _ => false) && sameArrX os os'
+  | .vlaSizeofExpr x z e, .vlaSizeofExpr x' z' e' => e == e' && sameExprX x x' && sameExprX z z'
+  | .vlaSizeof t z, .vlaSizeof t' z' => sameQualType t t' && sameExprX z z'
+  | .vlaBoundExpr b z r, .vlaBoundExpr b' z' r' => b == b' && sameExprX z z' && sameExprX r r'
+  | .sizeofType t v e, .sizeofType t' v' e' | .alignofType t v e, .alignofType t' v' e' =>
+    v == v' && e == e' && sameQualType t t'
   | .conv k x f a r, .conv k' x' f' a' r' => k == k' && f == f' && a == a' && r == r' && sameExprX x x'
   | .unary o k x, .unary o' k' x' => o == o' && k == k' && sameExprX x x'
-  | .logNot x, .logNot x' | .addrOf x, .addrOf x' => sameExprX x x'
   | .deref x b, .deref x' b' => b == b' && sameExprX x x'
-  | .member x c i, .member x' c' i' => c == c' && i == i' && sameExprX x x'
-  | .complexPart m x, .complexPart m' x' => m == m' && sameExprX x x'
+  | .member x c i, .member x' c' i' | .bitField x c i, .bitField x' c' i' =>
+    c == c' && i == i' && sameExprX x x'
   | .arith o k l r f, .arith o' k' l' r' f' => o == o' && k == k' && f == f' && sameExprX l l' && sameExprX r r'
   | .cmp o k l r f, .cmp o' k' l' r' f' => o == o' && k == k' && f == f' && sameExprX l l' && sameExprX r r'
-  | .ptrAdd p i z b, .ptrAdd p' i' z' b' => z == z' && b == b' && sameExprX p p' && sameExprX i i'
+  | .ptrAdd p i z b, .ptrAdd p' i' z' b' | .ptrCompoundAssign p i z b, .ptrCompoundAssign p' i' z' b' =>
+    z == z' && b == b' && sameExprX p p' && sameExprX i i'
   | .ptrDiff l r z, .ptrDiff l' r' z' => z == z' && sameExprX l l' && sameExprX r r'
+  | .vmPtrAdd p i z b, .vmPtrAdd p' i' z' b' | .vmPtrCompoundAssign p i z b, .vmPtrCompoundAssign p' i' z' b' =>
+    b == b' && sameExprX p p' && sameExprX i i' && sameExprX z z'
+  | .vmPtrDiff l r z, .vmPtrDiff l' r' z' => sameExprX l l' && sameExprX r r' && sameExprX z z'
   | .logAnd l r, .logAnd l' r' | .logOr l r, .logOr l' r' => sameExprX l l' && sameExprX r r'
   | .cond c x y, .cond c' x' y' => sameExprX c c' && sameExprX x x' && sameExprX y y'
-  | .builtin b as m f, .builtin b' as' m' f' =>
-    b == b' && m == m' && f == f' && as.size == as'.size && (as.zip as').all fun (x, y) => sameExprX x y
+  | .compoundAssign o k l r t tc fc f, .compoundAssign o' k' l' r' t' tc' fc' f' =>
+    o == o' && k == k' && tc == tc' && fc == fc' && f == f' && sameExprX l l' && sameExprX r r' &&
+      sameQualType t t'
+  | .intPtrAddAssign l p z k, .intPtrAddAssign l' p' z' k' =>
+    z == z' && k == k' && sameExprX l l' && sameExprX p p'
+  | .incDec p i l k t f, .incDec p' i' l' k' t' f' =>
+    p == p' && i == i' && k == k' && f == f' && sameExprX l l' && sameQualType t t'
+  | .ptrIncDec p i l z, .ptrIncDec p' i' l' z' => p == p' && i == i' && z == z' && sameExprX l l'
+  | .vmPtrIncDec p i l z, .vmPtrIncDec p' i' l' z' => p == p' && i == i' && sameExprX l l' && sameExprX z z'
+  | .call f as t g, .call f' as' t' g' => g == g' && sameExprX f f' && sameArrX as as' && sameFunType t t'
+  | .builtin b as m f, .builtin b' as' m' f' => b == b' && m == m' && f == f' && sameArrX as as'
+  | .atomicLoad x o b, .atomicLoad x' o' b' => o == o' && b == b' && sameExprX x x'
+  | .atomicStore x v o b, .atomicStore x' v' o' b' | .atomicExchange x v o b, .atomicExchange x' v' o' b' =>
+    o == o' && b == b' && sameExprX x x' && sameExprX v v'
+  | .atomicRMW op x v f o, .atomicRMW op' x' v' f' o' =>
+    op == op' && f == f' && o == o' && sameExprX x x' && sameExprX v v'
+  | .atomicCompareExchange x e d w s f b wb, .atomicCompareExchange x' e' d' w' s' f' b' wb' =>
+    w == w' && s == s' && f == f' && b == b' && wb == wb' && sameExprX x x' && sameExprX e e' &&
+      sameExprX d d'
   | n, n' => n == n'
 end
 

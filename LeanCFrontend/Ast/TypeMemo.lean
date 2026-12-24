@@ -636,23 +636,24 @@ and one in 8 of the pointer, array and atomic types (`sampled`: a pointer
 chain named by a typedef that every parameter of a function uses is
 reached along as many paths as there are parameters), these with one slot
 per node of the first type (`memoEq`). A comparison stops at the first
-difference; the equal pairs are remembered, and so are the different pairs
-of sampled nodes, in the same slots (two equally deep chains that differ
-only at their ends are then walked down once, not once per level compared). The memo is passed
+difference; the equal pairs are remembered, and so are the different pairs,
+under the same keys (two equally deep chains that differ only at their
+ends are then walked down once, not once per level compared, and so are
+two chains of function types that differ only at their ends). The memo is passed
 on linearly, and may be kept from one comparison to the next (`eqQM`, as
 the JSON encoder does); `typeEqDag` starts from an empty one. Small types
 are compared directly within a budget of nodes (`budQ`), which costs less
 than the memo. -/
 
 /-- Pairs of unqualified types found equal, by the pair of their addresses
-(`key`; one pair of nodes per key); and pairs of sampled pointer, array or
-atomic types found different (`ne`, one slot per node of the first, by its
-address, see `memoEq`). -/
+(`key`; one pair of nodes per key); and pairs found different (`ne`), under
+the same keys (one slot per sampled pointer, array or atomic type of the
+first, by its address and `0`, see `memoEq`). -/
 structure EqMemo where
   m : Std.HashMap (UInt64 × UInt64) (CType × CType)
   ok : ∀ (k : UInt64 × UInt64) (e : CType × CType), m[k]? = some e → e.1 = e.2
-  ne : Std.HashMap UInt64 (CType × CType) := {}
-  neOk : ∀ (k : UInt64) (e : CType × CType), ne[k]? = some e → e.1 ≠ e.2 := by
+  ne : Std.HashMap (UInt64 × UInt64) (CType × CType) := {}
+  neOk : ∀ (k : UInt64 × UInt64) (e : CType × CType), ne[k]? = some e → e.1 ≠ e.2 := by
     intro k e he; simp at he
 
 def EqMemo.empty : EqMemo := ⟨{}, fun k e he => by simp at he, {}, fun k e he => by simp at he⟩
@@ -667,8 +668,8 @@ def EqMemo.set (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) (h : a = b) : E
       next => simp only [Option.some.injEq] at he; rw [← he]; exact h
       next => exact M.ok k' e he }
 
-/-- Record that `a`, at address `k`, and `b` are different. -/
-def EqMemo.setNe (M : EqMemo) (k : UInt64) (a b : CType) (h : a ≠ b) : EqMemo :=
+/-- Record that `a` and `b`, under key `k`, are different. -/
+def EqMemo.setNe (M : EqMemo) (k : UInt64 × UInt64) (a b : CType) (h : a ≠ b) : EqMemo :=
   { M with
     ne := M.ne.insert k (a, b)
     neOk := fun k' e he => by
@@ -866,11 +867,15 @@ few insertions. -/
 
 /-- Equality of `c` and `d`, through the memo when `always` holds or `c` is
 `sampled`: at once when the memo records the pair (by their addresses),
-otherwise by `k`, and then recorded when they are equal. The memo is passed
+otherwise by `k`, and then recorded, equal or not. The memo is passed
 on linearly.
 
 A pair of function types (`always`) is recorded under the pair of their
-addresses. A sampled pointer, array or atomic type `c` has one slot, under
+addresses: a pair found different too, so that a comparison of two chains
+of function types that differ only at their innermost levels (the types of a chain
+of `__typeof__` function pointers, which the JSON encoder's cache compares
+with each other, issue #611) stops at the pair below it that an earlier
+comparison recorded. A sampled pointer, array or atomic type `c` has one slot, under
 its own address: the pair recorded last. `c` is the first type compared,
 the JSON encoder's cached one, so the slots are bounded by the cached
 types' nodes, however many types built separately are compared with them
@@ -896,26 +901,30 @@ shortcut of `typeEqC`, not a structural comparison. -/
             if h : r.1.1 = true then
               Squash.lift r.1.2 fun Mr =>
                 ⟨(true, Squash.mk (Mr.set key c d (r.2.1 h))), by simp [r.2.1 h]⟩
-            else if always then r
             else
-              -- A sampled node's slot keeps a difference too (issue #259's
-              -- review: two chains that differ only at their ends, each
-              -- level of one compared with the other's, walked down to the
-              -- difference each time).
+              -- A difference is kept too: in a sampled node's slot (issue
+              -- #259's review: two chains that differ only at their ends,
+              -- each level of one compared with the other's, walked down to
+              -- the difference each time), and for a pair of function types
+              -- under the pair of their addresses (issue #611: a chain of
+              -- `__typeof__` function pointers, each type a pointer to a
+              -- function taking and returning the one before, whose types
+              -- the JSON encoder's cache compares with the up to
+              -- `typeCacheCap` before them, each comparison walking down
+              -- to the chain's start).
               Squash.lift r.1.2 fun Mr =>
                 have hne : c ≠ d := fun he => h (r.2.2 he)
-                ⟨(false, Squash.mk (Mr.setNe key.1 c d hne)), by simp [hne]⟩
-          -- A difference recorded in the slot of a sampled node.
+                ⟨(false, Squash.mk (Mr.setNe key c d hne)), by simp [hne]⟩
+          -- A difference recorded under the key.
           let neHit : Unit → EqRes c d := fun _ =>
-            if always then miss () else
-            match hn : Mm.ne[key.1]? with
+            match hn : Mm.ne[key]? with
             | some e =>
               withPtrAddr e.1 (fun u1 => withPtrAddr e.2 (fun u2 =>
                 if u1 = uc ∧ u2 = ud then
                   if hm : (TypeIntern.typeEqC e.1 c && TypeIntern.typeEqC e.2 d) = true then
                     ⟨(false, Squash.mk Mm), by
                       simp only [Bool.and_eq_true, TypeIntern.typeEqC_iff] at hm
-                      have := Mm.neOk key.1 e hn
+                      have := Mm.neOk key e hn
                       rw [hm.1, hm.2] at this
                       simp [this]⟩
                   else miss ()
