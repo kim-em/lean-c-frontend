@@ -1203,7 +1203,7 @@ partial def sameListC : (a b : List AExpr) → SameR a b
   | _ :: _, [] => ⟨false, fun e => by cases e⟩
 
 /-- `sameExprC` of two nodes. Of two nodes of the same constructor that
-`IntPtrMemo` does not keep, `true`. -/
+`IntPtrMemo` does not keep, `true` (`sameExprX` compares those). -/
 partial def sameNodeC : (n n' : ExprNode) → SameR n n'
   | .paren x i, .paren x' i' =>
     if h : i = i' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
@@ -1281,11 +1281,41 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     else ⟨false, fun e => absurd (congrArg ExprNode.ctorIdx e) h⟩
 end
 
+mutual
+/-- Whether the expression `a` is `b`, for any `b`: as `sameExprC`, but the
+nodes of the constructors it does not compare exactly by the derived `==`
+(and nothing shown of it when `a = b`, so no shortcut by address). -/
+partial def sameExprX (a b : AExpr) : Bool :=
+  match a, b with
+  | .mk n t c l s, .mk n' t' c' l' s' =>
+    s == s' && l == l' && c == c' && sameQualType t t' && sameNodeX n n'
+
+/-- `sameExprX` of two nodes. -/
+partial def sameNodeX (n n' : ExprNode) : Bool :=
+  match n, n' with
+  | .paren x i, .paren x' i' => i == i' && sameExprX x x'
+  | .conv k x f a r, .conv k' x' f' a' r' => k == k' && f == f' && a == a' && r == r' && sameExprX x x'
+  | .unary o k x, .unary o' k' x' => o == o' && k == k' && sameExprX x x'
+  | .logNot x, .logNot x' | .addrOf x, .addrOf x' => sameExprX x x'
+  | .deref x b, .deref x' b' => b == b' && sameExprX x x'
+  | .member x c i, .member x' c' i' => c == c' && i == i' && sameExprX x x'
+  | .complexPart m x, .complexPart m' x' => m == m' && sameExprX x x'
+  | .arith o k l r f, .arith o' k' l' r' f' => o == o' && k == k' && f == f' && sameExprX l l' && sameExprX r r'
+  | .cmp o k l r f, .cmp o' k' l' r' f' => o == o' && k == k' && f == f' && sameExprX l l' && sameExprX r r'
+  | .ptrAdd p i z b, .ptrAdd p' i' z' b' => z == z' && b == b' && sameExprX p p' && sameExprX i i'
+  | .ptrDiff l r z, .ptrDiff l' r' z' => z == z' && sameExprX l l' && sameExprX r r'
+  | .logAnd l r, .logAnd l' r' | .logOr l r, .logOr l' r' => sameExprX l l' && sameExprX r r'
+  | .cond c x y, .cond c' x' y' => sameExprX c c' && sameExprX x x' && sameExprX y y'
+  | .builtin b as m f, .builtin b' as' m' f' =>
+    b == b' && m == m' && f == f' && as.size == as'.size && (as.zip as').all fun (x, y) => sameExprX x y
+  | n, n' => n == n'
+end
+
 /-- The `IntPtrPart`s of the integers converted to pointers in an
 expression (`intPtrMemo`), each keyed by the integer, found by its span
-and then by its address, or else compared in full (`sameExprC`), and
-computed when it is first read (a `Thunk`). Only integers made of the
-constructors `sameExprC` compares exactly are keys (`intPtrMemoS`). The evaluators (`evalArith`, `ptrEval`, `addrSum`,
+and then by its address, or else compared in full (`sameExprC`; an
+integer with other constructors, `sameExprX`), and computed when it is
+first read (a `Thunk`). The evaluators (`evalArith`, `ptrEval`, `addrSum`,
 `truthP`) read it: `addrSum` tries `evalArith` before it takes an
 expression apart, and both reach the pointer constants converted to
 integers in it, so without it an integer converted to a pointer that
@@ -1293,16 +1323,28 @@ nests in another's operand was evaluated about three times as often as
 that one (`((int *)(long)((int *)(long)1 ? 1 : 0) ? 1 : 0)`, exponential
 in the depth: 37 s at 16 levels, #607). -/
 structure IntPtrMemo where
-  map : Std.HashMap Nat (List (AExpr × Thunk IntPtrPart)) := {}
+  map : Std.TreeMap Nat (List (AExpr × Bool × Thunk IntPtrPart)) := {}
 
-/-- The memoised part of the integer `x` (`IntPtrMemo`). -/
-def IntPtrMemo.find? (m : IntPtrMemo) (x : AExpr) : Option (Thunk IntPtrPart) :=
+/-- The entry of the integer `x` in `m` (`IntPtrMemo`): whether it is made
+of the constructors `sameExprC` compares exactly (`simple`), and its part.
+A simple key is found by address first, any other compared in full
+(`sameExprX`). -/
+def IntPtrMemo.entry? (m : IntPtrMemo) (x : AExpr) : Option (Bool × Thunk IntPtrPart) :=
   (m.map[x.span.packed]?).bind fun l =>
-    (l.find? fun (k, _) => withPtrEq x k (fun _ => (sameExprC x k).1) (sameExprC x k).2).map (·.2)
+    (l.find? fun (k, simple, _) =>
+      if simple then withPtrEq x k (fun _ => (sameExprC x k).1) (sameExprC x k).2
+      else sameExprX x k).map (·.2)
 
-/-- `m` with the part `v` of the integer `x`. -/
-def IntPtrMemo.insert (m : IntPtrMemo) (x : AExpr) (v : Thunk IntPtrPart) : IntPtrMemo :=
-  { map := m.map.insert x.span.packed ((x, v) :: (m.map[x.span.packed]?.getD [])) }
+/-- The memoised part of the integer `x` (`IntPtrMemo.entry?`). -/
+def IntPtrMemo.find? (m : IntPtrMemo) (x : AExpr) : Option (Thunk IntPtrPart) :=
+  (m.entry? x).map (·.2)
+
+/-- `m` with the part `v` of the integer `x`, `simple` if `x` is made of
+the constructors `sameExprC` compares exactly. (A persistent map: each
+part's thunk keeps the memo it was made with, #607's review.) -/
+def IntPtrMemo.insert (m : IntPtrMemo) (x : AExpr) (simple : Bool) (v : Thunk IntPtrPart) :
+    IntPtrMemo :=
+  { map := m.map.insert x.span.packed ((x, simple, v) :: (m.map[x.span.packed]?.getD [])) }
 
 mutual
 /-- Fold an arithmetic constant expression (C11 6.6p8): integer, floating
@@ -1677,8 +1719,7 @@ partial def intPtrMemo (s : State) (memo : IntPtrMemo) (e : AExpr) : IntPtrMemo 
   (intPtrMemoS s memo e).1
 
 /-- `intPtrMemo`, with whether `e` is made of the constructors that
-`sameExprC` compares exactly: only such an integer is kept (`IntPtrMemo`),
-any other is evaluated where it is read. -/
+`sameExprC` compares exactly (an integer kept with that, `IntPtrMemo`). -/
 partial def intPtrMemoS (s : State) (memo : IntPtrMemo) (e : AExpr) : IntPtrMemo × Bool :=
   match e with
   | .mk (.paren x _) _ _ _ _ => intPtrMemoS s memo x
@@ -1695,10 +1736,11 @@ partial def intPtrMemoN (s : State) (memo : IntPtrMemo) (n : ExprNode) : Option 
   match n with
   | .paren x _ => some (r memo x)
   | .conv .intToPointer x _ _ _ =>
-    if (memo.find? x).isSome then some (memo, true)
-    else
+    match memo.entry? x with
+    | some (sx, _) => some (memo, sx)
+    | none =>
       let (memo, sx) := r memo x
-      some (if sx then memo.insert x (Thunk.mk fun _ => intPtrPart s memo x) else memo, sx)
+      some (memo.insert x sx (Thunk.mk fun _ => intPtrPart s memo x), sx)
   | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
   | .complexPart _ x => some (r memo x)
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b

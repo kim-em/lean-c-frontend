@@ -197,7 +197,14 @@ partial def printedFuel (s : State) (q : QualType) (n : Nat) : Nat :=
   | none =>
     match q.ty with
     | .pointer p | .array p _ => printedFuel s p (n - 1)
-    | .function f => f.params.foldl (fun k x => printedFuel s x k) (printedFuel s f.ret (n - 1))
+    | .function f => Id.run do
+      -- (Stopping at no fuel: a wide parameter list is not walked for each
+      -- declaration of its type.)
+      let mut k := printedFuel s f.ret (n - 1)
+      for x in f.params do
+        if k == 0 then break
+        k := printedFuel s x k
+      return k
     | .atomic b _ _ => printedFuel s (.ofType b) (n - 1)
     | _ => n - 1
 
