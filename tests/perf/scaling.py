@@ -1119,11 +1119,10 @@ def gen_typeof_pointer_chain(n):
 # function-typedefs, which tests the elaborator and the summary;
 # knr-wide-definitions and callback-bounds with `--no-check`, which test the
 # elaborator only; int-pointer-conditions, which tests the elaborator; and
-# typeof-pointer-chain with `--no-check`, which tests the summary, its JSON
-# encoding taking time quadratic in n, 0.23, 0.95 and 4.1 s at 250, 500
-# and 1000 on an AMD EPYC 9R14 host, and its check growing by 2.5 to 2.8
-# per doubling from 8000 to 64000 there for exactly twice the checker's
-# instructions, the step of the caches).
+# typeof-pointer-chain with `--no-check`, which tests the summary, its check
+# growing by 2.5 to 2.8 per doubling from 8000 to 64000 on an AMD EPYC 9R14
+# host for exactly twice the checker's instructions, the step of the
+# caches; its JSON encoding is typeof-pointer-links [json]'s).
 EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "emit-c-fenv": ["--emit=c"], "block-chain-params": [], "global-refs": [],
         "block-vla-sizeof": [], "def-chain-params": [], "emit-c-typeof-params": ["--emit=c"],
@@ -1323,8 +1322,21 @@ SHAPES = [
     # there, its elaboration 135, 290 and 615 ms. Only the 9R14's baselines
     # are recorded, in "default"; the CI runners' come from the next
     # perf-baselines dispatch.
+    # typeof-pointer-links: JSON only, typeof-pointer-chain's input (#611).
+    # The JSON encoder's cache of types keeps each link's type under one
+    # hash (they agree in their first levels), and compared each with the
+    # up to `typeCacheCap` before it, each comparison walking down to the
+    # chain's start: 0.23, 0.95 and 4.1 s at 250, 500 and 1000 on an AMD
+    # EPYC 9R14 host. The pairs of function types found different are now
+    # kept, in a slot per node of the cached type (`TypeMemo.memoEq`): 74,
+    # 153 and 329 ms at 4000, 8000 and 16000 there, the instructions of a
+    # run doubling (2.46G, 4.82G, 9.55G). 0.2 GB and 1.1 s per run at
+    # 16000. Only the 9R14's baseline is recorded,
+    # in "default"; the CI runners' come from the next perf-baselines
+    # dispatch.
     ("int-pointer-conditions", gen_int_pointer_conditions, [128, 256, 512]),
     ("typeof-pointer-chain", gen_typeof_pointer_chain, [8000, 16000, 32000]),
+    ("typeof-pointer-links", gen_typeof_pointer_chain, [4000, 8000, 16000]),
     ("function-array-inits", gen_function_array_inits, [4000, 8000, 16000, 32000]),
     ("discarded-operands", gen_discarded_operands, [8000, 16000, 32000, 64000]),
     # JSON only (the summary spells each type in full, quadratic output).
@@ -1540,7 +1552,7 @@ SHAPES = [
 ]
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", "typeof-derefs", "array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
-             "shared-tails", "typeof-arities"}
+             "shared-tails", "typeof-arities", "typeof-pointer-links"}
 # Shapes measured only when named (--shape=NAME), not in a run of every
 # shape (run.sh, CI): reproducers of a known superlinear cost, whose
 # baseline would accept it and whose missing baseline would fail every
@@ -1566,6 +1578,7 @@ COVERED = {
     "discarded-operands": {"elaborate"},
     "int-pointer-conditions": {"elaborate"},
     "typeof-pointer-chain": {"elaborate", "serialise"},
+    "typeof-pointer-links [json]": {"serialise"},
     "array-typedefs": {"elaborate"},
     "qualified-array-typedefs": {"elaborate", "check"},
     "qualified-array-typedefs [json]": {"serialise"},

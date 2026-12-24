@@ -435,9 +435,20 @@ Not yet complete, and what remains for each:
     generated names (*Notes for consumers*), and its summary takes 97,
     211 and 464 ms at 8000, 16000 and 32000 links on an AMD EPYC 9R14
     host (new shape `typeof-pointer-chain`, summary only, `--no-check`).
-    `--emit=typed-coverage` on it is linear since #545; its JSON encoding
-    takes time quadratic in its length (0.23, 0.95 and 4.1 s at 250, 500
-    and 1000 links there).
+    `--emit=typed-coverage` on it is linear since #545. Its JSON encoding
+    took time quadratic in its length (0.23, 0.95 and 4.1 s at 250, 500
+    and 1000 links there, #611): the encoder's cache of types compared each
+    link's type with the up to 8 before it, under one hash, each comparison
+    walking down to the chain's start; the pairs of function types found
+    different are now remembered too, in a slot per node of the cached
+    type (`TypeMemo.memoEq`), and it takes 18 ms at 1000 links, 74, 153
+    and 329 ms at 4000, 8000 and 16000 (new shape `typeof-pointer-links`,
+    JSON only), its output unchanged. Types of such a chain compared at
+    many different offsets (the return types of `b_i` with those of `a_j`
+    returning the last link, in #611's review) still take time quadratic
+    in the chain, 8.5 times faster than before (0.43, 1.7 and 7.4 s at
+    800, 1600 and 3200 links, against 3.5, 14.5 and 62 s): the cache's
+    comparisons do not tell two chains apart by their depth.
   - A static initialiser whose conditionals nest in each other's
     conditions through integers converted to pointers took time
     exponential in the depth before it failed (`((int *)(long)X ? 1 : 0)`
@@ -449,7 +460,16 @@ Not yet complete, and what remains for each:
     its keys found by address first), so both are linear in the depth:
     16 levels of the first take 0.5 ms to elaborate, and 500 levels of
     the second 8 ms (new shape `int-pointer-conditions`, 128 to 512
-    initialisers 24 deep).
+    initialisers 24 deep). A key with nodes other than these evaluators
+    walk (a call in an unselected arm) is compared in full
+    (`Elab.sameExprX`); its types were compared as trees, so a call whose
+    callee is the last of a chain of `__typeof__` function pointers took
+    time exponential in the chain (42 s at 22 links, four levels deep,
+    #611). They are compared by address first, and then in time linear in
+    their nodes in memory (`sameQualType`): 1 ms at 22 links, 68 ms at
+    4000. Such keys are still compared in full at each lookup, so a chain
+    of such conditionals takes time quadratic in its depth (7.6, 20 and
+    73 ms at 100, 200 and 400 levels with a call `f()` in each arm).
 
 ## Available
 

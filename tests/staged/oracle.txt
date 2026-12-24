@@ -150,6 +150,7 @@
 # issue-600 branch binary: the delimited-escape, named-escape and delimited-UCN fixtures of #600 and the std-attribute tag fixtures of #565 added
 # 1 entry re-recorded with the issue-600 branch binary: tests/parse/fail/bad-escape.c, whose lex.bad-escape is now at the escape (column 11), not at the literal (column 10), the only difference from a build of main (b1b0870a) (#600)
 # perf-exp branch binary: tests/elab/ok/static-int-pointer-conditions.c and tests/elab/ok/summary-type-names.c added (#607, #526); summary-type-names.c's output the same as a build of main (c0927135) gives, and static-int-pointer-conditions.c's at 8 levels (main takes time exponential in its 40)
+# issue-611 branch binary at f3d467b9: tests/elab/ok/static-typeof-call-keys.c added (#611; main takes time exponential in its 30 links)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1557,6 +1558,9 @@ tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f5
 tests/elab/ok/static-int-pointer-conditions.c b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--target=x86_64-linux-ldbl64 f45846149767751480fe0b90068d6929a3d28bfd375f3564a8e563dd40a79cf6
+tests/elab/ok/static-typeof-call-keys.c ed86d88ff8a8d2db294efd7f837304f0ca97b68a45514d28acee63426ecea0f0
+tests/elab/ok/static-typeof-call-keys.c@-std=gnu17,--erase-enums ed86d88ff8a8d2db294efd7f837304f0ca97b68a45514d28acee63426ecea0f0
+tests/elab/ok/static-typeof-call-keys.c@-std=gnu17,--target=x86_64-linux-ldbl64 5eb0ea1b79a62513544f680729fba1cf8595f438a622dc138cc7a9fdefab4659
 tests/elab/ok/std-attr-tag-declaration.c 220e2e349a12f540e4515e4aaf035fd421d2dedb31b59c273ec5f33729a5920e
 tests/elab/ok/std-attr-tag-declaration.c@-std=c23,--erase-enums 8d9495f9fb7e01a2c909be3e7f6def3eeb3cad129ef381be61799256e4731e9b
 tests/elab/ok/std-attr-tag-declaration.c@-std=c23,--target=x86_64-linux-ldbl64 a5854020e89689a1a5308a440a3f1d0aa46bedb0d7f37b8437f95a8554f1071a

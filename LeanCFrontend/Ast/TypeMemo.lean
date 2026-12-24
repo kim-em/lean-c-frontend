@@ -637,17 +637,19 @@ chain named by a typedef that every parameter of a function uses is
 reached along as many paths as there are parameters), these with one slot
 per node of the first type (`memoEq`). A comparison stops at the first
 difference; the equal pairs are remembered, and so are the different pairs
-of sampled nodes, in the same slots (two equally deep chains that differ
-only at their ends are then walked down once, not once per level compared). The memo is passed
+of function types and of sampled nodes, in one slot per node of the first
+(two equally deep chains that differ only at their ends are then walked
+down once, not once per level compared, and so are two chains of function
+types that differ only deep down). The memo is passed
 on linearly, and may be kept from one comparison to the next (`eqQM`, as
 the JSON encoder does); `typeEqDag` starts from an empty one. Small types
 are compared directly within a budget of nodes (`budQ`), which costs less
 than the memo. -/
 
 /-- Pairs of unqualified types found equal, by the pair of their addresses
-(`key`; one pair of nodes per key); and pairs of sampled pointer, array or
-atomic types found different (`ne`, one slot per node of the first, by its
-address, see `memoEq`). -/
+(`key`; one pair of nodes per key); and pairs of function types and of
+sampled pointer, array or atomic types found different (`ne`, one slot per
+node of the first, by its address, see `memoEq`). -/
 structure EqMemo where
   m : Std.HashMap (UInt64 × UInt64) (CType × CType)
   ok : ∀ (k : UInt64 × UInt64) (e : CType × CType), m[k]? = some e → e.1 = e.2
@@ -866,12 +868,21 @@ few insertions. -/
 
 /-- Equality of `c` and `d`, through the memo when `always` holds or `c` is
 `sampled`: at once when the memo records the pair (by their addresses),
-otherwise by `k`, and then recorded when they are equal. The memo is passed
+otherwise by `k`, and then recorded, equal or not. The memo is passed
 on linearly.
 
-A pair of function types (`always`) is recorded under the pair of their
-addresses. A sampled pointer, array or atomic type `c` has one slot, under
-its own address: the pair recorded last. `c` is the first type compared,
+A pair of function types (`always`) found equal is recorded under the pair
+of their addresses. A pair found different, of function types or of a
+sampled pointer, array or atomic type `c` and another, has one slot, under
+`c`'s address: the pair recorded last. (A chain of `__typeof__` function
+pointers, each type a pointer to a function taking and returning the one
+before, has types the JSON encoder's cache compares with the up to
+`typeCacheCap` before them, each comparison walking down to the chain's
+start without the slots of its function types, issue #611; with them, each
+stops at the pair below the first that the comparison at the same offset
+for the type before recorded, a slot that no comparison between them
+takes. A slot per pair instead kept a pair for every level of every offset
+a chain was compared at, quadratic in the chain, #611's review.) `c` is the first type compared,
 the JSON encoder's cached one, so the slots are bounded by the cached
 types' nodes, however many types built separately are compared with them
 (each conditional of the perf shape `composite-chains` has a type equal to
@@ -896,18 +907,16 @@ shortcut of `typeEqC`, not a structural comparison. -/
             if h : r.1.1 = true then
               Squash.lift r.1.2 fun Mr =>
                 ⟨(true, Squash.mk (Mr.set key c d (r.2.1 h))), by simp [r.2.1 h]⟩
-            else if always then r
             else
-              -- A sampled node's slot keeps a difference too (issue #259's
-              -- review: two chains that differ only at their ends, each
-              -- level of one compared with the other's, walked down to the
-              -- difference each time).
+              -- `c`'s slot keeps a difference too (issue #259's review: two
+              -- chains that differ only at their ends, each level of one
+              -- compared with the other's, walked down to the difference
+              -- each time; and #611, two chains of function types).
               Squash.lift r.1.2 fun Mr =>
                 have hne : c ≠ d := fun he => h (r.2.2 he)
                 ⟨(false, Squash.mk (Mr.setNe key.1 c d hne)), by simp [hne]⟩
-          -- A difference recorded in the slot of a sampled node.
+          -- A difference recorded in `c`'s slot.
           let neHit : Unit → EqRes c d := fun _ =>
-            if always then miss () else
             match hn : Mm.ne[key.1]? with
             | some e =>
               withPtrAddr e.1 (fun u1 => withPtrAddr e.2 (fun u2 =>
