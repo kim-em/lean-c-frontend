@@ -1328,10 +1328,10 @@ SHAPES = [
     # up to `typeCacheCap` before it, each comparison walking down to the
     # chain's start: 0.23, 0.95 and 4.1 s at 250, 500 and 1000 on an AMD
     # EPYC 9R14 host. The pairs of function types found different are now
-    # kept (`TypeMemo.memoEq`): 83, 199 and 439 ms at 4000, 8000 and 16000
-    # there, the instructions of a run with --emit=json minus one with the
-    # summary exactly doubling (1.07G, 2.15G, 4.32G from 8000 to 32000). 0.2
-    # GB and 1.1 s per run at 16000. Only the 9R14's baseline is recorded,
+    # kept, in a slot per node of the cached type (`TypeMemo.memoEq`): 74,
+    # 153 and 329 ms at 4000, 8000 and 16000 there, the instructions of a
+    # run doubling (2.46G, 4.82G, 9.55G). 0.2 GB and 1.1 s per run at
+    # 16000. Only the 9R14's baseline is recorded,
     # in "default"; the CI runners' come from the next perf-baselines
     # dispatch.
     ("int-pointer-conditions", gen_int_pointer_conditions, [128, 256, 512]),

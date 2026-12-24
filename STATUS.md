@@ -440,9 +440,15 @@ Not yet complete, and what remains for each:
     and 1000 links there, #611): the encoder's cache of types compared each
     link's type with the up to 8 before it, under one hash, each comparison
     walking down to the chain's start; the pairs of function types found
-    different are now remembered too (`TypeMemo.memoEq`), and it takes 20
-    ms at 1000 links, 83, 199 and 439 ms at 4000, 8000 and 16000 (new shape
-    `typeof-pointer-links`, JSON only), its output unchanged.
+    different are now remembered too, in a slot per node of the cached
+    type (`TypeMemo.memoEq`), and it takes 18 ms at 1000 links, 74, 153
+    and 329 ms at 4000, 8000 and 16000 (new shape `typeof-pointer-links`,
+    JSON only), its output unchanged. Types of such a chain compared at
+    many different offsets (the return types of `b_i` with those of `a_j`
+    returning the last link, in #611's review) still take time quadratic
+    in the chain, 8.5 times faster than before (0.43, 1.7 and 7.4 s at
+    800, 1600 and 3200 links, against 3.5, 14.5 and 62 s): the cache's
+    comparisons do not tell two chains apart by their depth.
   - A static initialiser whose conditionals nest in each other's
     conditions through integers converted to pointers took time
     exponential in the depth before it failed (`((int *)(long)X ? 1 : 0)`

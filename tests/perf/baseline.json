@@ -696,7 +696,7 @@
       "serialise": 3.4519737429668664
     },
     "typeof-pointer-links [json]": {
-      "serialise": 2.8544839004254117
+      "serialise": 2.4192924389526334
     },
     "wide-function-arrays [json]": {
       "serialise": 3.1504123272290836
