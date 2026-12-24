@@ -10,12 +10,14 @@ address on an IPv6 socket): ::1 and the rest of 127.0.0.0/8 too. When
 ROOT-PID is in a network namespace other than this one (made for the suite)
 every such socket is a failure; otherwise (the host's namespace, shared
 with other programs) only one that ROOT-PID or a descendant of it holds.
-Each failure is a line `PID COMMAND ADDRESS:PORT` in OUT (PID `?` when the
+The failure is a line `PID COMMAND ADDRESS:PORT` in OUT (PID `?` when the
 holder is not known). If /proc/ROOT-PID/net/tcp cannot be read while
 ROOT-PID is alive, that is a failure too, so that the guard cannot pass
-without looking. Exits 1 if there was a failure, else 0. It samples, so a
-listener that opens and closes between two samples is not seen; valkey.sh
-also checks the units before they run.
+without looking. At the first failure, as soon as it is found, the guard
+stops the run: it kills ROOT-PID's process group (valkey.sh makes ROOT-PID
+the leader of one), so that nothing goes on listening, and exits 1; else
+it exits 0. It samples, so a listener that opens and closes between two
+samples is not seen; valkey.sh also checks the units before they run.
 
     valkey-listen.py --classify FILE
 
@@ -30,6 +32,7 @@ the suite left behind, before valkey.sh kills it).
 """
 
 import os
+import signal
 import sys
 import time
 
@@ -141,6 +144,17 @@ def own_namespace(root):
         return False
 
 
+def halt(root, o):
+    """Kills root's process group, if root leads one."""
+    try:
+        if os.getpgid(root) == root:
+            os.killpg(root, signal.SIGKILL)
+            o.write(f"? the run (process group {root}) is stopped\n")
+            o.flush()
+    except OSError:
+        pass
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--group":
         for d in os.listdir("/proc"):
@@ -163,7 +177,6 @@ def main():
         return 2
     root, out, stop = int(sys.argv[1]), sys.argv[2], sys.argv[3]
     judged = set()  # (inode, namespace) already looked at
-    bad = 0
     with open(out, "w") as o:
         while not os.path.exists(stop) and alive(root):
             own = own_namespace(root)
@@ -175,7 +188,8 @@ def main():
                     if path.endswith("tcp") and alive(root):
                         o.write(f"? cannot read {path}\n")
                         o.flush()
-                        bad = 1
+                        halt(root, o)
+                        return 1
                     continue
                 for inode, text in socks:
                     if (inode, own) in judged:
@@ -190,9 +204,10 @@ def main():
                     else:
                         continue
                     o.flush()
-                    bad = 1
+                    halt(root, o)
+                    return 1
             time.sleep(0.1)
-    return bad
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,12 +1,16 @@
 # The lines of Valkey 8.1.13's Tcl tests that could open a listener (the
 # regular expression LRE of valkey.sh: a `bind`, `socket -server`, `-myaddr`,
-# minimal.conf, a server started by hand, 0.0.0.0, `hostname -I`), in the
+# minimal.conf, a server started by hand, 0.0.0.0, `hostname -I`, the older
+# runners' exec_instance and prgname), in the
 # extracted copy as valkey.sh changes it, each reviewed as listening on
 # 127.0.0.1 only, or on nothing.
-# valkey.sh checks that the lines found in the units it runs, tests/support,
-# tests/helpers and tests/test_helper.tcl are exactly those listed here for
-# those files (each `FILE: TEXT`, TEXT without its indentation); lines of an
-# excluded unit are not checked.
+# valkey.sh checks that the lines found in the units it runs (of
+# test_helper.tcl's all_tests and unit/moduleapi, and of tests/sentinel and
+# tests/cluster), tests/support, tests/helpers, tests/test_helper.tcl and
+# the older runners (tests/instances.tcl, and sentinel/ and cluster/'s
+# run.tcl, cluster.tcl, tests/includes and tests/helpers) are exactly those
+# listed here for those files (each `FILE: TEXT`, FILE relative to tests/,
+# TEXT without its indentation); lines of an excluded unit are not checked.
 
 # Tcl listeners on 127.0.0.1: the test clients' server, find_available_port
 # and the helpers' fake servers (the last three changed by valkey.sh), and
@@ -55,6 +59,37 @@ unit/introspection.tcl: catch {exec src/valkey-server --replicaof --127.0.0.1 --
 # cycle in it. valkey.sh adds `--bind 127.0.0.1` to both all the same.
 unit/cluster/misc.tcl: set pid [exec $::VALKEY_SERVER_BIN --port 0 --bind 127.0.0.1 \
 unit/cluster/replicaof-cycle.tcl: set pid [exec $::VALKEY_SERVER_BIN --port 0 --bind 127.0.0.1 \
+# ... and, with a test module, servers that stop in moduleLoadFromQueue,
+# which runs before initListeners (a module configuration with no
+# loadmodule, a value the module rejects, a module that does not call
+# LoadConfigs). valkey.sh adds `--bind 127.0.0.1` to them all the same.
+unit/moduleapi/moduleconfigs.tcl: catch {exec src/valkey-server --bind 127.0.0.1 --moduleconfigs.string "hello"} err
+unit/moduleapi/moduleconfigs.tcl: catch {exec src/valkey-server --bind 127.0.0.1 --loadmodule "$testmodule" --moduleconfigs.string "rejectisfreed"} err
+unit/moduleapi/moduleconfigs.tcl: catch {exec src/valkey-server --bind 127.0.0.1 --loadmodule "$testmodule" noload --moduleconfigs.string "hello"} err
+
+# A server started by hand that listens before it fails, loading an RDB
+# file truncated inside a module's value (loadDataFromDisk runs after
+# initListeners): valkey.sh adds `--bind 127.0.0.1`.
+unit/moduleapi/check-rdb-module-eof.tcl: $::VALKEY_SERVER_BIN --port $port --bind 127.0.0.1 --dir $server_path --dbfilename truncated.rdb \
+
+# The older runners' servers and sentinels (tests/sentinel, tests/cluster):
+# exec_instance starts src/valkey-server or src/valkey-sentinel (prgname)
+# on a configuration file that spawn_instance writes, in which valkey.sh
+# adds `bind 127.0.0.1` (before `dir`, for every instance, with or without
+# TLS); restart_instance, and sentinel/tests' 11-port-0 and
+# 12-primary-reboot, start an instance again on its own configuration file
+# (as CONFIG REWRITE or SENTINEL FLUSHCONFIG left it, which keeps `bind`,
+# or, in 11-port-0, as the test copies it without its `myid` lines).
+instances.tcl: proc exec_instance {type dirname cfgfile} {
+instances.tcl: set prgname valkey-server
+instances.tcl: set prgname valkey-sentinel
+instances.tcl: set pid [exec valgrind --fair-sched=try --track-origins=yes --suppressions=../../../src/valgrind.sup --show-reachable=no --show-possibly-lost=no --leak-check=full ../../../src/${prgname} $cfgfile 2>> $errfile &]
+instances.tcl: set pid [exec ../../../src/${prgname} $cfgfile 2>> $errfile &]
+instances.tcl: puts $cfg "bind 127.0.0.1"
+instances.tcl: set pid [exec_instance $type $dirname $cfgfile]
+instances.tcl: set pid [exec_instance $type $dirname $cfgfile]
+sentinel/tests/11-port-0.tcl: set pid [exec_instance "sentinel" $dirname $orgfilename]
+sentinel/tests/12-primary-reboot.tcl: set pid [exec_instance $type $dirname $cfgfile]
 
 # Not listeners: CONFIG GET of `bind`, and a configuration name in a list
 # of those that a test leaves alone.
