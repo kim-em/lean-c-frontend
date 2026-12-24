@@ -280,6 +280,38 @@ def fuelWL : List QualType → Nat → Nat
 termination_by structural l => l
 end
 
+mutual
+/-- `n` minus the number of nodes of the tree of `q` above its nodes of
+types not pointers with a typedef name, these counting as one each, or
+`0` when that is `n` or more: as many as `showQualType` prints (`countFuel`)
+or more, found without a typedef name looked up or anything printed
+(`TypeNames.fuelC`). A type for which it is not `0` from
+`TypeNames.limit + 1` is small (`summaryTypeSlow`). -/
+def fuelU : QualType → Nat → Nat
+  | _, 0 => 0
+  | .mk (.pointer p) _ _, n + 1 => fuelU p n
+  | .mk _ _ (some _), n + 1 => n
+  | .mk (.array p _) _ none, n + 1 => fuelU p n
+  | .mk (.atomic b _ _) _ none, n + 1 => fuelUC b n
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1 => fuelUL ps (fuelU r n)
+  | _, n + 1 => n
+termination_by structural q => q
+/-- `fuelU` of the type `t` without a typedef name. -/
+def fuelUC : CType → Nat → Nat
+  | _, 0 => 0
+  | .pointer p, n + 1 | .array p _, n + 1 => fuelU p n
+  | .atomic b _ _, n + 1 => fuelUC b n
+  | .function (.mk r ps _ _), n + 1 => fuelUL ps (fuelU r n)
+  | _, n + 1 => n
+termination_by structural t => t
+/-- `fuelU` of each type in turn. -/
+def fuelUL : List QualType → Nat → Nat
+  | _, 0 => 0
+  | [], n => n
+  | p :: ps, n => fuelUL ps (fuelU p n)
+termination_by structural l => l
+end
+
 /-- Whether `fuelW` finds `q` large: more than `TypeNames.limit` nodes. -/
 @[inline] def surelyLarge (q : QualType) : Bool := fuelW q (Emit.TypeNames.limit + 1) == 0
 
@@ -714,10 +746,10 @@ def largeType (s : State) (q : QualType) : SumM String := do
     | none => namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
 
 /-- Whether `showQualType` prints `q` with at most `TypeNames.limit`
-nodes, decided without looking a typedef name up: a type printed by a
-typedef name not of a pointer type (`shownName`), or of at most 16 nodes
-as a tree (`TypeNames.fuelC`: the nodes it prints are some of them). At
-most 17 steps. -/
+nodes, decided without looking a typedef name up and in at most 17
+steps: a type printed by a typedef name not of a pointer type
+(`shownName`), or of at most 16 nodes as a tree (`TypeNames.fuelC`: the
+nodes it prints are some of them). -/
 @[inline] def surelySmall (q : QualType) : Bool :=
   match q.ty with
   | .pointer _ => q.written.isNone && Emit.TypeNames.fuelC q.ty 17 != 0
@@ -736,6 +768,10 @@ unless that would print more than `TypeNames.limit` nodes, and otherwise
 by its generated names (`largeType`); with the summary's names. -/
 def summaryTypeSlow (s : State) (q : QualType) (n : SumNames) : String × SumNames :=
   if surelyLarge q then (largeType s q).run n else
+  -- (#616: the prototypes of `function-typedefs` and `wide-prototypes`,
+  -- of parameters of function typedefs, are small by `fuelU`, and
+  -- `showSmall` takes 9% longer than `showQualType`.)
+  if fuelU q (Emit.TypeNames.limit + 1) != 0 then (showQualType s q, n) else
   let (t, k) := showSmall s q
   if k == showSmall.gaveUp then
     if countFuel s q (Emit.TypeNames.limit + 1) false == 0 then (largeType s q).run n

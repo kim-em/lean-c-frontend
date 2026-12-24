@@ -513,30 +513,33 @@ Not yet complete, and what remains for each:
     print it; the file's typedefs were put in a map before the first type
     was printed; and the parts of a large type were walked once for its
     key and again for its text. A type is now printed by `showQualType`
-    alone when it surely has at most `TypeNames.limit` nodes (16 as a
-    tree, or a typedef name of a type not a pointer: `Elab.surelySmall`),
-    and otherwise in one walk that counts its nodes as it prints them
-    (`Elab.showSmall`); the text and the key of a large type's parts are
-    made in one walk (`Elab.flatWalk`), and the map at the first large
-    type. Those walks print what they may discard as little as the counts
-    did: a type whose tree above its typedef names has more than
-    `TypeNames.limit` nodes is not printed before it is named
-    (`Elab.surelyLarge`: the 32000 function pointers of
-    `typeof-pointer-chain` took 1.6 s printing 257 nodes of each to
-    discard them, 0.49 with the counts, 0.40 now), a run of bare pointers is prepended at once (4000 objects of an
-    unnamed chain of 512 pointers took 84 ms, 19 with the counts and
-    now), a typedef name of an array type of 16 or more dimensions is
-    counted before its qualifiers are collected from them (1000 functions
-    of 300 parameters of a pointer to an array typedef of 3000
-    dimensions: 4.8 s, 0.13 with the counts and now), and a return type
-    is counted before the parameters (1000 functions of a typedef of 300
-    parameters returning a chain of 512 pointers: 4.5 s, 0.12). A line is built around its type as before the names: one built
-    after its type was printed took 14% more time for the 160000 pointer
-    objects of `pointer-cond-inits` (148 ms, 130 before the names), in
-    as many instructions. The summary is unchanged. What remains is the
-    cost of the names themselves: `composite-chains` names 15490 levels
-    of its pointer chains (11 ms at 8000, 1.2 before the names, when its
-    output was a thirtieth of the size).
+    alone when it surely has at most `TypeNames.limit` nodes, found
+    without a typedef name looked up (16 as a tree, or a typedef name of
+    a type not a pointer: `Elab.surelySmall`; or as many above its
+    typedef names of types not pointers: `Elab.fuelU`), and named
+    without being printed when it surely has more (as many above all its
+    typedef names: `Elab.surelyLarge`); otherwise in one walk that counts
+    its nodes as it prints them (`Elab.showSmall`). The text and the key
+    of a large type's parts are made in one walk (`Elab.flatWalk`), and
+    the map at the first large type. Those walks print what they may
+    discard as little as the counts did: a part surely large is not
+    walked (the 32000 function pointers of `typeof-pointer-chain` took
+    1.6 s printing 257 nodes of each to discard them, 0.46 with the
+    counts, 0.38 now), a run of bare pointers is prepended at once (4000
+    objects of an unnamed chain of 512 pointers took 84 ms, 19 with the
+    counts and now), a typedef name of an array type of 16 or more
+    dimensions is counted before its qualifiers are collected from them
+    (1000 functions of 300 parameters of a pointer to an array typedef
+    of 3000 dimensions: 4.8 s, 0.13 with the counts and now), and a
+    return type is counted before the parameters (1000 functions of a
+    typedef of 300 parameters returning a chain of 512 pointers: 4.5 s,
+    0.12). A line is built around its type as before the names: one
+    built after its type was printed took 14% more time for the 160000
+    pointer objects of `pointer-cond-inits` (148 ms, 130 before the
+    names), in as many instructions. The summary is unchanged. What
+    remains is the cost of the names themselves: `composite-chains`
+    names 15490 levels of its pointer chains (11 ms at 8000, 1.2 before
+    the names, when its output was a thirtieth of the size).
 
 ## Available
 
