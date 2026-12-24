@@ -518,7 +518,15 @@ Not yet complete, and what remains for each:
     and otherwise in one walk that counts its nodes as it prints them
     (`Elab.showSmall`); the text and the key of a large type's parts are
     made in one walk (`Elab.flatWalk`), and the map at the first large
-    type. A line is built around its type as before the names: one built
+    type. Those walks print what they may discard as little as the counts
+    did: a run of bare pointers is prepended at once (4000 objects of an
+    unnamed chain of 512 pointers took 84 ms, 19 with the counts and
+    now), a typedef name of an array type of 16 or more dimensions is
+    counted before its qualifiers are collected from them (1000 functions
+    of 300 parameters of a pointer to an array typedef of 3000
+    dimensions: 4.8 s, 0.13 with the counts and now), and a return type
+    is counted before the parameters (1000 functions of a typedef of 300
+    parameters returning a chain of 512 pointers: 4.5 s, 0.12). A line is built around its type as before the names: one built
     after its type was printed took 14% more time for the 160000 pointer
     objects of `pointer-cond-inits` (148 ms, 130 before the names), in
     as many instructions. The summary is unchanged. What remains is the

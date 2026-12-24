@@ -205,31 +205,86 @@ Neither text has a generated name in it, and only the first has typedef
 names, so the two kinds and the types classed by hash (which have a
 component by name) never print the same. -/
 
-/-- `showQualType s q inner`, as long as it prints at most
-`TypeNames.limit` nodes (a typedef name it prints counting as one), and
-otherwise none: the printer's own walk (`showQualType.go`, which it
+/-- `n` minus the number of array dimensions of `t`, or none when that is
+`n` or more (`showQualType` walks them, `showQualType.elemQuals`, to print
+a typedef name of an array type). -/
+partial def arrayDimsFuel (t : CType) (n : Nat) : Option Nat :=
+  match t with
+  | .array e _ => if n == 0 then none else arrayDimsFuel e.ty (n - 1)
+  | _ => some n
+
+/-- The number of pointers from `q` down, at most `n`, that `showQualType`
+prints as a bare `*`: unqualified pointers without a typedef name (which
+`showSmall` and `flatWalk` prepend at once, not one at a time: a long
+chain of them is not copied at each level, #616). -/
+def ptrRun : QualType → Nat → Nat → Nat
+  | .mk (.pointer p) qs none, n + 1, c =>
+    if qs.const || qs.volatile || qs.restrict then c else ptrRun p n (c + 1)
+  | _, _, c => c
+
+/-- `q` below `n` pointers. -/
+def dropPtrs : QualType → Nat → QualType
+  | .mk (.pointer p) _ _, n + 1 => dropPtrs p n
+  | q, _ => q
+
+/-- `n` minus the nodes `showQualType` prints for `q`, or 0 when that is
+`n` or more, without printing them: a typedef name counting as one (as
+`showSmall` counts it), and with `dims` its array type's dimensions too
+(as `flatWalk` does). At most `n` steps. -/
+partial def countFuel (s : State) (q : QualType) (n : Nat) (dims : Bool) : Nat :=
+  if n == 0 then 0 else
+  match showQualType.shownName s q with
+  | some _ => if dims then (arrayDimsFuel q.ty (n - 1)).getD 0 else n - 1
+  | none =>
+    match q.ty with
+    | .pointer p | .array p _ => countFuel s p (n - 1) dims
+    | .function f => Id.run do
+      let mut k := countFuel s f.ret (n - 1) dims
+      for x in f.params do
+        if k == 0 then break
+        k := countFuel s x k dims
+      return k
+    | .atomic b _ _ => countFuel s (.ofType b) (n - 1) dims
+    | _ => n - 1
+
+/-- The fuel `showSmall` returns when it gives up: more than it starts
+with. -/
+def showSmall.gaveUp : Nat := Emit.TypeNames.limit + 2
+
+/-- `showQualType s q inner` and the fuel left (`go`) when it prints at
+most `TypeNames.limit` nodes (a typedef name it prints counting as one),
+and otherwise no fuel, or `gaveUp` (the count is then `countFuel`'s): the
+printer's own walk (`showQualType.go`, which it
 follows step for step), counting the nodes as it prints them, so that a
 summary of small types walks each type once, as before names were
 generated (#616: a count before the print made a second walk, which
 looked up each typedef name twice). It stops when the count reaches
 `TypeNames.limit + 1`: a bounded amount of work. -/
-partial def showSmall (s : State) (q : QualType) (inner : String := "") : Option String :=
-  let (out, k) := go q inner false (Emit.TypeNames.limit + 1)
-  if k == 0 then none else some out
+partial def showSmall (s : State) (q : QualType) (inner : String := "") : String × Nat :=
+  go q inner false (Emit.TypeNames.limit + 1)
 where
   /-- The text and the fuel left: `n` minus the nodes printed, or 0 (and
-  some prefix of the text) when that is `n` or more. -/
+  some prefix of the text) when that is `n` or more, or `gaveUp` at a
+  typedef name of an array type of 16 dimensions or more, whose
+  qualifiers `showQualType` collects from each (`elemQuals`): a type it
+  prints in full is walked once, but one that turns out too large would
+  have had them walked for nothing at each of its typedef names. -/
   go (q : QualType) (inner : String) (innerIsPtr : Bool) (n : Nat) : String × Nat :=
     if n == 0 then ("", 0) else
-    let qs := showQualType.quals
-      (if q.written.isSome then q.quals.union (showQualType.elemQuals q) else q.quals)
     match showQualType.shownName s q with
-    | some nm => (showQualType.withInner (if qs.isEmpty then nm else qs ++ " " ++ nm) inner, n - 1)
+    | some nm =>
+      if q.ty matches .array .. && (arrayDimsFuel q.ty 16).isNone then ("", showSmall.gaveUp) else
+      let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
+      (showQualType.withInner (if qs.isEmpty then nm else qs ++ " " ++ nm) inner, n - 1)
     | none =>
+      -- (`q` has a typedef name only if it is a pointer, whose `elemQuals`
+      -- are none.)
+      let qs := showQualType.quals q.quals
       match q.ty with
       | .pointer p =>
         let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
-        go p (star ++ inner) true (n - 1)
+        let c := ptrRun p (n - 1) 0
+        go (dropPtrs p c) ("".pushn '*' c ++ star ++ inner) true (n - 1 - c)
       | .array e len =>
         let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
         let l := match len with
@@ -261,13 +316,13 @@ where
         for x in f.params do
           -- (Stopping at no fuel: a wide parameter list is not walked for
           -- each declaration of its type.)
-          if k == 0 then break
+          if k == 0 || k == showSmall.gaveUp then break
           let (t, k') := go x "" false k
           k := k'
           ps := if first then t else ps ++ ", " ++ t
           first := false
         if f.variadic then ps := if first then "..." else ps ++ ", ..."
-    if k == 0 then return ("", 0)
+    if k == 0 || k == showSmall.gaveUp then return ("", k)
     go f.ret (i ++ "(" ++ ps ++ ")") false k
 
 /-- What the text of a type classed by its text (`flatParts`,
@@ -296,13 +351,10 @@ structure TextKey where
   | .enum i => { k with ids := k.ids.push (3 * i + 1) }
   | _ => k
 
-/-- `n` minus the number of array dimensions of `t`, or none when that is
-`n` or more (`showQualType` walks them, `showQualType.elemQuals`, to print
-a typedef name of an array type). -/
-partial def arrayDimsFuel (t : CType) (n : Nat) : Option Nat :=
-  match t with
-  | .array e _ => if n == 0 then none else arrayDimsFuel e.ty (n - 1)
-  | _ => some n
+/-- `k` after the `n` pointers from `q` down (`ptrRun`), each one node. -/
+def visitPtrs : QualType → Nat → TextKey → TextKey
+  | .mk (.pointer p) qs _, n + 1, k => visitPtrs p n { k.visit qs.mayAlias with fuel := k.fuel - 1 }
+  | _, _, k => k
 
 mutual
 /-- `showQualType` printing `q` around `inner` (`showSmall.go`, step for
@@ -323,21 +375,27 @@ partial def flatWalk (s : State) (tdefs : Std.HashMap String CType) (q : QualTyp
   if k.fuel == 0 then ("", k) else
   let m := q.quals.mayAlias || extra
   let k := { k.visit m with fuel := k.fuel - 1 }
-  let qs := showQualType.quals
-    (if q.written.isSome then q.quals.union (showQualType.elemQuals q) else q.quals)
   match showQualType.shownName s q with
   | some nm =>
     let ok := !nm.startsWith "__lcf_t" && match tdefs[nm]? with
       | some t => sameCType t q.ty
       | none => false
-    if !ok then ("", { k with fuel := 0 }) else
-    (showQualType.withInner (if qs.isEmpty then nm else qs ++ " " ++ nm) inner,
-      { k with fuel := (arrayDimsFuel q.ty k.fuel).getD 0, named := true })
+    -- (Its dimensions counted before its qualifiers are collected from
+    -- them: at most `TypeNames.limit` of them.)
+    match (if ok then arrayDimsFuel q.ty k.fuel else none) with
+    | none => ("", { k with fuel := 0 })
+    | some fuel =>
+      let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
+      (showQualType.withInner (if qs.isEmpty then nm else qs ++ " " ++ nm) inner,
+        { k with fuel, named := true })
   | none =>
+    -- (As in `showSmall.go`.)
+    let qs := showQualType.quals q.quals
     match q.ty with
     | .pointer p =>
       let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
-      flatWalk s tdefs p (star ++ inner) true k false
+      let c := ptrRun p k.fuel 0
+      flatWalk s tdefs (dropPtrs p c) ("".pushn '*' c ++ star ++ inner) true (visitPtrs p c k) false
     | .array e len =>
       let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
       let l := match len with
@@ -359,12 +417,16 @@ partial def flatWalk (s : State) (tdefs : Std.HashMap String CType) (q : QualTyp
 
 /-- `flatWalk` of an unqualified function type's components (after its
 own node): its parameters, then its return type. With `reset`, each
-component from the fuel `TypeNames.limit + 1` (`flatParts`); none when one
-runs out of fuel. -/
+component from the fuel `TypeNames.limit + 1` (`flatParts`), the return
+type counted first (`countFuel`); none when one runs out of fuel. -/
 partial def flatFun (s : State) (tdefs : Std.HashMap String CType) (f : FunType)
     (inner : String) (innerIsPtr : Bool) (k : TextKey) (reset : Bool := false) :
     String × TextKey := Id.run do
   let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+  -- (A return type too large rejects the type before its parameters are
+  -- walked, each from its own fuel.)
+  if reset && countFuel s f.ret (Emit.TypeNames.limit + 1) true == 0 then
+    return ("", { k with fuel := 0 })
   let mut k := k
   let mut ps := ""
   if f.prototyped then
@@ -631,9 +693,12 @@ the same walk that counts its nodes),
 unless that would print more than `TypeNames.limit` nodes, and otherwise
 by its generated names (`largeType`); with the summary's names. -/
 def summaryTypeSlow (s : State) (q : QualType) (n : SumNames) : String × SumNames :=
-  match showSmall s q with
-  | some t => (t, n)
-  | none => (largeType s q).run n
+  let (t, k) := showSmall s q
+  if k == showSmall.gaveUp then
+    if countFuel s q (Emit.TypeNames.limit + 1) false == 0 then (largeType s q).run n
+    else (showQualType s q, n)
+  else if k == 0 then (largeType s q).run n
+  else (t, n)
 
 /-- `sumtype t ← s q n` sets the variable `t` to the type `q` as the
 summary prints it: by `showQualType` when it surely prints at most
