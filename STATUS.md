@@ -38,6 +38,351 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   and initialiser proofs; `constFold` covers reads of `constexpr` objects
   and their bit-field members; the open items are under *Notes for
   consumers*, "Outstanding for milestone 6")
+- 7 (interfaces and real code; PLAN.md, milestone 7, Testing 6, 9 and 11,
+  *Diagnostics*), confirmed by perf-baselines run 51709769794 on 503bcd4b,
+  every job of which passed: six perf-baselines shards (AMD EPYC 9V74
+  three times, 7763 twice, Intel Xeon 6975P-C) and the nightly job (AMD
+  EPYC 9V74), whose figures follow. The JSON encoding and decoding of the
+  elaborated AST with its schema (`--emit=json`, `--decode-json`,
+  `docs/ast.schema.json`; `tests/json/run.sh`: 723 encodings validate
+  against the schema, and the 721 programs encoded round-trip, `decode
+  (encode p) = p`, 805 checks in all; every real-code unit round-trips
+  too), `docs/AST.md`, machine-readable diagnostics (`--diagnostics=json`,
+  `docs/diagnostics.schema.json`: 972 diagnostic outputs validate; the
+  must-fail tests assert the identifier, and `scripts/diag-coverage.py`
+  finds 436 of the 465 identifiers tested and none untested, 29
+  allowlisted; lexer diagnostics keep their macro-expansion chain, #590)
+  and recovery at declaration and statement boundaries with genuine later
+  diagnostics (#590: the `recovery` suite of
+  `tests/LeanCFrontendTests/Syntax.lean`, among the 3752 unit tests that
+  pass, and the `count N` fixtures of `tests/elab/fail`, GCC 14's counts,
+  among the 1203 elaborator tests). The real code (zlib's 17 translation
+  units, Lua's 34, SQLite's 2, c-testsuite's 218, musl's 1285, its
+  `crt1.c` and 48 generic files, and Valkey's 132, its 48 bundled files
+  and 46 test modules) all pass in that job. SQLite, Lua, zlib and
+  c-testsuite pass (`tests/realcode/run.sh`): every translation
+  unit elaborates, passes the checker and the JSON round trip, and its
+  `--emit=c` output elaborates again without diagnostics to the same text,
+  compiles with GCC (`-O0 -std=gnu17`) and defines the same external
+  symbols as the original; the projects' own tests then run against the
+  programs linked from the `--emit=c` output and agree with GCC's build of
+  the original: zlib's example, and minigzip in six modes (the compressed
+  bytes identical, and each build decompressing the other's); Lua's test
+  suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
+  hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
+  and the 218 c-testsuite programs (00162 and 00207, the variable length
+  arrays, included again, 00204, which computes on `long double`, since
+  milestone 15, and 00216, the static initialisers of flexible array
+  members PLAN.md accepts, since #582) print their `.expected` output and exit with 0.
+  musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
+  its Makefile selects, 1282 (and `crt/crt1.c`) go through the same checks
+  with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
+  and generated headers), among them the 524 that used to be excluded only
+  for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
+  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`), and
+  the 252 that used to be excluded for long double (all of libm, the
+  `*l` functions, printf and scanf, strtold), elaborated since x87 `long
+  double` values are supported (milestone 15); the other 33 are
+  excluded, each listed with its reasons in
+  `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
+  1 and exactly the errors its reasons account for. The 48 generic C files
+  that x86_64 files replace are elaborated too, as an inventory outside
+  libc.a: all 48 go through the checks; so do the 3 of
+  `src/malloc/oldmalloc/`, the malloc its Makefile builds instead of
+  mallocng with `MALLOC_DIR=oldmalloc`, kept out of libc.a, which has one
+  malloc (#582). The 33 libc exclusions: the 22
+  complex `*l` functions (`long double _Complex`, whose values stay
+  rejected), 8 x87 asm constraints (`src/math/x86_64/*l.c`), and three
+  GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
+  static libc.a is built from the `--emit=c` objects, GCC's objects of the
+  excluded files and the 30 assembly files assembled unchanged, and
+  libc-test (a pinned commit) is linked statically against it and against
+  GCC's build of all of musl: the 338 tests agree test by test, with one
+  result each. 333 pass
+  in both on a development host (332 in CI's container, where
+  `regression/pthread_atfork-errno-clobber` fails in both as root); 5 fail
+  in both against musl 1.2.5 itself; these 6, the 4 tests that only exist
+  dynamically linked and the API test's `<unistd.h>` are listed in
+  `tests/realcode/libc-test-exclusions.txt`; a test that fails in both
+  must give the same output in both, with the failure lines listed there,
+  and the API test exactly its two listed errors. The run takes about 85 s
+  with 8 jobs (about 60 s in CI's container image on the same host). musl's
+  C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
+  Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
+  application: of the 135 C files of src/ that its Makefile compiles for
+  valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
+  `MALLOC=libc`, no TLS, RDMA or systemd), 132 go through the same checks
+  with its flags (`-std=gnu11`), and so do all 48 files of its bundled
+  hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
+  hdr_histogram and fpconv (the 13 that compute on long double,
+  INCRBYFLOAT, string2ld, the module API, geo, HyperLogLog and timeouts,
+  since milestone 15); the other 3 are excluded, each listed with its
+  reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
+  those errors: they include `crccombine.h`'s
+  `vector_size` type (`rdma.c` and `tls.c`, which declare the module API
+  with `__attribute__((common))`, and `setcpuaffinity.c`, whose glibc
+  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). Three
+  symbols are defined only by GCC's build (`popcountAVX2`,
+  `hllDenseCompressAVX2` and `hllMergeDenseAVX2`, which Valkey compiles
+  for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
+  Linked from the `--emit=c` objects (and the excluded files' GCC
+  objects), the four programs define the same symbols as GCC's build of
+  the original, Valkey's unit tests pass (256 tests in 23 files, the same
+  results as the reference), and a server listening only on a Unix domain
+  socket (`port 0`) runs `tests/realcode/valkey-smoke.txt` through its
+  valkey-cli (strings, lists, hashes, sets, sorted sets, streams,
+  HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
+  SAVE) with the same 334 lines of replies as the reference and no error
+  reply; valkey-check-rdb accepts each build's RDB file, and
+  valkey-benchmark runs. Valkey's 46 test modules (`tests/modules`, for
+  the module API tests) go through the same checks, and each build's
+  modules are linked from its own objects. Valkey's own Tcl test suite
+  runs, with the `--emit=c` build's programs and test modules, every unit
+  of its three runners but those excluded in `valkey.sh`, each with its
+  reason: `test_helper.tcl`'s `all_tests` (the 134 files of `tests/unit`,
+  `unit/type`, `unit/cluster` and `integration`) and its `--moduleapi`
+  units (the 48 of `tests/unit/moduleapi`), in one run, and then the older
+  runners of `tests/sentinel` (18 units) and `tests/cluster` (6 units).
+  In the nightly job of run 51709769794, 4762 tests in 177 of
+  `test_helper.tcl`'s 182 units pass (25 skipped), 220 in 17 of
+  `tests/sentinel`'s 18 (`08-hostname-conf` left out, below) and 248 in
+  all 6 of `tests/cluster`'s. The five excluded: `unit/networking`
+  binds every interface, `unit/cluster/announce-client-ip` binds `::1` as
+  well as 127.0.0.1, `unit/tls` needs TLS (not built), and
+  `integration/cross-version-replication` and
+  `unit/moduleapi/cross-version-cluster` need another server version; one
+  test of `unit/introspection` that connects from a non-loopback address
+  is skipped; and where `localhost` resolves to `::1` first (IPv6 on
+  loopback, without a network namespace of the suite's own),
+  `tests/sentinel`'s `08-hostname-conf`, whose sentinels would look for
+  the servers at `::1`, is left out. `tests/rdma`, Valkey's one other suite, is not run: it needs
+  a server built with RDMA (librdmacm and libibverbs) and a soft-RoCE
+  device, which only root can make, on a network interface. Every server
+  and client is on 127.0.0.1: the extracted copy's `minimal.conf`, the
+  older runners' instance configurations (`instances.tcl`), the servers
+  that tests start by hand and the Tcl listeners are bound to it, every
+  line of the units and runners that could open a listener is checked
+  against those reviewed in `tests/realcode/valkey-tcl-listeners.txt`,
+  each run is checked to start only the units asked for, and
+  `valkey-listen.py` stops and fails a run as soon as anything of it
+  listens on another address; the suite runs in a network namespace where
+  it can (with no IPv6 address on its loopback interface). A unit that fails is run again once, and, if it fails again,
+  with the reference build too; only a failure on the second run counts
+  (#584). The nightly workflow installs tcl; locally without `tclsh` the
+  suite is skipped with a note. In a container with no network, the Tcl
+  tests take about 15 minutes with 8 clients (8 for `test_helper.tcl`, 430
+  s before the module API tests, 2.7 for `tests/sentinel` and 4.5 for
+  `tests/cluster`, which run one unit at a time) and about 21.5 minutes
+  with CI's 4, within the Tcl tests' 40-minute budget for first runs and
+  re-runs; `valkey.sh` as a whole about 17 and 24 minutes (1301 s and
+  1485 s in that nightly job). Valkey uses glibc's `<sys/socket.h>` with
+  `_GNU_SOURCE`, whose socket address parameters are transparent unions
+  (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
+  composites by their first reference, the bodies included, rather than
+  by the table, which the output reorders for anonymous members
+  (`tests/emitc/progs/anon_member_order.c`).
+  The musl and Valkey exclusions are for features PLAN.md rejects: `long
+  double _Complex` values (*Non-goals*), constraints outside the
+  documented inline assembly subset (*The elaborated AST*), GNU
+  extensions in an ISO dialect, rejected as GCC's `-pedantic-errors`
+  rejects them (*Dialects*, docs/DIALECTS.md), and `vector_size`
+  (*Accepted language*). So are c-testsuite's 00144 (a conditional that
+  discards a qualifier, a constraint violation and so an error,
+  *Diagnostics*) and 00210 (`stdcall`, an ABI attribute, *Accepted
+  language*).
+  The `sqlite3.c` budget is met in the nightly job of run 51709769794
+  (AMD EPYC 9V74): 1.76 s, 14.1 calibration units against 15.75 (2 s on
+  the median CI runner, decision 92a), peak 396 MB against 1024; and with
+  `--emit=json`, 2.16 s, 16.8 units against 23.6 (3 s), peak 508 MB.
+  Testing 11's per-phase limits pass on every job of that run: the
+  doubling limit on every shape, and the comparison with the model's own
+  baseline on every entry it had (107 of the 121 entries on each model,
+  106 on the EPYC 9V74); the 14 entries of the shapes added or resized since
+  #605, and `knr-wide-definitions` on the 9V74, were compared with
+  `default`, reported but not enforced. #623 recorded them from that run
+  for the AMD EPYC 7763 and 9V74 and the Intel Xeon 6975P-C, so
+  `tests/perf/baseline.json` has every entry for those three; the AMD
+  EPYC 9V45, the Intel Xeon 6973P-C (#576's reshaped shapes and
+  `knr-wide-definitions` from run 51537177482, #614), Platinum 8573C and
+  8370C have all but those 14, compared with `default` until #618 records
+  them (decision 97a). Four 6975P-C entries
+  (`block-chains [json]`, `decls-block-chains` and `emit-c-block-chains`
+  serialisation and `emit-c-typedef-pointers` checking, 1.26 to 1.39
+  times their baselines in run 51316299393, baselines from one job of
+  run 51273216484 with no serialiser or checker change since) were raised to
+  the larger of two 6975P-C readings (decision 96a, #617). `strings`
+  lexing, 1.44 to 2.03 times its baselines on every model after #602, is
+  back below them since #604. Superlinear costs found on the way and
+  fixed, output unchanged but where named:
+  - Elaborating a few K&R definitions with very many parameters (#593,
+    #598) grew by 2.5 to 2.8 per doubling past 204800 parameters in 8
+    definitions. Its work was linear (user-space instructions 2.0 per
+    doubling to 1638400), but each pass over all of a definition's
+    parameters, and each table of their names (rehashed as it grew),
+    misses in the caches at each parameter once a definition has tens
+    of thousands. The elaborator now takes about half as many: the
+    declared types and the reserved names by position, the tables made at
+    their final sizes, and the passes over the parameters for variable
+    outer bounds, typedef-written types, computed `goto`s and taken
+    addresses only when there are some. New shape `knr-wide-definitions`
+    (4 K&R definitions with n/4 `int` parameters, typed only,
+    `--no-check`; COVERED elaborate): 498, 1116 and 2497 ms at 204800,
+    409600 and 819200 on an AMD EPYC 9R14 host (713, 1860 and 4534
+    before). It has a baseline of its own on all seven CI runner models
+    (#605, #614, #623). The checker's work on such definitions
+    still grows by 2.3 to 2.5 per doubling there, for the same reason
+    (the tables of the function's objects, `insertFresh` and
+    `buildVars`), which is why the shape does not check (#599).
+  - Large functions of statement expressions (#370, #454; #606) were typed in
+    time quadratic in their objects: an outermost aggregate initialiser
+    held the function's objects and unique names while it was typed (the
+    compiler moved its count of the objects after the list, `localCount`),
+    the declarations an initialiser's tree or a dropped operand holds were
+    collected into arrays as long as the function's objects and scopes
+    (`TypedSource.Collected` now holds them from the least index seen),
+    and a discarded operand that declares a static object held the
+    state's written parts and source-only storage while it was typed
+    (`keptCounts`). New shapes `function-array-inits` and
+    `discarded-operands` (one function each, typed only, `--no-check`;
+    COVERED elaborate): 68 to 680 ms at 4000 to 32000 and 100 to 941 ms
+    at 8000 to 64000 on an AMD EPYC 9R14 host (2.6 to 3.5 per doubling
+    before). Their baselines, and `constant-p-splits`', no longer opt-in
+    (#397 was fixed by #411), are from CI on three models (#623; the
+    others, #618).
+  - `--emit=summary` printed each type in full, so a chain of
+    `__typeof__` function-pointer declarations, each type twice the one
+    before as a tree, had output exponential in its length (142 MB at 22
+    links, #526); it now prints a type of more than 256 printed nodes by
+    generated names (*Notes for consumers*, #610), and its summary takes 97,
+    211 and 464 ms at 8000, 16000 and 32000 links on an AMD EPYC 9R14
+    host (new shape `typeof-pointer-chain`, summary only, `--no-check`).
+    `--emit=typed-coverage` on it is linear since #545. Its JSON encoding
+    took time quadratic in its length (0.23, 0.95 and 4.1 s at 250, 500
+    and 1000 links there, #611): the encoder's cache of types compared each
+    link's type with the up to 8 before it, under one hash, each comparison
+    walking down to the chain's start (#612); the pairs of function types found
+    different are now remembered too, in a slot per node of the cached
+    type (`TypeMemo.memoEq`), and it takes 18 ms at 1000 links, 74, 153
+    and 329 ms at 4000, 8000 and 16000 (new shape `typeof-pointer-links`,
+    JSON only), its output unchanged. Types of such a chain compared at
+    many different offsets (the return types of `b_i` with those of `a_j`
+    returning the last link, in #611's review) still take time quadratic
+    in the chain, 8.5 times faster than before (0.43, 1.7 and 7.4 s at
+    800, 1600 and 3200 links, against 3.5, 14.5 and 62 s): the cache's
+    comparisons do not tell two chains apart by their depth (#613).
+  - A static initialiser whose conditionals nest in each other's
+    conditions through integers converted to pointers took time
+    exponential in the depth before it failed (`((int *)(long)X ? 1 : 0)`
+    from `X = 1`: 37 s at 16 levels, #607, #610), and as long before a success
+    (`((int *)E ? (long)&g : 0)`): constant evaluation (`evalArith`)
+    evaluated each condition, failed at the arm, and the sum of addresses
+    (`addrSum`) evaluated it again, at every level. The value of each
+    integer converted to a pointer is now memoised (`Elab.IntPtrMemo`,
+    its keys found by address first), so both are linear in the depth:
+    16 levels of the first take 0.5 ms to elaborate, and 500 levels of
+    the second 8 ms (new shape `int-pointer-conditions`, 128 to 512
+    initialisers 24 deep). A key with nodes other than these evaluators
+    walk (a call in an unselected arm) is compared in full
+    (`Elab.sameExprX`); its types were compared as trees, so a call whose
+    callee is the last of a chain of `__typeof__` function pointers took
+    time exponential in the chain (42 s at 22 links, four levels deep,
+    #611). They are compared by address first, and then in time linear in
+    their nodes in memory (`sameQualType`): 1 ms at 22 links, 68 ms at
+    4000. Such keys are still compared in full at each lookup, so a chain
+    of such conditionals takes time quadratic in its depth (7.6, 20 and
+    73 ms at 100, 200 and 400 levels with a call `f()` in each arm,
+    #613).
+  - #526's generated names made `--emit=summary` slower on large types
+    (perf-baselines run 51537177482, on cf35ea8b; #608, #615): it hashed every large
+    type node by node (`TypeNames.query`, recording each node) and
+    compared it with the types of its hash (`TypeNames.samePrint`), and
+    printed its definition without typedef names. A prototype of 4000
+    parameters of a typedef of a pointer type 4000 deep (`def-chain-params`)
+    was walked, hashed and compared down each typedef's type, whose 3744
+    levels were named: its summary took 2.9 to 4.7 times its baseline on
+    every runner (176 ms at 128000 on an AMD EPYC 9R14 host, 44 before);
+    such a prototype is now defined with its typedef names
+    (`Elab.flatParts`, *Notes for consumers*): 42 ms. One of 256000 small
+    callbacks (`callback-params`) was hashed node by node, 2.6 and 2.2
+    times as long per doubling from 64000 to 256000 (2.3 s at 256000,
+    0.42 before); a type whose components each have at most 256 nodes
+    is classed by its text now (`Elab.partsSmall`): 0.45 s. The classes
+    of hashed types are found by the hash itself, not by its hexadecimal
+    text (the pointer chains of `composite-chains`, 15488 names: 34 ms at
+    8000, 11.5 now, 1.2 before the names), and the summary's listing is
+    built outside the state monad (`callback-globals`, 256000 objects:
+    233 ms, 212 before the names and 245 with them; `block-statics`,
+    32000 objects of block-scope typedefs, 63 ms, 58 before and 69 with
+    them; what remains is `printedFuel`'s walk of each type before
+    `showQualType` prints it, which looks each typedef name up a second
+    time). The summary is otherwise unchanged. Four shapes are resized
+    (decision 75): the checks of `callback-params` (2.83 and 2.58 per
+    doubling from 64000 on an Intel Xeon 6975P-C runner) and
+    `compound-scalar-inits` (2.68 and 2.53 from 16000 on an AMD EPYC
+    9V74 runner) are steps of the caches, their instructions doubling
+    exactly, before #608 as after; they now run from 128000 to 512000 and
+    from 32000 to 256000. The summary of `callback-bounds` (2.64 from
+    32000 to 64000 on an Intel Xeon 6973P-C runner, the nightly job) was
+    hashed node by node too; its instructions double exactly now (185M
+    and 374M at 32000 and 64000, 531M and 1068M before), its time in a
+    step of the caches (2.84 per doubling to 64000 on the 9R14 host, 2.24
+    past it), and it runs from 16000 to 128000. `int-pointer-conditions`,
+    whose elaboration was under 40 ms at 128 on fast runners, runs from
+    256 to 1024. Their baselines are from CI on three models (#623; the
+    others, #618).
+  - The summary after #615 was still slower than before #526's names on
+    five shapes (perf-baselines run 51582980636, on 355f1c2f, #616):
+    `typedef-pointers` 1.65 to 2.09 times its baseline, `array-typedefs`
+    and `qualified-array-typedefs` 1.29 to 2.00, `function-typedefs` 1.28
+    to 1.59 and `wide-prototypes` 1.27 to 1.34. Each type was walked
+    twice, once to count the nodes it prints (`printedFuel`, which looked
+    each typedef name of a pointer type up a second time) and once to
+    print it; the file's typedefs were put in a map before the first type
+    was printed; and the parts of a large type were walked once for its
+    key and again for its text. A type is now printed by `showQualType`
+    alone when it surely has at most `TypeNames.limit` nodes, found
+    without walking below a typedef name, and looking up only those of
+    pointer types among a function type's parameters and return type
+    (`Elab.surelySmall`, `Elab.fuelL`: a count of 17 nodes of the tree
+    walked the 32000 pointers to block-scope typedefs of
+    `block-statics` below their names, 105 ms, 55 before the names and
+    now), or when it is unqualified pointers to a typedef name of a
+    pointer type (`Elab.namedTextUnder`), and named without being
+    printed when it surely has more (as many above its typedef names:
+    `Elab.surelyLarge`); otherwise in one walk that counts its nodes as
+    it prints them (`Elab.showSmall`, a parameter printed by a typedef
+    name without a pair returned). The text and the key
+    of a large type's parts are made in one walk (`Elab.flatWalk`), and
+    the map at the first large type. Those walks print what they may
+    discard as little as the counts did: a part surely large is not
+    walked (the 32000 function pointers of `typeof-pointer-chain` took
+    1.6 s printing 257 nodes of each to discard them, 0.46 with the
+    counts, 0.38 now), a run of bare pointers is prepended at once (4000
+    objects of an unnamed chain of 512 pointers took 84 ms, 19 with the
+    counts and now), a typedef name of an array type of 16 or more
+    dimensions is counted before its qualifiers are collected from them
+    (1000 functions of 300 parameters of a pointer to an array typedef
+    of 3000 dimensions: 4.8 s, 0.13 with the counts and now), and a
+    return type is counted before the parameters (1000 functions of a
+    typedef of 300 parameters returning a chain of 512 pointers: 4.5 s,
+    0.12). A line is made around its type as before the names, its
+    beginning before the type is printed, the rest onto it after, and the
+    whole appended to the output: one made after its type was printed
+    took 14% more time for the 160000 pointer objects of
+    `pointer-cond-inits` (148 ms, 130 before the names), one appended in
+    parts 7% more for the 256000 function pointers of `callback-globals`,
+    and one of a separate tail 7% more for the 128000 members of
+    `shared-types`, in as many instructions (#622, which closes #616).
+    The summary is unchanged. What
+    remains is the cost of the names themselves: `composite-chains`
+    names 15490 levels of its pointer chains (11 ms at 8000, 1.2 before
+    the names, when its output was a thirtieth of the size).
+  Follow-ups that do not block it (decision 97a): #553's remainder
+  (elaborate-phase allocation), #599 (wide definitions in the checker and
+  prototyped definitions), #613 (the type cache's and static-initialiser
+  keys' leftovers), the cost of #526's names (#622), #618's remaining
+  per-model baselines and #620 (the interpreter's linker on typedef
+  chains of function types).
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
@@ -220,337 +565,6 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   the oracle too, its output byte-identical to the elaborator's before the
   split on both targets (#533, #534).
 
-Not yet complete, and what remains for each:
-
-- 7 (interfaces and real code; PLAN.md, Testing 9 and 11): SQLite, Lua,
-  zlib and c-testsuite pass (`tests/realcode/run.sh`): every translation
-  unit elaborates, passes the checker and the JSON round trip, and its
-  `--emit=c` output elaborates again without diagnostics to the same text,
-  compiles with GCC (`-O0 -std=gnu17`) and defines the same external
-  symbols as the original; the projects' own tests then run against the
-  programs linked from the `--emit=c` output and agree with GCC's build of
-  the original: zlib's example, and minigzip in six modes (the compressed
-  bytes identical, and each build decompressing the other's); Lua's test
-  suite in the basic mode (`lua -e"_U=true" all.lua`, the suite pinned by
-  hash; final OK); the SQLite shell on `tests/realcode/sqlite-smoke.sql`;
-  and the 218 c-testsuite programs (00162 and 00207, the variable length
-  arrays, included again, 00204, which computes on `long double`, since
-  milestone 15, and 00216, the static initialisers of flexible array
-  members PLAN.md accepts, since #582) print their `.expected` output and exit with 0.
-  musl 1.2.5 for x86_64 (`tests/realcode/musl.sh`): of the 1315 C files
-  its Makefile selects, 1282 (and `crt/crt1.c`) go through the same checks
-  with musl's own flags (`-std=c99 -D_XOPEN_SOURCE=700`, its include path
-  and generated headers), among them the 524 that used to be excluded only
-  for the GCC explicit register variables of `arch/x86_64/syscall_arch.h`
-  (`register long r10 __asm__("r10")` in `__syscall4` to `__syscall6`), and
-  the 252 that used to be excluded for long double (all of libm, the
-  `*l` functions, printf and scanf, strtold), elaborated since x87 `long
-  double` values are supported (milestone 15); the other 33 are
-  excluded, each listed with its reasons in
-  `tests/realcode/musl-exclusions.txt`, and each must fail with exit status
-  1 and exactly the errors its reasons account for. The 48 generic C files
-  that x86_64 files replace are elaborated too, as an inventory outside
-  libc.a: all 48 go through the checks; so do the 3 of
-  `src/malloc/oldmalloc/`, the malloc its Makefile builds instead of
-  mallocng with `MALLOC_DIR=oldmalloc`, kept out of libc.a, which has one
-  malloc (#582). The 33 libc exclusions: the 22
-  complex `*l` functions (`long double _Complex`, whose values stay
-  rejected), 8 x87 asm constraints (`src/math/x86_64/*l.c`), and three
-  GNU extensions that `-std=c99` rejects as `-pedantic-errors` does. A
-  static libc.a is built from the `--emit=c` objects, GCC's objects of the
-  excluded files and the 30 assembly files assembled unchanged, and
-  libc-test (a pinned commit) is linked statically against it and against
-  GCC's build of all of musl: the 338 tests agree test by test, with one
-  result each. 333 pass
-  in both on a development host (332 in CI's container, where
-  `regression/pthread_atfork-errno-clobber` fails in both as root); 5 fail
-  in both against musl 1.2.5 itself; these 6, the 4 tests that only exist
-  dynamically linked and the API test's `<unistd.h>` are listed in
-  `tests/realcode/libc-test-exclusions.txt`; a test that fails in both
-  must give the same output in both, with the failure lines listed there,
-  and the API test exactly its two listed errors. The run takes about 85 s
-  with 8 jobs (about 60 s in CI's container image on the same host). musl's
-  C files are also in the preprocessor agreement test (`tests/cpp/agree.sh`).
-  Valkey 8.1.13 (BSD-3-Clause; `tests/realcode/valkey.sh`), the larger
-  application: of the 135 C files of src/ that its Makefile compiles for
-  valkey-server, valkey-cli, valkey-benchmark and the unit tests (with
-  `MALLOC=libc`, no TLS, RDMA or systemd), 132 go through the same checks
-  with its flags (`-std=gnu11`), and so do all 48 files of its bundled
-  hiredis, linenoise, Lua 5.1 (with cjson, cmsgpack, struct and bit),
-  hdr_histogram and fpconv (the 13 that compute on long double,
-  INCRBYFLOAT, string2ld, the module API, geo, HyperLogLog and timeouts,
-  since milestone 15); the other 3 are excluded, each listed with its
-  reason in `tests/realcode/valkey-exclusions.txt` and failing with exactly
-  those errors: they include `crccombine.h`'s
-  `vector_size` type (`rdma.c` and `tls.c`, which declare the module API
-  with `__attribute__((common))`, and `setcpuaffinity.c`, whose glibc
-  `CPU_ZERO` is `__builtin_memset`, go through since decision 26). Three
-  symbols are defined only by GCC's build (`popcountAVX2`,
-  `hllDenseCompressAVX2` and `hllMergeDenseAVX2`, which Valkey compiles
-  for GCC 5 and later; `tests/realcode/valkey-ref-only.txt`).
-  Linked from the `--emit=c` objects (and the excluded files' GCC
-  objects), the four programs define the same symbols as GCC's build of
-  the original, Valkey's unit tests pass (256 tests in 23 files, the same
-  results as the reference), and a server listening only on a Unix domain
-  socket (`port 0`) runs `tests/realcode/valkey-smoke.txt` through its
-  valkey-cli (strings, lists, hashes, sets, sorted sets, streams,
-  HyperLogLog, geo, Lua scripts and functions, transactions, DEBUG RELOAD,
-  SAVE) with the same 334 lines of replies as the reference and no error
-  reply; valkey-check-rdb accepts each build's RDB file, and
-  valkey-benchmark runs. Valkey's 46 test modules (`tests/modules`, for
-  the module API tests) go through the same checks, and each build's
-  modules are linked from its own objects. Valkey's own Tcl test suite
-  runs, with the `--emit=c` build's programs and test modules, every unit
-  of its three runners but those excluded in `valkey.sh`, each with its
-  reason: `test_helper.tcl`'s `all_tests` (the 134 files of `tests/unit`,
-  `unit/type`, `unit/cluster` and `integration`) and its `--moduleapi`
-  units (the 48 of `tests/unit/moduleapi`), in one run, and then the older
-  runners of `tests/sentinel` (18 units) and `tests/cluster` (6 units).
-  177 units of `test_helper.tcl` (about 4770 tests) and all 24 of the older
-  runners (about 480 tests) pass. The five excluded: `unit/networking`
-  binds every interface, `unit/cluster/announce-client-ip` binds `::1` as
-  well as 127.0.0.1, `unit/tls` needs TLS (not built), and
-  `integration/cross-version-replication` and
-  `unit/moduleapi/cross-version-cluster` need another server version; one
-  test of `unit/introspection` that connects from a non-loopback address
-  is skipped; and where `localhost` resolves to `::1` first (IPv6 on
-  loopback, without a network namespace of the suite's own),
-  `tests/sentinel`'s `08-hostname-conf`, whose sentinels would look for
-  the servers at `::1`, is left out. `tests/rdma`, Valkey's one other suite, is not run: it needs
-  a server built with RDMA (librdmacm and libibverbs) and a soft-RoCE
-  device, which only root can make, on a network interface. Every server
-  and client is on 127.0.0.1: the extracted copy's `minimal.conf`, the
-  older runners' instance configurations (`instances.tcl`), the servers
-  that tests start by hand and the Tcl listeners are bound to it, every
-  line of the units and runners that could open a listener is checked
-  against those reviewed in `tests/realcode/valkey-tcl-listeners.txt`,
-  each run is checked to start only the units asked for, and
-  `valkey-listen.py` stops and fails a run as soon as anything of it
-  listens on another address; the suite runs in a network namespace where
-  it can (with no IPv6 address on its loopback interface). A unit that fails is run again once, and, if it fails again,
-  with the reference build too; only a failure on the second run counts
-  (#584). The nightly workflow installs tcl; locally without `tclsh` the
-  suite is skipped with a note. In a container with no network, the Tcl
-  tests take about 15 minutes with 8 clients (8 for `test_helper.tcl`, 430
-  s before the module API tests, 2.7 for `tests/sentinel` and 4.5 for
-  `tests/cluster`, which run one unit at a time) and about 21.5 minutes
-  with CI's 4, within the Tcl tests' 40-minute budget for first runs and
-  re-runs; `valkey.sh` as a whole about 17 and 24 minutes. Valkey uses glibc's `<sys/socket.h>` with
-  `_GNU_SOURCE`, whose socket address parameters are transparent unions
-  (`docs/AST.md`, *Transparent unions*). `--emit=decls` now numbers
-  composites by their first reference, the bodies included, rather than
-  by the table, which the output reorders for anonymous members
-  (`tests/emitc/progs/anon_member_order.c`).
-  The musl and Valkey exclusions are for features PLAN.md rejects: `long
-  double _Complex` values (*Non-goals*), constraints outside the
-  documented inline assembly subset (*The elaborated AST*), GNU
-  extensions in an ISO dialect, rejected as GCC's `-pedantic-errors`
-  rejects them (*Dialects*, docs/DIALECTS.md), and `vector_size`
-  (*Accepted language*). So are c-testsuite's 00144 (a conditional that
-  discards a qualifier, a constraint violation and so an error,
-  *Diagnostics*) and 00210 (`stdcall`, an ABI attribute, *Accepted
-  language*).
-  The `sqlite3.c` budget is met in nightly run 51273216484 on 020ab8f0,
-  whose `nightly` job passed: 1.56 s, 12.5 calibration units against
-  15.75 (2 s on the median CI runner, decision 92a), peak 396 MB, and
-  2.06 s, 16.4 units against 23.6, with `--emit=json`. Every shape was
-  within the doubling limit there, on an Intel Xeon Platinum 8573C, which
-  then had no baseline of its own. Its perf-baselines shards (AMD EPYC
-  7763 and 9V74, Intel Xeon 6975P-C, 6973P-C and Platinum 8573C) exceeded
-  their baselines only on entries held for ledger 72, all 23 re-recorded
-  from that run as decision 94b directs (#575), and the doubling limit
-  only on `nested-subscripts` (too short to judge on fast runners) and
-  `block-deep-chains [json]` (a cache step on the 6973P-C), both
-  reshaped by #576. Their checks are now confirmed on every runner model:
-  perf-baselines run 51316299393 on c5bf5c9d recorded their baselines on the
-  AMD EPYC 7763, 9V45 and 9V74 and the Intel Xeon 6975P-C and Platinum
-  8573C, and the nightly job of run 51537177482 on cf35ea8b, on an Intel
-  Xeon 6973P-C, recorded them there (with `knr-wide-definitions`'s), all
-  within the doubling limit (`block-deep-chains [json]` 2.64, 2.44 and
-  2.20 per doubling, `nested-subscripts [json]` 2.05 to 2.13).
-  What remains (PLAN.md, milestone 7):
-  - Two shards of run 51316299393 failed Testing 11, on code the failing
-    phases share with the baselines' runs. On the EPYC 9V45, `emit-c-knr-params`
-    checking grew by 2.74 per doubling from 102400 to 204800 after three
-    retries; it grows by 2.16 to 2.40 there on the other five shards, and
-    by 2.15 to 2.39 per doubling up to 819200 on a development host whatever
-    the number of definitions (8 to 128), so it is not quadratic; both
-    9V45 shards of run 51367327154 passed it. On the
-    Xeon 6975P-C, `block-chains [json]`, `decls-block-chains` and
-    `emit-c-block-chains` serialisation took 1.36 to 1.39 times, and
-    `emit-c-typedef-pointers` checking 1.26 times, their baselines, which
-    come from one 6975P-C job of run 51273216484 on 020ab8f0 (no
-    serialiser or checker source changed since); the other four models
-    took 0.83 to 1.08 times theirs for the three serialisations, and
-    earlier 6975P-C baselines were 8.63 to 8.79 units for
-    `emit-c-block-chains` serialisation (8.83 now, 6.44 in that job).
-    Decision 96a raised these four 6975P-C entries to the larger of the
-    two 6975P-C readings, from that run and the nightly job of run
-    51473116804 on f6fd06b9, which repeated them (3.57, 8.83, 8.84 and 9.52
-    units), so this item is resolved.
-  - Elaborating a few K&R definitions with very many parameters (#593)
-    grew by 2.5 to 2.8 per doubling past 204800 parameters in 8
-    definitions. Its work was linear (user-space instructions 2.0 per
-    doubling to 1638400), but each pass over all of a definition's
-    parameters, and each table of their names (rehashed as it grew),
-    misses in the caches at each parameter once a definition has tens
-    of thousands. The elaborator now takes about half as many: the
-    declared types and the reserved names by position, the tables made at
-    their final sizes, and the passes over the parameters for variable
-    outer bounds, typedef-written types, computed `goto`s and taken
-    addresses only when there are some. New shape `knr-wide-definitions`
-    (4 K&R definitions with n/4 `int` parameters, typed only,
-    `--no-check`; COVERED elaborate): 498, 1116 and 2497 ms at 204800,
-    409600 and 819200 on an AMD EPYC 9R14 host (713, 1860 and 4534
-    before). Its baseline is in "default" only, from that host, until
-    CI's are added from its logs. The checker's work on such definitions
-    still grows by 2.3 to 2.5 per doubling there, for the same reason
-    (the tables of the function's objects, `insertFresh` and
-    `buildVars`), which is why the shape does not check.
-  - Large functions of statement expressions (#370, #454) were typed in
-    time quadratic in their objects: an outermost aggregate initialiser
-    held the function's objects and unique names while it was typed (the
-    compiler moved its count of the objects after the list, `localCount`),
-    the declarations an initialiser's tree or a dropped operand holds were
-    collected into arrays as long as the function's objects and scopes
-    (`TypedSource.Collected` now holds them from the least index seen),
-    and a discarded operand that declares a static object held the
-    state's written parts and source-only storage while it was typed
-    (`keptCounts`). New shapes `function-array-inits` and
-    `discarded-operands` (one function each, typed only, `--no-check`;
-    COVERED elaborate): 68 to 680 ms at 4000 to 32000 and 100 to 941 ms
-    at 8000 to 64000 on an AMD EPYC 9R14 host (2.6 to 3.5 per doubling
-    before). Their baselines, and `constant-p-splits`', no longer opt-in
-    (#397 was fixed by #411), are in "default" only, from that host,
-    until CI's are added from their logs.
-  - `--emit=summary` printed each type in full, so a chain of
-    `__typeof__` function-pointer declarations, each type twice the one
-    before as a tree, had output exponential in its length (142 MB at 22
-    links, #526); it now prints a type of more than 256 printed nodes by
-    generated names (*Notes for consumers*), and its summary takes 97,
-    211 and 464 ms at 8000, 16000 and 32000 links on an AMD EPYC 9R14
-    host (new shape `typeof-pointer-chain`, summary only, `--no-check`).
-    `--emit=typed-coverage` on it is linear since #545. Its JSON encoding
-    took time quadratic in its length (0.23, 0.95 and 4.1 s at 250, 500
-    and 1000 links there, #611): the encoder's cache of types compared each
-    link's type with the up to 8 before it, under one hash, each comparison
-    walking down to the chain's start; the pairs of function types found
-    different are now remembered too, in a slot per node of the cached
-    type (`TypeMemo.memoEq`), and it takes 18 ms at 1000 links, 74, 153
-    and 329 ms at 4000, 8000 and 16000 (new shape `typeof-pointer-links`,
-    JSON only), its output unchanged. Types of such a chain compared at
-    many different offsets (the return types of `b_i` with those of `a_j`
-    returning the last link, in #611's review) still take time quadratic
-    in the chain, 8.5 times faster than before (0.43, 1.7 and 7.4 s at
-    800, 1600 and 3200 links, against 3.5, 14.5 and 62 s): the cache's
-    comparisons do not tell two chains apart by their depth.
-  - A static initialiser whose conditionals nest in each other's
-    conditions through integers converted to pointers took time
-    exponential in the depth before it failed (`((int *)(long)X ? 1 : 0)`
-    from `X = 1`: 37 s at 16 levels, #607), and as long before a success
-    (`((int *)E ? (long)&g : 0)`): constant evaluation (`evalArith`)
-    evaluated each condition, failed at the arm, and the sum of addresses
-    (`addrSum`) evaluated it again, at every level. The value of each
-    integer converted to a pointer is now memoised (`Elab.IntPtrMemo`,
-    its keys found by address first), so both are linear in the depth:
-    16 levels of the first take 0.5 ms to elaborate, and 500 levels of
-    the second 8 ms (new shape `int-pointer-conditions`, 128 to 512
-    initialisers 24 deep). A key with nodes other than these evaluators
-    walk (a call in an unselected arm) is compared in full
-    (`Elab.sameExprX`); its types were compared as trees, so a call whose
-    callee is the last of a chain of `__typeof__` function pointers took
-    time exponential in the chain (42 s at 22 links, four levels deep,
-    #611). They are compared by address first, and then in time linear in
-    their nodes in memory (`sameQualType`): 1 ms at 22 links, 68 ms at
-    4000. Such keys are still compared in full at each lookup, so a chain
-    of such conditionals takes time quadratic in its depth (7.6, 20 and
-    73 ms at 100, 200 and 400 levels with a call `f()` in each arm).
-  - #526's generated names made `--emit=summary` slower on large types
-    (perf-baselines run 51537177482, on cf35ea8b): it hashed every large
-    type node by node (`TypeNames.query`, recording each node) and
-    compared it with the types of its hash (`TypeNames.samePrint`), and
-    printed its definition without typedef names. A prototype of 4000
-    parameters of a typedef of a pointer type 4000 deep (`def-chain-params`)
-    was walked, hashed and compared down each typedef's type, whose 3744
-    levels were named: its summary took 2.9 to 4.7 times its baseline on
-    every runner (176 ms at 128000 on an AMD EPYC 9R14 host, 44 before);
-    such a prototype is now defined with its typedef names
-    (`Elab.flatParts`, *Notes for consumers*): 42 ms. One of 256000 small
-    callbacks (`callback-params`) was hashed node by node, 2.6 and 2.2
-    times as long per doubling from 64000 to 256000 (2.3 s at 256000,
-    0.42 before); a type whose components each have at most 256 nodes
-    is classed by its text now (`Elab.partsSmall`): 0.45 s. The classes
-    of hashed types are found by the hash itself, not by its hexadecimal
-    text (the pointer chains of `composite-chains`, 15488 names: 34 ms at
-    8000, 11.5 now, 1.2 before the names), and the summary's listing is
-    built outside the state monad (`callback-globals`, 256000 objects:
-    233 ms, 212 before the names and 245 with them; `block-statics`,
-    32000 objects of block-scope typedefs, 63 ms, 58 before and 69 with
-    them; what remains is `printedFuel`'s walk of each type before
-    `showQualType` prints it, which looks each typedef name up a second
-    time). The summary is otherwise unchanged. Four shapes are resized
-    (decision 75): the checks of `callback-params` (2.83 and 2.58 per
-    doubling from 64000 on an Intel Xeon 6975P-C runner) and
-    `compound-scalar-inits` (2.68 and 2.53 from 16000 on an AMD EPYC
-    9V74 runner) are steps of the caches, their instructions doubling
-    exactly, before #608 as after; they now run from 128000 to 512000 and
-    from 32000 to 256000. The summary of `callback-bounds` (2.64 from
-    32000 to 64000 on an Intel Xeon 6973P-C runner, the nightly job) was
-    hashed node by node too; its instructions double exactly now (185M
-    and 374M at 32000 and 64000, 531M and 1068M before), its time in a
-    step of the caches (2.84 per doubling to 64000 on the 9R14 host, 2.24
-    past it), and it runs from 16000 to 128000. `int-pointer-conditions`,
-    whose elaboration was under 40 ms at 128 on fast runners, runs from
-    256 to 1024. Their baselines are in "default" only, from the 9R14
-    host, until CI's are added from their logs.
-  - The summary after #615 was still slower than before #526's names on
-    five shapes (perf-baselines run 51582980636, on 355f1c2f, #616):
-    `typedef-pointers` 1.65 to 2.09 times its baseline, `array-typedefs`
-    and `qualified-array-typedefs` 1.29 to 2.00, `function-typedefs` 1.28
-    to 1.59 and `wide-prototypes` 1.27 to 1.34. Each type was walked
-    twice, once to count the nodes it prints (`printedFuel`, which looked
-    each typedef name of a pointer type up a second time) and once to
-    print it; the file's typedefs were put in a map before the first type
-    was printed; and the parts of a large type were walked once for its
-    key and again for its text. A type is now printed by `showQualType`
-    alone when it surely has at most `TypeNames.limit` nodes, found
-    without walking below a typedef name, and looking up only those of
-    pointer types among a function type's parameters and return type
-    (`Elab.surelySmall`, `Elab.fuelL`: a count of 17 nodes of the tree
-    walked the 32000 pointers to block-scope typedefs of
-    `block-statics` below their names, 105 ms, 55 before the names and
-    now), or when it is unqualified pointers to a typedef name of a
-    pointer type (`Elab.namedTextUnder`), and named without being
-    printed when it surely has more (as many above its typedef names:
-    `Elab.surelyLarge`); otherwise in one walk that counts its nodes as
-    it prints them (`Elab.showSmall`, a parameter printed by a typedef
-    name without a pair returned). The text and the key
-    of a large type's parts are made in one walk (`Elab.flatWalk`), and
-    the map at the first large type. Those walks print what they may
-    discard as little as the counts did: a part surely large is not
-    walked (the 32000 function pointers of `typeof-pointer-chain` took
-    1.6 s printing 257 nodes of each to discard them, 0.46 with the
-    counts, 0.38 now), a run of bare pointers is prepended at once (4000
-    objects of an unnamed chain of 512 pointers took 84 ms, 19 with the
-    counts and now), a typedef name of an array type of 16 or more
-    dimensions is counted before its qualifiers are collected from them
-    (1000 functions of 300 parameters of a pointer to an array typedef
-    of 3000 dimensions: 4.8 s, 0.13 with the counts and now), and a
-    return type is counted before the parameters (1000 functions of a
-    typedef of 300 parameters returning a chain of 512 pointers: 4.5 s,
-    0.12). A line is made around its type as before the names, its
-    beginning before the type is printed, the rest onto it after, and the
-    whole appended to the output: one made after its type was printed
-    took 14% more time for the 160000 pointer objects of
-    `pointer-cond-inits` (148 ms, 130 before the names), one appended in
-    parts 7% more for the 256000 function pointers of `callback-globals`,
-    and one of a separate tail 7% more for the 128000 members of
-    `shared-types`, in as many instructions.
-    The summary is unchanged. What
-    remains is the cost of the names themselves: `composite-chains`
-    names 15490 levels of its pointer chains (11 ms at 8000, 1.2 before
-    the names, when its output was a thirtieth of the size).
-
 ## Available
 
 - `lean-cfront --print-cpp-command FILE` and `--print-cpp-env`: the exact
@@ -576,7 +590,12 @@ Not yet complete, and what remains for each:
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
   (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate, and pass
-  their own tests through the `--emit=c` round trip (`tests/realcode`). The `WellTyped` judgement
+  their own tests through the `--emit=c` round trip (`tests/realcode`).
+  So do musl and Valkey, but for their excluded files, each listed with
+  its reason, whose GCC objects are linked in: Valkey's tests pass (but
+  for the Tcl units `valkey.sh` excludes, each with its reason), and
+  musl's libc-test agrees test by test with GCC's build of all of musl,
+  6 of its 338 tests failing in both (milestone 7). The `WellTyped` judgement
   (`LeanCFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`LeanCFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
