@@ -6,7 +6,7 @@ import LeanCFrontendTests.Harness
 import LeanCFrontend
 
 /-!
-# Unit tests of the linker's compatibility of composites across units (#636, #639)
+# Unit tests of the linker's compatibility of composites across units (#636, #639, #645)
 
 `Link.crossCompat` compares a pair of composites of two units and every
 pair of composites their members reach. Below, each unit has a chain of
@@ -171,7 +171,64 @@ def wideTests : List TestCase :=
   [{ name := s!"a function type without a prototype is compatible with a flat prototype of {Link.linkDirectParams + 8} parameters",
      run := pure (checkUnprototyped (Link.linkDirectParams + 8)) }]
 
+/-! Structures `S0` to `S{m-1}` of each unit, each with a member of a flat
+prototype of `w` parameters (`F` of `wide`), checked in turn through one
+cache of the two units (`Link.CrossCache`, `Link.crossCompatC`), as the
+link checks them (issue #645): the first check finds the pairs of the `A`,
+the others only their own pair, the cache's memo and nodes visited being
+the first's; and after a check that fails (`A{bad}` differs), the pairs it
+assumed are not known compatible, and the checks after it fail too. -/
+
+def manyUnits (w m : Nat) (bad : Option Nat := none) : Except String (Program × Program) := do
+  let ss := String.join ((List.range m).map fun k => s!"struct S{k} \{ F f; int k; };\n")
+  let a := wide w ++ ss ++ "struct Top top;\nint main(void) { return top.m0 != 0; }\n"
+  let b := "struct X { char c; };\n" ++ wide w bad ++ ss ++ "extern struct Top top;\n"
+  match elaborateOpts {} a, elaborateOpts {} b with
+  | .ok pa, .ok pb => pure (pa, pb)
+  | .error es, _ | _, .error es => throw s!"diagnostics: {es.toList.map (·.render)}"
+
+/-- The checks of `S0` to `S{m-1}`, in turn, through one cache: none if
+each succeeds and the first finds the `w + 1` pairs of `S0` and the `A`,
+the others one pair each (`bad` none); or, `bad` given, if each fails and
+no pair of an `A` but `A{bad}` is known compatible or incompatible
+after; otherwise what is wrong. -/
+def checkMany (w m : Nat) (strict : Bool) (bad : Option Nat := none) : Option String :=
+  match manyUnits w m bad with
+  | .error e => some e
+  | .ok (pa, pb) => Id.run do
+    let mut C := Link.CrossCache.new strict pa pb
+    for k in List.range m do
+      let (ok, s, C') := Link.crossCompatC C (idOf pa s!"S{k}") (idOf pb s!"S{k}")
+      C := C'
+      match bad with
+      | none =>
+        if !ok then return some s!"S{k}: not compatible"
+        let want := if k == 0 then w + 1 else 1
+        if s.size != want then return some s!"S{k}: {s.size} pairs, not {want}"
+        if !s.contains (pairOf pa pb s!"S{k}") then return some s!"S{k}: its pair is missing"
+      | some _ => if ok then return some s!"S{k}: compatible"
+    match bad with
+    | none =>
+      if (List.range w).all fun i => C.known.contains (pairOf pa pb s!"A{i}") then none
+      else some "a pair of an A is not known compatible"
+    | some b =>
+      let assumed := (List.range w).filter fun i =>
+        i != b && (C.known.contains (pairOf pa pb s!"A{i}") || C.failed.contains (pairOf pa pb s!"A{i}"))
+      if !assumed.isEmpty then some s!"A{assumed.head!} is settled, from a check that failed"
+      else if !C.failed.contains (pairOf pa pb s!"A{b}") then some s!"A{b} is not known incompatible"
+      else
+        -- A pair assumed by the checks that failed is compatible.
+        let (ok, _, _) := Link.crossCompatC C (idOf pa "A0") (idOf pb "A0")
+        if ok then none else some "A0: not compatible after the checks that failed"
+
+def manyTests : List TestCase :=
+  [true, false].flatMap fun strict =>
+    [ { name := s!"checks through one cache share a flat prototype of {Link.linkDirectParams + 8} parameters, strict {strict}",
+        run := pure (checkMany (Link.linkDirectParams + 8) 5 strict) },
+      { name := s!"checks through one cache fail after one that fails, and settle only its pairs, strict {strict}",
+        run := pure (checkMany (Link.linkDirectParams + 8) 5 strict (some 3)) } ]
+
 def suites : List (String × List TestCase) :=
-  [("link: compatibility across units", tests ++ wideTests)]
+  [("link: compatibility across units", tests ++ wideTests ++ manyTests)]
 
 end LeanCFrontendTests.LinkCompatTests

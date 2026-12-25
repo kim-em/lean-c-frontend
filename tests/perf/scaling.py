@@ -1204,12 +1204,36 @@ def gen_linked_wide_members(n):
     return ["\n".join(a) + "\n", "\n".join(b) + "\n"]
 
 
+def gen_linked_wide_structs(n):
+    """Two translation units, linked (`--run`): each with n structures A0
+    to A(n-1), a typedef F of a pointer to a function of n parameters, a
+    pointer to each A, and n structures S0 to S(n-1), each with a member of
+    type F, each the type of an object defined in one unit and declared in
+    the other. The second unit has a structure of its own first, so that
+    the link renumbers the other unit's. Each pair of S is a comparison of
+    its own (`Link.crossCompat`, from `Link.linkTables`), which reaches F's
+    pair of function types, wide and so through the memo (`linkDirect`):
+    on 4a5b6cd2 each comparison started with a memo of its own and
+    compared F's n parameters again, and visited its n pairs of A again,
+    quadratic in n (2000 and 4000: 0.45 and 1.85 s to link; issue
+    #645)."""
+    common = [f"struct A{i} {{ int v; }};" for i in range(n)]
+    common.append("typedef void (*F)(" + ", ".join(f"struct A{i} *" for i in range(n)) + ");")
+    common += [f"struct S{k} {{ F m; int k; }};" for k in range(n)]
+    a = common + [f"struct S{k} s{k};" for k in range(n)] + [
+        "int main(void) { return s0.m != 0; }"]
+    b = ["struct X { char c; };"] + common + [f"extern struct S{k} s{k};" for k in range(n)] + [
+        f"struct S{k} *p{k} = &s{k};" for k in range(n)]
+    return ["\n".join(a) + "\n", "\n".join(b) + "\n"]
+
+
 # Shapes of several translation units, whose generators give the source of
 # each (`gen_linked_chains`, `gen_linked_struct_chains`,
-# `gen_linked_wide_members`), measured in the link phase only, with --run
-# (EMIT): the elaboration of each unit is the single-unit shapes', and the
-# interpreter's run is not for these shapes to measure.
-LINKED = {"linked-chains", "linked-struct-chains", "linked-wide-members"}
+# `gen_linked_wide_members`, `gen_linked_wide_structs`), measured in the
+# link phase only, with --run (EMIT): the elaboration of each unit is the
+# single-unit shapes', and the interpreter's run is not for these shapes to
+# measure.
+LINKED = {"linked-chains", "linked-struct-chains", "linked-wide-members", "linked-wide-structs"}
 
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
@@ -1237,7 +1261,8 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "callback-bounds": ["--no-check"], "int-pointer-conditions": [],
         "typeof-pointer-chain": ["--no-check"], "linked-chains": ["--run", "--no-check"],
         "linked-struct-chains": ["--run", "--no-check"],
-        "linked-wide-members": ["--run", "--no-check"]}
+        "linked-wide-members": ["--run", "--no-check"],
+        "linked-wide-structs": ["--run", "--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1654,6 +1679,13 @@ SHAPES = [
     # recorded, in "default"; the CI runners' come from the next
     # perf-baselines dispatch.
     ("linked-wide-members", gen_linked_wide_members, [8000, 16000, 32000, 64000]),
+    # linked-wide-structs (LINKED) from 8000, where the link takes 40 ms or
+    # more on an AMD EPYC 9R14 host: 207, 494, 1117 and 2349 ms from 8000 to
+    # 64000 there (2.39, 2.26 and 2.10 per doubling), 12 s per run and 1.2
+    # GB at 64000. On 4a5b6cd2: 0.52, 2.0 and 8.4 s to link at 2000, 4000
+    # and 8000 (issue #645). Only the 9R14's baseline is recorded, in
+    # "default"; the CI runners' come from the next perf-baselines dispatch.
+    ("linked-wide-structs", gen_linked_wide_structs, [8000, 16000, 32000, 64000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host). Its summary took 2.9
@@ -1763,6 +1795,7 @@ COVERED = {
     "linked-chains": {"link"},
     "linked-struct-chains": {"link"},
     "linked-wide-members": {"link"},
+    "linked-wide-structs": {"link"},
     "block-vla-sizeof": {"check"},
     "def-chain-params": {"elaborate"},
     "emit-c-typeof-params": {"serialise"},
