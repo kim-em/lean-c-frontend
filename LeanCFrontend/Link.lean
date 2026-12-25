@@ -1219,9 +1219,10 @@ mismatch does not depend on the assumptions, and makes the pair compared
 incompatible, and so every pair that reached it: on failure, the check
 returns those pairs. The pairs of `C.known` and `C.failed` (found
 compatible, or not, by the checks before, `crossCompatMemo`) are not
-compared again; the pairs of types of the members go through the memo of
-pairs of function types (`crossCM`) of every check of the two units, each
-once in the link; the pairs they reach, trees whose subtrees the memo
+compared again (a member reaching a pair of `C.failed` fails the check at
+once, before the members after it); the pairs of types of the members go
+through the memo of pairs of function types (`crossCM`) of every check of
+the two units, each once in the link; the pairs they reach, trees whose subtrees the memo
 shares, are added to the worklist through the memo of the shared nodes
 added (`PairTree.addM`), each once, and not at all if they are all known
 compatible (`C.visited`, which a check that succeeds extends with the
@@ -1243,8 +1244,6 @@ def crossCompatC (C : CrossCache) (i j : Nat) : Bool × CompPairs × CrossCache 
   while h : W.1.todo.size > 0 do
     let (i', j') := W.1.todo[W.1.todo.size - 1]
     W := ⟨{ W.1 with todo := W.1.todo.pop }, W.2⟩
-    -- A pair that the members reached, found incompatible before.
-    if F.contains (i', j') then bad := some (i', j'); break
     let (some c, some d) := (x.pu.composites[i']?, x.pv.composites[j']?) | bad := some (i', j'); break
     if c.size != d.size || c.align != d.align || c.members.size != d.members.size then
       bad := some (i', j'); break
@@ -1260,7 +1259,15 @@ def crossCompatC (C : CrossCache) (i j : Nat) : Bool × CompPairs × CrossCache 
       S := r.1.1
       match r.1.2 with
       | none => ok := false; break
-      | some t => W := (t.addM K P (i', j') W.1 W.2).1
+      | some t =>
+        let n₀ := W.1.todo.size
+        W := (t.addM K P (i', j') W.1 W.2).1
+        -- A pair the member reached, found incompatible before (each pair
+        -- added is looked at once): the check fails at once, before the
+        -- members after it are walked.
+        if let some q := (W.1.todo.extract n₀ W.1.todo.size).find? F.contains then
+          bad := some q; break
+    if bad.isSome then break
     if !ok then bad := some (i', j'); break
   match bad with
   | none =>
@@ -1464,12 +1471,16 @@ def linkTables (units : Array Program) :
   -- The entries compatible with each complete entry, of definitions of
   -- other units (`Composite.linkedCompatible`).
   let mut compat : Std.HashMap Nat (Array Nat) := {}
-  let mut memo : CompatMemo := {}
   let mut esrc : Array (Nat × Nat) := #[]
   let mut eslots : Array (Array Slot) := #[]
   let mut ebyKey : Std.HashMap String (Array Nat) := {}
   for h : u in [0:units.size] do
     let p := units[u]
+    -- The caches of the checks of this unit's composites against earlier
+    -- units' (every check is of a pair `(v, u)`): dropped after the unit,
+    -- whose caches no later check reads, so that the link keeps the memos
+    -- of one unit at a time.
+    let mut memo : CompatMemo := {}
     let mut slots : Array Slot := #[.shared 0]
     let mut claimed : Std.HashSet Nat := {}
     let mut newKeys : Array (String × Nat) := #[]

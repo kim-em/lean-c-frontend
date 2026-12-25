@@ -1680,9 +1680,9 @@ SHAPES = [
     # perf-baselines dispatch.
     ("linked-wide-members", gen_linked_wide_members, [8000, 16000, 32000, 64000]),
     # linked-wide-structs (LINKED) from 8000, where the link takes 40 ms or
-    # more on an AMD EPYC 9R14 host: 193, 474, 1112 and 2355 ms from 8000 to
-    # 64000 there (2.45, 2.35 and 2.12 per doubling), 23 s per run and 1.2
-    # GB at 64000. On 4a5b6cd2: 0.51, 2.0 and 8.3 s to link at 2000, 4000
+    # more on an AMD EPYC 9R14 host: 207, 494, 1117 and 2349 ms from 8000 to
+    # 64000 there (2.39, 2.26 and 2.10 per doubling), 12 s per run and 1.2
+    # GB at 64000. On 4a5b6cd2: 0.52, 2.0 and 8.4 s to link at 2000, 4000
     # and 8000 (issue #645). Only the 9R14's baseline is recorded, in
     # "default"; the CI runners' come from the next perf-baselines dispatch.
     ("linked-wide-structs", gen_linked_wide_structs, [8000, 16000, 32000, 64000]),
