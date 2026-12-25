@@ -990,6 +990,23 @@ expect run-free-fuel-short 124 "" "step budget of 21 exhausted" -- --run --fuel 
 # run, not one choice per iteration.
 printf '#include <stdlib.h>\nstruct N { struct N *next; int v; };\nstatic int val(struct N *n) { return n->v; }\nint main(void) {\n  struct N *h = 0;\n  for (int i = 0; i < 50; i++) { struct N *n = malloc(sizeof *n); n->v = i; n->next = h; h = n; }\n  int s = 0;\n  for (struct N *p = h; p != 0; p = p->next) s += (p != 0) + val(p);\n  return s == 1275 ? 0 : 1;\n}\n' > heapcmp.c
 expect run-ptr-use-no-choice 0 "" "run: 1 observation from 1 run (complete)" -- --run heapcmp.c
+# Two units linked on a 1 MB stack, the main thread's own
+# (LEAN_MAIN_USE_THREAD=0): a structure with a pointer to a structure
+# defined after it, and a member of a prototype of 120000 parameters of
+# the same pointer type, compared before that structure is (`Link.crossCompat`),
+# whose pairs make a left spine 120000 deep, which the link must follow
+# without a native stack frame per level (`Link.PairTree.addM`). On the
+# first commit of #640 (the Codex review of #636): "Stack overflow
+# detected", at 30000 parameters already.
+python3 -I -c "
+import sys
+s = 'struct S { struct A *p; void (*m)(' + ', '.join(['struct A *'] * 120000) + '); };\nstruct A { int v; };\n'
+open('wide-a.c', 'w').write(s + 'struct S s;\nint main(void) { return s.m != 0; }\n')
+open('wide-b.c', 'w').write('struct X { char c; };\n' + s + 'extern struct S s;\nstruct S *ps = &s;\n')"
+(ulimit -s 1024; LEAN_MAIN_USE_THREAD=0 timeout 120 "$BIN" --run wide-a.c wide-b.c > out.txt 2> err.txt); got=$?
+if [ "$got" = 0 ] && grep -qF "observation 1: exit 0" out.txt; then pass=$((pass+1)); else
+  fail=1; echo "FAIL link-wide-prototype-stack (exit $got)"; head -3 err.txt
+fi
 printf 'int getchar(void);\nint main(void) { return getchar(); }\n' > getc.c
 expect run-unsupported 123 "" "unsupported external-call getc.c:2:32" -- --run getc.c
 printf '#include <stdlib.h>\nint main(void) { abort(); }\n' > abrt.c
