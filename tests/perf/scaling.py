@@ -1175,23 +1175,32 @@ def gen_linked_wide_members(n):
     typedef F of a pointer to a function of n parameters, a pointer to each
     structure, under a structure with n members of type F, declared first,
     so that its comparison (`Link.crossCompat`) is the first to reach the n
-    pairs of structures, each not yet known; a function of n parameters of
-    type F is defined in one unit and declared in the other
-    (`Link.enumPairs`), and the second unit has a structure of its own
-    first, so that the link renumbers the other unit's (`Link.mapQT`). F's
-    function type, whose components are flat (`FunType.isFlatParts`), is
-    compared and renumbered once, through the walks' memos, and its tree of
-    pairs is visited once: on 782beec5 each walk followed it again at each
-    member and parameter, quadratic in n in time, and the renumbered
-    copies quadratic in memory (4000: 12.8 s to link, and 9.5 GB; issue
-    #639)."""
-    common = ["struct Top;"] + [f"struct A{i} {{ int v; }};" for i in range(n)]
-    common.append("typedef void (*F)(" + ", ".join(f"struct A{i} *" for i in range(n)) + ");")
+    pairs of structures, each not yet known; a structure U with n members of
+    type G, a pointer to a function without a prototype in the first unit
+    and F's type in the second (compatible, 6.7.6.3p15); and a function of n
+    parameters of type F, defined in one unit and declared in the other
+    (`Link.enumPairs`). The second unit has a structure of its own first, so
+    that the link renumbers the other unit's (`Link.mapQT`). F's function
+    type, whose components are flat (`FunType.isFlatParts`), is compared
+    and renumbered once, through the walks' memos, and its tree of pairs is
+    visited once: on 782beec5 each walk followed it again at each member
+    and parameter, and the comparisons of G's two types, and of the linked
+    table's (`Link.pruneLinkedCompatible`, of each member's copy of G's
+    type without a prototype), checked F's parameters at each member,
+    quadratic in n in time, and the renumbered copies quadratic in memory
+    (4000: 15.8 s to link, and 11.4 GB; issue #639 and its Codex
+    review)."""
+    common = ["struct Top;", "struct U;"] + [f"struct A{i} {{ int v; }};" for i in range(n)]
+    params = ", ".join(f"struct A{i} *" for i in range(n))
+    common.append("typedef void (*F)(" + params + ");")
     common.append("struct Top { " + " ".join(f"F m{k};" for k in range(n)) + " struct Top *next; };")
+    u = "struct U { " + " ".join(f"G u{k};" for k in range(n)) + " struct U *next; };"
     g = "void g(" + ", ".join(f"F p{k}" for k in range(n)) + ")"
-    a = common + ["struct Top top;", g + " { }", "int main(void) { return top.m0 != 0; }"]
-    b = ["struct X { char c; };"] + common + [
-        "extern struct Top top;", g + ";", "struct Top *pt = &top;"]
+    a = common + ["typedef void (*G)();", u, "struct Top top;", "struct U uu;", g + " { }",
+                  "int main(void) { return top.m0 != 0 || uu.u0 != 0; }"]
+    b = ["struct X { char c; };"] + common + ["typedef void (*G)(" + params + ");", u,
+        "extern struct Top top;", "extern struct U uu;", g + ";", "struct Top *pt = &top;",
+        "struct U *pu = &uu;"]
     return ["\n".join(a) + "\n", "\n".join(b) + "\n"]
 
 
@@ -1638,10 +1647,10 @@ SHAPES = [
     # dispatch.
     ("linked-struct-chains", gen_linked_struct_chains, [8000, 16000, 32000, 64000]),
     # linked-wide-members (LINKED) from 8000, where the link takes 40 ms or
-    # more on an AMD EPYC 9R14 host: 82, 190, 430 and 904 ms from 8000 to
-    # 64000 there (2.3, 2.3 and 2.1 per doubling), 5.4 s per run and 620
-    # MB at 64000. On 782beec5: 3.0 and 12.8 s to link at 2000 and 4000,
-    # and 2.4 and 9.5 GB (issue #639). Only the 9R14's baseline is
+    # more on an AMD EPYC 9R14 host: 89, 224, 515 and 1052 ms from 8000 to
+    # 64000 there (2.5, 2.3 and 2.0 per doubling), 7.2 s per run and 810
+    # MB at 64000. On 782beec5: 3.6 and 15.8 s to link at 2000 and 4000,
+    # and 2.9 and 11.4 GB (issue #639). Only the 9R14's baseline is
     # recorded, in "default"; the CI runners' come from the next
     # perf-baselines dispatch.
     ("linked-wide-members", gen_linked_wide_members, [8000, 16000, 32000, 64000]),

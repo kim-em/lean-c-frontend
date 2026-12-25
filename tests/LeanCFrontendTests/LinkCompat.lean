@@ -142,13 +142,34 @@ def checkWide (w : Nat) (strict : Bool) (bad : Option Nat := none) : Option Stri
       else if s.contains (pairOf pa pb s!"A{k}") && s.contains (pairOf pa pb "Top") then none
       else some s!"the pairs of A{k} and Top are not among those returned"
 
+/-- `Top` of a unit whose `F` has no prototype, against `Top` of
+`wideUnits`: compatible (the prototype's parameters are left unchanged by
+the default argument promotions, 6.7.6.3p15), reaching no other pair, and
+not identical (the Codex review of #639: the type without a prototype was
+followed directly, checked against the wide prototype at each member). -/
+def checkUnprototyped (w : Nat) : Option String :=
+  let a := "struct Top;\ntypedef void (*F)();\nstruct Top { F m0; F m1; F m2; struct Top *next; };\n" ++
+    "struct Top top;\nint main(void) { return top.m0 != 0; }\n"
+  match elaborateOpts {} a, wideUnits w with
+  | .error es, _ => some s!"diagnostics: {es.toList.map (·.render)}"
+  | _, .error e => some e
+  | .ok pa, .ok (_, pb) =>
+    let (ok, s) := Link.crossCompat false pa pb {} {} (idOf pa "Top") (idOf pb "Top")
+    let (same, _) := Link.crossCompat true pa pb {} {} (idOf pa "Top") (idOf pb "Top")
+    if !ok then some "not compatible"
+    else if s.size != 1 then some s!"{s.size} pairs, not 1"
+    else if same then some "identical"
+    else none
+
 def wideTests : List TestCase :=
-  [Link.linkDirectParams + 8, Link.linkDirectParams].flatMap fun w =>
+  ([Link.linkDirectParams + 8, Link.linkDirectParams].flatMap fun w =>
     [true, false].flatMap fun strict =>
       [ { name := s!"crossCompat finds every pair of a flat prototype of {w} parameters, strict {strict}",
           run := pure (checkWide w strict) },
         { name := s!"a structure differing in a flat prototype of {w} parameters is returned, strict {strict}",
-          run := pure (checkWide w strict (some (w - 2))) } ]
+          run := pure (checkWide w strict (some (w - 2))) } ]) ++
+  [{ name := s!"a function type without a prototype is compatible with a flat prototype of {Link.linkDirectParams + 8} parameters",
+     run := pure (checkUnprototyped (Link.linkDirectParams + 8)) }]
 
 def suites : List (String × List TestCase) :=
   [("link: compatibility across units", tests ++ wideTests)]

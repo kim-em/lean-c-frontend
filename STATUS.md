@@ -401,18 +401,23 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   quadratic in the structures of two units. The `linked-struct-chains`
   shape (a chain of function types each returning a structure of its own)
   links 32000 deep in 0.8 s and 380 MB, against 58 s and 25 GB before.
-  #639 is fixed: the link's three walks (`crossCM`, `enumPairsCM`,
-  `TypeRemap.ctM`) follow a function type directly only when its
-  components are flat and it has at most `Link.linkDirectParams` (16)
-  parameters (`Link.linkDirect`, which checks the count first); a wider
-  flat prototype goes through their memos, so that one prototype that many
-  members or parameters share is compared, renumbered and visited once,
-  and the linked program shares its renumbered node, where each use
-  copied it. The `linked-wide-members` shape (n members and a function of
-  n parameters, all of one prototype of n structure-pointer parameters)
-  links 4000 wide in 25 ms and 84 MB, against 12.8 s and 9.5 GB before.
-  `tests/cli/run.sh` links a prototype of 120000 such parameters on a
-  1 MB stack (`LEAN_MAIN_USE_THREAD=0`), #636's stack overflow.
+  #639 is fixed: the link's comparisons (`crossCM`, `enumPairsCM`)
+  follow a pair of function types directly only when their components
+  are flat and they have at most `Link.linkDirectParams` (16) parameters
+  (`Link.linkDirect`, which checks the count first, of both types for
+  `crossCM`); a wider flat prototype goes through their memos, so that
+  one prototype that many members or parameters share is compared and
+  visited once. The renumbering (`TypeRemap.ctM`) goes through its memo
+  at every function type, so that the linked program shares each
+  renumbered function type, where each use copied the flat ones (and
+  `pruneLinkedCompatible`, whose memo is by address, then compared each
+  copy again). The `linked-wide-members` shape (n members and a function
+  of n parameters, all of one prototype of n structure-pointer
+  parameters, and n members of a type without a prototype in one unit
+  and that prototype in the other) links 4000 wide in 32 ms and 86 MB,
+  against 15.8 s and 11.4 GB before. `tests/cli/run.sh` links a
+  prototype of 120000 such parameters on a 1 MB stack
+  (`LEAN_MAIN_USE_THREAD=0`), #636's stack overflow.
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
