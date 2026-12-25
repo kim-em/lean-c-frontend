@@ -31,7 +31,7 @@ encoding*).
   typed: `Check.WellTyped.eraseEnums`), and has the same layout and
   static data; an incomplete enumerated type stays, and so does one with
   underlying type `bool`. The flag is accepted with `--emit=json`,
-  `--emit=data` and `--run` only. With `--run`, undefined behaviour that
+  `--emit=json-roundtrip`, `--emit=data` and `--run` only. With `--run`, undefined behaviour that
   only the identity of two enumerated types with the same compatible type
   shows (an incompatible call, say) is no longer reported (docs/AST.md,
   *Erasing enumerated types*).
@@ -468,7 +468,8 @@ preprocessor, as `--cpp=` selects, and not the checker), which is
 `LeanCFrontend.typeFile` (preprocessing, parsing and typing, giving the
 diagnostics and the typed source tree) then `LeanCFrontend.finishFile`
 (lowering, `internal.lower` on failure), by `elaborateFile_eq`.
-`lean-cfront --run` on several files elaborates each with it; on one file
+`lean-cfront --run` (and `--emit=json` and `--emit=json-roundtrip`) on
+several files elaborates each with it; on one file
 `lean-cfront` runs the same phases itself, to time them, and annotates
 the declarations' provenance only for the JSON outputs, so
 `elaborateFile`'s theorems do not speak of that path, whose lowering
@@ -1935,5 +1936,32 @@ For example:
 {"format":"cfrontend/diagnostic","version":1,"id":"cpp.error","severity":"error","message":"#error FOO is not defined","range":{"start":{"file":"needfoo.c","line":2,"col":2},"end":{"file":"needfoo.c","line":2,"col":2}},"notes":[],"expansion":[]}
 ```
 
+A usage error, a command line `lean-cfront` refuses before reading any
+input, is a diagnostic like the others, with severity `error`, no range
+(`null`), and the exit status 1 in either format. Its identifier says what
+was refused:
+
+| id | the command line |
+|---|---|
+| `cli.unknown-option` | names an option `lean-cfront` does not have (`--bogus`) |
+| `cli.missing-argument` | ends with an option that takes a value (`-o`) |
+| `cli.bad-value` | gives an option a value it does not take (`-std=c89`, `--target=vax`, `--fuel x`, `--reject=bogus`) |
+| `cli.conflict` | combines options that do not go together (`--erase-enums` with `--emit=c`, `-mlong-double-64` with `--target=aarch64-linux`, `--decode-json` with `--emit=c`) |
+| `cli.input-count` | does not give the one input file the output needs (none, or several but for `--run`, `--emit=json` and `--emit=json-roundtrip`, which link them) |
+| `cli.output-is-input` | names an input file as the output (`-o`), by its name or a link to it; the input is not written |
+
+All but `cli.output-is-input` have the note `run 'lean-cfront --help' for
+usage`. An error in the command line is found before the rest of it is
+read, so `--diagnostics=json` selects the format wherever it is on the
+command line (the last of `--diagnostics=text` and `--diagnostics=json`
+wins, and the value of an option, as in `-o --diagnostics=json`, is not
+one). A refused warning option (*Warning options*) is reported as
+before, with its own identifiers. For example:
+
+```json
+{"format":"cfrontend/diagnostic","version":1,"id":"cli.unknown-option","severity":"error","message":"unknown option '--bogus'","range":null,"notes":[{"message":"run 'lean-cfront --help' for usage","range":null}],"expansion":[]}
+```
+
 `tests/json/run.sh` validates the JSON diagnostics of every must-fail test
-against the schema and checks that each carries its expected identifier.
+against the schema and checks that each carries its expected identifier;
+`tests/cli/run.sh` does the same for the usage errors.

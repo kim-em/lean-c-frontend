@@ -27,6 +27,13 @@
 #       validates (scripts/typed-roundtrip.sh runs the round trip and the
 #       schema on the whole corpus, in every configuration, and the real
 #       code).
+#     Then the rest of the corpus (#585): every C file of it, in every
+#     configuration some suite elaborates it in (tests/staged/run.sh
+#     --list), passes `--emit=json-roundtrip` or is rejected by the
+#     frontend; and each program of several translation units
+#     (tests/emitc/multi, tests/interp/multi, with and without
+#     --erase-enums, and the integration fixtures), linked, round-trips,
+#     validates and is reproduced by `--decode-json`.
 #  3. The decoder refuses other versions and formats, malformed JSON and
 #     corrupted encodings, each with its diagnostic identifier.
 #  4. Every must-fail test of tests/elab/fail, with --diagnostics=json: each
@@ -34,7 +41,8 @@
 #     identifier is among them, and the exit status is 1.
 # In the quick tier of scripts/test.sh (CFRONTEND_QUICK=1), 2 leaves out the
 # runnable corpora (tests/interp/progs and tests/emitc/progs, which the
-# full tier covers), and 4 checks every eighth must-fail test.
+# full tier covers) and round-trips every eighth entry of the rest of the
+# corpus, and 4 checks every eighth must-fail test.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${LEAN_CFRONT:-$ROOT/.lake/build/bin/lean-cfront}"
@@ -130,6 +138,99 @@ for f in "$ROOT"/tests/json/permissive/*.c; do
   fi
   ok
 done
+# The rest of the corpus (#585: PLAN.md, Testing 6, `decode (encode p) = p`
+# on every corpus program): every C file of the corpus in every
+# configuration some suite elaborates it in, as tests/staged/run.sh --list
+# lists them (the file's dialect and its suite's flags, and each other
+# configuration, `PATH@OPTS`; the second target's too, with the cross
+# compiler), each run as the staged oracle runs it (in its directory; the
+# `manifest` rule's files in the manifest's directory, by their paths from
+# there; the `lean` rule's -I@LEANINC@ the Lean toolchain's headers), passes
+# `--emit=json-roundtrip`, several at a time ($CFRONTEND_JOBS). A program
+# the frontend rejects (exit 1, with an error diagnostic of the program's,
+# `file:line:col: error: ... [id]`, and no failure of the frontend's own)
+# has no AST, and is counted as such. In the quick tier, every eighth entry.
+if ! bash "$ROOT/tests/staged/run.sh" --list > "$WORK/list" 2> "$WORK/err"; then
+  bad "tests/staged/run.sh --list failed:"; head -5 "$WORK/list" "$WORK/err"
+fi
+LEANINC=$(cd "$ROOT" && lean --print-prefix 2> /dev/null) && LEANINC=$LEANINC/include || LEANINC=
+[ -f "$LEANINC/lean/lean.h" ] || LEANINC=
+AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
+export ROOT BIN LEANINC AARCH64_CC
+# rt_entry LINE: `ok KEY`, `rejected KEY` or `FAIL KEY: ...`.
+rt_entry() {
+  local line=$1 tgt=() key opts f d b out st fl
+  case $line in "aarch64-linux "*)
+    line=${line#aarch64-linux }; tgt=(--target=aarch64-linux --cc="$AARCH64_CC") ;;
+  esac
+  key=${line%%$'\t'*}; opts=${line#*$'\t'}; f=${key%%@*}
+  case $opts in *@LEANINC@*)
+    [ -n "$LEANINC" ] || { echo "FAIL ${tgt[0]:+aarch64-linux }$key: no Lean toolchain headers (lean --print-prefix)"; return; }
+    opts=${opts//@LEANINC@/$LEANINC} ;;
+  esac
+  read -r -a fl <<< "$opts"
+  d=$ROOT/$(dirname "$f"); b=$(basename "$f")
+  # (The `manifest` rule of tests/staged/run.sh: the base entry of a
+  # primary file of tests/embed/fixture/c, whose -I flags are the
+  # manifest's directory's.)
+  case $key in tests/embed/fixture/c/src/*.c) d=$ROOT/tests/embed/fixture/c; b=src/$b ;; esac
+  out=$(cd "$d" && timeout 300 "$BIN" "${tgt[@]}" "${fl[@]}" -w --emit=json-roundtrip "$b" 2>&1); st=$?
+  key="${tgt[0]:+aarch64-linux }$key"
+  if [ $st = 0 ]; then echo "ok $key"; return; fi
+  if [ $st = 1 ] && printf '%s\n' "$out" | grep -qE ':[0-9]+:[0-9]+: error: .*\[[a-z0-9.-]+\]$' &&
+     ! printf '%s\n' "$out" | grep -qE 'internal\.[a-z]|uncaught exception|PANIC|[Ss]tack overflow|Segmentation fault|^lean-cfront: error: '; then
+    echo "rejected $key"; return
+  fi
+  echo "FAIL $key: json round trip (exit $st): $(printf '%s' "$out" | head -3 | tr '\n' ' ' | cut -c1-400)"
+}
+export -f rt_entry
+if [ "${CFRONTEND_QUICK:-}" = 1 ]; then awk 'NR % 8 == 1' "$WORK/list" > "$WORK/list.run"
+else cp "$WORK/list" "$WORK/list.run"; fi
+tr '\n' '\0' < "$WORK/list.run" |
+  xargs -0 -r -P "${CFRONTEND_JOBS:-16}" -I{} bash -c 'rt_entry "$1"' _ {} > "$WORK/rt.txt"
+lrt=$(grep -c '^ok ' "$WORK/rt.txt"); lrej=$(grep -c '^rejected ' "$WORK/rt.txt")
+if grep -q '^FAIL ' "$WORK/rt.txt"; then
+  grep '^FAIL ' "$WORK/rt.txt" | head -20; fail=1
+elif [ "$(wc -l < "$WORK/rt.txt")" != "$(wc -l < "$WORK/list.run")" ] || [ ! -s "$WORK/list.run" ]; then
+  bad "the corpus round trip: $(wc -l < "$WORK/rt.txt") results for $(wc -l < "$WORK/list.run") entries"
+else
+  echo "ok the corpus in every configuration: $lrt of $(wc -l < "$WORK/list.run") entries round-trip, $lrej rejected"; ok
+fi
+# The programs of several translation units, linked as their suites link
+# them (tests/emitc/multi, tests/interp/multi, also with --erase-enums but
+# for those whose run is undefined, `expect-ub`, as tests/interp/run.sh,
+# and the integration fixtures, each for the targets its `targets` file
+# lists): the round trip, the encoding (validated with the others, below),
+# and --decode-json reproducing it. (With --no-check: a linked program need
+# not pass the checker, which the units do, and --run does not run on it:
+# common symbols of one name may have different types in different units,
+# merged as the ELF linker merges them, tests/emitc/multi/common, and a
+# call between units may be undefined, which the interpreter reports,
+# tests/interp/multi/ub_*.)
+nl=0
+for d in "$ROOT"/tests/emitc/multi/*/ "$ROOT"/tests/interp/multi/*/ "$ROOT"/tests/integration/fixture*/; do
+  modes=(plain)
+  case $d in */interp/multi/*) [ -e "$d/expect-ub" ] || modes=(plain erase) ;; esac
+  [ ! -f "$d/targets" ] || grep -qx x86_64-linux "$d/targets" || continue
+  units=("$d"*.c)
+  for mode in "${modes[@]}"; do
+    flags=(-w); [ $mode = erase ] && flags+=(--erase-enums)
+    name="linked-$(basename "$(dirname "$d")")-$(basename "$d")-$mode"
+    nl=$((nl+1))
+    if ! out=$("$BIN" "${flags[@]}" --emit=json-roundtrip "${units[@]}" 2>&1); then
+      bad "$name: json round trip:"; echo "$out" | head -5; continue
+    fi
+    j="$WORK/$name.json"
+    "$BIN" "${flags[@]}" --emit=json -o "$j" "${units[@]}" || { bad "$name: --emit=json"; continue; }
+    jsons+=("$j")
+    if ! "$BIN" --decode-json --no-check --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
+        || ! cmp -s "$j" "$WORK/re.json"; then
+      bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
+    fi
+    ok
+  done
+done
+echo "ok $nl linked programs of several translation units checked"
 if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
   echo "ok ${#jsons[@]} encodings validate against the schema"; ok
 else fail=1; fi

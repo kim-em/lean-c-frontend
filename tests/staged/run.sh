@@ -419,10 +419,11 @@ export -f leanpath
 # timeout (124), a crash or a kill (a signal, 128 and above), nor an
 # uncaught exception or a panic; nor a command line the frontend refuses
 # (`lean-cfront: error: `, such as an option or a class a binary has not,
-# #501), which is no hash of the file.
+# #501, or, as --diagnostics=json writes it since #585, a diagnostic
+# `cli.*`), which is no hash of the file.
 frontend_ok() {
   case $1 in 0|1) ;; *) return 1 ;; esac
-  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC|lean-cfront: error: )' "$2"
+  ! grep -q -E '^(uncaught exception: |PANIC at |INTERNAL PANIC|lean-cfront: error: |\{"format":"cfrontend/diagnostic","version":1,"id":"cli\.)' "$2"
 }
 export -f frontend_ok
 # The frontend flags each corpus file is run with: those its owning suite
