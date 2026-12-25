@@ -113,6 +113,12 @@ def token (w : Writer) (t : Tok) : Writer :=
     -- that the text alone gives it its line (#628).
     else if !w.atBol && t.pline > w.curLine then
       startLine names w t.pfile t.pline t.sys
+    -- And a token on an earlier presumed line than the one written (after
+    -- an invocation whose arguments have a `#line` that moves the line
+    -- back), on a line of its own after a line marker, as GCC writes it
+    -- (#642).
+    else if !w.atBol && t.pline < w.curLine then
+      marker names w t.pfile t.pline t.sys
     else w
   -- A `#` at the start of a line would be read as a line marker.
   let col := if midLine && w.atBol && t.pcol > 1 then t.pcol - 1 else t.pcol

@@ -210,6 +210,11 @@ structure ExpRec where
   /-- For an argument record: the token's record before it became an
   argument (how it was spelled). -/
   inner : Nat := 0
+  /-- For an argument record: every record of the chain down from it is an
+  argument record, to a token read from the file (`inner` is 0, or such a
+  record), so that its tokens are spelled in the arguments where they are
+  read (`writtenInArgs`, #642). Kept when the record is made. -/
+  argOnly : Bool := false
   /-- The physical range of the invocation (PLAN.md, *Source fidelity*):
   bytes `obeg` to `oend` of the file `ofile` (as `Tok.ofile`: 1 + a name
   id, 0 for none), from the macro name through the closing `)` of its

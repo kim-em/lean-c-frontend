@@ -1293,7 +1293,20 @@ def locations : List TestCase := [
     let ts := (Syntax.lex Dialect.default "main.c" r.text).1
     let lines := ts.toList.filterMap fun t => if t.kind == .eof then none else some t.pos.line
     let want := r.tokens.toList.map (·.line)
-    if lines == want then none else some s!"text lines {lines}, tokens {want}"
+    if lines == want then none else some s!"text lines {lines}, tokens {want}",
+  -- A #line in an invocation's arguments that moves the line back: the
+  -- tokens after the invocation are on their own presumed lines, after a
+  -- line marker, as GCC 14 writes them (#642).
+  custom "a #line back in an invocation's arguments" "#define ID(x) x\n#line 100\nint a = ID(1\n#line 10\n);\nint b;\nint c;" fun r =>
+    let ts := (Syntax.lex Dialect.default "main.c" r.text).1
+    let lines := ts.toList.filterMap fun t => if t.kind == .eof then none else some t.pos.line
+    let want := r.tokens.toList.map (·.line)
+    if lines == want && want == [100, 100, 100, 100, 10, 11, 11, 11, 12, 12, 12] &&
+        r.text.endsWith "        1\n# 10 \"main.c\"\n ;\nint b;\nint c;\n" then none
+    else some s!"text lines {lines}, tokens {want}, text {r.text}",
+  located "a #line back in a chained invocation's arguments"
+    "#define ID(x) x\n#define F(x) ID\n#line 100\nint a = F(0)(x\n#line 10\n)\n;\nint b;\n"
+    [("a", "main.c", 100, false), ("x", "main.c", 100, false), ("b", "main.c", 12, false)]
 ]
 
 /-! ## Where GCC and Clang differ, or the standard leaves a choice

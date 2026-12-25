@@ -68,6 +68,9 @@ where the outermost invocation ends (`ID('\q')`, `FIRST("\q")` with
 `)` read from the file, of an invocation in its chain, when the token is
 written; its line too, for an invocation over several lines); for an
 object-like macro whose replacement invokes none, the macro name (#634).
+In `#if`, GCC 14 evaluates the condition as its tokens are produced: the
+`)` is the latest one read when the constant is produced (`#if H('\q')(1)`
+with `#define H(x) x + ID`: `H`'s, #642).
 The diagnostic keeps the macros' notes. This needs the built-in
 preprocessor's provenance (`InternalCpp.Provenance.ends`); from the text
 alone, a token from a macro is where the text has it.

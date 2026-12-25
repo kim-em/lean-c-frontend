@@ -1921,7 +1921,10 @@ one line holding one JSON object (JSON Lines), described by the JSON Schema
 | `notes` | array of `{"message":S,"range":R}` |
 | `expansion` | the chain of macro expansions the diagnostic arose in, innermost first: array of `{"macro":S,"range":R}`, the macro's name and where it was expanded |
 
-Lines and columns are 1-based. A column of 0 means the column is unknown
+Lines and columns are 1-based, and columns count bytes (docs/AST.md,
+*Source positions*), as GCC 14's `-fdiagnostics-column-unit=byte`, not its
+default display columns (docs/PREPROCESSING.md, *Differences from GCC*;
+#642). A column of 0 means the column is unknown
 (a host-compiler diagnostic that gives only a line). With the external
 preprocessor, columns are columns in the preprocessed text, and
 `expansion` is always empty: only the built-in preprocessor (milestone 11,
@@ -1958,7 +1961,12 @@ as GCC 14 reads them (a system header's or the program's, #628;
 docs/DIALECTS.md, *Escape sequences*), and a diagnostic about an escape
 in a literal from a function-like macro's invocation is where GCC 14
 reports it, at the closing `)` of the outermost invocation (#634;
-`Syntax.Token.litAt`); without it, both follow the text: a literal is
+`Syntax.Token.litAt`; in `#if`, the latest one read when the constant is
+produced, #642), and one about a pp-number or a stray character spelled
+in a macro's arguments is where it is written, when that is in the
+presumed file of the outermost invocation (#642;
+`InternalCpp.Provenance.written`; a `#line` naming another file between
+the arguments leaves it at the macro name); without it, both follow the text: a literal is
 read with the rules of the place its line markers give the token where
 its diagnostics are, as GCC 14 reads its own preprocessed output. The built-in preprocessor writes each
 token on its own presumed line (a token right after a spliced literal

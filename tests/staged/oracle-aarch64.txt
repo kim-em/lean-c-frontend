@@ -161,6 +161,8 @@
 # re-recorded with the #634 branch binary: const.escape-out-of-range in a string literal at the token after it and the literals concatenated with it, as GCC 14 reports it (each output differs only by that diagnostic's column)
 # added with the #634 branch binary: escape diagnostics at the closing ) of a macro invocation, string literals' escapes by the place of the token after them
 # added with the #634 branch binary after the Codex review: escape diagnostics at the closing ) of a chained call across #if and a backward #line, and after __extension__ asm's template
+# added with the #642 branch binary: number and stray-character diagnostics where a macro's argument has them written, a #if constant at the ) read when it is produced, tokens after an invocation with a #line back in its arguments
+# added with the #642 branch binary after the Codex review: a diagnostic in a macro's argument after #line 0 on line 1
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -565,6 +567,7 @@ tests/elab/fail/auto-type-param.c 2669d468b74d42b53be925195ca39da0c4edc48e4d9cbf
 tests/elab/fail/auto-type-specifier.c 9d7596985f8004d863b1bee4df8e55707eabee8e3f8b29ea4dafab60ad0a01be
 tests/elab/fail/auto-type-typename.c 13b4972ad75bf9e6faa85c17f93955f0d28fb0feb34ec74d5b62d6d31dbd9373
 tests/elab/fail/auto-type-uninitialized.c 88e2f1898f826a75d965dd8d9f8cbe70d815b26c5bc2147bd12a7ae346ba38ed
+tests/elab/fail/binary-constant-macro-arg.c 0ffaeace1e5f4f3a3c012ac4999a72637c3e731306fd6e9b4d2fad385b352742
 tests/elab/fail/bitfield-address-narrow.c fcbc963f3e7046e4de31adc8a7433afd85c43a9f118e677a574bf19f8afa3b9a
 tests/elab/fail/bitfield-address-packed.c ce43cbdd2eac309b17b307b952df5e5cae63c5261f8ad79474e4026cb64a6287
 tests/elab/fail/bitfield-bool.c 3770d20025dce7ae0e3490a2392a63cd7dc2675a0ce9737627e3bfd04c06c0fa
@@ -797,6 +800,7 @@ tests/elab/fail/enum-range-iso.c 272d0f26fe40841f26385f776e09ad0ae5192fa7ac20e56
 tests/elab/fail/enum-redeclared.c 39bc5af2bd53664a9a0b9c1cc4fbbd9a6280d6ba01be0a5ef2e968297c54c652
 tests/elab/fail/enum-std-attr-tag-c23.c 0860ffb0eabdfc8610e332433b2266e8e84be2a6bbf7c6cd0dc3972a41caf4df
 tests/elab/fail/enum-value-not-integer.c 9c7bac39618a03a968c17dd48741415658fa780c7b39d5cfe1841791ad591e2f
+tests/elab/fail/escape-after-line-back-in-args.c e44f6227d34f43287f40fafe8613ac815ad811bc2293d0e43692f01681007d18
 tests/elab/fail/escape-after-splice.c f73c3526b5bec3debc104e5dd85c7fe5b0a04f2de031f5f345a76507123b4aaa
 tests/elab/fail/escape-from-macro.c bd729975359022072e4d824aa55e899798574c7b7bcb372154baf0182cf2b38a
 tests/elab/fail/escape-from-system-macro-c17.c 2cb77562205a0c1564ae9f2e39874d39fe2d900a288680f7a27b37270a774ed1
@@ -863,6 +867,7 @@ tests/elab/fail/identifier-list-declaration.c b28159f9393d725ee3bc2b11562b0246c9
 tests/elab/fail/identifier-list-nested.c 0f812a956dd3723171e6e6dccf13829d287be3c0ef65a127766faa3b477bfc06
 tests/elab/fail/if-binary-constant-c17.c 6bc47c5b045dfe36fe3afefa392cab5ca893240a5296d668b7bb5c8063911e50
 tests/elab/fail/if-char-from-macro.c 1bfb3c77a49c6364dc0c9b2eb712446e1654674ff699d836c3c798dbf4c4fa0d
+tests/elab/fail/if-escape-macro-chain-ends.c 04d45181c5973aeec80604f3efa120918a4f62f9cae1a0236128519b52a3723e
 tests/elab/fail/if-gnu-escape-c17.c cca5986b3aeda68710169f62214ffd5e5a1d989ed45038053e44a49dbc39b418
 tests/elab/fail/implicit-after-block-builtin.c f94cfa08b09962ca73a45e7a8c81c4b8847161311d144a5c597bd8a4ac46b92b
 tests/elab/fail/implicit-after-block-builtin.c@-std=gnu17 fd648b186abc156dff7e8134ab6d8a9db55f16545b4f606a12eda5eec99f9908
@@ -972,6 +977,10 @@ tests/elab/fail/not-constant.c fd07b7bd4f23e91b3004bf6a20c75e61aaa60913e21741fe1
 tests/elab/fail/npc-cast-cast-function-pointer.c ccae2fd3d0c158ba4fd33e2ee791d9a45ec8450b8a6aefbd16340e8207eaeebf
 tests/elab/fail/nullptr-ordered.c 2bcec246b8c664fa2275a0b1fe8894df03be30a507222a3ac06acabf48e6b724
 tests/elab/fail/nullptr-pre-c23.c d6ece7f284472adfad59d59d5672ceeb19afbefe549cc33e1c0a1eb312e8f857
+tests/elab/fail/number-macro-arg-line-zero.c b4030e52751a7b902c9275a1bcc019d081fac6639945e92d24d971aa5f2c6758
+tests/elab/fail/number-macro-arg-multiline.c 3bc55538b53313cf9c83ca4f9bc55ae2dd3500c93948d504fb0d804b2262bf9d
+tests/elab/fail/number-macro-arg-pasted.c 005fbf9533325e6f6e57ce4aed7330c662bfafb565d2f1adf832039b5c9ce524
+tests/elab/fail/number-macro-arg.c 1671a69b8328cc332cbd208eba99b441a44e8bc325dd48dd2379347dc5ce2969
 tests/elab/fail/object-size-nonconstant.c 960f829f4df1cde549f7ea6b2f62984a067b13eb7f1e1721c31605d02ebede31
 tests/elab/fail/object-size-type.c e434f86066eec6b68da0bb0494e71503358d19a15170f6de05a1165e6ba092b2
 tests/elab/fail/offsetof-bitfield.c cf62fbff5c7ba0fa1f5fb6c512d69be769a731dac2a48cb7dfc84ba63564439c
@@ -1127,6 +1136,7 @@ tests/elab/fail/stmt-return-no-value.c 32e91a33d3cc9576b16b10d760eb1bf4b01ffda59
 tests/elab/fail/stmt-return-value.c 4972b8ac37bfdfeb603c3a4971f05185ec0662034ab0c35785bfc722f4d6d962
 tests/elab/fail/stmt-switch-type.c 6f4560b3de542a4eee9c29b4fe29666e702245039e3f4b74d37fda32a4d7025c
 tests/elab/fail/stmt-undefined-label.c 6f2e37386afb1ee045d50b3da9c72ff7cade97ca0676b63ff34034f04478d3b8
+tests/elab/fail/stray-macro-arg.c e7fa228f10e939a87112e215491e8bec41d039c9e3028d980d0e4247ca6024d0
 tests/elab/fail/string-escape-location-braced.c c6b98dbbf23f9b99509efa98b11c3a990a5d4a8691ee97a155f592c1e729e424
 tests/elab/fail/string-escape-location.c 6451cb4008209aafb915c8bf9217688836be39f0f34d7e5ca8e170b849d529c2
 tests/elab/fail/string-escape-out-of-range-macro.c 9b73039379211028e586bf171ee64a7853f79c99a1593bd1a91ae87a403e0fd0
