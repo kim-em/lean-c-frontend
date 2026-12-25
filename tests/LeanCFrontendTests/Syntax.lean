@@ -244,12 +244,39 @@ def lexerTests : List TestCase :=
       let at_ (sub : String) : Nat := (text.splitOn sub)[0]!.utf8ByteSize
       let o1 := at_ "\"\\q\" \"\\e\";"
       let o2 := at_ "\"\\q\" '\\e';"
-      let outs := #[o1 * 16777216 + 4, (o1 + 5) * 16777216 + 4, o2 * 16777216 + 4, (o2 + 5) * 16777216 + 4]
-      let (toks, ds) := lex c17 "t.c" text #[0, 0, 0, 0] outs (sites := #[2, 2, 3, 3])
+      let outs := #[o1 * 16777216 + 4, (o1 + 5) * 16777216 + 4, (o1 + 9) * 16777216 + 1,
+        o2 * 16777216 + 4, (o2 + 5) * 16777216 + 4, (o2 + 9) * 16777216 + 1]
+      let (toks, ds) := lex c17 "t.c" text #[0, 0, 0, 0, 0, 0] outs (sites := #[2, 2, 2, 3, 3, 3])
       (ds.map (·.id) |>.toList, (toks.filterMap (·.gnuOnly)).size,
        toks.toList.filterMap fun t => match t.kind with
          | .str l => some l.elems | .char l => some l.elems | _ => none))
      (["lex.bad-escape"], 1, [#[], #[.unit 27], #[.unit 113], #[.unit 27]]),
+   -- A string literal's escapes are read with the rules of the place of
+   -- the token after it and the literals concatenated with it, where GCC 14
+   -- reports their diagnostics (#634): by that token's expansion site with
+   -- the built-in preprocessor, by the line markers' flag from the text
+   -- alone, as GCC 14 reads its own preprocessed output.
+   checkEq "a string literal's escapes are read where the token after it is"
+     (let text := "# 1 \"s.h\" 3\n\"\\q\" \"\\e\";\n# 3 \"t.c\"\n\"\\q\" \"\\e\";\n"
+      let at_ (sub : String) : Nat := (text.splitOn sub)[0]!.utf8ByteSize
+      let o1 := at_ "\"\\q\" \"\\e\";\n#"
+      let o2 := text.utf8ByteSize - 11
+      let outs := #[o1 * 16777216 + 4, (o1 + 5) * 16777216 + 4, (o1 + 9) * 16777216 + 1,
+        o2 * 16777216 + 4, (o2 + 5) * 16777216 + 4, (o2 + 9) * 16777216 + 1]
+      -- The program's literals before a system header's `;`, and a system
+      -- header's before the program's.
+      let (toks, ds) := lex c17 "t.c" text #[0, 0, 0, 0, 0, 0] outs (sites := #[2, 2, 3, 3, 3, 2])
+      (ds.map (fun d => (d.id, d.pos.line)) |>.toList, (toks.filterMap (·.gnuOnly)).size,
+       toks.toList.filterMap fun t => match t.kind with
+         | .str l => some l.elems | _ => none))
+     ([("lex.bad-escape", 3)], 1, [#[.unit 113], #[.unit 27], #[], #[.unit 27]]),
+   checkEq "without a provenance, by the line markers' flag of the token after the literal"
+     (let text := "# 1 \"t.c\"\nconst char *s = \"\\q\"\n# 1 \"s.h\" 3\n;\n# 2 \"t.c\"\nconst char *t =\n# 2 \"t.c\" 3\n\"\\e\" \"\\q\"\n# 2 \"t.c\"\n;\n"
+      let (toks, ds) := lex c17 "t.c" text
+      (ds.map (fun d => (d.id, d.pos.line, d.pos.col)) |>.toList, (toks.filterMap (·.gnuOnly)).size,
+       toks.toList.filterMap fun t => match t.kind with
+         | .str l => some l.elems | _ => none))
+     ([("lex.bad-escape", 2, 1)], 1, [#[.unit 113], #[.unit 27], #[]]),
    checkEq "the other characters may start an identifier"
      ((lex Dialect.default "t.c" "\\u02FF \\u0370 \\u1DBF \\u1E00 \\u20CF \\u2100 \\uFE1F \\uFE30 \\u0E31 \\u0660").2.size) 0,
    -- The GNU extension diagnostic of an escape (`Token.gnuOnly`), where

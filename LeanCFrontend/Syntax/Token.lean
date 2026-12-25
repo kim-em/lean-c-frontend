@@ -256,7 +256,26 @@ structure Token where
   (`Provenance.spelling?`, see `SpellKind`) and its macro-expansion record;
   0 with `--cpp=external`, and for a `#pragma` line. -/
   pp : Nat := 0
+  /-- With the built-in preprocessor's provenance, for a token produced by
+  a macro invocation that ends at a closing `)` in the file: the presumed
+  line and column of that `)` (`InternalCpp.Provenance.ends`), where GCC 14
+  reports a diagnostic about an escape in a literal at the token
+  (`Token.litAt`, #634); none otherwise. -/
+  invEnd : Option (Nat × Nat) := none
   deriving Repr, Inhabited, BEq
+
+/-- Where a diagnostic about an escape in a literal (or about the value of
+a character constant) is reported, at the token `t`: the character
+constant, or the token after a string literal and the literals
+concatenated with it (docs/DIALECTS.md, *Escape sequences*). As GCC 14
+reports it, that is the token's place, or for a token produced by a
+function-like macro invocation, the closing `)` where the outermost
+invocation ends (`Token.invEnd`, #634), with the token's file and offset,
+so that the diagnostic keeps the token's expansion notes. -/
+def Token.litAt (t : Token) : SrcPos :=
+  match t.invEnd with
+  | some (line, col) => { t.pos with line, col }
+  | none => t.pos
 
 /-- The system headers of a lexed translation unit: the presumed files of
 its tokens that are system headers by their include context

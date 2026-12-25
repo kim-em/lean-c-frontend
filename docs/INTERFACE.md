@@ -1955,7 +1955,12 @@ produced by macro replacement; and a diagnostic there has the expansion
 notes and chain (#625). With a provenance, too, the escapes of a literal
 from a macro are read with the rules of the place where the macro is used,
 as GCC 14 reads them (a system header's or the program's, #628;
-docs/DIALECTS.md, *Escape sequences*). The built-in preprocessor writes each
+docs/DIALECTS.md, *Escape sequences*), and a diagnostic about an escape
+in a literal from a function-like macro's invocation is where GCC 14
+reports it, at the closing `)` of the outermost invocation (#634;
+`Syntax.Token.litAt`); without it, both follow the text: a literal is
+read with the rules of the place its line markers give the token where
+its diagnostics are, as GCC 14 reads its own preprocessed output. The built-in preprocessor writes each
 token on its own presumed line (a token right after a spliced literal
 too, #628), so both give each token its line.
 

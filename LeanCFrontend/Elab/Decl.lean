@@ -46,7 +46,7 @@ def elabExternal (x : ExternalDecl) : ElabM Unit := do
   | .func f => recovering (elabFunctionDef f) (pure ())
   | .asm l tmpl =>
     recovering (do
-      let (template, bytes) ← asmTemplate l.pos tmpl
+      let (template, bytes) ← asmTemplate l.pos tmpl (← litDiagPos l)
       modify fun st => { st with fileAsms := st.fileAsms.push { template, bytes, loc := l.pos } }) (pure ())
   | .pragma l text =>
     elabPragma l.pos text .file

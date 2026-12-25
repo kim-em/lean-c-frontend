@@ -29,7 +29,9 @@ GNU spellings outside the GNU dialects (binary constants before C23, the
 which only the parser sees. A diagnostic about an escape in a literal is
 where GCC 14 reports it: at a character constant, and at the token after a
 string literal and the string literals concatenated with it
-(docs/DIALECTS.md, *Escape sequences*).
+(docs/DIALECTS.md, *Escape sequences*); and a string literal's escapes are
+read with the rules of that token's place, a system header's or the
+program's, as GCC 14 decides whether to report them (#634).
 
 Columns are 1-based byte columns in the preprocessed text, and each token
 has its byte range in it (`Token.start` and `Token.stop`). Its offset in
@@ -121,6 +123,11 @@ structure LexDiag where
   expansion chain, and its column if it starts there
   (`Frontend.lexPreprocessed` gives the others theirs); 0 otherwise. -/
   pp : Nat := 0
+  /-- The diagnostic is about an escape (or byte) in a literal, or about a
+  character constant's contents: at the constant, or at the token after a
+  string literal and the literals concatenated with it, which
+  `Frontend.lexPreprocessed` places as `Token.litAt` does (#634). -/
+  lit : Bool := false
   deriving Repr, Inhabited
 
 /-- The token that stands for a constant the lexer rejects (an invalid
@@ -544,6 +551,16 @@ structure LexState where
   /-- The first output entry (`lex`'s `outs`) that may be at or after the
   next literal (`lex`'s `escSys`). -/
   siteK : Nat := 0
+  /-- The string literals read differently with a system header's rules
+  than with the program's (`lexQuoted`): the index of the token, and
+  whether it was read with a system header's. `lex` reads one again when
+  the token after it and the literals concatenated with it, where its
+  diagnostics are, is in the other (`bySiteOfNext`). -/
+  sysDep : Array (Nat × Bool) := #[]
+  /-- Keep the indices of the literal tokens (`lits`): with `lex`'s `ends`,
+  which `withEnds` gives them and the tokens after the string literals. -/
+  lits? : Bool := false
+  lits : Array Nat := #[]
 
 /-- Whether a pragma is one whose position GCC's parser checks, so that it
 may only appear between declarations, statements or members, or before a
@@ -587,6 +604,11 @@ name for one produced by macro replacement, rather than of the file it was
 spelled in (the line markers' flag), as GCC 14 reads them: a literal from
 a system header's macro used in the program is the program's, and one
 from the program's macro used in a system header is the header's (#628).
+With `ends` (`InternalCpp.Provenance.ends`, for the same output entries),
+a literal, and a token after a string literal, that is an output token
+produced by an invocation that ends at a `)` in the file gets that place
+(`Token.invEnd`), where GCC 14 reports a diagnostic about the literal
+(`Token.litAt`, #634; `Frontend.lexPreprocessed` places the lexer's).
 
 Each token's `SrcPos.offset` is its offset in its presumed file's text
 (#402): the lines of `src` that the line markers assign to that file, one
@@ -599,7 +621,8 @@ subtracted from a byte's place in `src` to give its offset in its file, and
 changes only at the end of a blank line or of a line marker, after the
 tokens and diagnostics before it, so each gets its offset as it is made. -/
 def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[])
-    (sysHeader : Bool := false) (sites : Array Nat := #[]) : Array Token × Array LexDiag := Id.run do
+    (sysHeader : Bool := false) (sites : Array Nat := #[])
+    (ends : Array (Nat × Nat × Nat × Nat) := #[]) : Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
   let n := bs.size
   let kws := keywordTable d
@@ -619,7 +642,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       if s ≥ 2 then return (st, s % 2 == 1)
     return (st, st.sysHeader)
   let mut st : LexState :=
-    { file, line := 1, lineStart := 0, sysHeader, tokens := #[], diags := #[] }
+    { file, line := 1, lineStart := 0, sysHeader, tokens := #[], diags := #[], lits? := !ends.isEmpty }
   let mut i := 0
   let mut atLineStart := true
   -- `fuel` bounds the loop: every iteration consumes at least one byte.
@@ -1047,10 +1070,12 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
   -- A last line of white space alone, without a newline, is blank too.
   let base := if !st.content && st.lineStart < i then st.base + (i - st.lineStart) else st.base
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - base }
+  if !st.sysDep.isEmpty then st := bySiteOfNext d bs outs sites st
   if !st.strDiags.isEmpty then
     st := { st with diags := atNextToken st.tokens eofPos i st.diags st.strDiags }
   if !outs.isEmpty then
     st := { st with tokens := withCols cols outs st.tokens, diags := diagCols cols outs st.diags }
+    if !ends.isEmpty then st := { st with tokens := withEnds ends st.lits st.tokens }
   let toks := st.tokens.push { kind := .eof, pos := eofPos, start := i, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return (toks, st.diags)
 where
@@ -1095,6 +1120,66 @@ where
     if moved && !(List.range (ds.size - 1)).all (fun k => ds[k]!.start ≤ ds[k + 1]!.start) then
       ds := ArraySort.mergeSortBy (fun a b => a.start < b.start) ds
     return ds
+  /-- Whether the token at `start` in the text is in a system header, for
+  the escapes of a literal whose diagnostics are there: by its expansion
+  site, if it is an output token with one (`sites`, for the entries
+  `outs`), else by the line markers' flag `flag` (`escSys`). -/
+  siteSys (outs sites : Array Nat) (start : Nat) (flag : Bool) : Bool := Id.run do
+    if sites.isEmpty then return flag
+    -- The entries are in text order: the first that starts at or after it.
+    let mut lo := 0
+    let mut hi := outs.size
+    while lo < hi do
+      let mid := (lo + hi) / 2
+      if outs[mid]! / 16777216 < start then lo := mid + 1 else hi := mid
+    if lo < outs.size && outs[lo]! / 16777216 == start then
+      let s := sites[lo]?.getD 0
+      if s ≥ 2 then return s % 2 == 1
+    return flag
+  /-- Read again, with the other rules, each string literal that is read
+  differently with a system header's rules than with the program's
+  (`LexState.sysDep`) and was read with those of the other context than
+  that of the token after it and the literals concatenated with it (or of
+  the end of the text), where GCC 14 reports its diagnostics, so that
+  GCC 14 suppresses them as in a system header exactly when that place is
+  in one (by its expansion site with the built-in preprocessor, by the
+  line markers' flag without, as GCC 14 reads its own preprocessed output,
+  #634). Its diagnostics are replaced, and stay in text order. -/
+  bySiteOfNext (d : Dialect) (bs : ByteArray) (outs sites : Array Nat) (st : LexState) :
+      LexState := Id.run do
+    let toks := st.tokens
+    let mut st := st
+    let mut redo : Array (Nat × Bool) := #[]
+    for (ti, sys) in st.sysDep do
+      let mut u := ti + 1
+      while u < toks.size && concatenated toks[u]!.kind do u := u + 1
+      let ctx := match toks[u]? with
+        | some t => siteSys outs sites t.start t.sysHeader
+        | none => st.sysHeader
+      if ctx != sys then redo := redo.push (ti, ctx)
+    if redo.isEmpty then return st
+    -- The diagnostics, each with whether it is about a string literal
+    -- (`LexState.strDiags`).
+    let strSet : Std.HashSet Nat := st.strDiags.foldl (·.insert ·) {}
+    let mut ds : Array (LexDiag × Bool) := st.diags.mapIdx fun k x => (x, strSet.contains k)
+    let mut tokens := st.tokens
+    for (ti, ctx) in redo do
+      let t := tokens[ti]!
+      let .str s := t.kind | continue
+      -- The opening quote, after the prefix.
+      let mut qi := t.start
+      while qi < t.stop && bs[qi]! != 34 do qi := qi + 1
+      let scratch : LexState := { st with tokens := #[], diags := #[], strDiags := #[], sysDep := #[] }
+      let (r, _) := lexQuoted d bs qi s.pfx t.pos t.start ctx scratch
+      let some nt := r.tokens[0]? | continue
+      tokens := tokens.set! ti { t with kind := nt.kind, gnuOnly := nt.gnuOnly }
+      ds := ds.filter fun (x, str) => !(str && x.lit && x.start == t.start)
+      ds := ds ++ r.diags.map (·, true)
+    let sorted := ArraySort.mergeSortBy (fun a b => a.1.start < b.1.start) ds
+    let mut strDiags := #[]
+    for h : k in [0:sorted.size] do
+      if sorted[k].2 then strDiags := strDiags.push k
+    return { st with tokens, diags := sorted.map (·.1), strDiags, sysDep := #[] }
   /-- Join the tokens to the preprocessor's output tokens by their place in
   the text (both are in text order): correct the column of each token that
   is an output token, and set its `Token.pp`. -/
@@ -1113,6 +1198,36 @@ where
         toks := toks.set! i { t with pp := k + 1 }
         k := k + 1
     return toks
+  /-- Give each literal, the tokens `lits` (in order), and each token after
+  a string literal (and the pragmas after it), that is an output token
+  (`Token.pp`) produced by an invocation that ends at a `)` in the file,
+  where it ends (`ends`, `Token.invEnd`). Only these tokens are read. -/
+  withEnds (ends : Array (Nat × Nat × Nat × Nat)) (lits : Array Nat) (toks : Array Token) :
+      Array Token := Id.run do
+    let mut toks := toks
+    for ti in lits do
+      let some t := toks[ti]? | continue
+      if t.pp != 0 then
+        if let some e := endOf ends (t.pp - 1) then toks := toks.set! ti { t with invEnd := some e }
+      if t.kind matches .str _ then
+        let mut u := ti + 1
+        while u < toks.size && toks[u]!.kind matches .pragma _ do u := u + 1
+        if let some n := toks[u]? then
+          if n.pp != 0 && !(n.kind matches .str _) then
+            if let some e := endOf ends (n.pp - 1) then toks := toks.set! u { n with invEnd := some e }
+    return toks
+  /-- The place of the output entry `k` in `ends` (`Token.invEnd`): the
+  runs are in order, and do not overlap. -/
+  endOf (ends : Array (Nat × Nat × Nat × Nat)) (k : Nat) : Option (Nat × Nat) := Id.run do
+    -- The first run that does not end before `k`.
+    let mut lo := 0
+    let mut hi := ends.size
+    while lo < hi do
+      let mid := (lo + hi) / 2
+      if ends[mid]!.2.1 < k then lo := mid + 1 else hi := mid
+    match ends[lo]? with
+    | some (k0, _, line, col) => return if k0 ≤ k then some (line, col) else none
+    | none => return none
   /-- Join the diagnostics to the preprocessor's output tokens they are in
   (both are in text order), as `withCols` joins the tokens: a diagnostic
   in an output token gets `LexDiag.pp`, and, at its start, its column. -/
@@ -1157,7 +1272,7 @@ where
   (`LexState.strDiags`, `atNextToken`). -/
   errAtPos (pos : SrcPos) (start : Nat) (str : Bool) (st : LexState) (id msg : String) : LexState :=
     let st := if str then { st with strDiags := st.strDiags.push st.diags.size } else st
-    { st with diags := st.diags.push { pos, id, message := msg, start } }
+    { st with diags := st.diags.push { pos, id, message := msg, start, lit := true } }
   /-- The message about the universal character name `spell` of value `v`
   in a literal that is not valid (`validUcn`). One from U+110000 to
   U+7FFFFFFF is outside the UCS codespace: GCC 14 accepts it with a warning
@@ -1201,6 +1316,9 @@ where
     -- them, and `-pedantic` diagnoses them except under `__extension__` and
     -- in a system header.
     let mut gnuEscape : Option String := none
+    -- The literal is read differently with a system header's rules (an
+    -- unknown escape, `\` and a character from 0x80, a GNU escape).
+    let mut dep := false
     while j < n && !closed do
       let c := get j
       if c == q then
@@ -1327,6 +1445,7 @@ where
             -- takes the character itself. (Not a malformed `\o` or `\N`,
             -- above, which GCC 14 rejects even in a system header.)
             elems := elems.push (.unit e.toNat)
+            dep := true
             j := j + 2
           else
             -- A character from 0x80 after the backslash is read whole: in a
@@ -1336,7 +1455,10 @@ where
             let (cp, len) := if e ≥ 0x80 then (decodeUtf8 bs (j + 1)).getD (0, 1) else (0, 1)
             if sys && len > 1 && (pfx == .none || pfx == .utf8) then
               elems := elems.push (.codePoint cp)
+              dep := true
             else
+              if (j + 1 < n && e != 10 && e < 0x80) || (len > 1 && (pfx == .none || pfx == .utf8)) then
+                dep := true
               let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}"
                 else if len > 1 then "\\" ++ spellAt bs (j + 1) (j + 1 + len) else "\\"
               st := errAtPos pos start (!isChar) st "lex.bad-escape" s!"unknown escape sequence '{shown}'"
@@ -1365,7 +1487,9 @@ where
     -- never used: the diagnostic makes the unit fail). An unterminated one
     -- is not: GCC too takes the rest of the line for it.
     if isChar && elems.isEmpty then
-      if !bad then st := err st "lex.empty-char" "empty character constant"
+      if !bad then
+        let d : LexDiag := { pos, id := "lex.empty-char", message := "empty character constant", start, lit := true }
+        st := { st with diags := st.diags.push d }
       elems := elems.push (.unit 0)
     let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
     -- None with a system header's rules (`sys`), which the parser does not
@@ -1373,6 +1497,9 @@ where
     -- context (`Parser.gnuStep`).
     let gnuOnly := if sys then none else gnuEscape.map fun e =>
         ("lex.bad-escape", s!"the escape sequence '{e}' requires a GNU dialect or '__extension__'")
+    if !isChar && (dep || gnuEscape.isSome) then
+      st := { st with sysDep := st.sysDep.push (st.tokens.size, sys) }
+    if st.lits? then st := { st with lits := st.lits.push st.tokens.size }
     st := { st with tokens := st.tokens.push { kind, pos, start, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)
 

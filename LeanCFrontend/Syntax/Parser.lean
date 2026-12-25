@@ -293,7 +293,9 @@ def span (start l : Loc) : P Loc := do
 consumed outside `__extension__` (`PState.ext`) and system headers: at the
 token, or for a string literal (a GNU escape in it), at the token after it
 and the string literals concatenated with it, where GCC 14 reports it, as
-the lexer reports the other escape diagnostics (`Syntax.lex`, #625). The
+the lexer reports the other escape diagnostics (`Syntax.lex`, #625), and
+for a literal or token after it from a function-like macro, where the
+outermost invocation ends (`Token.litAt`, #634). The
 end of a run of literals is found once (`PCold.strRunEnd`). Not inlined,
 as the helpers below: a branch between reading the state and rebuilding it
 would keep the compiler from rebuilding it in place; `advance` calls it
@@ -311,7 +313,8 @@ only for a token with a GNU spelling. -/
         let mut u := pos + 1
         while u < s.toks.size && s.toks[u]!.kind matches .str _ do u := u + 1
         s := { s with cold.strRunEnd := u }
-      pure ((s.toks[s.cold.strRunEnd]?.map (·.pos)).getD t.pos)
+      pure ((s.toks[s.cold.strRunEnd]?.map (·.litAt)).getD t.pos)
+    else if t.kind matches .char _ then pure t.litAt
     else pure t.pos
   return { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨p, p⟩)) }
 

@@ -77,6 +77,32 @@ def encodeElems (pfx : EncPrefix) (elems : Array StrElem) : Array Nat := Id.run 
       | .utf32 | .wide => out := out.push cp
   return out
 
+/-- Where a diagnostic about an escape in a literal, or about the value of
+a character constant, is reported, as GCC 14 reports it
+(`Syntax.Token.litAt`; docs/DIALECTS.md, *Escape sequences*): at the
+character constant, or at the token after a string literal and the
+literals concatenated with it, and for a token produced by a function-like
+macro invocation, where the outermost invocation ends (#634). The literal
+is the first one from the token `l.first`, which is at `l.pos` (the
+literal's, or that of an `asm` statement or operand whose first literal it
+is, a few tokens on). Without the tokens (a tree typed without them, or a
+place that is no token's), it is at `l.pos`. -/
+def litDiagPos (l : Syntax.Loc) : ElabM SrcPos := do
+  let toks := (← get).declScopes.source.tokens
+  if !((toks[l.first]?.map (·.pos == l.pos)).getD false) then return l.pos
+  let mut i := l.first
+  while i < toks.size && i < l.first + 8 &&
+      !(toks[i]!.kind matches .str _ || toks[i]!.kind matches .char _) do
+    i := i + 1
+  let some t := toks[i]? | return l.pos
+  match t.kind with
+  | .char _ => return t.litAt
+  | .str _ =>
+    let mut u := i + 1
+    while u < toks.size && Syntax.lex.concatenated toks[u]!.kind do u := u + 1
+    return (toks[u]?.map (·.litAt)).getD l.pos
+  | _ => return l.pos
+
 /-- The value and type of a character constant (C11 6.4.4.4). An integer
 character constant has type `int`; its value is that of the `char`
 converted to `int`. A multi-character constant packs its bytes, first byte
@@ -148,13 +174,15 @@ constraint or clobber): an ordinary string literal, whose bytes
 rejected. An escape above 0xff is out of range (C11 6.4.4.4p9), an error,
 or with `-fpermissive` a warning and its low byte, as in other string
 literals (`stringUnits`). -/
-def asmBytes (pos : SrcPos) (what : String) (lit : StrLit) : ElabM ByteArray := do
+def asmBytes (pos : SrcPos) (what : String) (lit : StrLit) (escAt : Option SrcPos := none) :
+    ElabM ByteArray := do
   if lit.pfx != .none then
     fail pos "asm.string" s!"{what} must be an ordinary string literal, without an encoding prefix"
   if lit.elems.any (fun | .unit u => u ≥ 0x100 | _ => false) then
+    let at_ := escAt.getD pos
     if !(← get).opts.permissive then
-      fail pos "const.escape-out-of-range" "escape sequence out of range for the string's element type"
-    warn pos "const.escape-out-of-range" "escape sequence out of range for the string's element type (truncated)"
+      fail at_ "const.escape-out-of-range" "escape sequence out of range for the string's element type"
+    warn at_ "const.escape-out-of-range" "escape sequence out of range for the string's element type (truncated)"
   let mut bs : ByteArray := .empty
   for x in lit.elems do
     match x with
@@ -169,16 +197,18 @@ def asmBytes (pos : SrcPos) (what : String) (lit : StrLit) : ElabM ByteArray := 
   return bs
 
 /-- The text of a constraint or clobber (`asmBytes`), which must be UTF-8. -/
-def asmText (pos : SrcPos) (what : String) (lit : StrLit) : ElabM String := do
-  match String.fromUTF8? (← asmBytes pos what lit) with
+def asmText (pos : SrcPos) (what : String) (lit : StrLit) (escAt : Option SrcPos := none) :
+    ElabM String := do
+  match String.fromUTF8? (← asmBytes pos what lit escAt) with
   | some s => return s
   | none => fail pos "unsupported.asm-string" s!"{what} contains bytes that are not UTF-8 text"
 
 /-- An `asm` template (`asmBytes`): its text, and its bytes when they are
 not UTF-8 (`AsmInfo.template` and `bytes`); GCC passes the bytes through to
 the assembler. -/
-def asmTemplate (pos : SrcPos) (lit : StrLit) : ElabM (String × Option (Array UInt8)) := do
-  let bs ← asmBytes pos "the asm template" lit
+def asmTemplate (pos : SrcPos) (lit : StrLit) (escAt : Option SrcPos := none) :
+    ElabM (String × Option (Array UInt8)) := do
+  let bs ← asmBytes pos "the asm template" lit escAt
   match String.fromUTF8? bs with
   | some s => return (s, none)
   | none => return (String.fromUTF8Lossy bs, some bs.data)

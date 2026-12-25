@@ -994,8 +994,10 @@ def floatConstant (pos : SrcPos) (lit : FloatLit) : ElabM AExpr := do
     return mkE (.complexConst (.zero v.format) v) (.ofType (.complex fk)) .rvalue pos
   return mkE (.floatConst v) (.ofType (.float fk)) .rvalue pos
 
-def stringLiteral (pos : SrcPos) (lit : StrLit) : ElabM AExpr := do
-  let (units, ek) ← stringUnits pos lit
+/-- A string literal at `pos`, as an object of static storage; a
+diagnostic about its escapes is at `escAt` (`litDiagPos`), or at `pos`. -/
+def stringLiteral (pos : SrcPos) (lit : StrLit) (escAt : Option SrcPos := none) : ElabM AExpr := do
+  let (units, ek) ← stringUnits (escAt.getD pos) lit
   let sym ← freshOwned ".str"
   modify fun s => { s with strings := s.strings.push { symbol := sym, elem := ek, units } }
   addSymbol sym .string

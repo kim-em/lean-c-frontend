@@ -201,6 +201,30 @@ def addWork (n : Nat) (at_ : Tok) : PPM ω Unit := do
       s!"macro expansion produced more than {st.cfg.limits.maxExpansionTokens} tokens" (some at_)
   set { st with work := w }
 
+/-- With `on` (`Config.track`, outside the replacement of an argument,
+`St.argPrescan`): an outermost invocation of a macro, whose name is the
+token `n` (spelled in the file, `n.exp` is 0), starts. It is the invocation
+whose end the output tokens it produces get (`Ends.stop`), so far none
+(#634). Not inlined, as `pushWhen`. -/
+@[noinline] def startOuter (on : Bool) (n : Tok) (tr : Track) : Track :=
+  if !on then tr
+  else { tr with ends := { tr.ends with file := n.pfile, line := n.pline, col := n.pcol, stop := 0 } }
+
+/-- With `on` (`Config.track`, outside the replacement of an argument): an
+invocation whose name is the token `n` ends at the closing `)` `c`,
+spelled in the file (`c.exp` is 0). If `n` is the outermost invocation's
+name or produced by it (it is at that name's place, `Tok.pcol`), the
+outermost invocation ends there, if that is later than what it has and in
+the presumed file of its name (`Ends.stop`, #634). Not inlined, as
+`pushWhen`. -/
+@[noinline] def noteEnd (on : Bool) (n c : Tok) (tr : Track) : Track :=
+  if !on || c.pcol ≥ 16777216 then tr else
+  let es := tr.ends
+  let e := c.pline * 16777216 + c.pcol
+  if n.pfile != es.file || n.pline != es.line || n.pcol != es.col || c.pfile != n.pfile ||
+      e ≤ es.stop then tr
+  else { tr with ends := { es with stop := e } }
+
 /-- A new expansion record: an invocation of `name` at the name token `n`,
 whose arguments end at `close?`; or, with `arg`, the passage of tokens
 whose record was `inner` through an argument of the invocation whose
@@ -225,7 +249,10 @@ def newExp (name : String) (n : Tok) (arg := false) (inner := 0) (close? : Optio
       else (exps[n.exp]?.map (·.root)).getD n.exp
     let r := if st.cfg.track then { r with root } else r
     let st := { st with exps := #[] }
-    (k, { st with exps := exps.push r })
+    -- An outermost invocation outside the replacement of an argument
+    -- starts (`startOuter`).
+    (k, { st with exps := exps.push r,
+                  tr := startOuter (st.cfg.track && !arg && n.exp == 0 && st.argPrescan == 0) n st.tr })
 
 /-- The record of the outermost invocation in the chain of the record `e`
 (not 0): its last ancestor, or, when that is an argument record, the
@@ -260,6 +287,20 @@ def extendOuter (n c : Tok) : PPM ω Unit := modify fun st =>
       let st := { st with exps := #[] }
       { st with exps := exps.set! top { r with oend := e } }
     else st
+
+/-- `es` with the output token `k`, `t`: where the current outermost
+invocation ends (`Ends.stop`), for a token from a macro at its name's
+place, else none. A run starts only where the place changes
+(`Ends.runs`), so that most tokens leave `es` as it is. -/
+@[noinline] def pushEnd (es : Ends) (k : Nat) (t : Tok) : Ends :=
+  let v := if t.exp != 0 && t.pcol == es.col && t.pline == es.line && t.pfile == es.file
+    then es.stop else 0
+  let rs := es.runs
+  let n := rs.size
+  -- The place of the run the last token is in (0: none).
+  let open_ := if n ≥ 3 then rs[n - 2]! * 16777216 + rs[n - 1]! else 0
+  if v == open_ then es
+  else { es with runs := ((rs.push k).push (v / 16777216)).push (v % 16777216) }
 
 /-- With `Config.history`: the macro `name` is now `m?` (`St.macroLog`). -/
 def logMacro (name : String) (m? : Option Macro) : PPM ω Unit := modify fun st =>
@@ -377,7 +418,10 @@ the presumed file `file`; `embedAt` is `St.embedAt`. -/
   -- A token written on another line than its presumed one
   -- (`Provenance.lines`).
   let tr := if t.pfile == file && t.pline != line then { tr with trackLines := tr.trackLines.push (k, t.pline) } else tr
+  -- Where the outermost invocation of a token from a macro ends, as far
+  -- as it is read now (`Provenance.ends`, `pushEnd`).
   { tr with trackCols := tr.trackCols.push t.pcol, trackExps := tr.trackExps.push t.exp,
+            ends := pushEnd tr.ends k t,
             trackSpellFiles := tr.trackSpellFiles.push (packSpell t.ofile t.origin),
             trackSpellBegs := tr.trackSpellBegs.push t.obeg,
             trackSpellEnds := tr.trackSpellEnds.push t.oend,
@@ -1205,6 +1249,7 @@ partial def expandFn (m : Macro) (name : Tok) (args : Array (Array Tok)) (omitte
   let rec_ ← newExp m.name name (close? := some close)
   if close.exp == 0 then
     modify fun st =>
+      let st := { st with tr := noteEnd (st.cfg.track && st.argPrescan == 0) name close st.tr }
       if !st.inIf then st else
       let k := (name.pfile, name.pline, name.pcol)
       let e := (close.pline, close.pcol)

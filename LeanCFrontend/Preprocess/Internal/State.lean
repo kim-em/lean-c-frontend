@@ -337,6 +337,32 @@ structure Cold (ω : Type) where
   keepPragma : Nat := 0
   deriving Inhabited
 
+/-- With `Config.track`: where the invocations of the output tokens end
+(`Track.ends`, #634). -/
+structure Ends where
+  /-- The output tokens produced by an invocation that ends at a `)` in
+  the file (`Provenance.ends`), in runs of consecutive output entries with
+  the same place, three numbers each: the index of the first, and the
+  presumed line and column of that `)` (line 0: none, for the entries up
+  to the next run); a run lasts until the next one, or the end
+  (`endRuns`). -/
+  runs : Array Nat := #[]
+  /-- The place of the name of the last outermost invocation read outside
+  the replacement of an argument (`startOuter`), which every output token
+  it produces has (`Tok.pfile`, `Tok.pline`, `Tok.pcol`), and where it ends
+  so far: `line * 16777216 + col`, the presumed line and column of the
+  latest closing `)` read from the file, in the presumed file of its name,
+  of an invocation in its chain (its own, or that of a function-like macro
+  whose name it produced, `#define F ID` and `F('a')`; 0: none, an
+  object-like macro whose replacement invokes none from the file, or a
+  column from 16777216; `noteEnd`). GCC 14 reports a diagnostic about an
+  escape in a literal from the invocation there (`Provenance.ends`). -/
+  file : Nat := 0
+  line : Nat := 0
+  col : Nat := 0
+  stop : Nat := 0
+  deriving Inhabited
+
 /-- The provenance being recorded (`St.tr`, with `Config.track`), apart
 from the rest of the state as `Cold` is. -/
 structure Track where
@@ -358,6 +384,10 @@ structure Track where
   their own (`Provenance.lines`): the index of the output token and its
   presumed line. -/
   trackLines : Array (Nat × Nat) := #[]
+  /-- With `Config.track`: where the invocations of the output tokens
+  end (`Provenance.ends`, `Ends`): one field, which most tokens leave as
+  it is, since every field is copied for each token. -/
+  ends : Ends := {}
   /-- With `Config.track`: the sources of bytes read (`FileState.src`): the
   main file's buffer first, then each file read through the host, once per
   path; each with its name and its bytes (none for the standard input). -/
@@ -466,6 +496,7 @@ structure St (ω : Type) where
 @[inline] def St.trackOuts (st : St ω) : Array Nat := st.tr.trackOuts
 @[inline] def St.trackSites (st : St ω) : Array Nat := st.tr.trackSites
 @[inline] def St.trackLines (st : St ω) : Array (Nat × Nat) := st.tr.trackLines
+@[inline] def St.trackEnds (st : St ω) : Array Nat := st.tr.ends.runs
 @[inline] def St.trackSources (st : St ω) : Array (String × Option ByteArray) := st.tr.trackSources
 @[inline] def St.trackSourceIds (st : St ω) : HashMap String Nat := st.tr.trackSourceIds
 @[inline] def St.trackDirect (st : St ω) : Array (Nat × Nat) := st.tr.trackDirect
