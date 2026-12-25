@@ -163,6 +163,12 @@
 # added with the #628 branch binary: identifier characters (C11 Annex D.1), UCNs in skipped groups, escapes by expansion site, #if constants from macros, U+10FFFF
 # re-recorded with the #628 branch binary after review: spliced-literal-adjacent gains the tokens next to a spliced literal
 # added with the #620 branch binary: the new multi-unit test chain_function_typedefs (its two files, each also with --erase-enums)
+# lean-cfront built at b802b2e3 (#631): new static-algebraic fixtures
+# lean-cfront built at b802b2e3 (#631): the profile classes of static-algebraic.c
+# lean-cfront built at 82496f63 (#631): the review's fixes
+# lean-cfront built at 82496f63 (#631): the review's fixes
+# lean-cfront built at 82496f63 (#631): the review's fixes
+# lean-cfront built at 82496f63 (#631): the review's fixes
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1037,6 +1043,32 @@ tests/elab/fail/return-void-expression-c17.c 19fb3f188b94c9329571f3709b5adce5f63
 tests/elab/fail/sizeof-bitfield.c 9d04e4177eb1922a7141ff2a046a1f5b05ba71228589549f70c388d7c01c3834
 tests/elab/fail/sizeof-function-iso.c ae4aaf434aa8ee48c68e3c43819444d1c33dec279b7fafda6424192945234d46
 tests/elab/fail/sizeof-incomplete.c 6de6176d07eb86d12ba6b53cbe0991b9f787f6be7fcc2e4fd704af46249f1e3a
+tests/elab/fail/static-algebraic-arm-overflow.c 5cf4e7126044cd46522fadd7ae6aed323a24da4edcbc52351e4ce414c7ec7f8a
+tests/elab/fail/static-algebraic-arms-written.c d1a21812ec5f1de1d06a7b6398ae23d34f044b744deafc76cc0eb48a002c7574
+tests/elab/fail/static-algebraic-atomic.c 146012dc3048e5405f0bc10022f5fcea831c94e9e1c77dce3f1e4e1b0bbc378c
+tests/elab/fail/static-algebraic-call.c d77d7dbf72db7628e118164edf7ed3a00c0074b0cb8d1f8e1f8cc05b4046a26e
+tests/elab/fail/static-algebraic-deref.c 8932e0a3c3e83e18c5e2a8a98717ede2fe75c3cdb1bb0077e67eb73eb7863ce2
+tests/elab/fail/static-algebraic-div-zero.c 79e3ec7634273dbc0d16419a9b013e1141620c90653cbb9d1c123aa8a7d445e3
+tests/elab/fail/static-algebraic-float-int.c 2df62fb26aa6963dd61e32160cecdf711bb1ba6dce0c4a6bd60e47b392ac5b82
+tests/elab/fail/static-algebraic-floating.c ed78e3252b559556320e6e5e5b9c8fa234b2bbb36f6260f100a055a96586ac20
+tests/elab/fail/static-algebraic-narrow-div.c 7a9feab65d09cdc0eb80c63437102833938655b61757f2026ae0e36953f28750
+tests/elab/fail/static-algebraic-narrow-outside.c ca79c6274cdb7ec7148f182f14a6ef08dd6d722ada126035df6c50124725a9e1
+tests/elab/fail/static-algebraic-narrow-overflow.c 0298b96d2187fead341fb9f0269f1ccd2c7ef4b1751e430f271277a97e67b322
+tests/elab/fail/static-algebraic-narrow-repeated.c 03c7f7f132ff176926fc913fb0cc871067a6914871fd6900cfa44f67db8d5db0
+tests/elab/fail/static-algebraic-narrow-truth.c 462c13da537d1ae1f736f4d45358288676294262457ef6ff284eec64c2cfe61a
+tests/elab/fail/static-algebraic-narrow-two-objects.c a4a9cd68a0bae337bdcb2f10296124ff4fd1c83c8b1a3ad747e7590b4e478b58
+tests/elab/fail/static-algebraic-narrow-widened.c 22335dc00523cc6ad5d1d4e4620856d0493944db90df11d67971a7063a4918eb
+tests/elab/fail/static-algebraic-outside.c 4212d53cb7fb50f0848d13828847470196a7987241f99b10827386e59282ff59
+tests/elab/fail/static-algebraic-overflow.c ad095df2180a8f3918d578c1113bb675df5cbc97f8cdf2dcef8a80bfbdae5364
+tests/elab/fail/static-algebraic-pointer-arms-written.c e7ce5306ff5fcbeab566bb54cfb69dbcf86df6ed7a77423b0a60feff713a0417
+tests/elab/fail/static-algebraic-shift.c 942de4ffd8654281380b0e554a0eaefc9dc12021bddeb254ecbfdd7475c7189a
+tests/elab/fail/static-algebraic-signed-zeros.c cb37aea8d1c6bc338004baa5de6504f46addd28c13718404c919b7bfd9f5c820
+tests/elab/fail/static-algebraic-tls-outside.c 667058ed71c2d6838f69d024c02474ea3d66e8c26edfc75f58613713c75b78b0
+tests/elab/fail/static-algebraic-unequal-arms.c 9aa17988ba0e553adffd2c1125dedcbe1ebaea3c9f90b068b95856455da456fa
+tests/elab/fail/static-algebraic-volatile.c 6b31a15d2c500ef6af952c3da7864ac48fab361eb3170199f99111fb7d06822d
+tests/elab/fail/static-algebraic-weak-read.c a8d4f5ca857e43843d27e7f5150da09cf0724a6697adfb38125b994076dbc542
+tests/elab/fail/static-algebraic-wide-arms-written.c 3bed535863e2831ed2a63ba58c3fd0ccc63f1592c2236bc6be3ba81ef4eefb5c
+tests/elab/fail/static-algebraic-wide-value.c b5383cc2ce80a5eb3317d0b29e18e43ea2024fdbf05484bb1336cb5f0a4f0c2b
 tests/elab/fail/static-array-incomplete.c 5cd3605a588e3ec3870f42d965168db60bfdc79c83ea7dfa54bebf5faa8b9540
 tests/elab/fail/static-assert.c f47edeb6ba8375c68a1c61cb013da472dc951bc9e9933a774ca9532c540a1bce
 tests/elab/fail/static-int-pointer-zero-bitfield.c 62831999ee68b8e7941290317c8f2c9aa20fc1ecfe0726b2fdb54b71c8e41943
@@ -1597,6 +1629,12 @@ tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f5
 tests/elab/ok/spliced-literal-adjacent.c 27837f76c6f9db56dbd91b51a42994d4dd16c1bbfeb1f03f26c8e29adac91511
 tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--erase-enums 27837f76c6f9db56dbd91b51a42994d4dd16c1bbfeb1f03f26c8e29adac91511
 tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--target=x86_64-linux-ldbl64 669ba39d566845e3d1663e4d0a028051dab7f58027860309f8fe4b7b70e577d1
+tests/elab/ok/static-algebraic.c 19627949fa7e7dd51b839f0b715c082064925cc455b323665b690636bd60c074
+tests/elab/ok/static-algebraic.c@-std=gnu17,--erase-enums 19627949fa7e7dd51b839f0b715c082064925cc455b323665b690636bd60c074
+tests/elab/ok/static-algebraic.c@-std=gnu17,--reject=complex 2099ead96be1b4c8170facd03f01b10df2e4fd96f157decf85d23d63df0e5edb
+tests/elab/ok/static-algebraic.c@-std=gnu17,--reject=int128 073d89cce66532cd8393c66acb910c508b97325f4b504b08cfb3bad36fc3fac4
+tests/elab/ok/static-algebraic.c@-std=gnu17,--reject=thread-local 9bc55e7ebe52018a27f7f4538bf7941c43e41a82c245872eb1fc3e1ff5e2c454
+tests/elab/ok/static-algebraic.c@-std=gnu17,--target=x86_64-linux-ldbl64 3c8540dfc62c36b5f25367862f254a45c84bffbdaf9795a6c485426971d08b1a
 tests/elab/ok/static-int-pointer-conditions.c b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--target=x86_64-linux-ldbl64 f45846149767751480fe0b90068d6929a3d28bfd375f3564a8e563dd40a79cf6
@@ -3083,6 +3121,8 @@ tests/interp/progs/sorting.c 1b3f7b25349b39fc724f63dc7914979ec9048b77faac699e5a1
 tests/interp/progs/sorting.c@-std=gnu17,--erase-enums 1b3f7b25349b39fc724f63dc7914979ec9048b77faac699e5a12a26765eb3eed host
 tests/interp/progs/state_machine.c b8da885afe6dce2b29a6f2c15ee0344a612af4cb64626cf26468fc6390af5286 host
 tests/interp/progs/state_machine.c@-std=gnu17,--erase-enums b8da885afe6dce2b29a6f2c15ee0344a612af4cb64626cf26468fc6390af5286 host
+tests/interp/progs/static_algebraic.c 77c20af9ca7dbe2bb6a23028e219421e0f14b1b3d5d71ff69bed5ceda78134c6 host
+tests/interp/progs/static_algebraic.c@-std=gnu17,--erase-enums 77c20af9ca7dbe2bb6a23028e219421e0f14b1b3d5d71ff69bed5ceda78134c6 host
 tests/interp/progs/static_array_ok.c f674e8b5bd0a01ee55fdcfd55942c5ea192cea08ef62ff4fc9142b193bfaaba5 host
 tests/interp/progs/static_array_ok.c@-std=gnu17,--erase-enums f674e8b5bd0a01ee55fdcfd55942c5ea192cea08ef62ff4fc9142b193bfaaba5 host
 tests/interp/progs/static_locals.c e15c44bff100c3b315bf0a4e9c7f2af67be5e6e6bc5b31d54494da1eb42eeede host

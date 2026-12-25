@@ -1939,5 +1939,14 @@ expect usage-note-text 1 "note: run 'lean-cfront --help' for usage" - -- --bogus
 # The last --diagnostics= wins; -o --diagnostics=json names a file.
 expect usage-text-last 1 "lean-cfront: error: unknown option '--bogus' [cli.unknown-option]" - -- --diagnostics=json --diagnostics=text --bogus
 expect usage-text-o-value 1 "lean-cfront: error: unknown option '--bogus' [cli.unknown-option]" - -- -o --diagnostics=json --bogus
+# A difference by design (#631): GCC 14 folds a conditional whose
+# condition is not known between arms of the same value when only one arm
+# has a free floating operation (0.0 / 0.0 is invalid), but the frontend
+# does not, since whether the initialiser has one would depend on the
+# condition; arms that both have one, or neither, are folded.
+printf 'int g;\nint q = g ? (0.0 / 0.0 != 0) : 1;\n' > sa-free-arm.c
+expect static-algebraic-free-arm 1 "[init.not-constant]" - -- sa-free-arm.c
+printf 'int g;\nint q = g ? (0.0 / 0.0 != 0) : (0.0 / 0.0 != 0);\n' > sa-free-arms.c
+expect static-algebraic-free-arms 0 - "int4 1" -- -w --emit=summary sa-free-arms.c
 echo "$pass CLI checks passed"
 exit $fail
