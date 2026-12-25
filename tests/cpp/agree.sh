@@ -92,6 +92,27 @@ VERSION_DEPENDENT=(
   "tests/elab/fail/line-gnu-escape-c17.c|0|4:10: error: the escape sequence '\\e' requires a GNU dialect [cpp.line]|1 external declarations\\nfunction main: int (void), external linkage, external definition|in an ISO dialect, a GNU escape in a #line file name is an error, as with -pedantic-errors"
   'tests/elab/fail/cpp-line-bad-ucn.c|15|4:10: error: \u0041 is not a valid universal character [cpp.line]|1 external declarations\nobject x: int, external linkage, tentative definition, align 4|GCC 15 accepts a universal character name of the basic character set (\u0041) before C23, with only a -Wpedantic warning, where GCC 14 rejects it in every dialect (C11 6.4.3p2)'
 )
+# Differences by design in 5 only, elaborating with either preprocessor
+# from the command line: FILE|REASON. The external preprocessor's text has
+# less than the built-in one's tokens (docs/DIALECTS.md, docs/PREPROCESSING.md):
+# where each escape sequence is from, and that a diagnostic is about a
+# `#if` line. The two must differ (otherwise the entry is stale, and the run
+# fails); in 1, which compares texts, the file is checked as any other.
+ELAB_BY_DESIGN=(
+  "tests/elab/fail/escape-from-system-macro-c17.c|an escape sequence is read where its literal is used, here in the main file, not in the system header whose macro has it, which only the built-in preprocessor's tokens tell (#628)"
+  "tests/elab/ok/escape-to-system-header.c|an escape sequence is read where its literal is used, here in a system header, not in the main file whose macro has it, which only the built-in preprocessor's tokens tell (#628)"
+  "tests/elab/fail/if-char-from-macro.c|the built-in preprocessor's diagnostic about a #if character constant has the lexer's identifier (lex.bad-escape), the external one's is cpp.error (#628)"
+)
+# by_design DIR FILE: FILE is in ELAB_BY_DESIGN; sets bd_reason.
+by_design() {
+  local e bd_file
+  [ "$1" = "$ROOT" ] || return 1
+  for e in "${ELAB_BY_DESIGN[@]}"; do
+    IFS='|' read -r bd_file bd_reason <<< "$e"
+    [ "$bd_file" = "$2" ] && return 0
+  done
+  return 1
+}
 # The external preprocessor's compiler, and its GCC major version (empty if
 # it is not GCC: Clang also defines __GNUC__).
 EXT_CC=cc; [ -n "${CFRONTEND_TARGET:-}" ] && EXT_CC=${CC:-cc}
@@ -192,6 +213,13 @@ same() {
         echo "FAIL elaboration of $f ${flags[*]}: not the known difference with GCC $EXT_GCC" \
           "(external accepts, internal: $vd_diag), exit $ce external, $ci internal"
         head -3 "$WORK/i.err"; bad=1
+      fi
+    elif by_design "$dir" "$f"; then
+      if [ $ce != $ci ] || ! cmp -s "$WORK/e.out" "$WORK/i.out" \
+          || [ "$(diags "$WORK/e.err")" != "$(diags "$WORK/i.err")" ]; then
+        notes+="; $f differs by design: $bd_reason"
+      else
+        echo "FAIL elaboration of $f ${flags[*]}: listed as a difference by design, but agrees"; bad=1
       fi
     elif [ $ce != $ci ] || ! cmp -s "$WORK/e.out" "$WORK/i.out" \
         || [ "$(diags "$WORK/e.err")" != "$(diags "$WORK/i.err")" ]; then

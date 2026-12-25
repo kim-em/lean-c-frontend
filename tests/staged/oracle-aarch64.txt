@@ -152,6 +152,7 @@
 # lean-cfront built at 1c47f0db (#629, Codex review): new fixtures
 # re-recorded with the #628 branch binary: an escape out of range in a string literal initialising an array of unknown size is reported once, not twice
 # added with the #628 branch binary: identifier characters (C11 Annex D.1), UCNs in skipped groups, escapes by expansion site, #if constants from macros, U+10FFFF
+# re-recorded with the #628 branch binary after review: spliced-literal-adjacent gains the tokens next to a spliced literal
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1470,8 +1471,8 @@ tests/elab/ok/review-gnu17.c@-std=gnu17,--erase-enums 52eef99356783af39bb5625b05
 tests/elab/ok/sizeof-erased-vm.c f16543ed1c0c61b528c54d6c44439f73f7019ef407b67714d9093958f75411a6
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--erase-enums f16543ed1c0c61b528c54d6c44439f73f7019ef407b67714d9093958f75411a6
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--reject=vla 3e41eb6783e5061cdc940a05fc8e78bb717cfbc1ea021574308f94451531edf9
-tests/elab/ok/spliced-literal-adjacent.c 532046fa9ef1974fc6197e9f80a71695120e6e9f33e20d774339637132d230f3
-tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--erase-enums 532046fa9ef1974fc6197e9f80a71695120e6e9f33e20d774339637132d230f3
+tests/elab/ok/spliced-literal-adjacent.c b6e01362fbf6c5c93d6780fc238e8dd165217c87c854dbf9a7f150b85083f721
+tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--erase-enums b6e01362fbf6c5c93d6780fc238e8dd165217c87c854dbf9a7f150b85083f721
 tests/elab/ok/static-int-pointer-conditions.c 7a5c6d6b591af671dc4762d7baa881a35cb5a0bf91df2ca830672de999f1e407
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums 7a5c6d6b591af671dc4762d7baa881a35cb5a0bf91df2ca830672de999f1e407
 tests/elab/ok/static-int-pointer-zero.c 9972bdac459d639709e1242bde2a03f09def8a21fe7da50cc026599db8037b23

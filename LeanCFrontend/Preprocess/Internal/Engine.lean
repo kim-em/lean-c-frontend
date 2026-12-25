@@ -890,7 +890,7 @@ partial def readLine : PPM ω Bool := do
     | none => false
   let cfg := lexCfgOf st.cfg f
   if skipping then
-    let (lp', dir, unterminated, check) := skipLine f.src f.lp
+    let (lp', dir, unterminated, check) := skipLine f.src f.lp cfg.c23 cfg.gnu
     if dir then
       let o := lexLine f.src cfg f.lp
       setLp o.next
@@ -919,7 +919,8 @@ partial def readLine : PPM ω Bool := do
       if check then
         let o := lexLine f.src cfg f.lp
         for d in o.diags do
-          if refusedIdent d.id && d.id != "unsupported.named-escape" && d.line < lp'.line then
+          if refusedIdent d.id && d.id != "unsupported.named-escape" &&
+              (d.line < lp'.line || lp'.pos ≥ f.src.buf.size) then
             let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
                              sline := (Int.ofNat d.line + f.delta).toNat, col := d.col }
             err d.id d.msg (some t)
@@ -1202,6 +1203,16 @@ partial def expandObj (m : Macro) (name : Tok) : PPM ω Unit := do
 partial def expandFn (m : Macro) (name : Tok) (args : Array (Array Tok)) (omitted : Bool)
     (close : Tok) : PPM ω Unit := do
   let rec_ ← newExp m.name name (close? := some close)
+  if close.exp == 0 then
+    modify fun st =>
+      if !st.inIf then st else
+      let k := (name.pfile, name.pline, name.pcol)
+      let e := (close.pline, close.pcol)
+      match st.ifEnds.findIdx? (·.1 == k) with
+      | some j =>
+        let (l0, c0) := st.ifEnds[j]!.2
+        if l0 < e.1 || (l0 == e.1 && c0 < e.2) then { st with ifEnds := st.ifEnds.set! j (k, e) } else st
+      | none => { st with ifEnds := st.ifEnds.push (k, e) }
   let cache ← ST.mkRef (Array.replicate args.size none)
   let (ts, trail) ← substitute m name rec_ args omitted m.items true cache
   pushExpansion m ts (trail || (ts.isEmpty && name.ws)) name
@@ -1212,7 +1223,7 @@ partial def paste (l r : Tok) (op : Tok) (rec_ : Nat) : PPM ω (Array Tok) := do
   if r.kind == .placemarker then return #[l]
   let text := l.text ++ r.text
   let st ← get
-  let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := l.sfile }
+  let (ts, ds, unterminated) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := l.sfile, encoded := l.nonUtf8 || r.nonUtf8 }
   if ts.size == 1 && ts[0]!.text == text && ds.isEmpty && !unterminated &&
       ts[0]!.kind != .other then
     -- The range of the `##` and its operands in the replacement list, from
@@ -1652,7 +1663,7 @@ partial def pragmaOperator (t : Tok) : PPM ω Unit := do
   -- Remove the encoding prefix and the quotes, and undo the escapes.
   let text := destringise (stringContents s)
   let st ← get
-  let (ts, ds, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := t.sfile }
+  let (ts, ds, _) := lexText text { trigraphs := false, c23 := st.cfg.c23, unicodePrefixes := st.cfg.dialect.hasUnicodeLiterals, gnu := st.cfg.dialect.gnu, sfile := t.sfile, encoded := s.nonUtf8 }
   -- An identifier the preprocessor cannot name (`refusedIdent`) is an
   -- error at the operator, before a pragma (`GCC poison`) acts on it.
   for d in ds do
@@ -1966,7 +1977,7 @@ partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
 
 /-- Evaluate a `#if` or `#elif` condition. -/
 partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
-  modify fun st => { st with inIf := true }
+  modify fun st => { st with inIf := true, ifEnds := #[] }
   let r ← try
       let (es, _) ← keepingPragma (expandList rest d)
       pure es
@@ -1979,14 +1990,17 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
     return false
   let st ← get
   -- A diagnostic about a character constant's value (`IfDiag`) from a
-  -- macro's replacement is at the outermost macro name, in the directive's
-  -- file, with the macros' notes, as GCC 14 places it and as the lexer
-  -- reports one outside `#if` (`Frontend.lexPreprocessed`); one spelled in
-  -- the directive is at the constant, the place GCC 14 gives (#628).
+  -- macro invocation is where the outermost invocation ends: its closing
+  -- `)` (`st.ifEnds`), or the macro name of an object-like macro, in the
+  -- directive's file, with the macros' notes, as GCC 14 places it; one
+  -- spelled in the directive outside every invocation is at the constant,
+  -- the place GCC 14 gives (#628).
   let at_ (i : Nat) (value : Bool) (dflt : Tok) : Tok :=
     let t := r[i]?.getD dflt
     if !value || t.exp == 0 then t else
-    { t with sfile := t.pfile, sline := t.pline, col := t.pcol, sys := d.sys, text := "" }
+    let (line, col) := ((st.ifEnds.find? (·.1 == (t.pfile, t.pline, t.pcol))).map (·.2)).getD
+      (t.pline, t.pcol)
+    { t with sfile := t.pfile, sline := line, col, sys := d.sys, text := "" }
   match evalIf { dialect := st.cfg.dialect, target := st.cfg.target, sys := d.sys } r with
   | .ok (v, ws) =>
     for (i, value, id, msg) in ws do

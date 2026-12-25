@@ -899,6 +899,16 @@ yes3
     if !r.ok && got == [("lex.bad-escape", some 4, some 3, ["C"]), ("lex.bad-escape", some 6, some 5, []),
         ("cpp.if-syntax", some 2, some 15, ["D"])] then none
     else s!"{r.ok} {got}",
+  -- From a function-like macro, at the end of the outermost invocation:
+  -- the last closing `)` that it reaches, as GCC 14 places it (#628).
+  custom "a #if character constant's diagnostic at the end of an invocation"
+      "#define ID(x) x\n#define F ID\n#if ID('a\\q')\n#endif\n#if F( 'a\\q' )\n#endif\n#if 1 + ID(ID('a\\q'))\n#endif"
+      fun r =>
+    let got := r.diagnostics.toList.map fun d =>
+      (d.id, d.range.map (·.start.line), d.range.map (·.start.col))
+    if got == [("lex.bad-escape", some 3, some 13), ("lex.bad-escape", some 5, some 14),
+        ("lex.bad-escape", some 7, some 21)] then none
+    else s!"{got}",
   custom "a #if constant's warning keeps the macro expansion" "#define C u'ab'\n#if C\n#endif" fun r =>
     match r.diagnostics.toList with
     | [d] => if d.id == "cpp.if-char" &&
@@ -1030,6 +1040,12 @@ def phases : List TestCase := [
       "#define S(x) #x\na\u00a0b 1\u00d7 \u00d7c S(a\u00a0b)\n#if 0\nx\u00a0y\n#endif" fun r =>
     let want := ["a", "\u00a0", "b", "1", "\u00d7", "\u00d7", "c", "\"a\u00a0b\""]
     if r.ok && texts r == want && r.diagnostics.isEmpty then none else s!"{r.ok} {ids r} {texts r}",
+  -- A character from U+10FF80 is not one either, unlike one standing for a
+  -- byte that is not UTF-8 in a paste (`Str.encodeNonUtf8`); written as
+  -- itself (`runQueries`, not `run`, which decodes such characters).
+  { name := "a source character from U+10FF80 is a token of its own", run := do
+      let (r, _) ← runQueries "#define A 1\n#define S(x) #x\n#define X(x) S(x)\nX(A􏿽)" []
+      return if r.ok && texts r == ["\"1􏿽\""] then none else some s!"{r.ok} {ids r} {texts r}" },
   -- In a skipped group, GCC 14 does not read literals (nor a named
   -- universal character name, valid where the name is); a combining mark
   -- first is an error there too.
@@ -1039,6 +1055,21 @@ def phases : List TestCase := [
     if !r.ok && got == [("lex.bad-ucn", some 2, some 19), ("lex.bad-ucn", some 2, some 26),
         ("lex.bad-ucn", some 4, some 1), ("lex.bad-ident-start", some 7, some 1)] then none
     else s!"{r.ok} {got}",
+  -- In C23 a digit separator does not start a character constant there
+  -- (`1'000\u0041` is one pp-number, which GCC 14 rejects), nor hides a
+  -- comment; before C23 it does, and nothing is rejected.
+  custom "a C23 pp-number with a digit separator in a skipped group"
+      "#if 0\nL'/*' 1'000\\u0041 u8'\\u0041' x'y'\n#endif\nint x;" (s := c23) fun r =>
+    let got := r.diagnostics.toList.map fun d => (d.id, d.range.map (·.start.line), d.range.map (·.start.col))
+    if !r.ok && got == [("lex.bad-ucn", some 2, some 7)] then none else s!"{r.ok} {got}",
+  diags "a pp-number with an apostrophe in a skipped group before C23"
+    "#if 0\n1'000\\u0041\n#endif\nint x;" [] { dialect := ⟨.c17, false⟩ },
+  -- The last line of a file, with no line ending, in a skipped group.
+  custom "a universal character name on a skipped group's last line"
+      "#if 0\n\\u0041" fun r =>
+    let got := r.diagnostics.toList.map fun d => (d.id, d.range.map (·.start.line))
+    if got == [("lex.bad-ucn", some 2), ("cpp.unterminated-conditional", some 1)] then none
+    else s!"{got}",
   fails "a named universal character in an #elif after #if 0"
     "#define aé 1\n#if 0\n#elif !defined(a\\N{LATIN SMALL LETTER E WITH ACUTE})\nno\n#endif"
     ["unsupported.named-escape"],

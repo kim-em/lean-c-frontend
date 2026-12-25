@@ -161,6 +161,7 @@
 # lean-cfront built at 1c47f0db (#629, Codex review): new fixtures
 # re-recorded with the #628 branch binary: an escape out of range in a string literal initialising an array of unknown size is reported once, not twice
 # added with the #628 branch binary: identifier characters (C11 Annex D.1), UCNs in skipped groups, escapes by expansion site, #if constants from macros, U+10FFFF
+# re-recorded with the #628 branch binary after review: spliced-literal-adjacent gains the tokens next to a spliced literal
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1592,9 +1593,9 @@ tests/elab/ok/sizeof-erased-vm.c 6170be3b6736a9974f55ad09960cd84eb12586c32b74970
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--erase-enums 6170be3b6736a9974f55ad09960cd84eb12586c32b74970d4a26778f57eb6528
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--reject=vla 3e41eb6783e5061cdc940a05fc8e78bb717cfbc1ea021574308f94451531edf9
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f551cf5a40d56c6853ff842c6f101cfe46bb21d2b96c437ba932b522c8f
-tests/elab/ok/spliced-literal-adjacent.c 66391109861085058347fb30f2e9abe0cead7881a5f2ebddc482ac7b25d02b52
-tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--erase-enums 66391109861085058347fb30f2e9abe0cead7881a5f2ebddc482ac7b25d02b52
-tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--target=x86_64-linux-ldbl64 1dcadaea01f0e9d5f6d79044faa04f899ce41fa8edc3b58a5f7b3b3e03fc0d2a
+tests/elab/ok/spliced-literal-adjacent.c 27837f76c6f9db56dbd91b51a42994d4dd16c1bbfeb1f03f26c8e29adac91511
+tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--erase-enums 27837f76c6f9db56dbd91b51a42994d4dd16c1bbfeb1f03f26c8e29adac91511
+tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--target=x86_64-linux-ldbl64 669ba39d566845e3d1663e4d0a028051dab7f58027860309f8fe4b7b70e577d1
 tests/elab/ok/static-int-pointer-conditions.c b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--target=x86_64-linux-ldbl64 f45846149767751480fe0b90068d6929a3d28bfd375f3564a8e563dd40a79cf6

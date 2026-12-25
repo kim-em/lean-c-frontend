@@ -1291,7 +1291,9 @@ apply across them), and then the main file.
   a skipped group are lexed for the first two (universal character names
   are formed in translation phase 3, before conditional inclusion), as
   GCC 14 reports them there, when they have a `\u`, a `\U` or a byte from
-  0x80 outside comments and literals (#628); a named universal character
+  0x80 outside comments and literals (#628; in C23 dialects a digit
+  separator in a pp-number starts no character constant there, so
+  `1'000\u0041` is rejected); a named universal character
   there is not refused, as GCC 14 accepts one with a valid name. pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
   as for the frontend's lexer). `::` is one punctuator in C23 dialects. The
@@ -1373,8 +1375,10 @@ looked at beyond its directive name.
   `--cpp=external`, a GCC host warns alike, `cpp.warning`, while a Clang
   host rejects the escape, `cpp.error`; a diagnostic about a character
   constant's value, its escapes or its length, is at the constant, or for
-  one from a macro at the outermost macro name with the macros' notes, as
-  GCC 14 reports it and as the lexer reports one outside `#if`, #628),
+  one from a macro where the outermost invocation ends, with the macros'
+  notes: at the macro name of an object-like macro, at the last closing
+  `)` that the invocation reaches for a function-like one (`ID('ab')`, and
+  `F('ab')` with `#define F ID`), as GCC 14 reports it, #628),
   integer constants with their suffixes (one too large for `intmax_t` is unsigned,
   with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
   short-circuit evaluation (division by zero is an error only in an

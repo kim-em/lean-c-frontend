@@ -57,6 +57,11 @@ structure LexCfg where
   ofile : Nat := 0
   /-- `Tok.site` of the tokens lexed. -/
   site : Nat := 0
+  /-- The text spells bytes that are not UTF-8 with the private-use
+  characters of `Str.encodeNonUtf8` (a paste or a `_Pragma` operand of a
+  token marked `Tok.nonUtf8`): those characters are identifier characters,
+  as the bytes are (`idCharLen`). -/
+  encoded : Bool := false
 
 /-- A position in a file's buffer (`Src.buf`) and the physical line
 (1-based) of that position. -/
@@ -113,13 +118,13 @@ continue an identifier; with `start`, one that may start it), or 0: below
 0x80 as `isIdStartB` and `isIdContB`, and from 0x80 as
 `Syntax.utf8IdentLen` (a UTF-8 character outside C11 Annex D.1 is no
 identifier character, as in GCC 14, #628), but for the characters that
-stand for bytes that are not UTF-8 in a spelling lexed again (a paste,
-`Str.encodeNonUtf8`), which are, as those bytes are. -/
-@[inline] def idCharLen (bs : ByteArray) (i : Nat) (start := false) : Nat :=
+stand for bytes that are not UTF-8 in a spelling lexed again (`enc`: a
+paste, `Str.encodeNonUtf8`), which are, as those bytes are. -/
+@[inline] def idCharLen (bs : ByteArray) (i : Nat) (start := false) (enc := false) : Nat :=
   let b := rawAt bs i
   if i ≥ bs.size then 0
   else if b < 0x80 then (if (if start then isIdStartB b else isIdContB b) then 1 else 0)
-  else if b == 0xF4 then
+  else if enc && b == 0xF4 then
     match Syntax.decodeUtf8 bs i with
     | some (cp, len) => if cp ≥ 0x10FF80 then len else Syntax.utf8IdentLen bs i
     | none => 1
@@ -429,27 +434,27 @@ def invalidUcns (bs : ByteArray) (gnu : Bool) (i stop : Nat) (what : String) : L
       Syntax.identUcnProblem? v (bytesToString (bs.extract (i + k) (i + k + len))) what
 
 /-- The end of an identifier (or of the identifier characters of a
-pp-number) from `i`. -/
-partial def identEnd (bs : ByteArray) (gnu : Bool) (i : Nat) : Nat :=
+pp-number) from `i`. With `enc`, as `idCharLen`. -/
+partial def identEnd (bs : ByteArray) (gnu : Bool) (i : Nat) (enc := false) : Nat :=
   let b := rawAt bs i
-  let len := idCharLen bs i
-  if len > 0 then identEnd bs gnu (i + len)
+  let len := idCharLen bs i (enc := enc)
+  if len > 0 then identEnd bs gnu (i + len) enc
   else if b == 92 then
     match ucnEnd? bs i gnu with
-    | some j => identEnd bs gnu j
+    | some j => identEnd bs gnu j enc
     | none => i
   else i
 
 /-- The end of a pp-number whose first character is at `i`. -/
-partial def numberEnd (bs : ByteArray) (c23 gnu : Bool) (i : Nat) : Nat :=
+partial def numberEnd (bs : ByteArray) (c23 gnu : Bool) (i : Nat) (enc := false) : Nat :=
   if i ≥ bs.size then i else
   let x := rawAt bs i
   if x == 101 || x == 69 || x == 112 || x == 80 then
     let y := rawAt bs (i + 1)
-    if (y == 43 || y == 45) && i + 1 < bs.size then numberEnd bs c23 gnu (i + 2)
-    else numberEnd bs c23 gnu (i + 1)
-  else if x == 46 then numberEnd bs c23 gnu (i + 1)
-  else if idCharLen bs i > 0 then numberEnd bs c23 gnu (i + idCharLen bs i)
+    if (y == 43 || y == 45) && i + 1 < bs.size then numberEnd bs c23 gnu (i + 2) enc
+    else numberEnd bs c23 gnu (i + 1) enc
+  else if x == 46 then numberEnd bs c23 gnu (i + 1) enc
+  else if idCharLen bs i (enc := enc) > 0 then numberEnd bs c23 gnu (i + idCharLen bs i (enc := enc)) enc
   else if x == 92 then
     match ucnEnd? bs i gnu with
     | some j =>
@@ -458,11 +463,11 @@ partial def numberEnd (bs : ByteArray) (c23 gnu : Bool) (i : Nat) : Nat :=
       -- one), as the lexer reads it (`Syntax.lex`).
       let l := rawAt bs (j - 1)
       let y := rawAt bs j
-      if (l == 101 || l == 69) && (y == 43 || y == 45) && j < bs.size then numberEnd bs c23 gnu (j + 1)
-      else numberEnd bs c23 gnu j
+      if (l == 101 || l == 69) && (y == 43 || y == 45) && j < bs.size then numberEnd bs c23 gnu (j + 1) enc
+      else numberEnd bs c23 gnu j enc
     | none => i
-  else if x == 39 && c23 && i + 1 < bs.size && idCharLen bs (i + 1) > 0 then
-    numberEnd bs c23 gnu (i + 2)
+  else if x == 39 && c23 && i + 1 < bs.size && idCharLen bs (i + 1) (enc := enc) > 0 then
+    numberEnd bs c23 gnu (i + 1 + idCharLen bs (i + 1) (enc := enc)) enc
   else i
 
 /-- The end of a character constant or string literal whose opening quote
@@ -572,8 +577,9 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
       -- Identifiers, and literals with an encoding prefix.
       let ucn0 := if ch == 92 then ucnEnd? bs i cfg.gnu else none
       let idEnd : Option Nat :=
-        if idCharLen bs i (start := true) > 0 then some (identEnd bs cfg.gnu i)
-        else ucn0.map (identEnd bs cfg.gnu)
+        if idCharLen bs i (start := true) (enc := cfg.encoded) > 0 then
+          some (identEnd bs cfg.gnu i cfg.encoded)
+        else ucn0.map (identEnd bs cfg.gnu · cfg.encoded)
       let qStart : Option Nat := match idEnd with
         | some d =>
           let q := rawAt bs d
@@ -632,7 +638,7 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
       | none, none =>
       -- Preprocessing numbers.
       if isDigitB ch || (ch == 46 && isDigitB (rawAt bs (i + 1)) && i + 1 < n) then
-        let j := numberEnd bs cfg.c23 cfg.gnu (i + 1)
+        let j := numberEnd bs cfg.c23 cfg.gnu (i + 1) cfg.encoded
         -- A universal character name in it that is not valid in an
         -- identifier (`1\u0041`; 6.4.3p2) is an error, as in GCC 14 and
         -- as in an identifier, also where the pp-number is not used (#626).
@@ -666,10 +672,17 @@ group; and whether the line may have an identifier or pp-number that
 followed by `u` or `U`, or a byte from 0x80, outside comments and
 literals. Universal character names
 are formed in translation phase 3, before conditional inclusion, so GCC 14
-rejects such an identifier in a skipped group too (#628). -/
-partial def skipLine (s : Src) (lp : LexPos) : LexPos × Bool × Option (Nat × Nat) × Bool :=
+rejects such an identifier in a skipped group too (#628). In C23
+(`c23`) identifiers and pp-numbers are read whole, so that a digit
+separator (`1'000\u0041`) does not start a character constant. -/
+partial def skipLine (s : Src) (lp : LexPos) (c23 gnu : Bool) :
+    LexPos × Bool × Option (Nat × Nat) × Bool :=
   let bs := s.buf
   let n := bs.size
+  -- Whether bytes `i` to `j` may form an identifier `lexLine` rejects.
+  let esc (i j : Nat) : Bool := (List.range (j - i)).any fun k =>
+    let b := rawAt bs (i + k)
+    b == 92 || b ≥ 0x80
   let rec go (i : Nat) (first check : Bool) : LexPos × Bool × Option (Nat × Nat) × Bool :=
     if i ≥ n then ({ pos := n, line := s.lineFrom (lp.line - 1) n + 1 }, false, none, check) else
     let ch := rawAt bs i
@@ -684,6 +697,13 @@ partial def skipLine (s : Src) (lp : LexPos) : LexPos × Bool × Option (Nat × 
     else if ch == 47 && rawAt bs (i + 1) == 47 && i + 1 < n then go (lineEnd bs i) first check
     else if first && (ch == 35 || (ch == 37 && rawAt bs (i + 1) == 58)) then (lp, true, none, false)
     else if ch == 34 || ch == 39 then go (quotedEnd bs ch i).1 false check
+    else if c23 && (isDigitB ch || (ch == 46 && isDigitB (rawAt bs (i + 1)))) then
+      let j := numberEnd bs true gnu i
+      go j false (check || esc i j)
+    else if c23 && (idCharLen bs i (start := true) > 0 || (ucnEnd? bs i gnu).isSome) then
+      let j := max (identEnd bs gnu i) (i + 1)
+      go j false (check || esc i j)
+    else if c23 && ch < 0x80 && ch != 92 then go (i + 1) false check
     else if ch == 92 then
       let e := rawAt bs (i + 1)
       go (i + 1) false (check || e == 117 || e == 85)

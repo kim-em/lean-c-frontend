@@ -1,4 +1,12 @@
 object s: const char *, external linkage, definition, align 8
   data: addr .str.s.0+0
+object t: const char *, external linkage, definition, align 8
+  data: addr .str.t.0+0
+object x: int, external linkage, tentative definition, align 4
+object u: const char *, external linkage, definition, align 8
+  data: addr .str.u.0+0
+object y: int, external linkage, tentative definition, align 4
 string .str.s.0: 5 units of char
+string .str.t.0: 5 units of char
+string .str.u.0: 5 units of char
 function main: int (void), external linkage, external definition

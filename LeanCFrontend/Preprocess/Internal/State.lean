@@ -419,6 +419,12 @@ structure St (ω : Type) where
   /-- Expanding a `#if` line: `defined` and the `__has_include` operators
   are evaluated. -/
   inIf : Bool := false
+  /-- While a `#if` line is expanded: for each outermost macro name, by its
+  presumed file, line and column, where its invocation ends, the latest
+  closing `)` written in the directive of an invocation that it reaches
+  (`ID(ID('ab'))`, `#define F ID` and `F('ab')`). GCC 14 reports a
+  diagnostic about a character constant from a macro there (#628). -/
+  ifEnds : Array ((Nat × Nat × Nat) × (Nat × Nat)) := #[]
   exps : Array ExpRec := #[default]
   work : Nat := 0
   w : Writer := {}
