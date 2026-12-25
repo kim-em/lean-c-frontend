@@ -201,6 +201,31 @@ def addWork (n : Nat) (at_ : Tok) : PPM ω Unit := do
       s!"macro expansion produced more than {st.cfg.limits.maxExpansionTokens} tokens" (some at_)
   set { st with work := w }
 
+/-- With `on` (`Config.track`, outside the replacement of an argument,
+`St.argPrescan`): an outermost invocation of a macro, whose name is the
+token `n` (spelled in the file, `n.exp` is 0), starts. It is the invocation
+whose end the output tokens it produces get (`Ends.stop`), so far none
+(#634). Not inlined, as `pushWhen`. -/
+@[noinline] def startOuter (on : Bool) (n : Tok) (tr : Track) : Track :=
+  if !on then tr
+  else { tr with ends := { tr.ends with file := n.pfile, line := n.pline, col := n.pcol, stop := 0 } }
+
+/-- With `on` (`Config.track`, outside the replacement of an argument): an
+invocation whose name is the token `n` ends at the closing `)` `c`,
+spelled in the file (`c.exp` is 0). If `n` is the outermost invocation's
+name or produced by it (it is at that name's place, `Tok.pcol`), the
+outermost invocation ends there, if it is in the presumed file of its
+name (`Ends.stop`, #634): the closing parentheses read from the file
+are read in the order they are written there, so the last is the latest
+(whatever the presumed lines, which `#line` may move back). Not inlined,
+as `pushWhen`. -/
+@[noinline] def noteEnd (on : Bool) (n c : Tok) (tr : Track) : Track :=
+  if !on || c.pcol ≥ 16777216 then tr else
+  let es := tr.ends
+  let e := c.pline * 16777216 + c.pcol
+  if n.pfile != es.file || n.pline != es.line || n.pcol != es.col || c.pfile != n.pfile then tr
+  else { tr with ends := { es with stop := e } }
+
 /-- A new expansion record: an invocation of `name` at the name token `n`,
 whose arguments end at `close?`; or, with `arg`, the passage of tokens
 whose record was `inner` through an argument of the invocation whose
@@ -225,7 +250,10 @@ def newExp (name : String) (n : Tok) (arg := false) (inner := 0) (close? : Optio
       else (exps[n.exp]?.map (·.root)).getD n.exp
     let r := if st.cfg.track then { r with root } else r
     let st := { st with exps := #[] }
-    (k, { st with exps := exps.push r })
+    -- An outermost invocation outside the replacement of an argument
+    -- starts (`startOuter`).
+    (k, { st with exps := exps.push r,
+                  tr := startOuter (st.cfg.track && !arg && n.exp == 0 && st.argPrescan == 0) n st.tr })
 
 /-- The record of the outermost invocation in the chain of the record `e`
 (not 0): its last ancestor, or, when that is an argument record, the
@@ -260,6 +288,24 @@ def extendOuter (n c : Tok) : PPM ω Unit := modify fun st =>
       let st := { st with exps := #[] }
       { st with exps := exps.set! top { r with oend := e } }
     else st
+
+/-- `es` with the output entry `k` at the place `v` (`pushEnd`; 0: none). -/
+@[noinline] def pushEndAt (es : Ends) (k v : Nat) : Ends :=
+  let rs := es.runs
+  let n := rs.size
+  -- The place of the run the last token is in (0: none).
+  let open_ := if n ≥ 3 then rs[n - 2]! * 16777216 + rs[n - 1]! else 0
+  if v == open_ then es
+  else { es with runs := ((rs.push k).push (v / 16777216)).push (v % 16777216) }
+
+/-- `es` with the output token `k`, `t`: where the current outermost
+invocation ends (`Ends.stop`), for a token from a macro at its name's
+place, else none. A run starts only where the place changes
+(`Ends.runs`), so that most tokens leave `es` as it is. -/
+@[noinline] def pushEnd (es : Ends) (k : Nat) (t : Tok) : Ends :=
+  let v := if t.exp != 0 && t.pcol == es.col && t.pline == es.line && t.pfile == es.file
+    then es.stop else 0
+  pushEndAt es k v
 
 /-- With `Config.history`: the macro `name` is now `m?` (`St.macroLog`). -/
 def logMacro (name : String) (m? : Option Macro) : PPM ω Unit := modify fun st =>
@@ -319,7 +365,10 @@ def writeLine (text : String) (at_ : Tok) (src? : Option Tok := none) : PPM ω U
                 tr.trackSpellBegs := st.trackSpellBegs.push src.obeg,
                 tr.trackSpellEnds := st.trackSpellEnds.push src.oend,
                 tr.trackOuts := st.trackOuts.push (packOut (w.buf.utf8ByteSize - len - 1) len),
-                tr.trackSites := st.trackSites.push at_.site, tr.trackDirect := direct, tr.argLines := argLines }
+                tr.trackSites := st.trackSites.push at_.site, tr.trackDirect := direct, tr.argLines := argLines,
+                -- No invocation's end (`Provenance.ends`): the line is
+                -- where it is.
+                tr.ends := pushEndAt st.tr.ends k 0 }
     | none => st
   checkOutput (some at_)
 
@@ -377,7 +426,10 @@ the presumed file `file`; `embedAt` is `St.embedAt`. -/
   -- A token written on another line than its presumed one
   -- (`Provenance.lines`).
   let tr := if t.pfile == file && t.pline != line then { tr with trackLines := tr.trackLines.push (k, t.pline) } else tr
+  -- Where the outermost invocation of a token from a macro ends, as far
+  -- as it is read now (`Provenance.ends`, `pushEnd`).
   { tr with trackCols := tr.trackCols.push t.pcol, trackExps := tr.trackExps.push t.exp,
+            ends := pushEnd tr.ends k t,
             trackSpellFiles := tr.trackSpellFiles.push (packSpell t.ofile t.origin),
             trackSpellBegs := tr.trackSpellBegs.push t.obeg,
             trackSpellEnds := tr.trackSpellEnds.push t.oend,
@@ -903,7 +955,7 @@ partial def readLine : PPM ω Bool := do
           let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
                            sline := (Int.ofNat d.line + f.delta).toNat, col := d.col }
           err d.id d.msg (some t)
-      directive o.toks true
+      directiveKeepingEnds o.toks true
     else
       setLp lp'
       -- An identifier or pp-number that GCC 14 rejects wherever it is
@@ -939,7 +991,7 @@ partial def readLine : PPM ω Bool := do
     report (if d.warning then .warning else .error) d.id d.msg (some t)
   if o.toks.isEmpty then return true
   if o.toks[0]!.isHash then
-    directive o.toks false
+    directiveKeepingEnds o.toks false
     return true
   if let some u := o.unterminated then
     let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
@@ -1205,6 +1257,7 @@ partial def expandFn (m : Macro) (name : Tok) (args : Array (Array Tok)) (omitte
   let rec_ ← newExp m.name name (close? := some close)
   if close.exp == 0 then
     modify fun st =>
+      let st := { st with tr := noteEnd (st.cfg.track && st.argPrescan == 0) name close st.tr }
       if !st.inIf then st else
       let k := (name.pfile, name.pline, name.pcol)
       let e := (close.pline, close.pcol)
@@ -1838,6 +1891,19 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM ω (
   return some ps
 
 -- Directives.
+
+/-- `directive`, leaving the outermost invocation being read, and where it
+ends so far, as they are (`Track.ends`): a directive between the arguments
+of an invocation (`#if ON`) expands its own macros, which are no part of it
+(#634). Only there, or looking ahead for an invocation's `(`, is one being
+read: elsewhere the next invocation starts afresh (`startOuter`). -/
+partial def directiveKeepingEnds (ts : Array Tok) (skipping : Bool) : PPM ω Unit := do
+  let st ← get
+  if !st.cfg.track || (st.inArgs == 0 && st.lookahead == 0) then return ← directive ts skipping
+  let es := st.tr.ends
+  directive ts skipping
+  modify fun st =>
+    { st with tr.ends := { st.tr.ends with file := es.file, line := es.line, col := es.col, stop := es.stop } }
 
 /-- Process a directive line (`ts[0]` is `#`). `skipping`: the current group
 is skipped, so only conditional directives matter. -/

@@ -1378,7 +1378,9 @@ looked at beyond its directive name.
   one from a macro where the outermost invocation ends, with the macros'
   notes: at the macro name of an object-like macro, at the last closing
   `)` that the invocation reaches for a function-like one (`ID('ab')`, and
-  `F('ab')` with `#define F ID`), as GCC 14 reports it, #628),
+  `F('ab')` with `#define F ID`), as GCC 14 reports it, #628; outside
+  `#if` the lexer and the elaborator report such diagnostics there too,
+  docs/DIALECTS.md, *Escape sequences*, #634),
   integer constants with their suffixes (one too large for `intmax_t` is unsigned,
   with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
   short-circuit evaluation (division by zero is an error only in an

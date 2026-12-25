@@ -68,6 +68,19 @@ structure History where
   sources : HashMap String ByteArray := {}
   deriving Inhabited
 
+/-- The runs of `Provenance.ends` from their three numbers each
+(`Ends.runs`), for `size` output entries: each lasts until the next,
+or the last entry; one of line 0 is none. -/
+def endRuns (flat : Array Nat) (size : Nat) : Array (Nat × Nat × Nat × Nat) := Id.run do
+  let m := flat.size / 3
+  let mut out := Array.mkEmpty m
+  for i in [0:m] do
+    let first := flat[3 * i]!
+    let stop := if i + 1 < m then flat[3 * (i + 1)]! else size
+    if flat[3 * i + 1]! != 0 && first < stop then
+      out := out.push (first, stop - 1, flat[3 * i + 1]!, flat[3 * i + 2]!)
+  return out
+
 /-- What the frontend needs to know about the output tokens to give
 exact columns and expansion notes after the text is lexed again
 (`Frontend.lexPreprocessed`): for the `k`-th token of the text (pragma lines
@@ -102,6 +115,21 @@ structure Provenance where
   (`Writer.token`, #628), so this is empty unless a token's presumed line
   is earlier than the line written. -/
   lines : Array (Nat × Nat) := #[]
+  /-- The output tokens produced by a macro invocation whose outermost
+  invocation ends at a closing `)` spelled in the file where it is, in
+  runs of consecutive output tokens with the same place, in order: the
+  indices of the first and last output token of the run, and the presumed
+  line and column of that `)` (in the presumed file of the outermost
+  macro name): the
+  latest one, of an invocation in its chain, read when the token was
+  written (`Ends.stop`). GCC 14 reports a diagnostic about an escape in
+  a literal from such an invocation there, and about one in a string
+  literal followed by such a token, rather than at the macro name
+  (`Frontend.lexPreprocessed`, `Syntax.Token.litAt`, #634). A token from
+  an object-like macro whose replacement invokes no function-like macro
+  from the file has none (it is reported at the macro name, as GCC 14
+  does). -/
+  ends : Array (Nat × Nat × Nat × Nat) := #[]
   /-- The sources of bytes read: the main file's buffer first (index 0),
   then each file read through the host, once per path; each with its name
   and its bytes (none for the standard input). -/
@@ -463,7 +491,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
-             outs := st.trackOuts, sites := st.trackSites, lines := st.trackLines, sources := st.trackSources,
+             outs := st.trackOuts, sites := st.trackSites, lines := st.trackLines, ends := endRuns st.trackEnds st.trackOuts.size, sources := st.trackSources,
              direct := st.trackDirect, dirs := st.trackDirs, incls := st.trackIncls, embeds := st.trackEmbeds,
              records := st.exps, names := st.names, history }
     else none

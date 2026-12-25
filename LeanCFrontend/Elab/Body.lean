@@ -931,9 +931,9 @@ partial def elabRawNode (e : Syntax.Expr) : ElabM AExpr := do
     | .tooLarge => fail l.pos "const.too-large" "integer constant is too large for its type"
   | .float l lit => floatConstant l.pos lit
   | .char l lit =>
-    let (v, k) ← charConstant l.pos lit
+    let (v, k) ← charConstant (← litDiagPos l) lit
     return intConstE v k l.pos
-  | .string l lit => stringLiteral l.pos lit
+  | .string l lit => stringLiteral l.pos lit (← litDiagPos l)
   | .bool l b => return intConstE (if b then 1 else 0) .bool l.pos
   | .nullptr l =>
     if !(← isC23) then fail l.pos "expr.nullptr" "nullptr requires C23"
@@ -2637,8 +2637,8 @@ partial def builtinCall (pos : SrcPos) (n : String) (args : Array Syntax.Expr) :
     requireLongDouble pos (.float fk)
     if !floatSupported t fk then fail pos "unsupported.float-format" "unsupported floating format"
     match args[0]!.unparen with
-    | .string _ lit =>
-      let (units, _) ← stringUnits pos lit
+    | .string sl lit =>
+      let (units, _) ← stringUnits (← litDiagPos sl) lit
       if units.size != 1 then
         fail pos "unsupported.builtin" s!"{n} with a non-empty payload string is not supported"
       -- The payload string is kept, typed but not evaluated; `stringUnits`
@@ -3959,7 +3959,7 @@ partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Arr
   let some (l, lit) := e.initString? | return none
   let .array elem len := t.ty | return none
   let some ek := intKindOf? (← get) elem.ty | return none
-  let (units, sk) ← stringUnits l.pos lit
+  let (units, sk) ← stringUnits (← litDiagPos l) lit
   let isChar (k : IntKind) := k == .char || k == .schar || k == .uchar
   -- A wide literal needs an element type compatible with its own
   -- (`wchar_t`, `char16_t` or `char32_t`), not merely of the same size:
@@ -6157,7 +6157,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
   let pos := l.pos
   if quals.contains .goto || !labels.isEmpty then
     fail pos "unsupported.asm-goto" "asm goto is not supported"
-  let (template, bytes) ← asmTemplate pos tmpl
+  let (template, bytes) ← asmTemplate pos tmpl (← litDiagPos l)
   if !extended then
     return .asm { template, bytes, basic := true, volatile := true, loc := pos } #[] #[]
   let t ← target
@@ -6168,7 +6168,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
   for h : k in [0:outs.size] do
     let .mk ol name ctext e := outs[k]
     let opos := ol.pos
-    let text ← asmText opos "an asm constraint" ctext
+    let text ← asmText opos "an asm constraint" ctext (← litDiagPos ol)
     -- `N` is an immediate, which an output never is (`asmByteImm`).
     let written := text
     asmMachineCheck opos written
@@ -6210,7 +6210,7 @@ partial def asmStatement (a : Syntax.AsmStmt) : ElabM TypedSource.Stmt := do
     let .mk il name ctext e := ins[k]
     let ipos := il.pos
     let n := outs.size + k
-    let text ← asmText ipos "an asm constraint" ctext
+    let text ← asmText ipos "an asm constraint" ctext (← litDiagPos il)
     let written := text
     asmMachineCheck ipos written
     let text ← if text.toList.contains 'N' then asmByteImm ipos text (some (n, e)) else pure text

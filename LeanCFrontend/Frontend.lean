@@ -183,7 +183,7 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
   let some prov := prov? |
     let (toks, lexDiags) := Syntax.lex d name text
     return (toks, lexDiags, none)
-  let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs (sites := prov.sites)
+  let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs (sites := prov.sites) (ends := prov.ends)
   -- A diagnostic inside an output token (`LexDiag.pp`, not at its start)
   -- is at the token's column, which is exact (that of the outermost macro
   -- name for a token produced by macro replacement), where a place inside
@@ -213,6 +213,23 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
     (fix toks (·.pp) (fun _ => true) fun t line => { t with pos := { t.pos with line } },
      fix lexDiags (·.pp) (fun ld => prov.outs[ld.pp - 1]! / 16777216 == ld.start)
        fun ld line => { ld with pos := { ld.pos with line } })
+  -- A diagnostic about a literal (`LexDiag.lit`) at the start of an
+  -- output token produced by an invocation that ends at a `)` in the
+  -- file, at a character constant or the token after a string literal, is
+  -- there (`InternalCpp.Provenance.ends`), as GCC 14 reports it, as
+  -- `Syntax.lex` gives such tokens their place (`Token.litAt`, #634). Both
+  -- are in text order, as the runs are.
+  let lexDiags := if prov.ends.isEmpty then lexDiags else Id.run do
+    let ends := prov.ends
+    let mut ds := lexDiags
+    let mut j := 0
+    for i in [0:ds.size] do
+      let d := ds[i]!
+      if d.pp == 0 || !d.lit || prov.outs[d.pp - 1]! / 16777216 != d.start then continue
+      while j < ends.size && ends[j]!.2.1 + 1 < d.pp do j := j + 1
+      if let some (k0, _, line, col) := ends[j]? then
+        if k0 + 1 ≤ d.pp then ds := ds.set! i { d with pos := { d.pos with line, col } }
+    return ds
   let byPos := Thunk.mk fun _ => Id.run do
     let mut byPos : Std.HashMap (String × Nat) Nat := {}
     for t in toks do

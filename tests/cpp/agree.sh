@@ -95,12 +95,14 @@ VERSION_DEPENDENT=(
 # Differences by design in 5 only, elaborating with either preprocessor
 # from the command line: FILE|REASON. The external preprocessor's text has
 # less than the built-in one's tokens (docs/DIALECTS.md, docs/PREPROCESSING.md):
-# where each escape sequence is from, and that a diagnostic is about a
-# `#if` line. The two must differ (otherwise the entry is stale, and the run
+# where each escape sequence is from, where a macro invocation ends, and
+# that a diagnostic is about a `#if` line. The two must differ (otherwise the entry is stale, and the run
 # fails); in 1, which compares texts, the file is checked as any other.
 ELAB_BY_DESIGN=(
-  "tests/elab/fail/escape-from-system-macro-c17.c|an escape sequence is read where its literal is used, here in the main file, not in the system header whose macro has it, which only the built-in preprocessor's tokens tell (#628)"
-  "tests/elab/ok/escape-to-system-header.c|an escape sequence is read where its literal is used, here in a system header, not in the main file whose macro has it, which only the built-in preprocessor's tokens tell (#628)"
+  "tests/elab/ok/escape-to-system-header.c|an escape sequence in a character constant is read where the constant is used, here in a system header, not in the main file whose macro has it, which only the built-in preprocessor's tokens tell; from the text, as GCC 14 reads its own preprocessed output, it is the main file's (#628, #634)"
+  "tests/elab/fail/escape-macro-arg-multiline.c|an escape diagnostic in a macro's argument is at the closing ')' of the invocation, on a later line than the macro name, which only the built-in preprocessor's tokens tell (#634)"
+  "tests/elab/fail/escape-macro-arg-directive.c|an escape diagnostic in a chained call's argument is at its closing ')', after an #if between the arguments, on a later line than the macro name, which only the built-in preprocessor's tokens tell (#634)"
+  "tests/elab/fail/escape-macro-arg-line-back.c|an escape diagnostic in a chained call's argument is at its closing ')', after a #line between the arguments, on another presumed line than the macro name, which only the built-in preprocessor's tokens tell (#634)"
   "tests/elab/fail/if-char-from-macro.c|the built-in preprocessor's diagnostic about a #if character constant has the lexer's identifier (lex.bad-escape), the external one's is cpp.error (#628)"
 )
 # by_design DIR FILE: FILE is in ELAB_BY_DESIGN; sets bd_reason.

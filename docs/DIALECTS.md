@@ -58,20 +58,50 @@ escape, the GNU extension diagnostic among them, are where GCC 14 reports
 them (#625): in a character constant, at the constant; in a string
 literal, at the token after it and the string literals concatenated with
 it (also when the literal comes from a macro, or has a line splice in it).
+So are a character constant's other diagnostics (empty, multi-character,
+too long for its type) and `const.escape-out-of-range`, which the
+elaborator reports (#634: `char s[] = "\x123";` at the `;`, as in an
+`asm` template or operand). Where that place is a token produced by a
+function-like macro's invocation, it is, as in GCC 14, the closing `)`
+where the outermost invocation ends (`ID('\q')`, `FIRST("\q")` with
+`#define FIRST(x) x[0]`, and `F('\q')` with `#define F ID`: the latest
+`)` read from the file, of an invocation in its chain, when the token is
+written; its line too, for an invocation over several lines); for an
+object-like macro whose replacement invokes none, the macro name (#634).
+The diagnostic keeps the macros' notes. This needs the built-in
+preprocessor's provenance (`InternalCpp.Provenance.ends`); from the text
+alone, a token from a macro is where the text has it.
 
 In a system header, an unknown escape is its character, without a
 diagnostic, as in GCC 14 (#591); so is `\` followed by a character from
 0x80 (`"\é"` is `"é"`) in a literal without a prefix or with `u8` (#626).
 With another prefix GCC 14 rejects it there too, and so does the frontend.
-A literal from a macro is read, as GCC 14 reads it, with the rules of the
-place where the macro is used (the outermost macro name), not of the file
-the macro is defined in (#628): a system header's `"\e"` used in `-std=c17`
-code is an error, and the program's `"\q"` used in a system header is `q`.
-This needs the built-in preprocessor's provenance (the frontend's own run,
-`Syntax.parseTextFullWithProvenance`); without it, from the text alone
-(`--cpp=external`, `Syntax.parseTextFull`), a literal is read with the rules
-of the file the line markers give it, which for a macro's token is the file
-of its definition.
+Whether a literal is in a system header is, as GCC 14 decides it, whether
+the place where its diagnostics are reported (above) is in one: the
+character constant, or the token after a string literal and the literals
+concatenated with it (#634). With the built-in preprocessor's provenance
+(the frontend's own run, `Syntax.parseTextFullWithProvenance`), a token's
+place is its expansion site, where the outermost macro name is, not the
+file the macro is defined in (#628): a system header's `"\e"` used in
+`-std=c17` code is an error, and the program's `"\q"` used in a system
+header is `q`. A string literal at the end of a system header followed by
+the program's `;` is the program's, and the program's literal followed by
+a system header's first token is the header's (#634).
+
+From the text alone (`--cpp=external`, `Syntax.parseTextFull`), a token's
+place is the file and flag that the line markers give it, and the rule is
+the same: the frontend reads the text as GCC 14 reads its own preprocessed
+output (`gcc -fpreprocessed`, black-box, #634), which is not always as it
+reads the source. GCC 14 writes a token from a system header's macro with
+a line marker with flag 3, and a token of the program after it with
+another without, so a system header's string literal used in the program
+(followed by the program's `;`) is still the program's, as in the source.
+A character constant from a macro has the flag of the macro's definition:
+a system header's `'\e'` used in `-std=c17` code is accepted, and the
+program's `'\q'` used in a system header is an error, where GCC 14 reading
+the source does the opposite and GCC 14 reading its preprocessed output
+does the same (`tests/cpp/agree.sh`, `ELAB_BY_DESIGN`). The text has no
+more: the line markers do not say where a token was used.
 
 A universal character name above U+10FFFF (up to U+7FFFFFFF) in a literal,
 `"\U00110000"` or `"\u{110000}"`, is outside the UCS codespace: GCC 14

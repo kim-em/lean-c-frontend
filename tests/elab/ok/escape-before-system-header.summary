@@ -1,0 +1,4 @@
+object s: const char *, external linkage, definition, align 8
+  data: addr .str.s.0+0
+string .str.s.0: 2 units of char
+function main: int (void), external linkage, external definition
