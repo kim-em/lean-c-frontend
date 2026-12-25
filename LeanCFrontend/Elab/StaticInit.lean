@@ -961,9 +961,14 @@ address converted to an integer and back, as GCC folds it (`(int
 *)((unsigned long)&x + 4)`). At an offset from the address converted
 (`rt`), it is not an address constant (C11 6.6p9): kept in a pointer
 object, as GCC keeps it, but not known to a fold, as GCC refuses it
-there. -/
+there. A sum whose addresses cancel out, or that selects none
+(`(long)&x - (long)&x`, `(long)&x * 0`, `(int *)(long)0 ? (long)&x : 0`),
+is an integer, and converted to a pointer it is that integer-valued
+pointer, its bits modulo 2^(pointer width), as GCC folds it wherever it
+folds `(int *)5` (#629). -/
 def intToPtrStep (s : State) (bounds : Bool) (a : AddrSum) : Option PVal :=
   match a.terms with
+  | [] => some { val := .int (a.off % (2 ^ (8 * s.target.pointer.size) : Nat)), ub := a.ub, ovf := a.ovf }
   | [((sym, none), 1, _)] =>
     let o := a.signedOff s.target
     let r : Extent := (0, if bounds then objEnd s sym else none)
@@ -1792,7 +1797,8 @@ partial def intPtrMemoS (s : State) (memo : IntPtrMemo) (e : AExpr) : IntPtrMemo
   | .mk n _ _ _ _ =>
     match intPtrMemoN s memo n with
     | some r => r
-    | none => ((intPtrMemoN s memo e.node).map (·.1) |>.getD memo, false)
+    -- (A constructor `intPtrMemoN` does not walk: nothing to add.)
+    | none => (memo, false)
 
 /-- `intPtrMemoS` of an expression of the node `n`: `none` for a
 constructor `sameExprC` does not compare exactly. -/
@@ -1917,6 +1923,10 @@ where
         match a? with
         | some a =>
           match a.terms with
+          -- An integer (`intToPtrStep`): that integer constant converted
+          -- to a pointer, its conditions not kept, as for any arithmetic
+          -- operand of `intToPointer` (#629).
+          | [] => (re (.conv .intToPointer (a.lit x) c fa rp), pv)
           | [(key, 1, _)] =>
             match a.ptrExpr s key (a.signedOff s.target) e.loc e.span (index := int) with
             | some q =>

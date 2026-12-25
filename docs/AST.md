@@ -4762,7 +4762,10 @@ agree:
   0) - (&f ? (long)&s : 0) + (long)&y` keeps `&x` and `&f` around `&y`,
   although `&s` cancels out). An integer computed from addresses whose
   value is an integer is that integer (`intConst`), its conditions not
-  kept, by the rule. A kept condition on the
+  kept, by the rule; converted to a pointer, it is that integer-valued
+  pointer (`(int *)((long)&x - (long)&x)` and `(int *)((int *)(long)0 ?
+  (long)&x : 0)` are `intToPointer` of `intConst 0`, as GCC folds them,
+  #629). A kept condition on the
   address of a symbol that only a later declaration makes an undefined
   weak one (`extern int g; int *p = &g ? &x : 0; extern int g
   __attribute__((weak));`, whose address GCC took as not null where the
