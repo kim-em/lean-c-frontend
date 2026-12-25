@@ -358,6 +358,10 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except Diagnos
       match Profile.parseNames (value "--reject=") with
       | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })
       | .error e => bad "cli.bad-value" e
+    -- An option of these names with a value it does not take.
+    else if let some (pre, opt) := [("--emit=", "--emit"), ("--cpp=", "--cpp"),
+        ("--diagnostics=", "--diagnostics")].find? (fun (p, _) => a.startsWith p) then
+      bad "cli.bad-value" s!"invalid value '{value pre}' for '{opt}'"
     else if a.startsWith "-" && a != "-" then bad "cli.unknown-option" s!"unknown option '{a}'"
     else parseArgs rest { cfg with files := cfg.files.push a }
 
@@ -624,6 +628,20 @@ def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
   match ← timedPure cfg "link" fun _ => Link.link units with
   | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
   | .ok p =>
+    -- The JSON outputs are of a program that passes the checker (PLAN.md,
+    -- Outputs), which a linked one need not do though its units do: units
+    -- may declare one object or function with incompatible types (C11
+    -- 6.2.7p2), as common symbols of one name and different types, which
+    -- the ELF linker merges, or as a call between units that the run
+    -- reports as undefined. `--run` runs such a program; the JSON outputs
+    -- refuse it. (With `--erase-enums`, the erased program is checked
+    -- again, below.)
+    if (cfg.emit == .json || cfg.emit == .jsonRoundTrip) && !cfg.noCheck then
+      if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
+        printDiagnostics cfg #[Diagnostic.error "link.incompatible"
+          s!"the linked program is not well typed ({e.msg}): its units declare an entity with incompatible types (C11 6.2.7p2), which --run runs but the JSON outputs refuse"
+          (e.loc.map fun l => ⟨l, l⟩)]
+        return 1
     let some p ← eraseEnumsChecked cfg p | return 1
     match cfg.emit with
     | .json =>

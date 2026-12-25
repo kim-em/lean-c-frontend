@@ -1068,6 +1068,17 @@ expect json-roundtrip-linked 0 "" "json round trip ok: " -- --emit=json-roundtri
 expect json-roundtrip-linked-erase 0 "" "json round trip ok: " -- --emit=json-roundtrip --erase-enums ee_a.c ee_b.c
 expect json-roundtrip-erase 0 "" "json round trip ok: " -- --emit=json-roundtrip --erase-enums ee_b.c
 expect json-link-duplicate 1 "[link.error]" - -- --emit=json tu_a.c tu_b.c tu_dup.c
+# A linked program that is not well typed, as common symbols of one name
+# and different types make it (C11 6.2.7p2; the ELF linker merges them):
+# --run runs it, the JSON outputs refuse it (PLAN.md, Outputs: the decoded
+# program passes the checker), but with --no-check.
+printf 'int cs[2] __attribute__((common));\nint get(void);\nint main(void) { cs[1] = 4; return get(); }\n' > cs_a.c
+printf 'int cs[6] __attribute__((common));\nint get(void) { return cs[1] + 1; }\n' > cs_b.c
+expect run-linked-common-types 5 "" "observation 1: exit 5" -- --run cs_a.c cs_b.c
+expect json-linked-incompatible 1 "[link.incompatible]" - -- --emit=json cs_a.c cs_b.c
+expect json-roundtrip-linked-incompatible 1 "[link.incompatible]" - -- --emit=json-roundtrip cs_a.c cs_b.c
+expect json-roundtrip-linked-erase-incompatible 1 "[link.incompatible]" - -- --emit=json-roundtrip --erase-enums cs_a.c cs_b.c
+expect json-linked-incompatible-no-check 0 "" "json round trip ok: " -- --no-check --emit=json-roundtrip cs_a.c cs_b.c
 # The output may not be any of the inputs (by name, symbolic or hard link).
 cp tu_a.c tu_out.c; cp tu_a.c tu_out.orig; ln -s tu_out.c tu_out-sym.c; ln tu_out.c tu_out-hard.c
 for o in tu_out.c tu_out-sym.c tu_out-hard.c; do
@@ -1903,6 +1914,9 @@ jexpect bad-size cli.bad-value --diagnostics=json --max-preprocessed-size=lots e
 jexpect bad-number cli.bad-value --diagnostics=json --run --fuel x empty.c
 jexpect bad-class cli.bad-value --diagnostics=json --reject=vla,bogus empty.c
 jexpect bad-calibrate cli.bad-value --diagnostics=json --calibrate=x
+jexpect bad-emit cli.bad-value --diagnostics=json --emit=bogus empty.c
+jexpect bad-cpp cli.bad-value --diagnostics=json --cpp=bogus empty.c
+jexpect bad-diagnostics cli.bad-value --diagnostics=json --diagnostics=bogus empty.c
 jexpect long-double-target cli.conflict --diagnostics=json --target=aarch64-linux -mlong-double-64 empty.c
 jexpect erase-enums-emit-c cli.conflict --diagnostics=json --emit=c --erase-enums empty.c
 jexpect decode-json-c cli.conflict --diagnostics=json --decode-json --emit=c decl.json

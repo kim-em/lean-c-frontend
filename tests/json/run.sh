@@ -153,8 +153,17 @@ done
 if ! bash "$ROOT/tests/staged/run.sh" --list > "$WORK/list" 2> "$WORK/err"; then
   bad "tests/staged/run.sh --list failed:"; head -5 "$WORK/list" "$WORK/err"
 fi
-LEANINC=$(cd "$ROOT" && lean --print-prefix 2> /dev/null) && LEANINC=$LEANINC/include || LEANINC=
+# (As the oracle runs them: without the include-path variables, which no
+# suite's configuration has; the Lean headers $STAGED_LEAN_INCLUDE, or the
+# toolchain's; the binary by its absolute path, as the runs change
+# directory.)
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH
+LEANINC=${STAGED_LEAN_INCLUDE:-}
+if [ -z "$LEANINC" ]; then
+  LEANINC=$(cd "$ROOT" && lean --print-prefix 2> /dev/null) && LEANINC=$LEANINC/include || LEANINC=
+fi
 [ -f "$LEANINC/lean/lean.h" ] || LEANINC=
+case $BIN in */*) BIN=$(realpath -m "$BIN") ;; esac
 AARCH64_CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
 export ROOT BIN LEANINC AARCH64_CC
 # rt_entry LINE: `ok KEY`, `rejected KEY` or `FAIL KEY: ...`.
@@ -199,38 +208,47 @@ fi
 # The programs of several translation units, linked as their suites link
 # them (tests/emitc/multi, tests/interp/multi, also with --erase-enums but
 # for those whose run is undefined, `expect-ub`, as tests/interp/run.sh,
-# and the integration fixtures, each for the targets its `targets` file
-# lists): the round trip, the encoding (validated with the others, below),
-# and --decode-json reproducing it. (With --no-check: a linked program need
-# not pass the checker, which the units do, and --run does not run on it:
-# common symbols of one name may have different types in different units,
-# merged as the ELF linker merges them, tests/emitc/multi/common, and a
-# call between units may be undefined, which the interpreter reports,
-# tests/interp/multi/ub_*.)
-nl=0
+# and the integration fixtures), for each target (the second with the
+# cross compiler) that the program's `targets` file lists, if it has one:
+# the round trip, the encoding (validated with the others, below), and
+# --decode-json reproducing it. A linked program that is not well typed
+# (`link.incompatible`: common symbols of one name and different types,
+# tests/emitc/multi/common, or a call between units that the run reports
+# as undefined, tests/interp/multi/ub_*) has no JSON output, and is counted
+# as rejected.
+targets=(x86_64-linux)
+command -v "$AARCH64_CC" > /dev/null 2>&1 && targets+=(aarch64-linux)
+nl=0; nlrej=0
 for d in "$ROOT"/tests/emitc/multi/*/ "$ROOT"/tests/interp/multi/*/ "$ROOT"/tests/integration/fixture*/; do
   modes=(plain)
   case $d in */interp/multi/*) [ -e "$d/expect-ub" ] || modes=(plain erase) ;; esac
-  [ ! -f "$d/targets" ] || grep -qx x86_64-linux "$d/targets" || continue
   units=("$d"*.c)
-  for mode in "${modes[@]}"; do
-    flags=(-w); [ $mode = erase ] && flags+=(--erase-enums)
-    name="linked-$(basename "$(dirname "$d")")-$(basename "$d")-$mode"
-    nl=$((nl+1))
-    if ! out=$("$BIN" "${flags[@]}" --emit=json-roundtrip "${units[@]}" 2>&1); then
-      bad "$name: json round trip:"; echo "$out" | head -5; continue
-    fi
-    j="$WORK/$name.json"
-    "$BIN" "${flags[@]}" --emit=json -o "$j" "${units[@]}" || { bad "$name: --emit=json"; continue; }
-    jsons+=("$j")
-    if ! "$BIN" --decode-json --no-check --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
-        || ! cmp -s "$j" "$WORK/re.json"; then
-      bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
-    fi
-    ok
+  for tgt in "${targets[@]}"; do
+    [ ! -f "$d/targets" ] || grep -qx "$tgt" "$d/targets" || continue
+    tflags=(); [ "$tgt" = aarch64-linux ] && tflags=(--target=aarch64-linux --cc="$AARCH64_CC")
+    for mode in "${modes[@]}"; do
+      flags=("${tflags[@]}" -w); [ $mode = erase ] && flags+=(--erase-enums)
+      name="linked-$tgt-$(basename "$(dirname "$d")")-$(basename "$d")-$mode"
+      nl=$((nl+1))
+      out=$("$BIN" "${flags[@]}" --emit=json-roundtrip "${units[@]}" 2>&1); st=$?
+      if [ $st = 1 ] && printf '%s\n' "$out" | grep -qF '[link.incompatible]' &&
+         ! printf '%s\n' "$out" | grep -qE 'internal\.[a-z]'; then
+        nlrej=$((nlrej+1)); continue
+      elif [ $st != 0 ]; then
+        bad "$name: json round trip:"; echo "$out" | head -5; continue
+      fi
+      j="$WORK/$name.json"
+      "$BIN" "${flags[@]}" --emit=json -o "$j" "${units[@]}" || { bad "$name: --emit=json"; continue; }
+      jsons+=("$j")
+      if ! "$BIN" --decode-json --emit=json -o "$WORK/re.json" "$j" > /dev/null 2> "$WORK/err" \
+          || ! cmp -s "$j" "$WORK/re.json"; then
+        bad "$name: --decode-json --emit=json does not reproduce the encoding"; head -3 "$WORK/err"; continue
+      fi
+      ok
+    done
   done
 done
-echo "ok $nl linked programs of several translation units checked"
+echo "ok $nl linked programs of several translation units: $((nl-nlrej)) round-trip, $nlrej rejected (not well typed)"
 if $SCHEMA "$ROOT/docs/ast.schema.json" "${jsons[@]}"; then
   echo "ok ${#jsons[@]} encodings validate against the schema"; ok
 else fail=1; fi
