@@ -380,9 +380,15 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   Follow-ups that do not block it (decision 97a): #553's remainder
   (elaborate-phase allocation), #599 (wide definitions in the checker and
   prototyped definitions), #613 (the type cache's and static-initialiser
-  keys' leftovers), the cost of #526's names (#622), #618's remaining
-  per-model baselines and #620 (the interpreter's linker on typedef
-  chains of function types).
+  keys' leftovers), the cost of #526's names (#622) and #618's remaining
+  per-model baselines. #620 is fixed: the interpreter's linker compares
+  the units' types (`Link.crossCompat`, `Link.enumPairs`) and renumbers
+  them (`Link.mapQT`, from each unit's declared types, `Remap.warm`)
+  once per node of a function type, through memos keyed by the nodes'
+  addresses, so the linked program shares its types' nodes as its units
+  do (two units with a chain of 18 typedefs of function types took 1.5 s
+  to link, and about 0.1 ms now; the `linked-chains` shape of
+  `tests/perf/scaling.py`, 256000 deep, takes 3 s).
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
