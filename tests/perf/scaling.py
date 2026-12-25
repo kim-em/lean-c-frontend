@@ -1155,7 +1155,7 @@ def gen_linked_struct_chains(n):
     unit's. The pairs that the chain reaches below each level make a tree
     whose subtrees are the memo's, shared, which the check visits once
     each: on 0af23db2 each memoised level kept its own set of them,
-    quadratic in time and memory (8000 deep: 2.1 s and 1.7 GB to link),
+    quadratic in time and memory (8000 deep: 2.7 s and 1.7 GB to link),
     and the memo of the pairs already settled copied its set at each
     comparison, quadratic in the structures (issue #636)."""
     chain = ["struct Top;", "struct S0 { int v; };", "typedef struct S0 *(*T0)(void);"]
@@ -1603,10 +1603,10 @@ SHAPES = [
     # "default"; the CI runners' come from the next perf-baselines dispatch.
     ("linked-chains", gen_linked_chains, [32000, 64000, 128000, 256000]),
     # linked-struct-chains (LINKED) from 8000, where the link takes 40 ms or
-    # more on an AMD EPYC 9R14 host: 100, 309, 711 and 1598 ms from 8000 to
-    # 64000 there (3.1, 2.3 and 2.25 per doubling, the step of the caches
-    # until 16000, as for the units' elaboration), 8.4 s per run at 64000,
-    # 660 MB. On 0af23db2: 2650, 11725 and 57565 ms from 8000 to 32000,
+    # more on an AMD EPYC 9R14 host: 85, 281, 767 and 1542 ms from 8000 to
+    # 64000 there (3.3, 2.7 and 2.0 per doubling, the step of the caches
+    # until 32000, as for linked-chains), 8.1 s per run and 650 MB at
+    # 64000. On 0af23db2: 2650, 11725 and 57565 ms from 8000 to 32000, and
     # 1.7, 6.8 and 25 GB (issue #636). Only the 9R14's baseline is recorded,
     # in "default"; the CI runners' come from the next perf-baselines
     # dispatch.

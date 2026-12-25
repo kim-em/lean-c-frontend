@@ -712,6 +712,14 @@ def PairTree.toSet : PairTree → CompPairs
   | .node a b => unionPairs a.toSet b.toSet
   | .shared t => t.toSet
 
+/-- `t`, marked `shared` unless it is empty (`crossT`). -/
+def PairTree.share : PairTree → PairTree
+  | .nil => .nil
+  | t => .shared t
+
+theorem PairTree.toSet_share (t : PairTree) : t.share.toSet = t.toSet := by
+  cases t <;> rfl
+
 /-- `andPairs` of trees: a node of both, or `a` where `b` is empty. -/
 def andTrees : Option PairTree → Option PairTree → Option PairTree
   | some a, some .nil => some a
@@ -743,14 +751,14 @@ theorem crossCompT_toSet (x : CrossCtx) (i j : Nat) :
 mutual
 /-- `crossC` with trees (`crossT_toSet`), which `crossCM` decides: a pair
 of function types that it records in its memo, those with components of
-their own (`FunType.isFlatParts`), is a `shared` tree. -/
+their own (`FunType.isFlatParts`), is a `shared` tree (`PairTree.share`). -/
 def crossT (x : CrossCtx) : CType → CType → Option PairTree
   | .pointer (.mk t q _), .pointer (.mk t' q' _) => if q.cvr == q'.cvr then crossT x t t' else none
   | .array (.mk t q _) n, .array (.mk t' q' _) n' =>
     if q.cvr != q'.cvr then none
     else if n != n' && (x.strict || n.isFixedLen && n'.isFixedLen) then none
     else crossT x t t'
-  | .function f, .function g => if f.isFlatParts then crossFT x f g else (crossFT x f g).map .shared
+  | .function f, .function g => if f.isFlatParts then crossFT x f g else (crossFT x f g).map .share
   | .composite i, .composite j => crossCompT x i j
   | .enum i, .enum j => if crossEnum x i j then some .nil else none
   | .enum e, .int k => if !x.strict && (x.pu.enums[e]?.map (·.compatible)) == some k then some .nil else none
@@ -794,7 +802,9 @@ theorem crossT_toSet (x : CrossCtx) (a b : CType) :
     simp only [crossC]
     split
     · exact crossFT_toSet x f g
-    · rw [Option.map_map]; exact crossFT_toSet x f g
+    · rw [Option.map_map, show PairTree.toSet ∘ PairTree.share = PairTree.toSet from
+        funext PairTree.toSet_share]
+      exact crossFT_toSet x f g
   next i j => simp only [crossC]; exact crossCompT_toSet x i j
   next => simp only [crossC]; split <;> rfl
   next => simp only [crossC]; split <;> rfl
@@ -876,7 +886,7 @@ partial def crossCM (x : CrossCtx) (S : Squash (CrossMemo x)) (a b : CType) :
     else
       let r := PairMemo.through S a b fun S =>
         let r := crossFM x S f g
-        ⟨(r.1.1, r.1.2.map .shared), by rw [r.2, ha, hb]; simp [crossT, h]⟩
+        ⟨(r.1.1, r.1.2.map .share), by rw [r.2, ha, hb]; simp [crossT, h]⟩
       ⟨r.1, by rw [r.2, ha, hb]⟩
   | .atomic a' _ _, .atomic b' _ _ =>
     let r := crossCM x S a' b'
