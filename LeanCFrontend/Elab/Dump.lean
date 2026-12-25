@@ -778,8 +778,12 @@ parameter types. -/
 def fuelL (s : State) : QualType → Nat → Bool → Nat
   | _, 0, _ => 0
   | .mk (.pointer p) _ none, n + 1, k => fuelL s p n k
-  | q@(.mk (.pointer _) _ (some _)), n + 1, k =>
-    if k && (showQualType.shownName s q).isSome then n else 0
+  | q@(.mk (.pointer p) _ (some nm)), n + 1, k =>
+    -- (`shownName`, without its lookup of the typedef in scope when there
+    -- is none, as in the summary's state.)
+    if !k then 0
+    else if s.ordinary.isEmpty then (if adjustedHas s.adjustedNames nm p.ty then 0 else n)
+    else if (showQualType.shownName s q).isSome then n else 0
   | .mk _ _ (some _), n + 1, _ => n
   | .mk (.array p _) _ none, n + 1, k => fuelL s p n k
   | .mk (.atomic b _ _) _ none, n + 1, k => fuelLC s b n k
@@ -853,11 +857,12 @@ take no more than `showQualType` does: #616, a pair of the text and the
 names returned for each type, and a count of its nodes before it was
 printed, took 17M more instructions for the 128000 members of
 `shared-types`.) `summary` makes what comes before a type on its line
-before it prints the type, and appends the line to its output after,
-as before the names: a line made after its type was printed took 14%
-more time for the 160000 pointer objects of `pointer-cond-inits`, and
-one appended in parts 7% more for `callback-globals`, in as many
-instructions. -/
+before it prints the type, then the rest of the line onto it, and
+appends the line to its output after, as before the names: a line made
+after its type was printed took 14% more time for the 160000 pointer
+objects of `pointer-cond-inits`, one appended in parts 7% more for
+`callback-globals`, and one made of a separate tail 7% more for the
+128000 members of `shared-types`, in as many instructions. -/
 syntax "sumtype " ident " ← " term:max term:max ident : doElem
 
 macro_rules
@@ -909,16 +914,16 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       sumtype t ← s m.type names
       match m.bitField with
       | some b =>
-        out := out ++ (pre ++ t ++ s!" : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n")
-      | none => out := out ++ (pre ++ t ++ s!" at byte {m.offset}\n")
+        out := out ++ s!"{pre}{t} : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n"
+      | none => out := out ++ s!"{pre}{t} at byte {m.offset}\n"
   for h : i in [0:p.enums.size] do
     let e := p.enums[i]
     out := out ++ s!"enum #{i} {e.tag.getD "<anonymous>"}: " ++
       (if e.complete then s!"compatible type {intKindSpelling e.compatible}" else "incomplete") ++
       (if e.fixedUnderlying then " (fixed)" else "") ++ "\n"
     for (n, v) in e.enumerators do out := out ++ s!"  {n} = {v}\n"
-  let objectTail (g : GlobalVar) : String :=
-    s!", {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
+  let objectLine (head : String) (g : GlobalVar) : String :=
+    s!"{head}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
       (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
       (if g.readOnly then ", read-only" else "") ++
       (if g.threadLocal then ", thread-local" else "") ++
@@ -935,7 +940,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     let pre := s!"object {g.name}: "
     let mut t := ""
     sumtype t ← s g.type names
-    out := out ++ (pre ++ t ++ objectTail g)
+    out := out ++ objectLine (pre ++ t) g
     if let some gi := g.init then
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
         | .zeros n => s!" zeros {n}"
@@ -954,8 +959,8 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     out := out ++ (pre ++ t ++ (if st.func then " (__func__)" else "") ++ "\n")
   let functionType (f : FunctionDecl) : QualType :=
     .mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none
-  let functionTail (f : FunctionDecl) : String :=
-    s!", {linkageName f.linkage} linkage, {funDefName f.definition}" ++
+  let functionLine (head : String) (f : FunctionDecl) : String :=
+    s!"{head}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
       (match f.align with | some a => s!", align {a}" | none => "") ++
@@ -966,7 +971,7 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     let q := functionType f
     let mut t := ""
     sumtype t ← s q names
-    out := out ++ (pre ++ t ++ functionTail f)
+    out := out ++ functionLine (pre ++ t) f
     if let some b := f.body then
       let all := stmtAtomics #[] b.body
       let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
@@ -1004,13 +1009,13 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
     let pre := s!"shared object {g.name}: "
     let mut t := ""
     sumtype t ← s g.type names
-    out := out ++ (pre ++ t ++ objectTail g)
+    out := out ++ objectLine (pre ++ t) g
   for f in p.sharedFunctions do
     let pre := s!"shared function {f.name}: "
     let q := functionType f
     let mut t := ""
     sumtype t ← s q names
-    out := out ++ (pre ++ t ++ functionTail f)
+    out := out ++ functionLine (pre ++ t) f
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
   return out ++ Id.run ((summaryTypeDefs s).run' names)

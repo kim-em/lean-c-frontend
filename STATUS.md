@@ -539,11 +539,13 @@ Not yet complete, and what remains for each:
     return type is counted before the parameters (1000 functions of a
     typedef of 300 parameters returning a chain of 512 pointers: 4.5 s,
     0.12). A line is made around its type as before the names, its
-    beginning before the type is printed and the whole appended to the
-    output after: one made after its type was printed took 14% more time
-    for the 160000 pointer objects of `pointer-cond-inits` (148 ms, 130
-    before the names), and one appended in parts 7% more for the 256000
-    function pointers of `callback-globals`, in as many instructions.
+    beginning before the type is printed, the rest onto it after, and the
+    whole appended to the output: one made after its type was printed
+    took 14% more time for the 160000 pointer objects of
+    `pointer-cond-inits` (148 ms, 130 before the names), one appended in
+    parts 7% more for the 256000 function pointers of `callback-globals`,
+    and one of a separate tail 7% more for the 128000 members of
+    `shared-types`, in as many instructions.
     The summary is unchanged. What
     remains is the cost of the names themselves: `composite-chains`
     names 15490 levels of its pointer chains (11 ms at 8000, 1.2 before
