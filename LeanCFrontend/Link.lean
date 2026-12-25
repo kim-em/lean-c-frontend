@@ -174,6 +174,23 @@ theorem TypeRemap.ft_mk (r : TypeRemap) (ret : QualType) (ps : List QualType) (v
   | nil => rfl
   | cons q ps ih => simp
 
+/-- The most parameters of a function type that the link's comparisons
+(`crossCM`, `enumPairsCM`) follow directly, without their memo, when its
+components are flat (`FunType.isFlatParts`). -/
+def linkDirectParams : Nat := 16
+
+/-- Whether the link's comparisons follow a function type directly: its
+components are flat (`FunType.isFlatParts`) and it has at most
+`linkDirectParams` parameters, which is checked first, in constant time.
+Comparing such a type costs less than looking it up in a memo; a flat
+prototype of more parameters goes through the memo, as one whose
+components are not flat does, so that a type that many members or
+parameters share takes time linear in its uses and parameters, not in
+their product (issue #639). -/
+@[inline] def linkDirect (f : FunType) : Bool :=
+  match f with
+  | .mk _ ps _ _ => (ps.drop linkDirectParams).isEmpty && f.isFlatParts
+
 /-! ### Renumbering shared types
 
 The elaborator shares the components of types, so a type can be
@@ -246,9 +263,15 @@ instance {α : Type} (r : TypeRemap) (x : α) : Subsingleton (RemapRes r x) :=
 instance {α : Type} (r : TypeRemap) (x : α) : Inhabited (RemapRes r x) := ⟨⟨(default, x), rfl⟩⟩
 
 mutual
-/-- `r.ct t`, through the memo `S` at function types with components of
-their own (`FunType.isFlatParts`), the nodes reached along several paths.
-(Each a `partial def` whose result carries its proof.) -/
+/-- `r.ct t`, through the memo `S` at every function type, the nodes
+reached along several paths: so that the renumbered types share their
+function types as the unit's do, even those that the link's comparisons
+follow directly (`linkDirect`), which `linkedPairError?` (through
+`pruneLinkedCompatible`) compares through its memo, by address: a copy of
+a function type without a prototype at each member, against a wide
+prototype, was checked against each of its parameters at each member
+(the Codex review of #639). (Each a `partial def` whose result carries
+its proof.) -/
 partial def TypeRemap.ctM (r : TypeRemap) (S : Squash (RemapMemo r)) (t : CType) : RemapRes r (r.ct t) :=
   match ht : t with
   | .pointer q =>
@@ -258,19 +281,17 @@ partial def TypeRemap.ctM (r : TypeRemap) (S : Squash (RemapMemo r)) (t : CType)
     let x := r.qtM S e
     ⟨(x.1.1, .array x.1.2 n), by rw [x.2]; simp only [TypeRemap.ct]⟩
   | .function f =>
-    if f.isFlatParts then ⟨(S, r.ct (.function f)), rfl⟩
-    else
-      withPtrAddr t (fun u =>
-        let k := PairMemo.key u
-        Squash.lift S fun M =>
-          match M.get k t with
-          | some x => ⟨(S, x.1), by rw [x.2, ht]⟩
-          | none =>
-            let y := r.ftM S f
-            have hv : CType.function y.1.2 = r.ct t := by rw [ht, y.2]; simp only [TypeRemap.ct]
-            ⟨(Squash.lift y.1.1 fun M' => Squash.mk (M'.set k t _ hv), .function y.1.2), by
-              show CType.function y.1.2 = _; rw [hv, ht]⟩)
-        (fun _ _ => Subsingleton.elim _ _)
+    withPtrAddr t (fun u =>
+      let k := PairMemo.key u
+      Squash.lift S fun M =>
+        match M.get k t with
+        | some x => ⟨(S, x.1), by rw [x.2, ht]⟩
+        | none =>
+          let y := r.ftM S f
+          have hv : CType.function y.1.2 = r.ct t := by rw [ht, y.2]; simp only [TypeRemap.ct]
+          ⟨(Squash.lift y.1.1 fun M' => Squash.mk (M'.set k t _ hv), .function y.1.2), by
+            show CType.function y.1.2 = _; rw [hv, ht]⟩)
+      (fun _ _ => Subsingleton.elim _ _)
   | .atomic b sz al =>
     let x := r.ctM S b
     ⟨(x.1.1, r.atomicOf x.1.2 sz al), by rw [x.2]; simp only [TypeRemap.ct]⟩
@@ -750,15 +771,18 @@ theorem crossCompT_toSet (x : CrossCtx) (i j : Nat) :
 
 mutual
 /-- `crossC` with trees (`crossT_toSet`), which `crossCM` decides: a pair
-of function types that it records in its memo, those with components of
-their own (`FunType.isFlatParts`), is a `shared` tree (`PairTree.share`). -/
+of function types that it records in its memo, those it does not follow
+directly (`linkDirect`, of both: a function type without a prototype
+against a wide prototype is checked against each of its parameters,
+`crossFHead`), is a `shared` tree (`PairTree.share`). -/
 def crossT (x : CrossCtx) : CType → CType → Option PairTree
   | .pointer (.mk t q _), .pointer (.mk t' q' _) => if q.cvr == q'.cvr then crossT x t t' else none
   | .array (.mk t q _) n, .array (.mk t' q' _) n' =>
     if q.cvr != q'.cvr then none
     else if n != n' && (x.strict || n.isFixedLen && n'.isFixedLen) then none
     else crossT x t t'
-  | .function f, .function g => if f.isFlatParts then crossFT x f g else (crossFT x f g).map .share
+  | .function f, .function g =>
+    if linkDirect f && linkDirect g then crossFT x f g else (crossFT x f g).map .share
   | .composite i, .composite j => crossCompT x i j
   | .enum i, .enum j => if crossEnum x i j then some .nil else none
   | .enum e, .int k => if !x.strict && (x.pu.enums[e]?.map (·.compatible)) == some k then some .nil else none
@@ -857,10 +881,11 @@ addresses (`PairMemo`). -/
 abbrev CrossMemo (x : CrossCtx) := PairMemo (crossT x)
 
 mutual
-/-- `crossT`, through the memo of pairs of function types with components
-of their own (`FunType.isFlatParts`), so that a pair of nodes met along
+/-- `crossT`, through the memo of pairs of function types other than those
+it follows directly (`linkDirect`), so that a pair of nodes met along
 several paths (typedefs of function types each taking and returning the one
-before, issue #620) is compared once, and its tree is the memo's, shared.
+before, issue #620; a wide prototype that many members share, issue #639)
+is compared once, and its tree is the memo's, shared.
 There is no pointer-equality shortcut: the types are of two units, whose
 numbers differ. (Each a `partial def` whose result carries its proof.) -/
 partial def crossCM (x : CrossCtx) (S : Squash (CrossMemo x)) (a b : CType) :
@@ -882,7 +907,7 @@ partial def crossCM (x : CrossCtx) (S : Squash (CrossMemo x)) (a b : CType) :
         simp only [Bool.or_eq_true, not_or] at h
         rw [r.2]; simp [crossT, h.1, h.2]⟩
   | .function f, .function g =>
-    if h : f.isFlatParts then ⟨(S, crossFT x f g), by simp [crossT, h]⟩
+    if h : (linkDirect f && linkDirect g) = true then ⟨(S, crossFT x f g), by simp [crossT, h]⟩
     else
       let r := PairMemo.through S a b fun S =>
         let r := crossFM x S f g
@@ -1146,9 +1171,9 @@ again, and the pairs of types of the members, through one memo of pairs of
 function types (`crossCM`), each once; the pairs they reach, trees whose
 subtrees the memo shares, are added to the worklist through one memo of
 the shared nodes added (`PairTree.addM`), each once, so that the check
-takes time and memory linear in the nodes of the types compared, but for a
-function type without components of its own (`FunType.isFlatParts`, which
-the memo does not record), compared again at each use (issue #636). -/
+takes time and memory linear in the nodes of the types compared (issues
+#636 and #639; a function type that the memo does not record,
+`linkDirect`, is compared again at each use, in constant time). -/
 def crossCompat (strict : Bool) (pu pv : Program) (known knownFailed : CompPairs) (i j : Nat) :
     Bool × CompPairs := Id.run do
   let x : CrossCtx := { strict, pu, pv, known, failed := knownFailed }
@@ -1302,9 +1327,9 @@ termination_by structural l => l
 end
 
 mutual
-/-- `enumPairsC`, through a memo of pairs of function types with
-components of their own (`FunType.isFlatParts`), so that a pair of nodes
-met along several paths is walked once (issue #620). -/
+/-- `enumPairsC`, through a memo of pairs of function types other than
+those it follows directly (`linkDirect`), so that a pair of nodes met
+along several paths is walked once (issues #620 and #639). -/
 partial def enumPairsCM (S : Squash (PairMemo enumPairsC)) (a b : CType) :
     PairRes enumPairsC (enumPairsC a b) :=
   match ha : a, hb : b with
@@ -1318,7 +1343,7 @@ partial def enumPairsCM (S : Squash (PairMemo enumPairsC)) (a b : CType) :
     let r := enumPairsCM S a' b'
     ⟨r.1, by rw [r.2]; simp [enumPairsC]⟩
   | .function f, .function g =>
-    if f.isFlatParts then ⟨(S, enumPairsF f g), by simp [enumPairsC]⟩
+    if linkDirect f then ⟨(S, enumPairsF f g), by simp [enumPairsC]⟩
     else
       let r := PairMemo.through S a b fun S =>
         let r := enumPairsFM S f g
