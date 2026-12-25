@@ -43,6 +43,10 @@ structure IfCfg where
   target : Target
   /-- Width of `intmax_t`. -/
   width : Nat := 64
+  /-- The directive is in a system header: its operand is read with a
+  system header's rules, whatever file its tokens were spelled in (a
+  macro's), as GCC 14 reads it (#626). -/
+  sys : Bool := false
 
 /-- The state of the evaluator: the tokens, the position, and the warnings
 (token index, identifier, message). -/
@@ -103,6 +107,11 @@ def number (t : Tok) : IfM IfVal := do
   | .error (id, msg) => fail msg id
   | .ok (.float _) => fail s!"floating constant in preprocessor expression" "cpp.if-number"
   | .ok (.int lit) =>
+    -- A binary constant before C23 is a GNU extension: an error in the ISO
+    -- dialects outside system headers, as in the lexer (`Token.gnuOnly`)
+    -- and as GCC 14's -pedantic-errors (#603).
+    if lit.base == .binary && !cfg.dialect.gnu && cfg.dialect.std != .c23 && !cfg.sys then
+      fail s!"binary constant '{t.text}' requires C23, a GNU dialect or '__extension__'" "lex.binary-constant"
     if lit.value ≥ (modulus cfg).toNat then
       fail s!"integer constant '{t.text}' is too large for its type" "cpp.if-number"
     if lit.unsigned then return ⟨lit.value, true⟩
@@ -115,8 +124,15 @@ def number (t : Tok) : IfM IfVal := do
 
 /-- The value of a character constant, as the elaborator computes it. -/
 def charConst (t : Tok) : IfM IfVal := do
-  let (ts, ds) := Syntax.lex cfg.dialect "" t.text
+  -- In a directive in a system header, lexed with a system header's rules
+  -- (an unknown escape is its character, #626).
+  let (ts, ds) := Syntax.lex cfg.dialect "" t.text (sysHeader := cfg.sys)
   if let some d := ds[0]? then fail d.message d.id
+  -- A GNU escape (`'\e'`, `'\x{41}'`) in an ISO dialect, outside system
+  -- headers: an error, as in a literal outside `#if` (`Token.gnuOnly`) and
+  -- as GCC 14's -pedantic-errors (#626, #603).
+  if let some (id, msg) := ts[0]?.bind (·.gnuOnly) then
+    if !cfg.sys then fail msg id
   match ts[0]?.map (·.kind) with
   | some (Syntax.TokKind.char lit) =>
     let tg := cfg.target

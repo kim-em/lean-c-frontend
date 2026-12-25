@@ -27,6 +27,13 @@ a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
 `-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
 
+The rule applies in the built-in preprocessor's directives too (#626,
+#603): a binary constant before C23 and a GNU escape in a character
+constant in an `#if` operand, and a GNU escape in a `#line` file name,
+are errors in the ISO dialects outside system headers. `--cpp=external`
+runs the host without `-pedantic-errors`, so it accepts them
+(docs/PREPROCESSING.md, *Differences from GCC*).
+
 ## Escape sequences
 
 GCC 14's escape sequences beyond C11 6.4.4.4 are accepted in string
@@ -47,8 +54,15 @@ refused (`unsupported.named-escape`: it needs the names of Unicode). In an
 identifier or pp-number, GCC 14 reads a delimited or named universal
 character name only in the GNU dialects (`a\u{e9}` is `aé`), and so does
 the frontend (docs/PREPROCESSING.md, *Tokens*). The diagnostics about an
-escape are at the escape itself (GCC 14 reports those in a string literal
-at the token after it); the GNU extension diagnostic is at the literal.
+escape, the GNU extension diagnostic among them, are where GCC 14 reports
+them (#625): in a character constant, at the constant; in a string
+literal, at the token after it and the string literals concatenated with
+it (also when the literal comes from a macro, or has a line splice in it).
+
+In a system header, an unknown escape is its character, without a
+diagnostic, as in GCC 14 (#591); so is `\` followed by a character from
+0x80 (`"\é"` is `"é"`) in a literal without a prefix or with `u8` (#626).
+With another prefix GCC 14 rejects it there too, and so does the frontend.
 
 ## Pointers to character types of different signedness
 

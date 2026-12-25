@@ -1273,10 +1273,17 @@ apply across them), and then the main file.
   GCC 14 reads `\u{` and `\N{` there as a `\` and an identifier, and so
   does the preprocessor. A universal character name that is not valid in
   an identifier (`\u0041`, `\u{41}`) is an error (`lex.bad-ucn`), as in
-  GCC 14, before it can name a macro. Both are errors wherever the
-  identifier is lexed: a line that is not skipped (also an unused macro
-  definition), a directive in a skipped group, `_Pragma`'s operand and a
-  `-D` option (#600). pp-numbers follow 6.4.8, with C23 digit separators
+  GCC 14, before it can name a macro, and so is one in a pp-number
+  (`1\u0041`, 6.4.3p2; #626). A combining mark first in an identifier
+  (C11 Annex D.2: U+0300 to U+036F, U+1DC0 to U+1DFF, U+20D0 to U+20FF and
+  U+FE20 to U+FE2F), written as a universal character name or in UTF-8, is
+  an error (`lex.bad-ident-start`), as GCC 14 rejects it in every dialect
+  (#626; 6.4.2.1p3 makes it undefined behaviour). These are errors
+  wherever the identifier or pp-number is lexed: a line that is not
+  skipped (also an unused macro definition), a directive in a skipped
+  group, `_Pragma`'s operand and a `-D` option (#600). (GCC 14 also
+  reports them in the other lines of a skipped group, which the
+  preprocessor does not lex.) pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
   as for the frontend's lexer). `::` is one punctuator in C23 dialects. The
   encoding prefixes are `L`, `u`, `U` and `u8` (on character constants only
@@ -1506,7 +1513,8 @@ presumed file and line, with its system-header flag:
   arguments, is written on the line of the outermost macro name; a source
   token after a multi-line invocation starts a new line; a source token
   that follows another source token with no white space between stays on
-  its line (as after a spliced string literal);
+  its line (as after a spliced string literal), and the provenance gives
+  its own line (`InternalCpp.Provenance.lines`, #625);
 - a token is in a system header when it is spelled in one: a macro defined
   in a system header and used in user code gives system tokens (so a
   marker with or without flag 3 can come in the middle of a line); its
@@ -1630,6 +1638,19 @@ Where the built-in preprocessor knowingly differs from GCC:
   identifier, when the name is valid). The output keeps the spelling of an
   identifier with a delimited universal character name (`a\u{e9}`), which
   GCC 14 writes as `a\U000000e9`: the frontend's lexer reads both as `aé`.
+- In the ISO dialects, the GNU extensions in an `#if` operand (a binary
+  constant before C23, and a GNU escape in a character constant: `'\e'`,
+  `'\('`, `'\x{41}'`) and the GNU escapes in a `#line` file name are
+  errors outside system headers (`lex.binary-constant`, `lex.bad-escape`,
+  `cpp.line`), as with GCC 14's `-pedantic-errors`, the rule
+  docs/DIALECTS.md gives the ISO dialects (#626, #603); an `#if` operand
+  is checked where it is read, also in an operand that is not evaluated
+  (`1 ? 1 : '\e'`), not in an `#elif` that is not read, as GCC.
+  `--cpp=external` runs the host without `-pedantic-errors`, which accepts
+  them: the built-in preprocessor rejects programs that the external one
+  accepts, there only. In a system header, a character constant in `#if`
+  is read with a system header's rules (an unknown escape is its
+  character, #626).
 - Raw string literals (`R"(...)"`, which GCC accepts in GNU C dialects)
   are not supported; they lex as an identifier and a string.
 - Trigraphs in C23 modes: replaced by GCC 11 (`-std=c2x`), not by GCC 15

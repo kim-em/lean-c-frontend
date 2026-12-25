@@ -146,6 +146,8 @@
 # perf-regress branch binary: tests/elab/ok/summary-type-keys.c added (the keys of the summary's large types told apart by their text, from the review; its output the same as main's at f549712b gives but for the summary)
 # issue-580 branch binary at 9bddcd1a: tests/interp/multi/{tag_compat_array_bound,tag_compat_enum_int,tag_compat_extern_objects,tag_compat_unprototyped,tag_nontransitive_calls,tag_union_member_order,ub_tag_array_bounds_differ_call,ub_tag_nontransitive_pointer_read,ub_tag_unprototyped_char_param} added (#580)
 # issue-580 branch binary at bbc2ca18: tests/interp/multi/{tag_compat_enum_order,tag_compat_untagged_rivals_ab,tag_compat_untagged_rivals_ba,tag_union_anonymous_order,ub_tag_nontransitive_int_read} added (#580, Codex review)
+# issue-625 build (lean-cfront of this branch), inside lcf-aarch64: escape diagnostics where GCC 14 reports them (#625); diffed against a build of origin/main (ec2bbf49): only the diagnostic's place changes (and the line, after the comment line added to the elab fixtures)
+# issue-625 build (lean-cfront of this branch), inside lcf-aarch64: the fixtures of #625 and #626
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -756,8 +758,8 @@ tests/elab/fail/cpp-pragma-operator.c 5d13715616d389d1ffb2470719bc0aec2453ae8ee0
 tests/elab/fail/cpp-pragma-poison-not-identifier.c 367822baa56249ff94b587f48d2737158dab21d130a20d5a2d920647168e4dd6
 tests/elab/fail/cpp-va-opt-nested.c d1f6e4c91892368d63ca358b9c7502b70613ef284dd4bfeb9ee557eeb7e6497a
 tests/elab/fail/ctz-zero-static-assert.c 074633946516e35445ab7d04dca6b2b379a0611fc8210cbc3ceba54c6bed82cc
-tests/elab/fail/delimited-escape-c17.c ab69b7f26057c0f236507fd9e6d2f1b679ef639e0382d7017ec3e313679cd71c
-tests/elab/fail/delimited-escape-empty.c 56387598535b44a8ecc50a3f993b26474ee40ea06ffb27fc24aac48bc574aabf
+tests/elab/fail/delimited-escape-c17.c 1d74c875f6cecf95192d5a771f7821e8eb50dbbfdb1dce83fe1cec9e0aa16dfa
+tests/elab/fail/delimited-escape-empty.c 1da56530ff0573fa7f967c565f8565c2bc2ec0cfef04d9fba5e6947056748b71
 tests/elab/fail/delimited-ucn-identifier-c17.c 0135d914b20e629bd7f34ef706c8983b4e5807427932961f20b33d47514352ee
 tests/elab/fail/deref-non-pointer.c 58f5a542df2abd8ad56fc7095173664c6267cf086024c5134064a314a517bd3c
 tests/elab/fail/dialect-c11-anonymous-member.c 15bfd74b2d1f4266470b1fe174a1845e4de9a90af3d08039757ea3277544b74b
@@ -781,6 +783,8 @@ tests/elab/fail/enum-range-iso.c 272d0f26fe40841f26385f776e09ad0ae5192fa7ac20e56
 tests/elab/fail/enum-redeclared.c 39bc5af2bd53664a9a0b9c1cc4fbbd9a6280d6ba01be0a5ef2e968297c54c652
 tests/elab/fail/enum-std-attr-tag-c23.c 0860ffb0eabdfc8610e332433b2266e8e84be2a6bbf7c6cd0dc3972a41caf4df
 tests/elab/fail/enum-value-not-integer.c 9c7bac39618a03a968c17dd48741415658fa780c7b39d5cfe1841791ad591e2f
+tests/elab/fail/escape-after-splice.c f73c3526b5bec3debc104e5dd85c7fe5b0a04f2de031f5f345a76507123b4aaa
+tests/elab/fail/escape-from-macro.c bd729975359022072e4d824aa55e899798574c7b7bcb372154baf0182cf2b38a
 tests/elab/fail/extension-line-alias.c c18bbc73ddd35e2789451ac73866a397f184b016198305abbc2609c2d352bb1d
 tests/elab/fail/extern-after-block-static.c 1e58c27c000347705c4a23e7c6b2606cf4946683dc9fd620751a354f026c45bc
 tests/elab/fail/extern-block-complete-later.c 2ed04cd25050cf8f001841ae21f9419c62751808f35609039339da00af78e51b
@@ -821,13 +825,17 @@ tests/elab/fail/generic-unselected-redeclared.c b6614c0bf85229d3d3c23599cf8369a9
 tests/elab/fail/generic-unselected-redefinition.c c423c8318d7f21b8376fade82f84f7475a0136680225c07c2bb883e0acf51e24
 tests/elab/fail/generic-unselected.c 2e87de22b1d26567d48da803286a2955cf42a0b6abaec4efdea70795908de3c9
 tests/elab/fail/generic-vm-type.c 3731c4453444a9a9b5b581f0ee8624aba9ec3107b135f5097eb90727d900a3eb
-tests/elab/fail/gnu-escape-paren-c17.c 711e5ccca4aa8fcb7e9a1d645848e7fa7effc5640ab083a0209242b832e9439b
+tests/elab/fail/gnu-escape-paren-c17.c 1195d2fdd5f62be3eb695d0d5f8e8fb22b4eb29724998b89eb6725856b14afd4
 tests/elab/fail/gnu-inline-mismatch-later.c d2b98667b1d834760e51f810f155355c7126785fec6db0741fd30e9747d6a3da
 tests/elab/fail/gnu-inline-mismatch.c 9d8014cd32bc25bff23b01f781e9eda1288ceba12111c78fb49d948500b837f2
 tests/elab/fail/gnu-inline-twice.c 964e3ce26b843d5cbf1374ec8e3fba4cddcb46b2acc661fe0418caa5e79f34c1
+tests/elab/fail/ident-start-combining-utf8.c d9d18725f1e06362a6040337b9b8efe7183a8e2b95b267a2211c72e58250ef1b
+tests/elab/fail/ident-start-combining.c c6c8b8acdfab37b4f5e2593f47db4b77e495687a9439fd0813ff86805ca9ec30
 tests/elab/fail/identifier-list-c23.c 7e6371349783ffd5dce0fac7f0bccce0a43ec72cd677214847396f93cb4a01b2
 tests/elab/fail/identifier-list-declaration.c b28159f9393d725ee3bc2b11562b0246c9e7e3e2f5cd28068343ee48fdc4d33c
 tests/elab/fail/identifier-list-nested.c 0f812a956dd3723171e6e6dccf13829d287be3c0ef65a127766faa3b477bfc06
+tests/elab/fail/if-binary-constant-c17.c 6bc47c5b045dfe36fe3afefa392cab5ca893240a5296d668b7bb5c8063911e50
+tests/elab/fail/if-gnu-escape-c17.c cca5986b3aeda68710169f62214ffd5e5a1d989ed45038053e44a49dbc39b418
 tests/elab/fail/implicit-after-block-builtin.c f94cfa08b09962ca73a45e7a8c81c4b8847161311d144a5c597bd8a4ac46b92b
 tests/elab/fail/implicit-after-block-builtin.c@-std=gnu17 fd648b186abc156dff7e8134ab6d8a9db55f16545b4f606a12eda5eec99f9908
 tests/elab/fail/implicit-after-block-conflict.c 7984d6b3845a06da7a46759319ad65a6d2e695899efced7ad2645949dcd73f33
@@ -904,6 +912,7 @@ tests/elab/fail/label-address-static-offset.c 8befc91d675eb1dd7e2839497831120f14
 tests/elab/fail/label-address-stmt-expr.c 894f962d25d50557db76c91b175c20d5303b4f2c2113de36719c6888712bfb0f
 tests/elab/fail/label-address-undefined.c ad71d4fb32427d94fab3649cd4f82927b17a71f47d5ac727d026d2054adab4b4
 tests/elab/fail/libatomic-asm-label.c b07e17280708a9d04809a1b673917ecc59877337512900c495740d6e23cb5abb
+tests/elab/fail/line-gnu-escape-c17.c d316a91afd51de02a697ce386d250c69179f2c23a22efc0748dd3525b8e428a3
 tests/elab/fail/linkage-nonstatic-after.c 7381a2d2abb5e6e877f888947c0a83765beaa2392004267569a622b5a8e01d18
 tests/elab/fail/linkage-static-after.c e8d3d982f30d5c4d69657378b041f39d87fcd3f27517e8fa2665e7e13bdae47c
 tests/elab/fail/local-incomplete.c 7685ede502e4bba7928f017197822e0931dce8aa01c907c8233be215e8b8ed7d
@@ -924,7 +933,7 @@ tests/elab/fail/may-alias-typeof-rvalue.c 29036feea717ad0a08bf3c21a8e8df632d996f
 tests/elab/fail/member-function-specifier.c e15366aa212904351b843645e340e648374dd091daa306c1f2e67a66811318a3
 tests/elab/fail/member-of-incomplete.c e5c57df83ff4a1b33194bfa7ddb025f23016b4121089bac1be209b0e11518293
 tests/elab/fail/multiple-storage.c c41ceff371c79105ff0be641b2465893d9a60eb5522ceb65f38b38e3928d0f84
-tests/elab/fail/named-escape.c 12534a678969d2617bc9cb330115adeb388d5751ad962c6ef536d8c18bb5de34
+tests/elab/fail/named-escape.c 403c46c51651246a73adc8c88fadfe369d17a030cb76a721a87ef3358bdc3956
 tests/elab/fail/no-member.c 03c43122f7ac102134aa9e0f13c78bfe7aca33297b4f0e772102d434ef3ee7fc
 tests/elab/fail/non-utf8-char.c ee8b0467e48b5c1c7fd95efe3349191378e53f47af47a0ed19e6480b693a2cab
 tests/elab/fail/non-utf8-header.c 7ac0956bc95cdd5f3dbc1a86bcfd32365e31f8c50730924af71cd8f59a519f1f
@@ -1112,6 +1121,7 @@ tests/elab/fail/typedef-inline.c 3b876cbe86c22f0d92cf35ac4388864e25277b0de8a0e64
 tests/elab/fail/typedef-redefinition.c 948fc7ed25f331d1b798b6216c65f532a13da40b2ab1d9cdddad1297af9cd822
 tests/elab/fail/typeof-bitfield.c f918e8d93fbd0f69560f0835205f0edd6b60ade837a892b85c1d36c34af56578
 tests/elab/fail/u8-char-too-long.c b37f3c4226bcd120f3faaee34a061ca02f64824d7b28c9b5082081d605c86b81
+tests/elab/fail/ucn-pp-number.c dff39834e8355ff10b2866b0ca87052684597ecb7f9a0a1ef11fbd0c2041e255
 tests/elab/fail/undeclared.c 262c72979f8e2001c04bfdbe08105c783c96fb39308b9ba7a6559888ab62ddf9
 tests/elab/fail/union-nested-redefinition.c 852ca334a4fcb6c39fe599e6418e32665fc3d8d3d2e547b3a2dbf0fc73ad16ab
 tests/elab/fail/unsupported-vla-unspecified-size-use.c ee22207a532ff05b4ae5cd01963b620feaf5cb68d358ad8f0e68f31f0c0866e8
@@ -1367,6 +1377,8 @@ tests/elab/ok/gnu-inline-redefinition.c b4164ffb6ce5d6098ae114b5aa2945e5bf660a65
 tests/elab/ok/gnu-inline-redefinition.c@-std=gnu17,--erase-enums b4164ffb6ce5d6098ae114b5aa2945e5bf660a6512baf7ef79c3c09c2d365290
 tests/elab/ok/gnu_keywords-c17.c b050f3fda9986c6b4fcdab3d374d5c4c34d59474d475a27e40b81cae050742dd
 tests/elab/ok/gnu_keywords-c17.c@-std=c17,--erase-enums b050f3fda9986c6b4fcdab3d374d5c4c34d59474d475a27e40b81cae050742dd
+tests/elab/ok/if-system-header-escapes.c fe1095a540bae0e72d76bc782ba9218bc5be218b216a9eec81b1a36bb27037a0
+tests/elab/ok/if-system-header-escapes.c@-std=c17,--erase-enums fe1095a540bae0e72d76bc782ba9218bc5be218b216a9eec81b1a36bb27037a0
 tests/elab/ok/init-override-literal-kept.c fd5e0a7e1916456ed21e5839e643d279e4dd73f0def09775dcfc63f319ef4dbc
 tests/elab/ok/init-override-literal-kept.c@-std=gnu17,--erase-enums fd5e0a7e1916456ed21e5839e643d279e4dd73f0def09775dcfc63f319ef4dbc
 tests/elab/ok/init-range-static-block.c c0b8a3ab0060e4feb1ff309327ecac0ad8791e1272fc4bb013bcfaf7a18de0e8
@@ -1461,6 +1473,8 @@ tests/elab/ok/summary-type-names.c 39d8015284536b89db7bc1d6acc33823ffc2fd89007f3
 tests/elab/ok/summary-type-names.c@-std=gnu17,--erase-enums 39d8015284536b89db7bc1d6acc33823ffc2fd89007f370b4be648a1a5f45ccd
 tests/elab/ok/summary-type-texts.c 176109242921d426f8b304545a2f6eb170e597f43c0b0b5e6f8b8a9c59b33781
 tests/elab/ok/summary-type-texts.c@-std=gnu17,--erase-enums 176109242921d426f8b304545a2f6eb170e597f43c0b0b5e6f8b8a9c59b33781
+tests/elab/ok/system-header-escape-utf8.c e9e42f00795d7118aceb7876838e925aa4eea414c007779e604a081c1488fa6a
+tests/elab/ok/system-header-escape-utf8.c@-std=gnu17,--erase-enums e9e42f00795d7118aceb7876838e925aa4eea414c007779e604a081c1488fa6a
 tests/elab/ok/thread-local.c 74c678c416b04466d57aba020a164a11ceff081d1414b4d8a389f30e6e8fb479
 tests/elab/ok/thread-local.c@-std=gnu17,--erase-enums 74c678c416b04466d57aba020a164a11ceff081d1414b4d8a389f30e6e8fb479
 tests/elab/ok/thread-local.c@-std=gnu17,--reject=atomics 3645dffc0870d12e8e4158ef0199a15d73fdb26d80944fcfd7f0387df9eb04bd
@@ -3592,7 +3606,7 @@ tests/parse/fail/assignment-operand.c 6b4dc00ebdae771ae1be8e73547fd27845eb4a15ad
 tests/parse/fail/attribute-mismatched-delimiters-c23.c f70bb9756de03b3824ab3d127d2ffaa6bb1af922a0afb35e9ba5b69e90f730cc
 tests/parse/fail/attribute-missing-comma-c23.c 23d2fd6a752c6c20266fbb56da27e2ac8ee905d7c1010e0549b73af9df80a94a
 tests/parse/fail/attribute-missing-comma.c 07be3e0a4f8c3f18311e13beb36379284e8f5e1bffd384faae00893993f8d3e0
-tests/parse/fail/bad-escape.c d36c4b4b41aa286819d2cc7ae739e301734952cf7db5ffbfdfac1353bca6f503
+tests/parse/fail/bad-escape.c b3089b1389f1ad170252123580baedc0db49b4f3802621365e9f358341e01aef
 tests/parse/fail/bad-suffix.c fb2626ee40f0d3afad18c60dc095fb73a5c596d95b8a39f2374a24ca145c7b7f
 tests/parse/fail/binary-c17.c d1d165848d61f25ae911281f8281b82ca5dc3da904146deef2b5c9216c752532
 tests/parse/fail/cast-after-increment.c 5f8172f0132681e24bac50be540873bf215938971efb555034c5fa5a543e33a7

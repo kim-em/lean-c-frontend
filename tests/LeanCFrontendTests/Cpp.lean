@@ -833,6 +833,29 @@ yes2
 yes3
 #endif" "yes yes2 yes3",
   pp "#if defined" "#define X\n#if defined X && !defined(Y) && defined ( X )\nok\n#endif" "ok",
+  -- GNU extensions in an ISO dialect (#626, #603): a GNU escape in a
+  -- character constant and a binary constant before C23 are errors, as
+  -- GCC 14's -pedantic-errors, also in an operand not evaluated, but not in
+  -- an #elif that is not read, nor in a system header, nor in the GNU
+  -- dialects and (binary constants) C23.
+  fails "#if '\\x{41}' in c17" "#if '\\x{41}' == 'A'\nx\n#endif" ["lex.bad-escape"] { dialect := ⟨.c17, false⟩ },
+  fails "#if '\\e' in c17, not evaluated" "#if 1 ? 1 : '\\e'\nx\n#endif" ["lex.bad-escape"] { dialect := ⟨.c17, false⟩ },
+  fails "#if 0b1 in c17" "#if 0b1\nx\n#endif" ["lex.binary-constant"] { dialect := ⟨.c17, false⟩ },
+  pp "#if GNU extensions in c17, in an #elif not read" "#if 1\nx\n#elif '\\e' || 0b1\n#endif" "x"
+    { dialect := ⟨.c17, false⟩ },
+  pp "#if GNU extensions in gnu17" "#if '\\x{41}' == 'A' && '\\e' == 27 && 0b1\nx\n#endif" "x",
+  pp "#if 0b1 in c23" "#if 0b1\nx\n#endif" "x" { dialect := ⟨.c23, false⟩ },
+  pp "#if GNU extensions in c17 in a system header, and an unknown escape there"
+    "#include \"s.h\"\n" "x y"
+    { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#if '\\e' == 27 && 0b1\nx\n#endif\n#if '\\q' == 'q'\ny\n#endif\n")] },
+  fails "#if '\\q' outside a system header" "#if '\\q' == 'q'\ny\n#endif" ["lex.bad-escape"],
+  -- By where the directive is, not where the tokens were spelled, as GCC
+  -- 14: a system header's macro in the program's #if is checked, the
+  -- program's macro in a system header's #if is not.
+  fails "a system header's macro in the program's #if, in c17" "#include \"s.h\"\n#if SE\n#endif"
+    ["lex.bad-escape"] { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#define SE '\\e'\n")] },
+  pp "the program's macro in a system header's #if, in c17" "#define UE '\\e' + 0b1\n#include \"s.h\"\n" "x"
+    { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#if UE\nx\n#endif\n")] },
   pp "#if identifiers are 0" "#if UNDEFINED || 0\nno\n#else\nyes\n#endif" "yes",
   pp "#elif chain" "#define V 2\n#if V == 1\none\n#elif V == 2\ntwo\n#elif 1/0\nbad\n#else\nelse\n#endif" "two",
   pp "#ifdef and #ifndef" "#define X\n#ifdef X\na\n#endif\n#ifndef X\nb\n#endif\n#ifndef Y\nc\n#endif" "a c",
@@ -935,6 +958,42 @@ def phases : List TestCase := [
   -- poison` acts on it) and `-D` (#600).
   fails "a universal character name not valid in a macro name"
     "#define \\u{41} 7\n#define \\u0042 8\nint x = A + B;" ["lex.bad-ucn", "lex.bad-ucn"],
+  -- So is one in a pp-number (6.4.3p2), with GCC 14's message and place,
+  -- the pp-number's (#626); in c17 `\\u{` is no part of one.
+  custom "a universal character name not valid in a pp-number"
+      "#define X 1\\u{41}\n#define Y  0x1\\u0041\nint y = 1\\u00e9 + 1\\u0301;" fun r =>
+    let got := r.diagnostics.toList.map fun d => (d.id, d.message, d.range.map (·.start.line), d.range.map (·.start.col))
+    if !r.ok && got == [("lex.bad-ucn", "\\u{41} is not a valid universal character", some 1, some 11),
+        ("lex.bad-ucn", "\\u0041 is not a valid universal character", some 2, some 12)] then none
+    else s!"{r.ok} {got}",
+  -- Each one, as GCC 14 reports each, at the token.
+  custom "every universal character name not valid in a pp-number or identifier"
+      "#define X 1\\u0041\\u0042\nint a\\u0043\\u00e9\\u0044;" fun r =>
+    let got := r.diagnostics.toList.map fun d => (d.message, d.range.map (·.start.col))
+    if !r.ok && got == [("\\u0041 is not a valid universal character", some 11),
+        ("\\u0042 is not a valid universal character", some 11),
+        ("\\u0043 is not a valid universal character in an identifier", some 5),
+        ("\\u0044 is not a valid universal character in an identifier", some 5)] then none
+    else s!"{r.ok} {got}",
+  diags "no universal character name in a c17 pp-number, 1\\u{41}" "#define X 1\\u{41}\n" []
+    { dialect := ⟨.c17, false⟩ },
+  fails "a universal character name not valid in a pp-number, in -D and _Pragma"
+    "_Pragma(\"foo 1\\\\u0041\") int x;" ["lex.bad-ucn", "lex.bad-ucn"]
+    { userMacros := #[.define "X=1\\u0041"] },
+  -- A combining mark first in an identifier (C11 Annex D.2), written as a
+  -- universal character name or in UTF-8, as GCC 14 in every dialect:
+  -- where it is lexed, as an invalid one (#626).
+  custom "a combining mark first in an identifier"
+      "#define \\u0301x 1\nint \\u{301}a;\n#define S(x) #x\nS(\u0301b) a\\u0301 a\u0301" fun r =>
+    let got := r.diagnostics.toList.map fun d => (d.id, d.message, d.range.map (·.start.line), d.range.map (·.start.col))
+    if !r.ok && got == [
+        ("lex.bad-ident-start", "universal character \\u0301 is not valid at the start of an identifier", some 1, some 9),
+        ("lex.bad-ident-start", "universal character \\u{301} is not valid at the start of an identifier", some 2, some 5),
+        ("lex.bad-ident-start", "extended character \u0301 is not valid at the start of an identifier", some 4, some 3)] then none
+    else s!"{r.ok} {got}",
+  fails "a combining mark first in an identifier, in c17 and in a skipped group's directive"
+    "#if 0\n#ifdef \\u0301\n#endif\n#endif\nint \\u20D0;" ["lex.bad-ident-start", "lex.bad-ident-start"]
+    { dialect := ⟨.c17, false⟩ },
   fails "a named universal character in an #elif after #if 0"
     "#define aé 1\n#if 0\n#elif !defined(a\\N{LATIN SMALL LETTER E WITH ACUTE})\nno\n#endif"
     ["unsupported.named-escape"],
@@ -1272,6 +1331,16 @@ def lineEscapes : List TestCase := [
   pp "delimited escapes" "#line 1 \"a\\x{41}\\o{102}\\u{e9}\\x{0043}.c\"\n__FILE__" "\"aABéC.c\"",
   pp "\\(, \\{, \\[ and \\% are their characters, silently"
     "#line 1 \"a\\(\\{\\[\\%.c\"\n__FILE__" "\"a({[%.c\"",
+  -- In the ISO dialects each GNU escape is an error, as GCC 14's
+  -- -pedantic-errors, but in a system header (#626).
+  custom "GNU escapes in an ISO dialect"
+    "#line 1 \"a\\e\\(\\x{41}\\u{e9}\\o{102}b.c\"" (s := { dialect := ⟨.c17, false⟩ }) fun r =>
+      if !r.ok && messages r == ["the escape sequence '\\e' requires a GNU dialect",
+          "the escape sequence '\\(' requires a GNU dialect", "the escape sequence '\\x{41}' requires a GNU dialect",
+          "the escape sequence '\\u{e9}' requires a GNU dialect", "the escape sequence '\\o{102}' requires a GNU dialect"]
+      then none else some s!"{messages r}",
+  diags "GNU escapes in an ISO dialect in a system header" "#include \"s.h\"\n"
+    [] { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#line 1 \"a\\e\\x{41}.c\"\n")] },
   custom "an unknown escape of a byte that is not printable is spelled in octal"
     "#line 1 \"a\\é\\ b.c\"" fun r =>
       if messages r == ["unknown escape sequence: '\\303'", "unknown escape sequence: '\\040'"]

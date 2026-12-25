@@ -500,27 +500,67 @@ def lexDiagnostics : List TestCase :=
    checkEq "a bad escape from a macro"
      (view "#define Q '\\q'\nint c = Q;\n")
      [("lex.bad-escape", 2, 9, ["Q"], ["in expansion of macro 'Q'"])],
-   -- At the escape in a literal written in the file (#600), and at the
-   -- macro's name in one from a macro.
-   checkEq "a bad escape at its place in a literal"
+   -- In a string literal, at the token after it and the literals
+   -- concatenated with it, where GCC 14 reports it (#625): with that
+   -- token's place, its chain (none for a source token after a literal
+   -- from a macro) and its line (after a splice in the literal, where the
+   -- text has that token on the literal's line).
+   checkEq "a bad escape in a literal, at the token after it"
      (view "const char *s =   \"ab\\q\" \"\\x\";\n#define S \"cd\\q\"\nconst char *t = S;\n")
-     [("lex.bad-escape", 1, 22, [], []), ("lex.bad-escape", 1, 27, [], []),
-      ("lex.bad-escape", 3, 17, ["S"], ["in expansion of macro 'S'"])],
-   -- After a splice in the literal, whose place the text no longer gives,
-   -- at the literal.
+     [("lex.bad-escape", 1, 30, [], []), ("lex.bad-escape", 1, 30, [], []),
+      ("lex.bad-escape", 3, 18, [], [])],
    checkEq "a bad escape after a splice in a literal"
      (view "const char *s = \"a\\\n\\q\";\n")
-     [("lex.bad-escape", 1, 17, [], [])],
-   checkEq "a bad universal character name inside a macro's pp-number"
-     -- (`1\u0001` is one pp-number, with an invalid suffix too, as in GCC.)
-     (((view "#define BAD 1\\u0001\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map
+     [("lex.bad-escape", 2, 4, [], [])],
+   checkEq "a bad escape in a literal from a macro, before a token from a macro"
+     (view "#define S \"cd\\q\"\n#define SEMI ;\nconst char *t = S SEMI\n")
+     [("lex.bad-escape", 3, 19, ["SEMI"], ["in expansion of macro 'SEMI'"])],
+   checkEq "a universal character name inside a macro's pp-number"
+     (((view "#define BAD 1\\u00e9\nint n = BAD;\n").filter (·.1.startsWith "lex.")).map
        fun (i, l, c, e, _) => (i, l, c, e))
-     [("lex.bad-ucn", 2, 9, ["BAD"]), ("lex.bad-suffix", 2, 9, ["BAD"])],
+     [("lex.bad-suffix", 2, 9, ["BAD"])],
    checkEq "a bad number in a macro's argument"
      ((view "#define F(x) x\nint n = F(08);\n").map fun (i, l, _, e, _) => (i, l, e))
      [("lex.bad-number", 2, ["F"])],
    checkEq "a bad number written directly has no chain"
      (view "int n = 08;\n") [("lex.bad-number", 1, 9, [], [])]]
+
+/-- The escape diagnostics of #625's programs through the entry points for
+preprocessed text: `Syntax.parseTextFullWithProvenance` with the built-in
+preprocessor's provenance gives GCC 14's places, as the frontend's own run
+does; without it, which is `Syntax.parseTextFull`, the places are those of
+the text (the token after the literal, in it). -/
+def entryPoints : List TestCase :=
+  let pre (src : String) : InternalCpp.Result :=
+    InternalCpp.runPure { Env.x86_64LinuxGlibc #[] with dialect := Dialect.default } "main.c" src.toUTF8
+      (track := true)
+  let shown (ds : Array Diagnostic) : List (String × Nat × Nat × List String) :=
+    (ds.filter (·.severity == .error)).toList.map fun d =>
+      (d.id, (d.range.map (·.start.line)).getD 0, (d.range.map (·.start.col)).getD 0, d.notes.map (·.message))
+  let run (src : String) (prov : Bool) :=
+    let r := pre src
+    shown (Syntax.parseTextFullWithProvenance Dialect.default "main.c" r.text
+      (if prov then r.provenance else none)).2.1
+  let full (src : String) := shown (Syntax.parseTextFull Dialect.default "main.c" (pre src).text).2.1
+  let fromMacro := "#define S \"ab\\q\"\nint main(void) { return S[0]; }\n"
+  let spliced := "int main(void) { const char *s = \"aaaa\\\nbbbb\\x\"; return 0; }\n"
+  let beforeMacro := "#define SEMI ;\nconst char *s = \"\\q\" SEMI\n"
+  [checkEq "a literal from a macro, with the provenance: GCC 14's 2:26"
+     (run fromMacro true) [("lex.bad-escape", 2, 26, [])],
+   checkEq "a literal from a macro, without the provenance: in the text"
+     (run fromMacro false, full fromMacro) ([("lex.bad-escape", 2, 31, [])], [("lex.bad-escape", 2, 31, [])]),
+   checkEq "a spliced literal, with the provenance: GCC 14's 2:8"
+     (run spliced true) [("lex.bad-escape", 2, 8, [])],
+   checkEq "a spliced literal, without the provenance: in the text"
+     (run spliced false, full spliced) ([("lex.bad-escape", 1, 46, [])], [("lex.bad-escape", 1, 46, [])]),
+   checkEq "before a token from a macro, with the provenance: its notes"
+     (run beforeMacro true) [("lex.bad-escape", 2, 22, ["in expansion of macro 'SEMI'"])],
+   -- Source text that needs no preprocessing (no line splice, macro or
+   -- trigraph): GCC 14's places through `Syntax.parseTextFull`.
+   checkEq "source text through parseTextFull: GCC 14's places"
+     (shown (Syntax.parseTextFull Dialect.default "t.c"
+       "const char *s = \"ab\\q\";\nint c = 'x\\q';\nconst char *t = \"\\x\"\n  \"y\"\n;\n").2.1)
+     [("lex.bad-escape", 1, 23, []), ("lex.bad-escape", 2, 9, []), ("lex.bad-escape", 5, 1, [])]]
 
 /-- A node whose one range has a directive inside it is not exact. -/
 def directiveInside : List TestCase :=
@@ -671,7 +711,7 @@ def suites : List (String × List TestCase) :=
    ("fidelity: node spans",
      spans ++ nestedSpans ++ attrSpans ++ pragmaSpans ++ extensionSpans ++ eofSpan ++ suffixSpans),
    ("fidelity: invocations, pragmas and source pieces",
-     pieceTests ++ pragmaTests ++ lineDiagnostics ++ lexDiagnostics ++ directiveInside ++ reconTests ++ reviewTests),
+     pieceTests ++ pragmaTests ++ lineDiagnostics ++ lexDiagnostics ++ entryPoints ++ directiveInside ++ reconTests ++ reviewTests),
    ("fidelity: round trip", roundTrip),
    ("fidelity: the elaborator ignores paren", elabIgnoresParen)]
 
