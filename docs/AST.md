@@ -4604,24 +4604,35 @@ agree:
   as GCC says. A static initialiser also folds what GCC folds
   algebraically, where the result does not depend on a value the
   frontend does not know (#631; black-box tests, GCC 14): an integer
-  product with a factor 0 is 0 (`int q = g * 0;`, `(int)(long)&g * 0`),
-  and a conditional whose condition's truth is not known is its arms'
+  product with a factor 0 is 0 (`int q = g * 0;`, `(int)(long)&g * 0`,
+  `g * ((int)(long)&h - (int)(long)&h)`), and a conditional whose condition's truth is not known is its arms'
   value when they have the same one (`(long)&g + 4 ? 0 : 0`, `&w ? 5 : 2 +
   3` for an undefined weak `w`, `g ? 3 : 3L`; floating arms with the same
   bits, both or neither with a free floating operation, so not `g ? 0.0 :
-  -0.0`; an address in them that of a pointer constant written the same
+  -0.0`, nor `g ? (0.0 / 0.0 != 0) : 1`, which GCC folds, by design: whether
+  the initialiser has a free floating operation would depend on the
+  condition; complex arms too; an address in them, also in an extension
+  to a wider type (below), that of a pointer constant written the same
   way in both, up to its place in the source, as GCC compares them: `g ?
   (long)&g + 4 : 4 + (long)&g` is `pointerToInt` of `(char *)&g + 4`, the
   conditions of neither arm kept, but `&w ? (long)&a[1] : 4 + (long)a` is
-  `init.not-constant`). The other factor, and the condition, must have no
-  side effect (as GCC counts them: a call, or the value of a volatile or
-  atomic object, is `init.not-constant`, as GCC says) and an evaluation C
-  defines whatever the values of the objects it reads and of the
-  addresses in it (`Elab.anyValueWhy`). It is made of constants, pointer
+  `init.not-constant`). Pointer arms too: `g ? &a[1] : &a[1]` is the
+  pointer constant `&a[1]`, the conditional not kept (`Elab.ptrEqualArms`),
+  but `&w ? &a[1] : a + 1` is `init.not-constant`, as GCC says. An index
+  is folded so (`&a[g * 0 + 1]` is `&a[1]`, `Elab.indexValue`). The other
+  factor, and the condition, must have no side effect where they are
+  evaluated (as GCC counts them: a call, or the value of a volatile or
+  atomic object, is `init.not-constant`, as GCC says; not in an operand of
+  `&&`, `||` or `?:` that no value evaluates, `(g && (0 && f())) * 0` is
+  0) and an evaluation C defines whatever the values of the objects it
+  reads and of the addresses in it (`Elab.anyValueWhy`; an operation that
+  overflows where it is evaluated, `(g ? 2147483647 + 1 : 5) * 0`, is
+  `init.not-constant`). It is made of constants, pointer
   constants and integers computed from addresses as above, the values of
   objects designated by static lvalues (not of an undefined weak symbol,
   whose address may be null; of a thread-local object too, whatever the
-  thread) and of pointer objects, and, on these: conversions between
+  thread, and of an element of a thread-local array at a constant index
+  in its bounds, `ta[1]`, not `ta[3]` of `ta[3]`) and of pointer objects, and, on these: conversions between
   arithmetic types (not from a floating type to an integer one, which C
   does not define out of range, 6.3.1.4p1), `~`, `!`, `&`, `|`, `^`,
   comparisons (of pointers, `==` and `!=` only, 6.5.8p5), `&&`, `||` and
@@ -4636,7 +4647,16 @@ agree:
   converted to an integer narrower than a pointer (`(int)&g`, `(int)(long)&g`)
   is its low bits, as GCC converts it, so the arithmetic above carries over,
   modulo 2^width (`AddrSum.bits`): `(int)(long)&g - (int)(long)&g` is 0,
-  `(int)((long)&g + 1) - (int)(long)&g` is 1, but such an integer is no
+  `(unsigned)((long)&g + 1) - (unsigned)(long)&g` is 1. In a signed type
+  of another width than a pointer's, an operation must not overflow for
+  any value of the addresses (6.5p5, `AddrSum.bound`: an extension of a
+  narrower sum is bounded, an address of the type's width is not), but `x
+  - x`: `(char)&g + 1 - (char)&g` is 1, but `(int)&g + 1 - (int)&g` and
+  `((int)(long)&g / -1) * 0`, which GCC folds as if C defined them, are
+  `init.not-constant`; and an operand that a result does not depend on
+  (`x * 0`, `x % 1`, `x & 0`, `x | -1`, `x ^ x`) must be defined, as
+  above (at a pointer's width, the arithmetic is as #451 has it). Such an
+  integer is no
   address, neither true (`(int)(long)&g != 0`) nor converted back
   (`(long)(int)(long)&g`), and the low bits of two objects' addresses do not
   cancel out (`init.not-constant`, as GCC says). Extended to a wider type
@@ -4648,7 +4668,10 @@ agree:
   is 4, `(char)&g + 1 - (char)&g` is 1, and converted back to a pointer's
   width it is the sum again (`(long)((__int128)(long)&g + 4)` is
   `pointerToInt` of `(char *)&g + 4`, and `(int *)(long)(__int128)(long)&g`
-  is `&g`, `replaced` `[pointerToInt, cast, cast, intToPointer]`), but
+  is `&g`, `replaced` `[pointerToInt, cast, cast, intToPointer]`, as is
+  `(int *)(__int128)(long)&g`, a conversion to a pointer keeping the low
+  bits; an extension exposed more than once by narrowing is one part with
+  the sum of the coefficients), but
   `__int128 q = (__int128)(long)&g;` is `init.not-constant`, as GCC says.
   Arithmetic is replaced by its value, by the rule (below), so the
   operands not known are not kept. A bit-field holds an integer constant (an integer-valued

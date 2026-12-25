@@ -2027,11 +2027,15 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   *Static and thread storage*).** An integer product with a factor 0 is
   `intConst 0` whatever the other factor's value (`int q = g * 0;`), a
   conditional whose condition's truth is not known is its arms' value when
-  they have the same one (`&w ? 0 : 0`, `(long)&g + 4 ? 0 : 0`), and an
+  they have the same one (`&w ? 0 : 0`, `(long)&g + 4 ? 0 : 0`; pointer
+  arms written the same way, `g ? &a[1] : &a[1]`, are that pointer
+  constant, the conditional not kept), and an
   address in an integer narrower or wider than a pointer folds where the
   addresses cancel out (`(int)(long)&g - (int)(long)&g`, `(__int128)(long)&g
   - (long)&g`), each only where the operands not known are evaluated as C
-  defines for every value. The typed initialiser holds the value, as for
+  defines for every value (so signed arithmetic on such a narrower integer
+  that may overflow, `(int)&g + 1 - (int)&g`, stays `init.not-constant`,
+  though GCC folds it). The typed initialiser holds the value, as for
   any arithmetic; a round trip through a wider integer
   (`(int *)(long)(__int128)(long)&g`) records its casts in `replaced`
   (`[pointerToInt, cast, cast, intToPointer]`), conversions between

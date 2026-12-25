@@ -16,6 +16,7 @@ object s: struct S, external linkage, tentative definition, align 4
 object pg: int *, external linkage, definition, align 8
   data: addr g+0
 object tl: int, external linkage, tentative definition, align 4, thread-local
+object ta: int [3], external linkage, tentative definition, align 4, thread-local
 object w: int, external linkage, declaration, align 4, weak
 object m0: int, external linkage, definition, align 4
   data: zeros 4
@@ -119,4 +120,41 @@ object c16: int *, external linkage, definition, align 8
   data: addr g+4
 object t: struct T, external linkage, definition, align 8
   data: int8 1 zeros 8 addr g+0
+object r0: unsigned long, external linkage, definition, align 8
+  data: zeros 8
+object r1: int, external linkage, definition, align 4
+  data: zeros 4
+object r2: int, external linkage, definition, align 4
+  data: zeros 4
+object r3: int, external linkage, definition, align 4
+  data: zeros 4
+object r4: int, external linkage, definition, align 4
+  data: zeros 4
+object r5: int *, external linkage, definition, align 8
+  data: addr a+4
+object r6: int *, external linkage, definition, align 8
+  data: addr a+8
+object r7: int *, external linkage, definition, align 8
+  data: addr g+0
+object r8: int *, external linkage, definition, align 8
+  data: addr a+8
+object r9: int, external linkage, definition, align 4
+  data: zeros 4
+object r10: long, external linkage, definition, align 8
+  data: addr a+4
+object r11: int, external linkage, definition, align 4
+  data: int4 1
+object r12: int, external linkage, definition, align 4
+  data: zeros 4
+object r13: int *, external linkage, definition, align 8
+  data: addr a+4
+object r14: int *, external linkage, definition, align 8
+  data: addr g+0
+object r15: void (*)(void), external linkage, definition, align 8
+  data: addr f+0
+object r16: long, external linkage, definition, align 8
+  data: addr a+8
+object r17: double _Complex, external linkage, definition, align 8
+  data: f64 0x4000000000000000 zeros 8
 function f: void (void), external linkage, no definition
+function fi: int (void), external linkage, no definition

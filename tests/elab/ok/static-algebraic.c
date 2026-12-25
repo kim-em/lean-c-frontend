@@ -12,9 +12,10 @@ double d;
 int a[4];
 struct S { int x; int y : 3; } s;
 int *pg = &g;
-_Thread_local int tl;
+_Thread_local int tl, ta[3];
 extern int w __attribute__((weak));
 void f(void);
+int fi(void);
 /* x * 0, x read from objects */
 int m0 = g * 0;
 int m1 = 0 * g;
@@ -35,8 +36,8 @@ long n0 = (int)(long)&g * 0;
 long n1 = (int)&g * 0;
 long n2 = (char)&g * 0;
 long n3 = (int)(long)&g - (int)(long)&g;
-long n4 = (int)&g + 1 - (int)&g;
-long n5 = (int)((long)&g + 1) - (int)(long)&g;
+long n4 = (unsigned)&g + 1 - (unsigned)&g;
+long n5 = (unsigned)((long)&g + 1) - (unsigned)(long)&g;
 long n6 = (short)(long)&g ^ (short)(long)&g;
 long n7 = (int)(long)&g | -1;
 int n8 = (int)(long)&g == (int)(long)&g;
@@ -70,3 +71,28 @@ long c15 = !&w ? (I128)(long)&g - (long)&g : 0;
 int *c16 = (int *)(&w ? (long)&g + 4 : 4 + (long)&g);
 struct T { long a; int b : 4; unsigned long u : 64; } t = {
   &w ? 1 : 1, g * 0, g ? (unsigned long)&g : (unsigned long)&g };
+/* the review's boundaries: an extension repeated by narrowing cancels
+   out once for each; a factor 0 from cancelled addresses; signed
+   arithmetic at a narrower width that cannot overflow; an index folded;
+   the low bits of a wider sum converted to a pointer; a thread-local
+   element in bounds; a call on no path evaluated; pointer and complex
+   arms of the same value */
+unsigned long r0 = (unsigned long)((U128)(unsigned long)(unsigned)&g + (U128)(unsigned)&g)
+                   - (unsigned long)(unsigned)&g - (unsigned long)(unsigned)&g;
+int r1 = g * ((int)(long)&h - (int)(long)&h);
+int r2 = ((int)(long)&h - (int)(long)&h) * g;
+int r3 = ((char)(long)&g + 1) * 0 + ((short)(long)&g * 2 - (short)(long)&g * 2);
+int r4 = -(short)(long)&g + (short)(long)&g;
+int *r5 = &a[(g * 0) + 1];
+int *r6 = a + (&w ? 2 : 2);
+int *r7 = (int *)(I128)(long)&g;
+int *r8 = (int *)((I128)(long)&a[1] + 4);
+int r9 = ta[1] * 0 + ta[2] * 0;
+long r10 = (long)(g ? (I128)(long)&a[1] : (I128)(long)&a[1]);
+int r11 = g ? (0.0 / 0.0 != 0) : (0.0 / 0.0 != 0);
+int r12 = (g && (0 && fi())) * 0 + (g || (1 || fi())) * 0;
+int *r13 = g ? &a[1] : &a[1];
+int *r14 = &w ? &g : &g;
+void (*r15)(void) = pg ? f : f;
+long r16 = (long)(g ? a + 2 : a + 2) + ((g ? &s.x : &s.x) - &s.x);
+double _Complex r17 = g ? (double _Complex)2.0 : (double _Complex)2.0;
