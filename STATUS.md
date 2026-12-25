@@ -388,7 +388,19 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   addresses, so the linked program shares its types' nodes as its units
   do (two units with a chain of 18 typedefs of function types took 1.5 s
   to link, and about 0.1 ms now; the `linked-chains` shape of
-  `tests/perf/scaling.py`, 256000 deep, takes 3 s).
+  `tests/perf/scaling.py`, 256000 deep, takes 3 s). #636 is fixed:
+  the pairs of composites that each memoised pair of function types
+  reaches are a tree whose subtrees are the memo's, shared (`Link.crossT`,
+  which is `Link.crossC` with trees, `crossT_toSet`), and the check adds
+  them to its worklist through a memo of the shared nodes added, by
+  address, each once, following a left spine (a prototype of many
+  parameters) as a list (`PairTree.addM`, whose specification is
+  `PairTree.addTo`), where each level kept its own set, quadratic when
+  each level adds a structure; and the memo of the pairs already settled
+  no longer copies its set at each comparison (`crossCompatSettle`),
+  quadratic in the structures of two units. The `linked-struct-chains`
+  shape (a chain of function types each returning a structure of its own)
+  links 32000 deep in 0.8 s and 380 MB, against 58 s and 25 GB before.
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
