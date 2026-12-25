@@ -2124,8 +2124,9 @@ where
       if let .conv .pointerToInt a c _ _ := e.node then
         let pa := ptrEvalF s a true memo
         if (typeLayout s t.ty.nonAtomic).map (·.size) == some s.target.pointer.size then
-          if let some (pv, _) := pa then
+          if let some (pv, free) := pa then
             noteOvf pv
+            noteStaticFree free
             return mk (.conv .pointerToInt (foldPtrConds s a true memo) c false [])
         -- An integer-valued pointer constant (`(int)(void *)0`, or the
         -- implicit conversion `-fpermissive` allows): its bits, converted
@@ -2209,10 +2210,14 @@ def staticBitField (s : State) (t : QualType) (bf : Ast.BitFieldLayout) (e : AEx
     | some (.int n), some k => do
       -- Its value replaces the pointer, so it must be computed as C
       -- defines (`PVal.ub`, as `staticScalar` checks a narrower object).
-      let x := match v.node with
-        | .conv .pointerToInt x _ _ _ => x
-        | _ => v
-      if let some why := ((ptrEval s (.ofAst x)).run' none).bind (·.ub) then
+      -- (Of the pointer as written, `e`'s operand: its folded form `v`
+      -- may have replaced arithmetic by its value, `(void *)((long)(a + 5)
+      -- - (long)(a + 5))` by `(void *)0`, #629.)
+      let x : AExpr := match e.node, v.node with
+        | .conv .pointerToInt x _ _ _, _ => x
+        | _, .conv .pointerToInt x _ _ _ => .ofAst x
+        | _, _ => .ofAst v
+      if let some why := ((ptrEval s x).run' none).bind (·.ub) then
         throw (e.loc, "init.not-constant", s!"initializer element is not constant: {why}")
       let w := 8 * s.target.pointer.size
       let sv : Int := if n ≥ 2 ^ (w - 1) then n - (2 ^ w : Nat) else n
