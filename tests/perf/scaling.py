@@ -42,9 +42,14 @@ from failing them is how the times are measured:
     that one fast reading at the smaller size cannot fail a linear phase;
   * a failure must persist: a shape that fails the baseline has its
     largest size measured again (RUNS runs, with the calibration), keeping
-    the lower normalised time of each phase, and one that fails scaling
-    has every size measured again, each measurement replacing the last; up
-    to REMEASURE times, and it fails only if it still fails;
+    the lower normalised time of each phase, and one that fails scaling (a
+    phase over the limit at every pair, or a phase it is for long enough
+    to measure at too few sizes, "not checked") has every size measured
+    again, each measurement replacing the last; up to REMEASURE times, and
+    it fails only if every measurement fails (`remeasure_scaling`). Only
+    a missing baseline, which measuring cannot clear, is not measured
+    again; so a run measures each failing shape at most REMEASURE more
+    times;
   * the step where the program outgrows the processor's caches is not
     noise, and measuring again does not clear it: a phase fails only if
     every pair of sizes exceeds the limit, and the sizes of each shape
@@ -2092,10 +2097,48 @@ def self_test():
     file2 = {"machines": {"CPU A": {"s": {"parse": 1.0}}}, "default": {"s": {"parse": 1.0}, "u": {"parse": 1.0}}}
     fails, notes = compare_baseline({"u": {"parse": 2.0}}, file2, "CPU A", {"u": {"parse"}})
     assert not fails and len(notes) == 1, (fails, notes)
-    # Measuring again: only the failures it can clear, keeping the lower values.
+    # Measuring again: every failure but a missing baseline (#585: a
+    # phase measurable at too few sizes too), keeping the lower values.
     assert failing_shapes(["a: phase x is 1.30x the baseline", "b: has no baseline (x)",
                            "c: phase x takes 40 ms or more at 1 size(s) only, so its "
-                           "scaling is not checked", "a [json]: doubling"]) == ["a", "a [json]"]
+                           "scaling is not checked", "a [json]: doubling"]) == ["a", "a [json]", "c"]
+    # The scaling retries (`remeasure_scaling`), with measurements given in
+    # turn: a shape whose covered phase reaches MIN_MS at too few sizes is
+    # measured again, and passes when a measurement passes; one that is
+    # not checked, or superlinear, in every measurement is measured
+    # REMEASURE times more, and fails; a passing shape is not measured
+    # again, nor one that passed a retry.
+    cname = next(iter(COVERED))
+    def rows3(ts):
+        return [(n, {p: t for p in COVERED[cname]}) for n, t in zip((100, 200, 400), ts)]
+    short3, ok3, quad3 = (3.0, 30.0, 101.0), (45.0, 90.0, 180.0), (45.0, 180.0, 720.0)
+    def retries(first, later):
+        """The failures, and the shapes measured at each retry, when the
+        shapes of `first` measure as `later[name][k]` at their k-th retry."""
+        res = {name: rows3(ts) for name, ts in first.items()}
+        rnd = {name: [[ps] for _, ps in rows] for name, rows in res.items()}
+        asked, count = [], {}
+        def again(names):
+            asked.append(list(names))
+            r = {}
+            for name in names:
+                k = count.get(name, 0); count[name] = k + 1
+                r[name] = rows3(later[name][k])
+            return r, {name: [[ps] for _, ps in rows] for name, rows in r.items()}
+        return remeasure_scaling(res, rnd, again, log=lambda _: None), asked
+    fails, asked = retries({cname: short3}, {cname: [short3, ok3]})
+    assert not fails and asked == [[cname], [cname]], (fails, asked)
+    fails, asked = retries({cname: short3, "p": ok3}, {cname: [short3] * REMEASURE})
+    assert fails and all("is not checked" in f for f in fails) and asked == [[cname]] * REMEASURE, \
+        (fails, asked)
+    fails, asked = retries({"q": quad3}, {"q": [quad3] * REMEASURE})
+    assert fails and all("every pair" in f for f in fails) and asked == [["q"]] * REMEASURE, \
+        (fails, asked)
+    fails, asked = retries({"q": quad3, cname: short3},
+                           {"q": [ok3], cname: [short3, short3, ok3]})
+    assert not fails and asked == [sorted(["q", cname]), [cname], [cname]], (fails, asked)
+    fails, asked = retries({cname: ok3}, {})
+    assert not fails and not asked, (fails, asked)
     assert keep_lower({"s": {"a": 2.0, "b": 1.0}}, {"s": {"a": 1.5, "b": 3.0}}) == \
         {"s": {"a": 1.5, "b": 1.0}}
     print("performance self-tests passed")
@@ -2233,9 +2276,35 @@ def merge_measured(lines, largest=None):
 
 def failing_shapes(fails):
     """The shapes of the failure messages `fails` that measuring again can
-    clear (not a missing baseline, nor a phase too short to measure)."""
-    return sorted({msg.split(":")[0] for msg in fails
-                   if "has no baseline" not in msg and "is not checked" not in msg})
+    clear: every failure but a missing baseline (PLAN.md, Testing 11: a
+    failing shape is measured again), a phase over the limit, and a phase
+    a shape is for that reaches MIN_MS at too few sizes ("is not checked",
+    which a measurement on a less loaded machine, or a burst of load, can
+    change too)."""
+    return sorted({msg.split(":")[0] for msg in fails if "has no baseline" not in msg})
+
+
+def remeasure_scaling(results, rounds, measure_again, log=print):
+    """The scaling failures (`scaling_failures`) after measuring the
+    failing shapes (`failing_shapes`) again, up to REMEASURE times:
+    `measure_again(names)` gives their new results and rounds (as
+    `measure`'s), each measurement replacing the last (its rounds, not its
+    minima merged with the last's, which would keep an outlying reading
+    across retries), so that a shape fails only if every measurement of it
+    fails. A shape that passes is not measured again; so the cost is at
+    most REMEASURE measurements of each failing shape. `results` and
+    `rounds` are updated in place."""
+    sfails = scaling_failures(results, rounds)
+    for k in range(REMEASURE):
+        again = failing_shapes(sfails)
+        if not again:
+            break
+        log(f"re-measuring for scaling ({k + 1}/{REMEASURE}) " + ", ".join(again))
+        r2, rounds2 = measure_again(again)
+        for name in again:
+            results[name], rounds[name] = r2[name], rounds2[name]
+        sfails = scaling_failures(results, rounds)
+    return sfails
 
 
 def keep_lower(norm, norm2):
@@ -2367,21 +2436,13 @@ def main():
         if not strict:
             notes += [msg + " (not enforced outside CI)" for msg in fails]
             fails = []
-        # Superlinear growth must persist too: measure the shapes concerned
-        # again, up to REMEASURE times. Each measurement replaces the last
-        # (its rounds, not its minima merged with the last's, which would
-        # keep an outlying reading across retries), so a shape fails only if
-        # every measurement of it fails.
-        sfails = scaling_failures(results, rounds)
-        for k in range(REMEASURE):
-            again = failing_shapes(sfails)
-            if not again:
-                break
-            print(f"re-measuring for scaling ({k + 1}/{REMEASURE}) " + ", ".join(again))
-            r2, _, rounds2 = measure(exe, tmp, only=again)
-            for name in again:
-                results[name], rounds[name] = r2[name], rounds2[name]
-            sfails = scaling_failures(results, rounds)
+        # Superlinear growth, and a phase measurable at too few sizes, must
+        # persist too: the shapes concerned are measured again, up to
+        # REMEASURE times (`remeasure_scaling`).
+        def again(names):
+            r2, _, rounds2 = measure(exe, tmp, only=set(names))
+            return r2, rounds2
+        sfails = remeasure_scaling(results, rounds, again)
     for msg in notes:
         print("note: " + msg)
     fails = sfails + fails

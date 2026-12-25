@@ -1087,8 +1087,9 @@ imports only the AST; issue #374) is the program with every complete
 enumerated type `enum id` replaced by `int k`, `k` being the entry's
 `compatible` (the C23 fixed underlying type, when there is one), for
 consumers whose semantics of types has no enum table. `lean-cfront
---emit=json --erase-enums` writes it (`--emit=data` and `--run` accept the
-flag too, for the cross-checks), after checking it.
+--emit=json --erase-enums` writes it (`--emit=json-roundtrip`,
+`--emit=data` and `--run` accept the flag too, for the round trip and the
+cross-checks), after checking it.
 
 - It replaces the type wherever a type occurs: nested in pointer, array,
   function and atomic types; in the member types of the composite table;
@@ -7622,8 +7623,8 @@ alone, so the scopes need only the tokens. Which callers give what:
   `--emit=typed-json` and their round trips, and for `--run`, whose link
   check takes a declaration in system-header context to be the C
   library's (`Link.checkUses`; the others, which do not need it, are
-  spared the hashing); `--run` on several files elaborates each with
-  `elaborateFile`, so with both;
+  spared the hashing); `--run`, `--emit=json` and `--emit=json-roundtrip`
+  on several files elaborate each with `elaborateFile`, so with both;
 - a caller of `Elab.typeFull`, `typeTranslationUnit`, `elaborateFull` or
   `elaborate` gives what it passes: by default nothing, so neither scopes
   nor provenance; `declSource toks origins (provenance := false)`, the

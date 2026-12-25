@@ -38,7 +38,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 # The starts of the lines of a failed run (`frontend_ok`). GNU grep, on
 # output with a NUL byte (binary), takes NUL as a line boundary too.
-FAILED_RUN = (b"uncaught exception: ", b"PANIC at ", b"INTERNAL PANIC", b"lean-cfront: error: ")
+# (A refused command line: `lean-cfront: error: `, or a diagnostic `cli.*`
+# as --diagnostics=json writes it, #585.)
+FAILED_RUN = (b"uncaught exception: ", b"PANIC at ", b"INTERNAL PANIC", b"lean-cfront: error: ",
+              b'{"format":"cfrontend/diagnostic","version":1,"id":"cli.')
 
 
 def failed_line(line):

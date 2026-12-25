@@ -98,6 +98,8 @@ case ${STUB_MODE:-good} in
   exit2) exit 2 ;;
   exception) echo "uncaught exception: boom"; exit 1 ;;
   usage) echo "lean-cfront: error: unknown option '--x'"; echo "run 'lean-cfront --help' for usage"; exit 1 ;;
+  # (The same under --diagnostics=json, which the runs give, #585.)
+  usage-json) echo '{"format":"cfrontend/diagnostic","version":1,"id":"cli.unknown-option","severity":"error","message":"unknown option '"'--x'"'","range":null,"notes":[{"message":"run '"'lean-cfront --help'"' for usage","range":null}],"expansion":[]}'; exit 1 ;;
 esac
 [ "${f##*/}" = crash.c ] && kill -SEGV $$
 if [ $E = 1 ]; then
@@ -155,7 +157,7 @@ else bad "the check passes on its own recording" "$(cat "$T/out")"; fi
 
 # The same oracle as recorded on another host.
 other() { { sed '1s/native: .*; path sha256$/native: cc 0.0 other \/ none; path sha256/' "$T/good"; } > "$STAGED_ORACLE"; }
-for m in missing segv exit2 exception usage; do
+for m in missing segv exit2 exception usage usage-json; do
   for where in this other; do
     cp "$T/good" "$STAGED_ORACLE"; [ $where = other ] && other
     if [ $m = missing ]; then LEAN_CFRONT=/nonexistent/abs/lean-cfront run
@@ -196,7 +198,7 @@ for l in en_US.utf8; do
 done
 
 # A failed run is never recorded (#501: nor a refused command line).
-for m in segv exception usage; do
+for m in segv exception usage usage-json; do
   cp "$T/good" "$STAGED_ORACLE"
   STUB_MODE=$m run --update "$T/bin/cf" 0000000
   if [ $rc != 0 ] && cmp -s "$T/good" "$STAGED_ORACLE"; then ok "--update with a failed run ($m) changes nothing"
@@ -319,7 +321,7 @@ else bad "a Clang host compiler is fingerprinted by its version" "$(cat "$T/out"
   BIN="$T/bin/cf"
   l=$(staged_hash L "$T/corpus/tests" gnu17 -- a.c) && [[ $l =~ ^L/a\.c\ [0-9a-f]{64}$ ]] || exit 1
   l=$(staged_hash L "$T/corpus/tests/sub" gnu17 -- d.c) && [[ $l =~ ^L/d\.c\ [0-9a-f]{64}$ ]] || exit 2
-  for m in segv exit2 exception usage; do
+  for m in segv exit2 exception usage usage-json; do
     l=$(STUB_MODE=$m staged_hash L "$T/corpus/tests" gnu17 -- a.c 2>/dev/null) && exit 3
     [ -z "$l" ] || exit 4
   done

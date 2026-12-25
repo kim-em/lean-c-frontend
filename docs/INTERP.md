@@ -115,6 +115,19 @@ their objects:
 With `--time-phases`, each unit's elaboration and check, the link and the
 run are timed. As with one file, `-o` may not name any of the inputs.
 
+`--emit=json` with several files writes the linked program's JSON encoding
+instead of running it (`--decode-json` reads it, and its checker checks it,
+as any other), and `--emit=json-roundtrip` checks that encoding's round
+trip; both take `--erase-enums` (#585). The linked program is checked
+first (unless `--no-check`), as every program the JSON outputs write is
+(PLAN.md, *Outputs*), and one that is not well typed though its units are
+is refused (`link.incompatible`, exit status 1): its units declare one
+object or function with incompatible types (C11 6.2.7p2), as common
+symbols of one name and different types do, or call a function of another
+unit through an incompatible type, which `--run` runs (and reports as
+undefined, for the call). `tests/json/run.sh` round-trips the programs
+below so.
+
 `tests/emitc/run.sh` runs the multi-file programs of `tests/emitc/multi`
 this way, on the original files and on their `--emit=c` outputs;
 `tests/interp/run.sh` those of `tests/interp/multi`, which include

@@ -97,7 +97,8 @@ structure Config where
   noCheck : Bool := false
   /-- `--erase-enums`: replace each complete enumerated type by its
   compatible integer type (`Ast.Program.eraseEnums`) before writing the
-  program (`--emit=json`) or running it (`--run`, `--emit=data`). -/
+  program (`--emit=json`, `--emit=data`), checking its round trip
+  (`--emit=json-roundtrip`) or running it (`--run`). -/
   eraseEnums : Bool := false
   /-- Report the time of each phase on standard error. -/
   timePhases : Bool := false
@@ -133,6 +134,8 @@ options:
                           the largest preprocessed text accepted (default 64 MiB)
   --emit=json|c|summary   what to write (default summary)
   --emit=json-roundtrip   check that the JSON encoding decodes to the same program
+                          (both JSON outputs: with several files, their
+                          translation units linked, as for --run)
   --emit=typed-json       the typed source tree (before lowering), as JSON
   --emit=typed-json-roundtrip
                           check that its JSON encoding decodes to the same tree
@@ -172,10 +175,10 @@ options:
                           (void) would; the definition's type is unchanged
                           (docs/INTERFACE.md, Empty parameter lists)
   --no-check              do not run the checker on the output
-  --erase-enums           with --emit=json, --emit=data or --run: replace each
-                          complete enumerated type by its compatible integer
-                          type, and check the result (docs/AST.md, Erasing
-                          enumerated types)
+  --erase-enums           with --emit=json, --emit=json-roundtrip, --emit=data or
+                          --run: replace each complete enumerated type by its
+                          compatible integer type, and check the result
+                          (docs/AST.md, Erasing enumerated types)
   -w                      suppress warnings
   -Werror=NAME, -Wno-error=NAME, -WNAME, -Wno-NAME
                           GCC's warning options, in order, for the names
@@ -213,20 +216,56 @@ def longDouble64Target (t : Target) : Except String Target :=
     .ok Target.x86_64_linux_ldbl64
   else .error s!"-mlong-double-64 is not supported for the target '{t.name}' (only for x86_64-linux)"
 
-/-- Parse the command line. -/
-partial def parseArgs (args : List String) (cfg : Config := {}) : Except String Config :=
+/-- The note of a usage error about the command line's syntax. -/
+def usageNote : DiagNote := { message := "run 'lean-cfront --help' for usage" }
+
+/-- A command-line usage error (docs/INTERFACE.md, *Diagnostics*): an error
+with no range, its identifier one of `cli.unknown-option`,
+`cli.missing-argument`, `cli.bad-value`, `cli.conflict`, `cli.input-count`
+and `cli.output-is-input`, written in the format `--diagnostics=` selects
+like any other diagnostic, the exit status 1 in either. With `help`, the
+note `usageNote`. -/
+def usageError (id msg : String) (help : Bool := true) : Diagnostic :=
+  { Diagnostic.error id msg with notes := if help then [usageNote] else [] }
+
+/-- The options that take the next argument as their value (`parseArgs`'s
+`needArg`). -/
+def argOptions : List String :=
+  ["-I", "-D", "-U", "-include", "-o", "--fuel", "--seed", "--max-runs", "--max-depth"]
+
+/-- The diagnostic format a command line selects, read without parsing the
+rest of it, for an error `parseArgs` reports before it reaches a later
+`--diagnostics=json` (`--bogus --diagnostics=json`): the last
+`--diagnostics=text` or `--diagnostics=json` that is not the value of an
+option (`-o --diagnostics=json` names a file), as `parseArgs` reads them. -/
+def diagFormatOf : List String → DiagFormat → DiagFormat
+  | [], f => f
+  | a :: rest, f =>
+    if argOptions.contains a then
+      match rest with
+      | _ :: rest' => diagFormatOf rest' f
+      | [] => f
+    else if a == "--diagnostics=json" then diagFormatOf rest .json
+    else if a == "--diagnostics=text" then diagFormatOf rest .text
+    else diagFormatOf rest f
+
+/-- Parse the command line. A usage error is the diagnostic to report
+(`usageError`). -/
+partial def parseArgs (args : List String) (cfg : Config := {}) : Except Diagnostic Config :=
   let withOpts (f : Options → Options) : Config := { cfg with opts := f cfg.opts }
+  let bad (id msg : String) : Except Diagnostic Config := .error (usageError id msg)
   match args with
   | [] =>
-    if cfg.longDouble64 then do
-      let t ← longDouble64Target cfg.opts.target
-      .ok { cfg with opts := { cfg.opts with target := t } }
+    if cfg.longDouble64 then
+      match longDouble64Target cfg.opts.target with
+      | .ok t => .ok { cfg with opts := { cfg.opts with target := t } }
+      | .error e => bad "cli.conflict" e
     else .ok cfg
   | a :: rest =>
-    let needArg (k : String → Except String Config) : Except String Config :=
+    let needArg (k : String → Except Diagnostic Config) : Except Diagnostic Config :=
       match rest with
       | v :: rest' => do parseArgs rest' (← k v)
-      | [] => .error s!"option '{a}' needs an argument"
+      | [] => bad "cli.missing-argument" s!"option '{a}' needs an argument"
     let value (pre : String) : String := (Str.drop a pre.length)
     if a == "--help" || a == "-h" then parseArgs rest { cfg with action := .help }
     else if a == "--version" then parseArgs rest { cfg with action := .version }
@@ -253,18 +292,18 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a.startsWith "-std=" then
       match Dialect.parse? (value "-std=") with
       | some d => parseArgs rest (withOpts fun o => { o with dialect := d })
-      | none => .error s!"unknown dialect '{value "-std="}'"
+      | none => bad "cli.bad-value" s!"unknown dialect '{value "-std="}'"
     else if a.startsWith "--target=" then
       match Target.byName? (value "--target=") with
       | some t => parseArgs rest (withOpts fun o => { o with target := t })
-      | none => .error s!"unknown target '{value "--target="}'"
+      | none => bad "cli.bad-value" s!"unknown target '{value "--target="}'"
     else if a == "-mlong-double-64" then parseArgs rest { cfg with longDouble64 := true }
     else if a == "--cpp=external" then parseArgs rest (withOpts fun o => { o with cpp := .external })
     else if a == "--cpp=internal" then parseArgs rest (withOpts fun o => { o with cpp := .internal })
     else if a.startsWith "--max-preprocessed-size=" then
       match (value "--max-preprocessed-size=").toNat? with
       | some n => parseArgs rest (withOpts fun o => { o with maxPreprocessedBytes := n })
-      | none => .error s!"invalid size '{value "--max-preprocessed-size="}'"
+      | none => bad "cli.bad-value" s!"invalid size '{value "--max-preprocessed-size="}'"
     else if a.startsWith "--cc=" then parseArgs rest (withOpts fun o => { o with hostCC := value "--cc=" })
     else if a == "--emit=json" then parseArgs rest { cfg with emit := .json }
     else if a == "--emit=json-roundtrip" then parseArgs rest { cfg with emit := .jsonRoundTrip }
@@ -284,7 +323,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a == "--emit=locals-check" then parseArgs rest { cfg with emit := .localsCheck }
     else if a == "--fuel" || a == "--seed" || a == "--max-runs" || a == "--max-depth" then
       needArg fun v => match v.toNat? with
-        | none => .error s!"option '{a}' needs a number"
+        | none => bad "cli.bad-value" s!"option '{a}' needs a number"
         | some n =>
           let i := cfg.interp
           .ok { cfg with interp :=
@@ -306,7 +345,7 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a.startsWith "--calibrate=" then
       match (value "--calibrate=").toNat? with
       | some n => parseArgs rest { cfg with calibrate := some n }
-      | none => .error s!"invalid calibration size in '{a}'"
+      | none => bad "cli.bad-value" s!"invalid calibration size in '{a}'"
     else if a == "-w" then parseArgs rest (withOpts fun o => { o with noWarnings := true })
     -- Checked before any input is read (`main`, `WarningOption.refusal`).
     else if let some w := WarningOption.parse? a then
@@ -318,8 +357,12 @@ partial def parseArgs (args : List String) (cfg : Config := {}) : Except String 
     else if a.startsWith "--reject=" then
       match Profile.parseNames (value "--reject=") with
       | .ok fs => parseArgs rest (withOpts fun o => { o with profile := o.profile.add fs })
-      | .error e => .error e
-    else if a.startsWith "-" && a != "-" then .error s!"unknown option '{a}'"
+      | .error e => bad "cli.bad-value" e
+    -- An option of these names with a value it does not take.
+    else if let some (pre, opt) := [("--emit=", "--emit"), ("--cpp=", "--cpp"),
+        ("--diagnostics=", "--diagnostics")].find? (fun (p, _) => a.startsWith p) then
+      bad "cli.bad-value" s!"invalid value '{value pre}' for '{opt}'"
+    else if a.startsWith "-" && a != "-" then bad "cli.unknown-option" s!"unknown option '{a}'"
     else parseArgs rest { cfg with files := cfg.files.push a }
 
 /-- The diagnostics that are printed: under `-w`, no warnings, and no notes
@@ -451,9 +494,10 @@ and write it (its summary, or with `--emit=json` its encoding). -/
 def decodeJsonMain (cfg : Config) : IO UInt32 := do
   let err (id msg : String) : IO UInt32 := do
     printDiagnostics cfg #[Diagnostic.error id msg]; return 1
-  let #[file] := cfg.files | err "cli.usage" "expected exactly one input file"
+  let usage (d : Diagnostic) : IO UInt32 := do printDiagnostics cfg #[d]; return 1
+  let #[file] := cfg.files | usage (usageError "cli.input-count" "expected exactly one input file")
   unless cfg.emit == .summary || cfg.emit == .json do
-    return ← err "cli.usage" "--decode-json writes --emit=summary or --emit=json only"
+    return ← usage (usageError "cli.conflict" "--decode-json writes --emit=summary or --emit=json only")
   -- `-` is standard input, as for C input.
   let readAll : IO ByteArray := do
     if file != "-" then return ← IO.FS.readBinFile file
@@ -543,14 +587,30 @@ def eraseEnumsChecked (cfg : Config) (p : Ast.Program) : IO (Option Ast.Program)
       return none
   return some p
 
-/-- `--run` with several files: each is elaborated (and checked) as its own
-translation unit, and the units are linked (`Link.link`) and run. -/
+/-- The identifier of a failure of the JSON encoder (`encodeChecked`): a
+floating constant whose format is not its type's, or an integer kind of a
+width no bit-field type has, comes only from an elaborator bug (the checker
+rejects it); else the program is nested too deeply. -/
+def jsonEncodeErrorId (e : String) : String :=
+  if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
+  else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
+  else "unsupported.json-depth"
+
+/-- The usage error of an output file `out` that is the input `file`
+(`sameFile`), which is not overwritten. -/
+def outputIsInput (file : String) : Diagnostic :=
+  usageError "cli.output-is-input" s!"input file '{file}' is the same as output file" (help := false)
+
+/-- `--run`, `--emit=json` and `--emit=json-roundtrip` with several files:
+each is elaborated (and checked) as its own translation unit, and the units
+are linked (`Link.link`); the linked program is run, written as JSON, or
+its JSON round trip checked. -/
 def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
   -- As for one file, the output may not overwrite an input.
   if let some out := cfg.output then
     for file in cfg.files do
       if ← sameFile file out then
-        (← IO.getStderr).putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+        printDiagnostics cfg #[outputIsInput file]
         return 1
   let mut units := #[]
   for file in cfg.files do
@@ -568,16 +628,37 @@ def runLinked (env : ExternalCpp.CheckedEnv) (cfg : Config) : IO UInt32 := do
   match ← timedPure cfg "link" fun _ => Link.link units with
   | .error e => printDiagnostics cfg #[Diagnostic.error "link.error" e]; return 1
   | .ok p =>
+    -- The JSON outputs are of a program that passes the checker (PLAN.md,
+    -- Outputs), which a linked one need not do though its units do: units
+    -- may declare one object or function with incompatible types (C11
+    -- 6.2.7p2), as common symbols of one name and different types, which
+    -- the ELF linker merges, or as a call between units that the run
+    -- reports as undefined. `--run` runs such a program; the JSON outputs
+    -- refuse it. (With `--erase-enums`, the erased program is checked
+    -- again, below.)
+    if (cfg.emit == .json || cfg.emit == .jsonRoundTrip) && !cfg.noCheck then
+      if let .error e := ← timedPure cfg "check" fun _ => Check.checkWellTyped cfg.opts.target p then
+        printDiagnostics cfg #[Diagnostic.error "link.incompatible"
+          s!"the linked program is not well typed ({e.msg}): its units declare an entity with incompatible types (C11 6.2.7p2), which --run runs but the JSON outputs refuse"
+          (e.loc.map fun l => ⟨l, l⟩)]
+        return 1
     let some p ← eraseEnumsChecked cfg p | return 1
-    writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
+    match cfg.emit with
+    | .json =>
+      match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
+      | .ok text => writeOutput cfg text; return 0
+      | .error e => printDiagnostics cfg #[Diagnostic.error (jsonEncodeErrorId e) e]; return 1
+    | .jsonRoundTrip =>
+      match Ast.JsonCodec.roundTrip p with
+      | .ok text => writeOutput cfg s!"json round trip ok: {text.utf8ByteSize} bytes\n"; return 0
+      | .error e => printDiagnostics cfg #[Diagnostic.error "internal.json-roundtrip" e]; return 1
+    | _ => writeRun cfg (← timedPure cfg "run" fun _ => Interp.run p cfg.opts.target cfg.interp)
 
 def main (args : List String) : IO UInt32 := do
-  let stderr ← IO.getStderr
   let cfg ← match parseArgs args with
     | .ok c => pure c
-    | .error e =>
-      stderr.putStrLn s!"lean-cfront: error: {e}"
-      stderr.putStrLn "run 'lean-cfront --help' for usage"
+    | .error d =>
+      printDiagnostics { diagFormat := diagFormatOf args .text } #[d]
       return 1
   if let some n := cfg.calibrate then
     let r ← timedPure { cfg with timePhases := true } "calibrate" fun _ => calibration n
@@ -585,8 +666,10 @@ def main (args : List String) : IO UInt32 := do
     return 0
   if cfg.eraseEnums && !(cfg.action == .help || cfg.action == .version || cfg.action == .capabilities ||
       cfg.action == .warningNames) &&
-      !(cfg.action == .run && (cfg.emit == .json || cfg.emit == .data || cfg.emit == .run)) then
-    stderr.putStrLn "lean-cfront: error: --erase-enums applies to --emit=json, --emit=data and --run only"
+      !(cfg.action == .run && (cfg.emit == .json || cfg.emit == .jsonRoundTrip || cfg.emit == .data ||
+        cfg.emit == .run)) then
+    printDiagnostics cfg #[usageError "cli.conflict"
+      "--erase-enums applies to --emit=json, --emit=json-roundtrip, --emit=data and --run only"]
     return 1
   match cfg.action with
   | .help => IO.print usage; return 0
@@ -598,7 +681,7 @@ def main (args : List String) : IO UInt32 := do
     -- As for C input, the output may not overwrite the input.
     if let (#[file], some out) := (cfg.files, cfg.output) then
       if ← sameFile file out then
-        stderr.putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+        printDiagnostics cfg #[outputIsInput file]
         return 1
     return ← decodeJsonMain cfg
   | _ => pure ()
@@ -625,13 +708,14 @@ def main (args : List String) : IO UInt32 := do
     | .error e =>
       printDiagnostics cfg #[Diagnostic.error "cpp.frontend-headers" e]; return 1
   | _ => pure ()
-  if cfg.emit == .run && cfg.files.size > 1 && cfg.action != .preprocess then
+  if (cfg.emit == .run || cfg.emit == .json || cfg.emit == .jsonRoundTrip) && cfg.files.size > 1 &&
+      cfg.action != .preprocess then
     return ← runLinked env cfg
   let #[file] := cfg.files
-    | stderr.putStrLn "lean-cfront: error: expected exactly one input file"; return 1
+    | printDiagnostics cfg #[usageError "cli.input-count" "expected exactly one input file"]; return 1
   if let some out := cfg.output then
     if ← sameFile file out then
-      stderr.putStrLn s!"lean-cfront: error: input file '{file}' is the same as output file"
+      printDiagnostics cfg #[outputIsInput file]
       return 1
   if cfg.action == .preprocess then
     let (diags, text?) ← preprocessFile env cfg.opts file
@@ -718,10 +802,7 @@ def main (args : List String) : IO UInt32 := do
       writeOutput cfg out
       return ← exitKeeping (text, toks, tu, t, out, origins, diags)
     | .error e =>
-      let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
-        else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
-        else "unsupported.json-depth"
-      printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
+      printDiagnostics cfg #[Diagnostic.error (jsonEncodeErrorId e) s!"{displayName file}: {e}"]
       return 1
   -- Typing, then lowering (PLAN.md, *Staged elaboration*), one phase.
   -- (The typed tree is kept, as the other phases' results are, so that it
@@ -760,12 +841,7 @@ def main (args : List String) : IO UInt32 := do
       match ← timedPure cfg "serialise" fun _ => Ast.JsonCodec.encodeChecked p with
       | .ok text => pure (some text)
       | .error e =>
-        -- A floating constant whose format is not its type's comes only
-        -- from an elaborator bug (the checker rejects it).
-        let code := if e.startsWith Ast.JsonCodec.badFloatPrefix then "internal.json-float"
-          else if e.startsWith Ast.JsonCodec.badWidthPrefix then "internal.json-width"
-          else "unsupported.json-depth"
-        printDiagnostics cfg #[Diagnostic.error code s!"{displayName file}: {e}"]
+        printDiagnostics cfg #[Diagnostic.error (jsonEncodeErrorId e) s!"{displayName file}: {e}"]
         return 1
     | .jsonRoundTrip =>
       match Ast.JsonCodec.roundTrip p with

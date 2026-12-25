@@ -58,9 +58,9 @@ expect decode-json-summary 0 "" "object x: int, external linkage, tentative defi
 expect decode-json-emit 0 "" - -- --decode-json --emit=json -o decl2.json decl.json
 cmp -s decl.json decl2.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-emit: not byte-identical"; }
 cp decl.json self.json; ln -s self.json self-link.json; ln self.json self-hard.json
-expect decode-json-same-output 1 "is the same as output file" - -- --decode-json -o self.json self.json
-expect decode-json-same-output-symlink 1 "is the same as output file" - -- --decode-json -o self-link.json self.json
-expect decode-json-same-output-hardlink 1 "is the same as output file" - -- --decode-json --emit=json -o self-hard.json self.json
+expect decode-json-same-output 1 "is the same as output file [cli.output-is-input]" - -- --decode-json -o self.json self.json
+expect decode-json-same-output-symlink 1 "is the same as output file [cli.output-is-input]" - -- --decode-json -o self-link.json self.json
+expect decode-json-same-output-hardlink 1 "is the same as output file [cli.output-is-input]" - -- --decode-json --emit=json -o self-hard.json self.json
 cmp -s decl.json self.json && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-same-output: the input was overwritten"; }
 "$BIN" --decode-json --emit=json -o decl3.json - < decl.json && cmp -s decl.json decl3.json \
   && pass=$((pass+1)) || { fail=1; echo "FAIL decode-json-stdin: - does not read standard input"; }
@@ -69,8 +69,8 @@ printf 'typedef struct S { int a; } T;\n' > tdonly.c
 "$BIN" --emit=json -o tdonly.json tdonly.c
 sed 's/"kind":"composite","id":1,/"kind":"composite","id":99,/' tdonly.json > tdbad.json
 expect decode-json-typedef-dangling 1 "composite index 99 is out of range [json.decode]" - -- --decode-json tdbad.json
-expect decode-json-c 1 "[cli.usage]" - -- --decode-json --emit=c decl.json
-expect decode-json-none 1 "[cli.usage]" - -- --decode-json
+expect decode-json-c 1 "[cli.conflict]" - -- --decode-json --emit=c decl.json
+expect decode-json-none 1 "[cli.input-count]" - -- --decode-json
 expect decode-json-missing 1 "[json.read]" - -- --decode-json nonexistent.json
 expect decode-json-not-json 1 "[json.parse]" - -- --decode-json decl.c
 sed 's/"version":1/"version":7/' decl.json > v7.json
@@ -147,14 +147,14 @@ for ph in lex parse elaborate serialise; do
 done
 expect time-sizes 0 "sizes: " - -- --time-phases decl.c
 expect calibrate 0 "phase calibrate " "calibration 1000: " -- --calibrate=1000
-expect calibrate-bad 1 "invalid calibration size" - -- --calibrate=x
+expect calibrate-bad 1 "invalid calibration size in '--calibrate=x' [cli.bad-value]" - -- --calibrate=x
 expect decl-roundtrip 0 "" "round trip ok: 1 external" -- --emit=parse-roundtrip decl.c
-expect no-input 1 "expected exactly one input file" - --
-expect two-inputs 1 "expected exactly one input file" - -- empty.c decl.c
-expect unknown-option 1 "unknown option" - -- --frobnicate empty.c
-expect bad-std 1 "unknown dialect" - -- -std=c89 empty.c
-expect bad-target 1 "unknown target" - -- --target=vax empty.c
-expect missing-arg 1 "needs an argument" - -- empty.c -o
+expect no-input 1 "expected exactly one input file [cli.input-count]" - --
+expect two-inputs 1 "expected exactly one input file [cli.input-count]" - -- empty.c decl.c
+expect unknown-option 1 "unknown option '--frobnicate' [cli.unknown-option]" - -- --frobnicate empty.c
+expect bad-std 1 "unknown dialect 'c89' [cli.bad-value]" - -- -std=c89 empty.c
+expect bad-target 1 "unknown target 'vax' [cli.bad-value]" - -- --target=vax empty.c
+expect missing-arg 1 "needs an argument [cli.missing-argument]" - -- empty.c -o
 expect need-define 1 "[cpp.error]" - -- needfoo.c
 expect error-location 1 "needfoo.c:2:2: error:" - -- needfoo.c
 expect define 0 "" - -- -DFOO needfoo.c
@@ -177,7 +177,7 @@ printf '#define F(a, b) a\nF(1)\n' > argc.c
 expect error-note 1 "[cpp.note]" - -- --cpp=external argc.c
 expect error-note-kept 1 "[cpp.note]" - -- --cpp=external -w argc.c
 grep -qF "[cpp.error]" err.txt || { fail=1; echo "FAIL error-note-kept: no error"; }
-expect bad-max-size 1 "invalid size" - -- --max-preprocessed-size=lots empty.c
+expect bad-max-size 1 "invalid size 'lots' [cli.bad-value]" - -- --max-preprocessed-size=lots empty.c
 expect max-size 1 "[cpp.output-limit]" - -- --cpp=external --max-preprocessed-size=10 empty.c
 expect max-size-ok 0 "" - -- --cpp=external --max-preprocessed-size=100000 empty.c
 expect max-size-internal 1 "[cpp.output-limit]" - -- --cpp=internal --max-preprocessed-size=10 decl.c
@@ -485,10 +485,10 @@ expect preprocess 0 "" "int v = 42;" -- -E pp.c
 printf '#define V 42\nint v = V;\n' > keep.c
 cp keep.c keep.orig; ln -s keep.c keep-sym.c; ln keep.c keep-hard.c
 for o in keep.c ./keep.c keep-sym.c keep-hard.c; do
-  expect "output-is-input-$o" 1 "is the same as output file" - -- -E -o "$o" keep.c
+  expect "output-is-input-$o" 1 "is the same as output file [cli.output-is-input]" - -- -E -o "$o" keep.c
   cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-$o: the source was overwritten"; cp keep.orig keep.c; }
 done
-expect output-is-input-run 1 "is the same as output file" - -- -o keep.c keep.c
+expect output-is-input-run 1 "is the same as output file [cli.output-is-input]" - -- -o keep.c keep.c
 cmp -s keep.c keep.orig || { fail=1; echo "FAIL output-is-input-run: the source was overwritten"; }
 printf 'precious\n' > ./-
 expect output-stdout 0 "" "int v = 42;" -- -E -o - pp.c
@@ -997,7 +997,7 @@ expect run-abort 125 "" "observation 1: abort" -- --run abrt.c
 printf '#include <stdio.h>\nint f(void) { putchar(102); return 0; }\nint g(void) { putchar(103); return 0; }\nint main(void) { return f() + g(); }\n' > order.c
 expect run-orders 121 "" "run: 2 observations from 2 runs (complete)" -- --run order.c
 expect run-seed 0 "" "run: 1 observation from 1 run (seed 5)" -- --run --seed 5 order.c
-expect run-bad-number 1 "needs a number" - -- --run --fuel x seven.c
+expect run-bad-number 1 "needs a number [cli.bad-value]" - -- --run --fuel x seven.c
 # Several translation units, linked (docs/INTERP.md, *Several translation
 # units*): shared external objects and functions, each unit's own internal
 # ones, a weak definition overridden; two strong definitions are an error.
@@ -1007,7 +1007,7 @@ printf 'int shared = 6;\n' > tu_dup.c
 expect run-linked 70 "" "observation 1: exit 70" -- --run tu_a.c tu_b.c
 expect run-linked-reversed 70 "" "observation 1: exit 70" -- --run tu_b.c tu_a.c
 expect run-link-duplicate 1 "[link.error]" - -- --run tu_a.c tu_b.c tu_dup.c
-expect run-link-one-file 1 "exactly one input file" - -- --emit=c tu_a.c tu_b.c
+expect run-link-one-file 1 "exactly one input file [cli.input-count]" - -- --emit=c tu_a.c tu_b.c
 # One namespace for objects and functions: a strong definition of each is
 # a duplicate.
 printf 'int clash = 4;\n' > tu_obj.c
@@ -1056,11 +1056,33 @@ expect erase-enums-linked 7 "" "observation 1: exit 7" -- --run --erase-enums ee
 expect erase-enums-bool-json 0 - '{"format":"cfrontend/ast"' -- -std=gnu23 -fpermissive -w --emit=json --erase-enums ee_bool.c
 expect erase-enums-bool-run 1 - "observation 1: exit 1" -- -std=gnu23 -fpermissive -w --run --erase-enums ee_bool.c
 expect erase-enums-bool-linked 1 - "observation 1: exit 1" -- -std=gnu23 -fpermissive -w --run --erase-enums ee_bool.c tu_a.c
-expect erase-enums-emit-c 1 "--erase-enums applies to --emit=json, --emit=data and --run only" - -- --emit=c --erase-enums ee_b.c
+expect erase-enums-emit-c 1 "--erase-enums applies to --emit=json, --emit=json-roundtrip, --emit=data and --run only [cli.conflict]" - -- --emit=c --erase-enums ee_b.c
+# The JSON outputs of several units (#585): the linked program, written,
+# read back by --decode-json (and its checker) to the same bytes, and its
+# round trip, with --erase-enums too; a link error is reported as for --run.
+expect json-linked 0 "" - -- --emit=json -o linked.json tu_a.c tu_b.c
+expect json-linked-decode 0 "" - -- --decode-json --emit=json -o linked2.json linked.json
+cmp -s linked.json linked2.json && pass=$((pass+1)) || { fail=1; echo "FAIL json-linked-decode: not byte-identical"; }
+grep -qF '"symbol":"own@1"' linked.json && pass=$((pass+1)) || { fail=1; echo "FAIL json-linked: not the linked program"; }
+expect json-roundtrip-linked 0 "" "json round trip ok: " -- --emit=json-roundtrip tu_a.c tu_b.c
+expect json-roundtrip-linked-erase 0 "" "json round trip ok: " -- --emit=json-roundtrip --erase-enums ee_a.c ee_b.c
+expect json-roundtrip-erase 0 "" "json round trip ok: " -- --emit=json-roundtrip --erase-enums ee_b.c
+expect json-link-duplicate 1 "[link.error]" - -- --emit=json tu_a.c tu_b.c tu_dup.c
+# A linked program that is not well typed, as common symbols of one name
+# and different types make it (C11 6.2.7p2; the ELF linker merges them):
+# --run runs it, the JSON outputs refuse it (PLAN.md, Outputs: the decoded
+# program passes the checker), but with --no-check.
+printf 'int cs[2] __attribute__((common));\nint get(void);\nint main(void) { cs[1] = 4; return get(); }\n' > cs_a.c
+printf 'int cs[6] __attribute__((common));\nint get(void) { return cs[1] + 1; }\n' > cs_b.c
+expect run-linked-common-types 5 "" "observation 1: exit 5" -- --run cs_a.c cs_b.c
+expect json-linked-incompatible 1 "[link.incompatible]" - -- --emit=json cs_a.c cs_b.c
+expect json-roundtrip-linked-incompatible 1 "[link.incompatible]" - -- --emit=json-roundtrip cs_a.c cs_b.c
+expect json-roundtrip-linked-erase-incompatible 1 "[link.incompatible]" - -- --emit=json-roundtrip --erase-enums cs_a.c cs_b.c
+expect json-linked-incompatible-no-check 0 "" "json round trip ok: " -- --no-check --emit=json-roundtrip cs_a.c cs_b.c
 # The output may not be any of the inputs (by name, symbolic or hard link).
 cp tu_a.c tu_out.c; cp tu_a.c tu_out.orig; ln -s tu_out.c tu_out-sym.c; ln tu_out.c tu_out-hard.c
 for o in tu_out.c tu_out-sym.c tu_out-hard.c; do
-  expect "run-linked-output-is-input-$o" 1 "is the same as output file" - -- --run -o "$o" tu_b.c tu_out.c
+  expect "run-linked-output-is-input-$o" 1 "is the same as output file [cli.output-is-input]" - -- --run -o "$o" tu_b.c tu_out.c
   cmp -s tu_out.c tu_out.orig || { fail=1; echo "FAIL run-linked-output-is-input-$o: an input was overwritten"; cp tu_out.orig tu_out.c; }
 done
 # --time-phases times each unit's phases, the link and the run.
@@ -1865,5 +1887,57 @@ expect "--warning-names" 0 "" "pointer-sign conv.char-pointer-sign conv.incompat
 expect "--warning-names: deprecated-declarations" 0 "" "deprecated-declarations warn.deprecated" -- --warning-names
 expect "--capabilities: warning-options" 0 "" "warning-options" -- --capabilities
 
+# Usage errors under --diagnostics=json (#585; docs/INTERFACE.md,
+# Diagnostics): each a JSON diagnostic with its identifier, severity
+# `error`, no range and its notes, valid against the schema, with the exit
+# status of the text form; --diagnostics=json takes effect wherever it is
+# (after the error too), but not as the value of an option (-o).
+jexpect() {  # jexpect NAME ID ARGS...: exit 1, one line, the diagnostic ID
+  local name=$1 id=$2; shift 2
+  expect "json-$name" 1 "\"id\":\"$id\"" - -- "$@"
+  if [ "$(wc -l < err.txt)" = 1 ] && python3 -I -c '
+import json, sys
+d = json.loads(open("err.txt").read())
+ok = d["id"] == sys.argv[1] and d["severity"] == "error" and d["range"] is None and \
+  isinstance(d["notes"], list) and d["expansion"] == []
+sys.exit(0 if ok else 1)' "$id"; then
+    pass=$((pass+1)); cp err.txt "usage-$name.jsonl"
+  else fail=1; echo "FAIL json-$name: not one JSON diagnostic $id:"; cat err.txt; fi
+}
+jexpect unknown-option cli.unknown-option --diagnostics=json --bogus empty.c
+jexpect unknown-option-after cli.unknown-option --bogus empty.c --diagnostics=json
+jexpect missing-argument cli.missing-argument --diagnostics=json empty.c -o
+jexpect missing-argument-fuel cli.missing-argument --diagnostics=json --run empty.c --fuel
+jexpect bad-std cli.bad-value --diagnostics=json -std=c89 empty.c
+jexpect bad-target cli.bad-value --diagnostics=json --target=vax empty.c
+jexpect bad-size cli.bad-value --diagnostics=json --max-preprocessed-size=lots empty.c
+jexpect bad-number cli.bad-value --diagnostics=json --run --fuel x empty.c
+jexpect bad-class cli.bad-value --diagnostics=json --reject=vla,bogus empty.c
+jexpect bad-calibrate cli.bad-value --diagnostics=json --calibrate=x
+jexpect bad-emit cli.bad-value --diagnostics=json --emit=bogus empty.c
+jexpect bad-cpp cli.bad-value --diagnostics=json --cpp=bogus empty.c
+jexpect bad-diagnostics cli.bad-value --diagnostics=json --diagnostics=bogus empty.c
+jexpect long-double-target cli.conflict --diagnostics=json --target=aarch64-linux -mlong-double-64 empty.c
+jexpect erase-enums-emit-c cli.conflict --diagnostics=json --emit=c --erase-enums empty.c
+jexpect decode-json-c cli.conflict --diagnostics=json --decode-json --emit=c decl.json
+jexpect no-input cli.input-count --diagnostics=json
+jexpect two-inputs cli.input-count --diagnostics=json empty.c decl.c
+jexpect decode-json-none cli.input-count --diagnostics=json --decode-json
+jexpect output-is-input cli.output-is-input --diagnostics=json -o keep.c keep.c
+jexpect output-is-input-E cli.output-is-input --diagnostics=json -E -o keep-hard.c keep.c
+jexpect output-is-input-linked cli.output-is-input --diagnostics=json --run -o tu_out.c tu_b.c tu_out.c
+jexpect output-is-input-decode cli.output-is-input --diagnostics=json --decode-json -o self.json self.json
+cmp -s keep.c keep.orig && cmp -s tu_out.c tu_out.orig && cmp -s decl.json self.json && pass=$((pass+1)) ||
+  { fail=1; echo "FAIL json-output-is-input: an input was overwritten"; }
+if python3 -I "$ROOT/tests/json/schema.py" --lines "$ROOT/docs/diagnostics.schema.json" usage-*.jsonl > schema.txt 2>&1; then
+  pass=$((pass+1))
+else fail=1; echo "FAIL the JSON usage errors do not validate against docs/diagnostics.schema.json:"; head -5 schema.txt; fi
+# The syntax errors have the note that points to --help, as the text form.
+grep -qF '"notes":[{"message":"run '"'lean-cfront --help'"' for usage","range":null}]' usage-unknown-option.jsonl &&
+  pass=$((pass+1)) || { fail=1; echo "FAIL json-unknown-option: no note"; cat usage-unknown-option.jsonl; }
+expect usage-note-text 1 "note: run 'lean-cfront --help' for usage" - -- --bogus empty.c
+# The last --diagnostics= wins; -o --diagnostics=json names a file.
+expect usage-text-last 1 "lean-cfront: error: unknown option '--bogus' [cli.unknown-option]" - -- --diagnostics=json --diagnostics=text --bogus
+expect usage-text-o-value 1 "lean-cfront: error: unknown option '--bogus' [cli.unknown-option]" - -- -o --diagnostics=json --bogus
 echo "$pass CLI checks passed"
 exit $fail

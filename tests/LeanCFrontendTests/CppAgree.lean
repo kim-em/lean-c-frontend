@@ -245,7 +245,7 @@ def main (args : List String) : IO UInt32 := do
     else rest := rest ++ [a]
   let cfg ← match Cli.parseArgs rest with
     | .ok c => pure c
-    | .error e => IO.eprintln e; return 2
+    | .error e => IO.eprintln e.render; return 2
   -- A run that compares nothing must not pass.
   if cfg.files.isEmpty then
     IO.eprintln "cpp-agree: no translation units given"
