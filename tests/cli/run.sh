@@ -2004,5 +2004,40 @@ expect static-identity-arms-cond-strings 1 "[init.not-constant]" - -- si-arms-co
 # (#367; GCC: 1).
 printf 'int x, g;\nint q = (&x ? g : 0) == (&x ? g : 0);\n' > si-cmp-ptr-cond.c
 expect static-identity-cmp-ptr-cond 1 "[init.not-constant]" - -- si-cmp-ptr-cond.c
+# String arms of different element types (wchar_t and char32_t, of the
+# same values on x86-64; GCC: the first) are not the same arm.
+printf 'int g;\nconst void *q = g ? (const void *)L"ab" : (const void *)U"ab";\n' > si-arms-wide-strings.c
+expect static-identity-arms-wide-strings 1 "[init.not-constant]" - -- si-arms-wide-strings.c
+# A free floating operation in an operand evaluated for some values only,
+# found through the check of an operand a fold drops (`anyVal`, #638's
+# review; GCC: 0).
+printf 'int g, h;\nint q = h * (g && (0.0 / 0.0 == 0));\n' > si-free-drop-and.c
+expect static-identity-free-drop-and 1 "[init.not-constant]" - -- si-free-drop-and.c
+printf 'int g, h;\nint q = h * (g ? (0.0 / 0.0 == 0) : 0);\n' > si-free-drop-cond.c
+expect static-identity-free-drop-cond 1 "[init.not-constant]" - -- si-free-drop-cond.c
+# Time bounds (#638's review), each well under 1 s on a development host:
+# a chain of 1000 differences of addresses (accepted) and of objects
+# (refused), which compared the operands of each difference in time cubic
+# in its length (14 s and 21 s); and 24 levels of `& 0` and of `* 0`
+# (#631) of sums of addresses, whose checks that the operands they drop
+# are defined checked each part again (exponential: over 60 s at 12
+# levels).
+python3 -I -c "
+t = ['(long)&x'] + [('- (long)&x' if i % 2 == 0 else '+ (long)&x') for i in range(1000)]
+open('si-time-addr-chain.c', 'w').write('int x;\nlong q = ' + ' '.join(t) + ';\n')
+t = ['g'] + [('- h' if i % 2 == 0 else '- g') for i in range(1000)]
+open('si-time-obj-chain.c', 'w').write('int g, h;\nint q = ' + ' '.join(t) + ';\n')
+for op in ('&', '*'):
+    e = '(long)&x'
+    for _ in range(24):
+        e = '((' + e + ' ' + op + ' 0) + (long)&x + 1)'
+    open('si-time-' + ('and' if op == '&' else 'mul') + '-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')"
+for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" and-checks:0:"addr x+1" mul-checks:0:"addr x+1"; do
+  n=${t%%:*}; rest=${t#*:}; code=${rest%%:*}; want=${rest#*:}
+  timeout 10 "$BIN" --emit=summary si-time-$n.c > out.txt 2> err.txt; got=$?
+  if [ "$got" = "$code" ] && cat out.txt err.txt | grep -qF -- "$want"; then pass=$((pass+1)); else
+    fail=1; echo "FAIL static-identity-time-$n (exit $got)"; head -3 err.txt
+  fi
+done
 echo "$pass CLI checks passed"
 exit $fail

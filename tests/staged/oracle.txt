@@ -175,6 +175,7 @@
 # added with the #642 branch binary: number and stray-character diagnostics where a macro's argument has them written, a #if constant at the ) read when it is produced, tokens after an invocation with a #line back in its arguments
 # added with the #642 branch binary after the Codex review: a diagnostic in a macro's argument after #line 0 on line 1
 # lean-cfront built from the issue-638 branch (#638): new static-identities fixtures
+# lean-cfront built from the issue-638 branch (#638): the Opus review's fixtures
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1093,19 +1094,28 @@ tests/elab/fail/static-algebraic-wide-arms-written.c 3bed535863e2831ed2a63ba58c3
 tests/elab/fail/static-algebraic-wide-value.c b5383cc2ce80a5eb3317d0b29e18e43ea2024fdbf05484bb1336cb5f0a4f0c2b
 tests/elab/fail/static-array-incomplete.c 5cd3605a588e3ec3870f42d965168db60bfdc79c83ea7dfa54bebf5faa8b9540
 tests/elab/fail/static-assert.c f47edeb6ba8375c68a1c61cb013da472dc951bc9e9933a774ca9532c540a1bce
+tests/elab/fail/static-identity-and-overflow.c 5f6cbc13ab59e833e46f233d6afebf9b7836cecdfe285687a446e2e9709fd346
 tests/elab/fail/static-identity-arms-nested.c 24d07c5eb9d7b9e91ec3d8c4b469630e9b9c64be993d51a0477dd8f10580da6d
 tests/elab/fail/static-identity-arms-offset.c 8e8192681f3ad705a25f1560f218b58a3dcb4eb5f5858f66cfff0b3e8f29dd75
 tests/elab/fail/static-identity-arms-strings.c 4ff88af05866c31dac8ad4b396ab94faac0a93edbdbf8786bee5972260e0d2fd
+tests/elab/fail/static-identity-atomic.c 31003283afa9304a0d831f41fdd8f7891889c11132519b574a626ab23949450e
 tests/elab/fail/static-identity-deref.c 583c164132b7c3dbeda6309bf66590046e3670a5b73e2a5f549433a25fbf76ca
 tests/elab/fail/static-identity-different-members.c cd81570179a680713cbb4d165314919123b826fe53aff95738221a901b151258
 tests/elab/fail/static-identity-div-self.c a71b52ecc191b752f9f6b6959b468c1302e17d0a40158e677014f7d109f332a2
+tests/elab/fail/static-identity-eq-overflow.c 4f4bcfac8a906a8f37e0a411f0e26a592c49de383098797436f8669530f37bd3
+tests/elab/fail/static-identity-float-conversion.c 455dac61ba88f0bc6017b93a82ed42da03e5ff94da41b998e5155e1993ab6af6
 tests/elab/fail/static-identity-floating.c 319b317a44747627f20aebdd8c744ae1de828a282ce709bd142fb1c4db23077f
+tests/elab/fail/static-identity-or-overflow.c b941b71630469892aacea9228179aa3656805c34a5141d3dbfa4a8c6441a7f10
+tests/elab/fail/static-identity-or-width.c e8509001437aae2b5209d8aa1eef8e64237cf359cc9227e214d9c8268ae09e63
 tests/elab/fail/static-identity-overflow.c 0446f62426be840befd631629e338d461c53beb6f757a76f25554eb9c1449303
+tests/elab/fail/static-identity-past-end.c 8a57900bb3cf3a29f299fb1ddd5a573298aba64bf9f4010f1b68bec651d6f6c2
 tests/elab/fail/static-identity-pointer-diff.c eadb597fdde77e9469064a4bab6fd434cd114d7dc28e97b612c14bb28a998d25
 tests/elab/fail/static-identity-rem-minus-one.c 1db3412678c863f733dabe27838cbca61029ac4a4f36c221561f44a859e85b89
+tests/elab/fail/static-identity-rem-overflow.c e99610c13dc2f4adab43750c809541489ea4e80655aba066d7db395aa3c70d71
 tests/elab/fail/static-identity-subscript-deref.c 6b39b62a4d10685d6859e6a8194cfb52460dd59e9fd4119c28228851faa68006
 tests/elab/fail/static-identity-volatile.c 9d57c6090a76bbe5bcc548dc2478199f386ede6857605deede9ec46512c01323
 tests/elab/fail/static-identity-weak.c 4e015a864e876628a0d341c00ff3dc13de39447cd882223256a7d6c8db86d6d3
+tests/elab/fail/static-identity-xor-overflow.c 00d3873af5072b23b5696362a4042bff57e764e28c538e883e75bbc104fdbf34
 tests/elab/fail/static-int-pointer-zero-bitfield.c 62831999ee68b8e7941290317c8f2c9aa20fc1ecfe0726b2fdb54b71c8e41943
 tests/elab/fail/static-int-pointer-zero-compare-address.c 106b0baa112520a043026e5c258afcdd5ad306f4baa243d0947098404f68ed3c
 tests/elab/fail/static-int-pointer-zero-outside.c e97bbf37a14d764c5a316e19eab84135531709644f08426edd4874e3c460132a

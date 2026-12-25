@@ -4636,8 +4636,12 @@ agree:
   operands of `==` or `-`, so `(g ? "ab" : "ab") == "ab"`, which GCC
   folds, is `init.not-constant` as `"a" == "a"` is); but `&a[1]` is not `&a[0]
   + 1`, nor `a[1]` `*(a + 1)`, as GCC says. Pointer arms must also reach
-  the same extent: `g ? (int *)(void *)&a[0][0] + 3 : &a[0][0] + 3`, which
-  GCC folds, is `init.not-constant`. The same comparison folds an
+  the same extent, and be of the conditional's type: `g ? (int
+  *)(void *)&a[0][0] + 3 : &a[0][0] + 3`, which GCC folds, is
+  `init.not-constant`. Two operands are compared only when neither has
+  more than twice the other's nodes and 8 (`Elab.comparableSize`), in
+  time linear in the smaller, so that a chain `g - h - g - ...` takes no
+  more time than outside a static initialiser. The same comparison folds an
   operation between an operand whose value is not known and itself: `x -
   x` and `x ^ x` are 0, `x == x`, `x <= x` and `x >= x` 1, and `x != x`,
   `x < x` and `x > x` 0, of integers (and `==` and `!=` of pointers, `pg
@@ -4649,11 +4653,13 @@ agree:
   operand not known: `x & 0` is 0, `x | -1` all ones in its type, `x % 1`
   0, `x && 0` 0 and `x || 1` 1 (that right operand without a free
   floating operation, which only some values of `x` evaluate, as for the
-  arms of `?:` above: not `g && (0.0 / 0.0 == 0)`, which GCC folds). An
-  operand with a conditional on a pointer condition in it is left to the
-  integers computed from addresses, which keep those conditions (#367,
-  below): `(&x ? (long)&s : 0) - (&f ? (long)&s : 0)` keeps both, and `(&x
-  ? g : 0) & 0` and `(&x ? g : 0) == (&x ? g : 0)`, which GCC folds, are
+  arms of `?:` above: not `g && (0.0 / 0.0 == 0)`, which GCC folds; nor
+  where such an operand is one a fold drops, `h * (g && (0.0 / 0.0 ==
+  0))` and `h * (g ? (0.0 / 0.0 == 0) : 0)`). An operand with a
+  conditional on a pointer condition in it is left to the integers
+  computed from addresses, which keep those conditions (#367, below):
+  `(&x ? (long)&s : 0) - (&f ? (long)&s : 0)` keeps both, and `(&x ? g :
+  0) & 0` and `(&x ? g : 0) == (&x ? g : 0)`, which GCC folds, are
   `init.not-constant`. Each
   operand not kept must be defined, as the other factor of `x * 0` must
   (below): `(g + 1) - (g + 1)`, `w - w`, `*p == *p`, `g % -1` (`INT_MIN %
@@ -4667,7 +4673,12 @@ agree:
   (`IntPtrMemo.same`): `g ? &a[1] : &a[(g - g) + 1]` and `g ? &a[1] :
   &a[(g ? &a[1] : &a[1]) == &a[1]]`, which GCC folds, are
   `init.not-constant`; as is the other algebra GCC does, `(u + 1) - u`,
-  `-u + u`, `~u + u`. The other
+  `-u + u`, `~u + u`. The check that an operand not kept is defined
+  checks each operand of an operation before the operation, and then
+  evaluates the operation without checking them again
+  (`IntPtrMemo.trusted`), so that nested checks (`((((long)&x & 0) +
+  (long)&x + 1) & 0) + ...`, and so of `* 0`) take time polynomial in
+  their depth, not exponential. The other
   factor, and the condition, must have no side effect where they are
   evaluated (as GCC counts them: a call, or the value of a volatile or
   atomic object, is `init.not-constant`, as GCC says; not in an operand of

@@ -2084,8 +2084,18 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   `init.not-constant`; floating comparisons, `d < d`, are not folded by
   design). Two string literals of the same elements as arms are the
   first (as arms only: `"a" == "a"` stays refused); pointer arms must
-  also have the same extents. Not in `asm` immediates, nor in integer
-  constant expressions.
+  also have the same extents and the conditional's type. Operands are
+  compared only when neither has more than twice the other's nodes and
+  8, so chains of `-` take no more time than outside a static
+  initialiser. The check that a dropped operand is defined no longer
+  re-checks the operands it has checked, so nested `x * 0` (#631) and `x
+  & 0` of sums of addresses take time polynomial in their depth, not
+  exponential (more programs accepted in time: `((((long)&x * 0) +
+  (long)&x + 1) * 0) + ...` 24 deep). A free floating operation in an
+  operand only some values evaluate is refused also where that operand
+  is one a fold drops (`h * (g ? (0.0 / 0.0 == 0) : 0)`, which #631
+  accepted). Not in `asm` immediates, nor in integer constant
+  expressions.
 - **`--empty-params-as-void` only refuses (#460; a change of the option's
   meaning, and of what the capability `empty-ident-list-as-void`
   announces, which keeps its name; no change to the AST or its JSON

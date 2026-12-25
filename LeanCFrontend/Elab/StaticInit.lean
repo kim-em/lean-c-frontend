@@ -1659,6 +1659,15 @@ structure IntPtrMemo where
   ...`, and an index that compares conditionals in an arm of a
   conditional, `&a[(g ? &a[...] : &a[1]) == &a[1]]`). -/
   same : Bool := true
+  /-- Whether every operand of the expression evaluated is already known
+to be defined for every value (`anyVal`, which checks the operands of an
+operation before it evaluates the operation with `addrSum`): the folds
+then drop operands without checking them again (`anyValueWhy` is
+`none`). Each check would otherwise check the operands again, through
+`addrSum`, which checks each part again, in time exponential in the
+depth (`((((long)&x & 0) + (long)&x + 1) & 0) + ...`, #631, #638's
+review). -/
+  trusted : Bool := false
 
 /-- The entry of the integer `x` in `m` (`IntPtrMemo`): whether it is made
 of the constructors `sameExprC` compares exactly (`simple`), and its part.
@@ -1706,6 +1715,49 @@ partial def hasPtrCond (x : AExpr) : Bool :=
     hasPtrCond a || hasPtrCond b
   | .builtin _ args _ _ => args.any hasPtrCond
   | _ => false
+
+/-- Whether `x` has an expression of a floating or complex type in it,
+through the operands the evaluators evaluate, which may make a free
+floating operation (`AEval`). -/
+partial def hasFloating (x : AExpr) : Bool :=
+  (!x.ty.ty.isInteger && !x.ty.ty.isPointer && !(x.ty.ty matches .nullptr)) ||
+  match x.node with
+  | .cond c a b => hasFloating c || hasFloating a || hasFloating b
+  | .paren y _ | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .addrOf y | .member y _ _
+  | .bitField y _ _ | .complexPart _ y => hasFloating y
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b =>
+    hasFloating a || hasFloating b
+  | .builtin _ args _ _ => args.any hasFloating
+  | _ => false
+
+/-- The number of nodes of `x` (through the operands `hasPtrCond` walks),
+or `k + 1` if it has more than `k`: in time at most `k`. -/
+partial def sizeUpTo (x : AExpr) (k : Nat) : Nat :=
+  let many (ys : List AExpr) : Nat :=
+    ys.foldl (fun n y => if n > k then n else n + sizeUpTo y (k - n)) 1
+  if k == 0 then 1 else
+  match x.node with
+  | .cond c a b => many [c, a, b]
+  | .paren y _ | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .addrOf y | .member y _ _
+  | .bitField y _ _ | .complexPart _ y => many [y]
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b =>
+    many [a, b]
+  | .builtin _ args _ _ => many args.toList
+  | _ => 1
+
+/-- Whether neither of `a` and `b` has more nodes than twice the other's
+and 8 (`sizeUpTo`), as `sameFolded` requires: in time linear in
+the smaller, so that comparing the operands of each operation of a chain
+(`g - h - g - ...`) takes time quasi-linear in its length, not
+quadratic (#638's review). -/
+partial def comparableSize (a b : AExpr) : Bool :=
+  let rec go (c : Nat) : Bool :=
+    let sa := sizeUpTo a c
+    let sb := sizeUpTo b c
+    if sa > c && sb > c then go (4 * c) else
+    let bound := 2 * min sa sb + 8
+    sizeUpTo a bound ≤ bound && sizeUpTo b bound ≤ bound
+  go 2
 
 /-- Whether the expressions `a` and `b`, as `normFolded` leaves them, are
 the same (`sameFolded`, #638): the same constructors, symbols (or, with
@@ -1928,6 +1980,19 @@ partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval 
           match ← evalArith s (memo := memo) r with
           | .int b => return .int (← foldIntArith e.loc op kind a b)
           | _ => notC "mixed integer and floating operands"
+      -- (Not of an operand with a pointer condition in it, which `addrSum`
+      -- folds so, keeping the pointer conditions of the operands, #367:
+      -- `(&x ? (long)&s : 0) - (&f ? (long)&s : 0)`.)
+      let noSum (x : AExpr) : Bool := !hasPtrCond x
+      -- (`x - x` and `x ^ x`: a left operand not known, of a right one
+      -- that is not the same, is the value's error, the right one not
+      -- evaluated, so that a chain `g - h - g - ...` fails as fast as
+      -- outside a static initialiser, #638's review.)
+      if op matches .sub | .bitXor then
+        if let .error err := vl then
+          if !(err matches .notConstant ..) ||
+              !(memo.same && sameFolded s memo false l r && noSum l && noSum r) then
+            throw err
       let vr ← AEval.attempt (evalArith s (memo := memo) r)
       let unknown (v : Except ConstError CVal) : Bool := v matches .error (.notConstant ..)
       -- The value `v`, of operands `xs` whose evaluation must be defined.
@@ -1959,10 +2024,6 @@ partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval 
       let isC (v : Except ConstError CVal) (c : Int) : Bool := match v with
         | .ok (.int i) => wrap i == wrap c
         | _ => false
-      -- (Not of an operand with a pointer condition, which `addrSum` folds
-      -- so, keeping the pointer conditions of the operands, #367: `(&x ?
-      -- (long)&s : 0) - (&f ? (long)&s : 0)`.)
-      let noSum (x : AExpr) : Bool := !hasPtrCond x
       match op with
       | .bitAnd =>
         if isC vl 0 && unknown vr && noSum r then return ← folded 0 [r]
@@ -1972,8 +2033,8 @@ partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval 
         if isC vr (-1) && unknown vl && noSum l then return ← folded (wrap (-1)) [l]
       | .rem => if isC vr 1 && unknown vl && noSum l then return ← folded 0 [l]
       | .sub | .bitXor =>
-        if memo.same && unknown vl && unknown vr && noSum l && noSum r && sameFolded s memo false l r then
-          return ← folded 0 [l, r]
+        -- (The operands the same, above.)
+        if unknown vl && unknown vr then return ← folded 0 [l, r]
       | _ => pure ()
       match vl, vr with
       | .ok (.int a), .ok (.int b) => return .int (← foldIntArith e.loc op kind a b)
@@ -2025,7 +2086,7 @@ partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval 
       -- An operand with a conditional on a pointer condition is left to
       -- the integers computed from addresses, which keep its conditions
       -- (#367), as for `x - x` above.
-      if hasPtrCond l || hasPtrCond r || !sameFolded s memo false l r then throw err
+      if !sameFolded s memo false l r || hasPtrCond l || hasPtrCond r then throw err
       for x in [l, r] do
         if let some why := anyValueWhy s memo x then throw (.notConstant x.loc why)
       return .int (if op matches .eq | .le | .ge then 1 else 0)
@@ -2181,7 +2242,7 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) (memo : IntP
       return { p with ovf := p.ovf || o }
     | none =>
       -- (Its arms the same pointer constant, `ptrEqualArms`, #631.)
-      let some p := ptrEqualArms s memo c a b bounds | failure
+      let some p := ptrEqualArms s memo e c a b | failure
       return p
   -- An integer-valued pointer is its bits: the value modulo 2^(pointer
   -- width), as GCC converts (so `(void *)((unsigned __int128)1 << 64)` is
@@ -2225,15 +2286,29 @@ condition's truth is not known, but whose evaluation C defines
 up to what GCC folds (`sameFolded`), as GCC folds it (`g ? &g : &g`, #631;
 `g ? &a[1] : &a[1] + 0`, `g ? "ab" : "ab"`, #638): the first arm's (a
 string literal of the same elements as the second's is that one). The
-arms are evaluated with the extents of objects whatever `bounds` says
-(`sameArmVal`), so that every evaluation of the conditional agrees. -/
-partial def ptrEqualArms (s : State) (memo : IntPtrMemo) (c a b : AExpr) (_bounds : Bool) : Option PVal :=
-  if !memo.gnu || !memo.same || !sameFolded s memo true a b then none else
-  match (ptrEval s a true memo).run' none, (ptrEval s b true memo).run' none with
-  | some pa, some pb =>
-    if sameArmVal s pa pb && (anyValueWhy s memo c).isNone then some pa
-    else none
-  | _, _ => none
+arms are evaluated with the extents of objects whatever the caller's
+bounds (`sameArmVal`), so that every evaluation of the conditional
+agrees (`armsEqual`). -/
+partial def ptrEqualArms (s : State) (memo : IntPtrMemo) (e c a b : AExpr) : Option PVal :=
+  let pa := Thunk.mk fun _ => (ptrEval s a true memo).run' none
+  let pb := Thunk.mk fun _ => (ptrEval s b true memo).run' none
+  if armsEqual s memo e c a b pa pb then pa.get else none
+
+/-- Whether the conditional `e`, whose condition `c`'s truth is not
+known, is its first arm `a`, which is a pointer constant as its second
+arm `b` is (`pa` and `pb`, evaluated with the extents of objects): in a
+static initialiser, of arms of the conditional's type that are the same
+after GCC's folds (`sameFolded`) and the same pointer constant
+(`sameArmVal`), of a condition whose evaluation C defines
+(`anyValueWhy`), as GCC folds it (#631, #638). The one decision of
+`ptrEqualArms`, which evaluates the conditional, and `foldPtrConds`,
+which writes it back, so that they agree (#638's review). -/
+partial def armsEqual (s : State) (memo : IntPtrMemo) (e c a b : AExpr)
+    (pa pb : Thunk (Option PVal)) : Bool :=
+  memo.gnu && memo.same && sameQualType a.ty e.ty && sameFolded s memo true a b &&
+    match pa.get, pb.get with
+    | some x, some y => sameArmVal s x y && (anyValueWhy s memo c).isNone
+    | _, _ => false
 
 /-- The value of the index `i` of pointer arithmetic, with whether it
 overflowed: an integer constant, or in a static initialiser what
@@ -2338,9 +2413,11 @@ wherever both are defined, which the caller checks (`anyValueWhy`). With
 string literals of the same elements are the same; not otherwise (`"a"
 == "a"` is not known, 6.4.5p7). As GCC compares them: `g - g`, `(u + 1) -
 (1 + u)`, `g ? &a[1] : &a[1] + 0`; not `&a[1]` and `a + 1`, nor `a[1]`
-and `*(a + 1)`, which GCC does not fold. -/
+and `*(a + 1)`, which GCC does not fold. Only of operands neither of
+which has more than twice the other's nodes and 8 (`comparableSize`), so that a comparison takes time linear in the
+smaller. -/
 partial def sameFolded (s : State) (memo : IntPtrMemo) (strs : Bool) (a b : AExpr) : Bool :=
-  eqShape s strs (normFolded s memo strs a) (normFolded s memo strs b)
+  comparableSize a b && eqShape s strs (normFolded s memo strs a) (normFolded s memo strs b)
 
 /-- The truth of the scalar `x` (a condition) whose value is a constant
 computed from addresses, with whether an integer on its path overflowed:
@@ -2380,6 +2457,7 @@ makes them exact (`x + 0`, `x - 0`, `x * 1`, `x * 0`); `/` and `%` by a
 constant other than 0 (and -1, signed); shifts by a constant less than
 the width, `<<` of an unsigned value only. -/
 partial def anyValueWhy (s : State) (memo : IntPtrMemo) (x : AExpr) : Option String :=
+  if memo.trusted then none else
   match anyVal s memo x with
   | .ok _ => none
   | .error why => some why
@@ -2412,10 +2490,12 @@ partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (
   -- An integer computed from addresses (`addrSum`, which in a signed type
   -- of another width than a pointer's does not overflow for any value of
   -- the addresses, and keeps an operand it discards only when it is
-  -- defined): the arithmetic GCC folds on them is not refused here.
-  let sum (why : String) : Except String (Option CVal) := do
+  -- defined): the arithmetic GCC folds on them is not refused here. Of
+  -- an operation whose operands are checked (`checked`), its evaluation
+  -- not checking them again (`IntPtrMemo.trusted`).
+  let sum (why : String) (checked : Bool := true) : Except String (Option CVal) := do
     noEffect x
-    match (addrSum s x memo).run' none with
+    match (addrSum s x (if checked then { memo with trusted := true } else memo)).run' none with
     | some a =>
       match a.ub with
       | some u => throw u
@@ -2423,6 +2503,12 @@ partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (
         if a.ovf then throw ovfWhy
         else pure (if a.isInt then some (.int a.off) else none)
     | none => throw why
+  -- (An operand evaluated only for some values, the right one of `&&`
+  -- or `||` and the arms of `?:`, without a free floating operation,
+  -- as `evalArith` has it: not `g && (0.0 / 0.0 == 0)`, #638's review.)
+  -- (`y` checked, `IntPtrMemo.trusted`.)
+  let noFree (y : AExpr) : Bool := !hasFloating y ||
+    (((evalArith s y { memo with trusted := true }).run none).run false matches .ok ((_, none), _))
   let kind := intKindOf? s x.ty.ty
   let signed := kind.any (t.isSigned ·)
   let overflowWhy := "signed arithmetic on a value that is not known, which C does not define where it overflows (6.5p5)"
@@ -2544,7 +2630,8 @@ partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (
     match vl, ← anyVal s memo r with
     | some _, some b => return some (.int (if b.isZero then 0 else 1))
     -- (A right operand that decides, `evalArith`, #638.)
-    | none, some b => return (if b.isZero == and then some (.int (if and then 0 else 1)) else none)
+    | none, some b =>
+      return (if b.isZero == and && noFree r then some (.int (if and then 0 else 1)) else none)
     | _, _ => return none
   | .cond c a b =>
     let truth : Option Bool ← if isPtr c.ty.ty then do
@@ -2555,14 +2642,14 @@ partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (
     | some v => anyVal s memo (if v then a else b)
     | none =>
       match ← anyVal s memo a, ← anyVal s memo b with
-      | some va, some vb => return (if va.same vb then some va else none)
+      | some va, some vb => return (if va.same vb && noFree a && noFree b then some va else none)
       | _, _ => return none
   | _ =>
     noEffect x
     match ((evalArith s x memo).run' none).run false with
     | .ok (_, true) => throw ovfWhy
     | .ok (v, false) => return some v
-    | .error (.notConstant _ why) => sum why
+    | .error (.notConstant _ why) => sum why (checked := false)
     | .error (.divByZero _) => throw "division by zero in a constant expression"
     | .error (.unsupported _ _ msg) => throw msg
 
@@ -2806,11 +2893,7 @@ where
         -- the arms is evaluated once per level, #638.)
         let (a', pa) := foldPtrCondsV a keepConds
         let (b', pb) := foldPtrCondsV b keepConds
-        let equal : Bool := memo.gnu && sameQualType a.ty e.ty && sameFolded s memo true a b &&
-          match pa.get, pb.get with
-          | some x, some y => sameArmVal s x y && (anyValueWhy s memo c).isNone
-          | _, _ => false
-        if equal then (a', pa) else
+        if armsEqual s memo e c a b pa pb then (a', pa) else
         (re (.cond (cFold ()) a' b'), Thunk.pure none)
     | _ => (e, own)
   /-- The lvalue `x` (`lvalueAddr`) with the conditions of the pointer
