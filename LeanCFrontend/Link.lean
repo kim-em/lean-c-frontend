@@ -690,17 +690,19 @@ would hold every pair below it: quadratic in all when each level of a chain
 of function types adds a pair of composites (issue #636). The walks build
 the sets instead as trees (`PairTree`; `crossT`, which is `crossC` with
 trees, `crossT_toSet`), in which the result of a pair of function types
-met again is the tree that the memo records, shared rather than copied; and
-`crossCompat` adds the pairs of a tree to its worklist (`PairTree.addTo`)
-through a memo of the nodes added so far, by address (`VisitMemo`), so that
-each node is visited once. -/
+met again is the tree that the memo records (`PairTree.shared`), shared
+rather than copied; and `crossCompat` adds the pairs of a tree to its
+worklist (`PairTree.addTo`) through a memo of the shared nodes added so
+far, by address (`VisitMemo`), so that each is visited once. -/
 
 /-- A set of pairs of composites (`toSet`), as a tree whose nodes can be
-shared. -/
+shared: `shared` marks the result of a pair of function types that the
+memo of `crossCM` records, which other trees may contain too. -/
 inductive PairTree where
   | nil
   | leaf (p : Nat × Nat)
   | node (a b : PairTree)
+  | shared (t : PairTree)
   deriving Inhabited, DecidableEq
 
 /-- The pairs of a tree. -/
@@ -708,6 +710,7 @@ def PairTree.toSet : PairTree → CompPairs
   | .nil => {}
   | .leaf p => ({} : CompPairs).insert p
   | .node a b => unionPairs a.toSet b.toSet
+  | .shared t => t.toSet
 
 /-- `andPairs` of trees: a node of both, or `a` where `b` is empty. -/
 def andTrees : Option PairTree → Option PairTree → Option PairTree
@@ -717,7 +720,7 @@ def andTrees : Option PairTree → Option PairTree → Option PairTree
 
 theorem andTrees_toSet (a b : Option PairTree) :
     (andTrees a b).map PairTree.toSet = andPairs (a.map PairTree.toSet) (b.map PairTree.toSet) := by
-  rcases a with _ | a <;> rcases b with _ | (_ | _ | _) <;>
+  rcases a with _ | a <;> rcases b with _ | (_ | _ | _ | _) <;>
     first | rfl | simp [andTrees, andPairs, PairTree.toSet, unionPairs]
 
 /-- `crossComp` as a tree. -/
@@ -738,14 +741,16 @@ theorem crossCompT_toSet (x : CrossCtx) (i j : Nat) :
   split <;> (repeat' split) <;> simp_all [PairTree.toSet]
 
 mutual
-/-- `crossC` with trees (`crossT_toSet`), which `crossCM` decides. -/
+/-- `crossC` with trees (`crossT_toSet`), which `crossCM` decides: a pair
+of function types that it records in its memo, those with components of
+their own (`FunType.isFlatParts`), is a `shared` tree. -/
 def crossT (x : CrossCtx) : CType → CType → Option PairTree
   | .pointer (.mk t q _), .pointer (.mk t' q' _) => if q.cvr == q'.cvr then crossT x t t' else none
   | .array (.mk t q _) n, .array (.mk t' q' _) n' =>
     if q.cvr != q'.cvr then none
     else if n != n' && (x.strict || n.isFixedLen && n'.isFixedLen) then none
     else crossT x t t'
-  | .function f, .function g => crossFT x f g
+  | .function f, .function g => if f.isFlatParts then crossFT x f g else (crossFT x f g).map .shared
   | .composite i, .composite j => crossCompT x i j
   | .enum i, .enum j => if crossEnum x i j then some .nil else none
   | .enum e, .int k => if !x.strict && (x.pu.enums[e]?.map (·.compatible)) == some k then some .nil else none
@@ -785,7 +790,11 @@ theorem crossT_toSet (x : CrossCtx) (a b : CType) :
     · split
       · rfl
       · exact crossT_toSet x t t'
-  next f g => simp only [crossC]; exact crossFT_toSet x f g
+  next f g =>
+    simp only [crossC]
+    split
+    · exact crossFT_toSet x f g
+    · rw [Option.map_map]; exact crossFT_toSet x f g
   next i j => simp only [crossC]; exact crossCompT_toSet x i j
   next => simp only [crossC]; split <;> rfl
   next => simp only [crossC]; split <;> rfl
@@ -863,11 +872,11 @@ partial def crossCM (x : CrossCtx) (S : Squash (CrossMemo x)) (a b : CType) :
         simp only [Bool.or_eq_true, not_or] at h
         rw [r.2]; simp [crossT, h.1, h.2]⟩
   | .function f, .function g =>
-    if f.isFlatParts then ⟨(S, crossFT x f g), by simp [crossT]⟩
+    if h : f.isFlatParts then ⟨(S, crossFT x f g), by simp [crossT, h]⟩
     else
       let r := PairMemo.through S a b fun S =>
         let r := crossFM x S f g
-        ⟨r.1, by rw [r.2, ha, hb]; simp [crossT]⟩
+        ⟨(r.1.1, r.1.2.map .shared), by rw [r.2, ha, hb]; simp [crossT, h]⟩
       ⟨r.1, by rw [r.2, ha, hb]⟩
   | .atomic a' _ _, .atomic b' _ _ =>
     let r := crossCM x S a' b'
@@ -924,18 +933,21 @@ def PairTree.addTo (c : Nat × Nat) : PairTree → CrossWork → CrossWork
   | .leaf p, w =>
     if w.seen.contains p then w else ⟨w.seen.insert p, w.parent.insert p c, w.todo.push p⟩
   | .node a b, w => b.addTo c (a.addTo c w)
+  | .shared t, w => t.addTo c w
 
 /-- Every pair of `t` is in `s`. -/
 def PairTree.Covered (s : CompPairs) : PairTree → Prop
   | .nil => True
   | .leaf p => s.contains p = true
   | .node a b => a.Covered s ∧ b.Covered s
+  | .shared t => t.Covered s
 
 theorem PairTree.Covered.mono {s s' : CompPairs} (h : ∀ p, s.contains p = true → s'.contains p = true) :
     ∀ {t : PairTree}, t.Covered s → t.Covered s'
   | .nil, _ => trivial
   | .leaf p, hc => h p hc
   | .node _ _, hc => ⟨hc.1.mono h, hc.2.mono h⟩
+  | .shared t, hc => PairTree.Covered.mono h (t := t) hc
 
 /-- `addTo` keeps the pairs met. -/
 theorem PairTree.addTo_mono (c : Nat × Nat) :
@@ -948,6 +960,7 @@ theorem PairTree.addTo_mono (c : Nat × Nat) :
     · exact h
     · simp [Std.HashSet.contains_insert, h]
   | .node a b, w, p, h => addTo_mono c b _ p (addTo_mono c a w p h)
+  | .shared t, w, p, h => addTo_mono c t w p h
 
 /-- After `addTo`, every pair of the tree is met. -/
 theorem PairTree.addTo_covered (c : Nat × Nat) :
@@ -960,6 +973,7 @@ theorem PairTree.addTo_covered (c : Nat × Nat) :
     · simp [Std.HashSet.contains_insert]
   | .node a b, w =>
     ⟨(addTo_covered c a w).mono (addTo_mono c b _), addTo_covered c b _⟩
+  | .shared t, w => addTo_covered c t w
 
 /-- `addTo` of a tree whose pairs are all met already does nothing. -/
 theorem PairTree.addTo_of_covered (c : Nat × Nat) :
@@ -969,6 +983,24 @@ theorem PairTree.addTo_of_covered (c : Nat × Nat) :
   | .node a b, w, h => by
     simp only [PairTree.addTo]
     rw [addTo_of_covered c a w h.1, addTo_of_covered c b w h.2]
+  | .shared t, w, h => addTo_of_covered c t w h
+
+/-- `addTo` of each tree of `bs` in turn. -/
+def PairTree.addAll (c : Nat × Nat) (bs : List PairTree) (w : CrossWork) : CrossWork :=
+  bs.foldl (fun w b => b.addTo c w) w
+
+/-- The left spine of a tree, before `acc`: a tree that is not a node (the
+leftmost), and the right children of the nodes above it, from the bottom
+up (a left-deep tree, `crossLT`'s of a prototype of many parameters, as a
+list, which `addML` follows without recursion). -/
+def PairTree.spine : PairTree → List PairTree → PairTree × List PairTree
+  | .node a b, acc => spine a (b :: acc)
+  | t, acc => (t, acc)
+
+theorem PairTree.spine_addTo (c : Nat × Nat) : ∀ (t : PairTree) (acc : List PairTree) (w : CrossWork),
+    addAll c (t.spine acc).2 ((t.spine acc).1.addTo c w) = addAll c acc (t.addTo c w)
+  | .node a b, acc, w => by simp only [spine]; rw [spine_addTo c a (b :: acc) w]; rfl
+  | .nil, _, _ | .leaf _, _, _ | .shared _, _, _ => rfl
 
 /-- Equality of trees by their address in memory, with structural equality
 as the fallback the proofs need (never taken by `VisitMemo.get`). -/
@@ -979,9 +1011,9 @@ theorem PairTree.ptrSame_eq {e t : PairTree} (h : PairTree.ptrSame e t = true) :
   simp only [PairTree.ptrSame, withPtrEq] at h
   exact of_decide_eq_true h
 
-/-- The nodes of trees added to a worklist whose pairs met are `s`, by
-their addresses, with the nodes, which keep the addresses from being
-reused. -/
+/-- The shared nodes of trees added to a worklist whose pairs met are `s`,
+by their addresses, with the nodes, which keep the addresses from being
+reused (the memo of `crossCM` keeps them too). -/
 structure VisitMemo (s : CompPairs) where
   m : Std.HashMap UInt64 PairTree
   ok : ∀ (k : UInt64) (e : PairTree), m[k]? = some e → e.Covered s
@@ -1014,43 +1046,57 @@ def VisitMemo.mono {s s' : CompPairs} (h : ∀ p, s.contains p = true → s'.con
 /-- A worklist with the memo of the nodes added to it. -/
 abbrev CrossWorkM := (w : CrossWork) × Squash (VisitMemo w.seen)
 
-/-- What `addM` returns: the worklist that is `t.addTo c w`, and its memo. -/
-abbrev AddRes (c : Nat × Nat) (t : PairTree) (w : CrossWork) :=
-  { r : CrossWorkM // r.1 = t.addTo c w }
+/-- What `addM` returns: the worklist that is `x`, and its memo. -/
+abbrev AddRes (x : CrossWork) := { r : CrossWorkM // r.1 = x }
 
-instance (c : Nat × Nat) (t : PairTree) (w : CrossWork) : Subsingleton (AddRes c t w) :=
+instance (x : CrossWork) : Subsingleton (AddRes x) :=
   ⟨fun ⟨⟨a, A⟩, ha⟩ ⟨⟨b, B⟩, hb⟩ => by
     simp only at ha hb; subst ha; subst hb; rw [Subsingleton.elim A B]⟩
 
-instance (c : Nat × Nat) (t : PairTree) (w : CrossWork) : Inhabited (AddRes c t w) :=
-  ⟨⟨⟨t.addTo c w, default⟩, rfl⟩⟩
+instance (x : CrossWork) : Inhabited (AddRes x) := ⟨⟨⟨x, default⟩, rfl⟩⟩
 
-/-- `t.addTo c w`, through the memo `V` of the nodes added before, whose
-pairs are all met already: each node of the tree, which may be shared, is
-visited once. (A `partial def` whose result carries its proof.) -/
+mutual
+/-- `t.addTo c w`, through the memo `V` of the shared nodes added before,
+whose pairs are all met already: each shared node is visited once, and a
+left spine of nodes is followed as a list (`spine`, `addML`), so that the
+depth of the recursion is that of the nesting of the trees in each other,
+not the length of a spine. (Each a `partial def` whose result carries its
+proof.) -/
 partial def PairTree.addM (c : Nat × Nat) (t : PairTree) (w : CrossWork)
-    (V : Squash (VisitMemo w.seen)) : AddRes c t w :=
+    (V : Squash (VisitMemo w.seen)) : AddRes (t.addTo c w) :=
   match ht : t with
   | .nil => ⟨⟨w, V⟩, rfl⟩
   | .leaf p =>
     ⟨⟨PairTree.addTo c (.leaf p) w,
       Squash.lift V fun M => Squash.mk (M.mono (PairTree.addTo_mono c (.leaf p) w))⟩, rfl⟩
   | .node a b =>
+    let sp := a.spine [b]
+    let r := sp.1.addM c w V
+    let rs := PairTree.addML c sp.2 r.1.1 r.1.2
+    ⟨rs.1, by rw [rs.2, r.2, PairTree.spine_addTo]; rfl⟩
+  | .shared t' =>
     withPtrAddr t (fun u =>
       let k := PairMemo.key u
       Squash.lift V fun M =>
         match M.get k t with
         | some h => ⟨⟨w, V⟩, (PairTree.addTo_of_covered c _ w (ht ▸ h.down)).symm⟩
         | none =>
-          let ra := a.addM c w V
-          let rb := b.addM c ra.1.1 ra.1.2
-          have hc : t.Covered rb.1.1.seen := by
-            rw [rb.2, ra.2, ht]
-            exact ⟨(PairTree.addTo_covered c a w).mono (PairTree.addTo_mono c b _),
-              PairTree.addTo_covered c b _⟩
-          ⟨⟨rb.1.1, Squash.lift rb.1.2 fun M' => Squash.mk (M'.set k t hc)⟩, by
-            rw [rb.2, ra.2]; rfl⟩)
+          let r := t'.addM c w V
+          have hc : t.Covered r.1.1.seen := by
+            rw [r.2, ht]; exact PairTree.addTo_covered c t' w
+          ⟨⟨r.1.1, Squash.lift r.1.2 fun M' => Squash.mk (M'.set k t hc)⟩, by rw [r.2]; rfl⟩)
       (fun _ _ => Subsingleton.elim _ _)
+
+/-- `addAll c bs w`, each tree through `addM`: tail recursive. -/
+partial def PairTree.addML (c : Nat × Nat) (bs : List PairTree) (w : CrossWork)
+    (V : Squash (VisitMemo w.seen)) : AddRes (PairTree.addAll c bs w) :=
+  match bs with
+  | [] => ⟨⟨w, V⟩, rfl⟩
+  | b :: bs' =>
+    let r := b.addM c w V
+    let rs := PairTree.addML c bs' r.1.1 r.1.2
+    ⟨rs.1, by rw [rs.2, r.2]; rfl⟩
+end
 
 /-- The compatibility of composite `i` of unit `pu` and composite `j` of
 unit `pv` (C11 6.2.7p1; the check that `linkKey`'s key only approximates):
@@ -1088,9 +1134,11 @@ returns those pairs. The pairs of `known` and `knownFailed`
 (`crossCompatMemo`: found compatible, or not, already) are not compared
 again, and the pairs of types of the members, through one memo of pairs of
 function types (`crossCM`), each once; the pairs they reach, trees whose
-nodes the memo shares, are added to the worklist through one memo of the
-nodes added (`PairTree.addM`), each node once, so that the check takes
-time and memory linear in the nodes of the types compared (issue #636). -/
+subtrees the memo shares, are added to the worklist through one memo of
+the shared nodes added (`PairTree.addM`), each once, so that the check
+takes time and memory linear in the nodes of the types compared, but for a
+function type without components of its own (`FunType.isFlatParts`, which
+the memo does not record), compared again at each use (issue #636). -/
 def crossCompat (strict : Bool) (pu pv : Program) (known knownFailed : CompPairs) (i j : Nat) :
     Bool × CompPairs := Id.run do
   let x : CrossCtx := { strict, pu, pv, known, failed := knownFailed }
