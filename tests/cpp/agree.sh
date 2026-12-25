@@ -81,8 +81,15 @@ stdof() {
 # preprocessor rejects it with the one diagnostic DIAGNOSTIC (LINE:COL:
 # error: MESSAGE). It must differ exactly so, in 1 and 5 (otherwise the
 # entry is stale, and the run fails); with an older GCC, or another
-# compiler, it is checked as any other file.
+# compiler, it is checked as any other file. A MAJOR of 0 is a difference
+# by design, with every GCC: in the ISO dialects the built-in preprocessor
+# rejects the GNU extensions in `#if` and `#line` as -pedantic-errors does,
+# which the external one is not run with (docs/PREPROCESSING.md,
+# "Differences from GCC"; #626, #603).
 VERSION_DEPENDENT=(
+  "tests/elab/fail/if-gnu-escape-c17.c|0|4:13: error: the escape sequence '\\e' requires a GNU dialect or '__extension__' [lex.bad-escape]|2 external declarations\\nobject x: int, external linkage, tentative definition, align 4\\nfunction main: int (void), external linkage, external definition|in an ISO dialect, a GNU escape in #if is an error, as with -pedantic-errors"
+  "tests/elab/fail/if-binary-constant-c17.c|0|4:5: error: binary constant '0b1' requires C23, a GNU dialect or '__extension__' [lex.binary-constant]|2 external declarations\\nobject x: int, external linkage, tentative definition, align 4\\nfunction main: int (void), external linkage, external definition|in an ISO dialect, a binary constant in #if before C23 is an error, as with -pedantic-errors"
+  "tests/elab/fail/line-gnu-escape-c17.c|0|4:10: error: the escape sequence '\\e' requires a GNU dialect [cpp.line]|1 external declarations\\nfunction main: int (void), external linkage, external definition|in an ISO dialect, a GNU escape in a #line file name is an error, as with -pedantic-errors"
   'tests/elab/fail/cpp-line-bad-ucn.c|15|4:10: error: \u0041 is not a valid universal character [cpp.line]|1 external declarations\nobject x: int, external linkage, tentative definition, align 4|GCC 15 accepts a universal character name of the basic character set (\u0041) before C23, with only a -Wpedantic warning, where GCC 14 rejects it in every dialect (C11 6.4.3p2)'
 )
 # The external preprocessor's compiler, and its GCC major version (empty if
@@ -102,7 +109,10 @@ version_dependent() {
   return 1
 }
 # known_note FILE: the note on a known difference, for the summary line.
-known_note() { echo "; $1 differs as known from GCC $vd_since on, with GCC $EXT_GCC: $vd_reason"; }
+known_note() {
+  if [ "$vd_since" = 0 ]; then echo "; $1 differs by design, with GCC $EXT_GCC: $vd_reason"
+  else echo "; $1 differs as known from GCC $vd_since on, with GCC $EXT_GCC: $vd_reason"; fi
+}
 
 # agree DIR FLAGS... -- FILES...: every file agrees. Without --host-queries,
 # a file that disagrees passes if it agrees with --host-queries (it differs
@@ -144,8 +154,13 @@ agree() {
 }
 
 # The non-preprocessor diagnostics of a run: identifier, file and line.
+# The built-in preprocessor's errors about an identifier or pp-number it
+# cannot read, as GCC 14's preprocessor rejects them, have the lexer's
+# identifiers, `lex.bad-ucn` and `lex.bad-ident-start` (#600, #626): the
+# external one's are `cpp.error`, so these are excluded as those are (the
+# places of both are compared in 1).
 diags() {
-  grep -E '\[[a-z]' "$1" | grep -v -E '\[cpp\.[a-z.-]*\]$' \
+  grep -E '\[[a-z]' "$1" | grep -v -E '\[(cpp\.[a-z.-]*|lex\.bad-ucn|lex\.bad-ident-start)\]$' \
     | sed -E 's/^(.*:[0-9]+):[0-9]+: /\1: /' | sort || true
 }
 

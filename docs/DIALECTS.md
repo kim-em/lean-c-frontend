@@ -27,6 +27,13 @@ a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
 `-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
 
+The rule applies in the built-in preprocessor's directives too (#626,
+#603): a binary constant before C23 and a GNU escape in a character
+constant in an `#if` operand, and a GNU escape in a `#line` file name,
+are errors in the ISO dialects outside system headers. `--cpp=external`
+runs the host without `-pedantic-errors`, so it accepts them
+(docs/PREPROCESSING.md, *Differences from GCC*).
+
 ## Escape sequences
 
 GCC 14's escape sequences beyond C11 6.4.4.4 are accepted in string
