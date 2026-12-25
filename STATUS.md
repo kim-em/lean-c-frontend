@@ -589,9 +589,13 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   expressions and builtins; static data (`--emit=data`, cross-checked
   against GCC); the C17 defect resolutions and the C23 subset, including
   `constexpr` (`docs/DIALECTS.md`). `--time-phases` and the scaling tests
-  (`tests/perf`). zlib, Lua, SQLite, c-testsuite, musl (with libc-test)
-  and Valkey elaborate, and pass their own tests through the `--emit=c`
-  round trip (`tests/realcode`, milestone 7). The `WellTyped` judgement
+  (`tests/perf`). zlib, Lua, SQLite and c-testsuite elaborate, and pass
+  their own tests through the `--emit=c` round trip (`tests/realcode`).
+  So do musl and Valkey, but for their excluded files, each listed with
+  its reason, whose GCC objects are linked in: Valkey's tests pass (but
+  for the Tcl units `valkey.sh` excludes, each with its reason), and
+  musl's libc-test agrees test by test with GCC's build of all of musl,
+  6 of its 338 tests failing in both (milestone 7). The `WellTyped` judgement
   (`LeanCFrontend/Check/WellTyped.lean`), the checker and its soundness proof
   (`LeanCFrontend/Check/Soundness.lean`); `lean-cfront` runs the checker on
   every output unless `--no-check`. `--emit=c` (milestone 5) and its round
