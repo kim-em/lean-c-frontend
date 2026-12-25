@@ -1121,11 +1121,11 @@ def gen_nested_folds(n):
     (`Elab.IntPtrMemo.nodes`). The parser's nesting limit keeps n at 250
     or less."""
     out = ["int x;"]
-    for op in ["& 0", "* 0", "% 1", "| -1"]:
+    for j, op in enumerate(["& 0", "* 0", "% 1", "| -1"]):
         e = "(long)&x"
         for _ in range(n):
             e = f"(({e} {op}) + (long)&x + 1)"
-        out += [f"long q{len(out)} = {e};" for _ in range(16)]
+        out += [f"long q{j}_{k} = {e};" for k in range(16)]
     return "\n".join(out) + "\n"
 
 

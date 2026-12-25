@@ -1471,6 +1471,13 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     if h : o = o' ∧ k = k' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
     else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
   | .logNot x, .logNot x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .extension x, .extension x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .plus x, .plus x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .staticCompoundLit x, .staticCompoundLit x' =>
+    ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .realImag m x, .realImag m' x' =>
+    if h : m = m' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
   | .addrOf x, .addrOf x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
   | .deref x b, .deref x' b' =>
     if h : b = b' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
@@ -1505,6 +1512,15 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
       cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
   | .logOr l r, .logOr l' r' =>
+    ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
+      cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
+  | .sizeofExpr l r, .sizeofExpr l' r' =>
+    ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
+      cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
+  | .alignofExpr l r, .alignofExpr l' r' =>
+    ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
+      cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
+  | .folded l r, .folded l' r' =>
     ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
       cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
   | .cond c x y, .cond c' x' y' =>
@@ -1671,9 +1687,9 @@ operation and whether an integer overflowed (`AEval`) only by adding to
 what is recorded, whatever it was, so that an evaluation run from none
 gives the evaluation from any record (`replayArith`, `replaySum`). -/
 structure NodeMemo where
-  arith : ByFlags (Thunk (Except ConstError ((CVal × Option SrcPos) × Bool)))
-  sum : ByFlags (Thunk (Option (AddrSum × Option SrcPos)))
-  any : ByFlags (Thunk (Except String (Option CVal)))
+  arith : Thunk (ByFlags (Thunk (Except ConstError ((CVal × Option SrcPos) × Bool))))
+  sum : Thunk (ByFlags (Thunk (Option (AddrSum × Option SrcPos))))
+  any : Thunk (ByFlags (Thunk (Except String (Option CVal))))
   /-- `hasPtrCond`, `hasFloating` and `hasSideEffects` (as GCC counts
   them) of the node, from its operands'. -/
   ptrCond : Thunk Bool
@@ -1746,13 +1762,15 @@ review). -/
   (`staticScalar`, #648). -/
   memoNodes : Bool := false
   /-- The evaluations of the nodes (`NodeMemo`), each keyed by the node, as
-  `map`. The evaluators read them, so that each node is evaluated once for
+  `map`, of the nodes made of the constructors `sameExprC` compares
+  exactly only (whose lookups compare no node in full, #648's review).
+  The evaluators read them, so that each node is evaluated once for
   each setting, not once for each evaluation of an expression it is in:
   `addrSum` tries `evalArith` at every node before it takes it apart, and
   the folds check the operands they drop (`anyVal`) through `addrSum`,
   which took time about n³ to n⁴ in the depth (`(((long)&x & 0) +
   (long)&x + 1) & 0 ...`, chains of `-`, #648). -/
-  nodes : Std.TreeMap Nat (List (AExpr × Bool × Thunk NodeMemo)) := {}
+  nodes : Std.TreeMap Nat (List (AExpr × Thunk NodeMemo)) := {}
 
 /-- Whether `IntPtrMemo.nodes` keeps no evaluation of `x`, so that it
 costs no lookup: a pointer, which `evalArith`, `addrSum` and `anyVal` do
@@ -1763,15 +1781,14 @@ def leafish (x : AExpr) : Bool :=
   x.ty.ty.isPointer || x.ty.ty matches .nullptr || sizeUpTo x 4 ≤ 4
 
 /-- The evaluations kept for the node `x` in `m` (`IntPtrMemo.nodes`), found
-as `IntPtrMemo.entry?` finds an integer's part. Only in a static
+by its span and then by its address, as `IntPtrMemo.entry?` finds an
+integer's part made of such constructors. Only in a static
 initialiser (`IntPtrMemo.gnu`), whose evaluations they are, and not of a
 leaf (`leafish`). -/
 def IntPtrMemo.node? (m : IntPtrMemo) (x : AExpr) : Option NodeMemo :=
   if !m.gnu || m.nodes.isEmpty || leafish x then none else
   (m.nodes[x.span.packed]?).bind fun l =>
-    (l.find? fun (k, simple, _) =>
-      if simple then withPtrEq x k (fun _ => (sameExprC x k).1) (sameExprC x k).2
-      else sameExprX x k).map (·.2.2.get)
+    (l.find? fun (k, _) => withPtrEq x k (fun _ => (sameExprC x k).1) (sameExprC x k).2).map (·.2.get)
 
 /-- The entry of the integer `x` in `m` (`IntPtrMemo`): whether it is made
 of the constructors `sameExprC` compares exactly (`simple`), and its part.
@@ -1944,7 +1961,7 @@ operands evaluated. A node whose evaluations `memo` keeps
 (`IntPtrMemo.nodes`) is evaluated once (`replayArith`). -/
 partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval CVal :=
   match memo.node? e with
-  | some nm => replayArith (nm.arith.pick memo.same memo.trusted).get
+  | some nm => replayArith (nm.arith.get.pick memo.same memo.trusted).get
   | none => evalArithCore s e memo
 
 /-- `evalArith` of a node, evaluated. -/
@@ -2422,17 +2439,17 @@ constants (`AddrSum`, `addrSumWith`), with the first free floating
 operation of the constants it evaluates (`PEval`). -/
 partial def addrSum (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : PEval AddrSum :=
   match memo.node? e with
-  | some nm => replaySum (nm.sum.pick memo.same memo.trusted).get
+  | some nm => replaySum (nm.sum.get.pick memo.same memo.trusted).get
   | none => addrSumCore s e memo
 
-/-- `addrSum` of a node, evaluated, its operands by `addrSum` (so each
-once, `IntPtrMemo.nodes`). -/
+/-- `addrSum` of a node, evaluated, its operands by `addrSum` where `memo`
+keeps evaluations of nodes (so each once, `IntPtrMemo.nodes`). -/
 partial def addrSumCore (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : PEval AddrSum :=
   addrSumWith s { arith := fun x => evalArith s x memo, ptr := fun a => return (← ptrEval s a true memo, a),
                   cond := fun c => return ((← truthP s c memo), c), ptrVal := fun a => ptrEval s a true memo,
                   truth := fun x => truthP s x memo, gnu := memo.gnu, defined := anyValueWhy s memo,
                   sameExpr := fun a b => memo.same && sameFolded s memo true a b,
-                  sub := some fun x => addrSum s x memo } e
+                  sub := if memo.nodes.isEmpty then none else some fun x => addrSum s x memo } e
 
 /-- In a static initialiser, the pointer constant that a conditional whose
 condition's truth is not known, but whose evaluation C defines
@@ -2621,7 +2638,7 @@ partial def anyValueWhy (s : State) (memo : IntPtrMemo) (x : AExpr) : Option Str
 whose evaluations `memo` keeps (`IntPtrMemo.nodes`) is checked once. -/
 partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (Option CVal) :=
   match memo.node? x with
-  | some nm => (nm.any.pick memo.same memo.trusted).get
+  | some nm => (nm.any.get.pick memo.same memo.trusted).get
   | none => anyValCore s memo x
 
 /-- `anyVal` of a node, checked. -/
@@ -2833,33 +2850,47 @@ partial def intPtrMemo (s : State) (memo : IntPtrMemo) (e : AExpr) : IntPtrMemo 
 `sameExprC` compares exactly (an integer kept with that, `IntPtrMemo`),
 and whether it may not be a constant: it reads or designates an object, a
 string literal or a label, or has a constructor `intPtrMemoN` does not
-walk (`IntPtrMemo.nodes` keeps only such nodes: a constant is evaluated
-in one pass). -/
-partial def intPtrMemoS (s : State) (memo : IntPtrMemo) (e : AExpr) : IntPtrMemo × Bool × Bool :=
-  match e with
-  | .mk (.paren x _) _ _ _ _ => intPtrMemoS s memo x
-  | .mk n _ _ _ _ =>
+walk. Through the wrappers of one operand that the evaluators look
+through (`Expr.node`: parentheses, `__extension__`, unary `+`, `__real__`
+and `__imag__` as typing folded them, a compound literal at file scope).
+With `memoNodes`, `IntPtrMemo.nodes` keeps the evaluations of each node
+(`intPtrMemoKeep`; of a wrapper, not of what it wraps: the evaluators are
+given the wrapper) made of such constructors that may not be a constant
+(a constant is evaluated in one pass) and that is not `leafish`. -/
+partial def intPtrMemoS (s : State) (memo : IntPtrMemo) (e : AExpr) (self : Bool := true) :
+    IntPtrMemo × Bool × Bool :=
+  -- (Of the expression a wrapper wraps, not kept itself: the evaluators
+  -- are given the wrapper, `self`.)
+  match e.ownNode with
+  | .paren x _ | .extension x | .plus x | .realImag _ x | .staticCompoundLit x =>
+    let r := intPtrMemoS s memo x false
+    if self && memo.memoNodes then intPtrMemoKeep s e r else r
+  | n =>
     match intPtrMemoN s memo n with
-    | some (m, simple, vary) =>
-      -- (With `memoNodes`, the evaluations of `e`, `NodeMemo`, with those
-      -- of its operands, which `m` keeps.)
-      if !(m.gnu && m.memoNodes && vary) || leafish e then (m, simple, vary) else
-      let nm : Thunk NodeMemo := Thunk.mk fun _ =>
-        let ms : ByFlags IntPtrMemo :=
-          { plain := { m with same := false, trusted := false }, same := { m with same := true, trusted := false }
-            trusted := { m with same := false, trusted := true }, both := { m with same := true, trusted := true } }
-        let flags {α : Type} (f : IntPtrMemo → α) : ByFlags (Thunk α) :=
-          { plain := Thunk.mk fun _ => f ms.plain, same := Thunk.mk fun _ => f ms.same
-            trusted := Thunk.mk fun _ => f ms.trusted, both := Thunk.mk fun _ => f ms.both }
-        { arith := flags fun m' => ((evalArithCore s e m').run none).run false
-          sum := flags fun m' => (addrSumCore s e m').run none
-          any := flags fun m' => anyValCore s m' e
-          ptrCond := Thunk.mk fun _ => hasPtrCondStep (ptrCondIn m) e
-          floating := Thunk.mk fun _ => hasFloatingStep (floatingIn m) e
-          effects := Thunk.mk fun _ => gccEffectsStep (effectsIn m) e }
-      ({ m with nodes := m.nodes.alter e.span.packed fun l => some ((e, simple, nm) :: l.getD []) }, simple, vary)
+    | some r => if self && memo.memoNodes then intPtrMemoKeep s e r else r
     -- (A constructor `intPtrMemoN` does not walk: nothing to add.)
     | none => (memo, false, true)
+
+/-- `r` (`intPtrMemoS` after the operands of `e`), its memo with the
+evaluations of `e` (`IntPtrMemo.nodes`) if it keeps them. -/
+partial def intPtrMemoKeep (s : State) (e : AExpr) (r : IntPtrMemo × Bool × Bool) :
+    IntPtrMemo × Bool × Bool :=
+  let (m, simple, vary) := r
+  if !(m.gnu && simple && vary) || leafish e then r else
+  let nm : Thunk NodeMemo := Thunk.mk fun _ =>
+    -- (Each made when first read.)
+    let flags {α : Type} (f : IntPtrMemo → α) : Thunk (ByFlags (Thunk α)) := Thunk.mk fun _ =>
+      { plain := Thunk.mk fun _ => f { m with same := false, trusted := false }
+        same := Thunk.mk fun _ => f { m with same := true, trusted := false }
+        trusted := Thunk.mk fun _ => f { m with same := false, trusted := true }
+        both := Thunk.mk fun _ => f { m with same := true, trusted := true } }
+    { arith := flags fun m' => ((evalArithCore s e m').run none).run false
+      sum := flags fun m' => (addrSumCore s e m').run none
+      any := flags fun m' => anyValCore s m' e
+      ptrCond := Thunk.mk fun _ => hasPtrCondStep (ptrCondIn m) e
+      floating := Thunk.mk fun _ => hasFloatingStep (floatingIn m) e
+      effects := Thunk.mk fun _ => gccEffectsStep (effectsIn m) e }
+  ({ m with nodes := m.nodes.alter e.span.packed fun l => some ((e, nm) :: l.getD []) }, simple, vary)
 
 /-- `intPtrMemoS` of an expression of the node `n`: `none` for a
 constructor `sameExprC` does not compare exactly. -/
@@ -2869,6 +2900,11 @@ partial def intPtrMemoN (s : State) (memo : IntPtrMemo) (n : ExprNode) : Option 
     let (m, x, v) := r memo a; let (m, y, w) := r m b; (m, x && y, v || w)
   match n with
   | .paren x _ => some (r memo x)
+  -- (A value as typing folded it, which the evaluators read, `Expr.node`,
+  -- and its operand as written, not evaluated: a constant if its value
+  -- is.)
+  | .sizeofExpr o v | .alignofExpr o v | .folded o v =>
+    let (m, x, _) := r memo o; let (m, y, w) := r m v; some (m, x && y, w)
   | .conv .intToPointer x _ _ _ =>
     match memo.entry? x with
     -- (Of an integer already kept, may not be a constant.)
