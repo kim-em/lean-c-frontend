@@ -2022,6 +2022,21 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   Staged oracle entries changed only for the corpus programs with such an
   initialiser (re-recorded); `asm` immediates, which fold the same round
   trips, record nothing.
+- **Static initialisers fold what GCC folds algebraically (#631; more
+  programs accepted, no change to the AST or its JSON format; docs/AST.md,
+  *Static and thread storage*).** An integer product with a factor 0 is
+  `intConst 0` whatever the other factor's value (`int q = g * 0;`), a
+  conditional whose condition's truth is not known is its arms' value when
+  they have the same one (`&w ? 0 : 0`, `(long)&g + 4 ? 0 : 0`), and an
+  address in an integer narrower or wider than a pointer folds where the
+  addresses cancel out (`(int)(long)&g - (int)(long)&g`, `(__int128)(long)&g
+  - (long)&g`), each only where the operands not known are evaluated as C
+  defines for every value. The typed initialiser holds the value, as for
+  any arithmetic; a round trip through a wider integer
+  (`(int *)(long)(__int128)(long)&g`) records its casts in `replaced`
+  (`[pointerToInt, cast, cast, intToPointer]`), conversions between
+  integers as before. A consumer that needs the operands reads the typed
+  source tree. Not in `asm` immediates, nor in integer constant expressions.
 - **`--empty-params-as-void` only refuses (#460; a change of the option's
   meaning, and of what the capability `empty-ident-list-as-void`
   announces, which keeps its name; no change to the AST or its JSON

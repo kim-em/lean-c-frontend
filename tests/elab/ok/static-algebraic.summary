@@ -1,0 +1,122 @@
+composite #1 struct S: size 8, align 4
+  x: int at byte 0
+  y: int : 3 at byte 4 (unit 4+4, bit 0)
+composite #2 struct T: size 24, align 8
+  a: long at byte 0
+  b: int : 4 at byte 8 (unit 8+4, bit 0)
+  u: unsigned long : 64 at byte 16 (unit 16+8, bit 0)
+object g: int, external linkage, definition, align 4
+  data: int4 7
+object h: int, external linkage, tentative definition, align 4
+object u: unsigned int, external linkage, tentative definition, align 4
+object l: long, external linkage, tentative definition, align 8
+object d: double, external linkage, tentative definition, align 8
+object a: int [4], external linkage, tentative definition, align 16
+object s: struct S, external linkage, tentative definition, align 4
+object pg: int *, external linkage, definition, align 8
+  data: addr g+0
+object tl: int, external linkage, tentative definition, align 4, thread-local
+object w: int, external linkage, declaration, align 4, weak
+object m0: int, external linkage, definition, align 4
+  data: zeros 4
+object m1: int, external linkage, definition, align 4
+  data: zeros 4
+object m2: int, external linkage, definition, align 4
+  data: int4 3
+object m3: int, external linkage, definition, align 4
+  data: zeros 4
+object m4: int, external linkage, definition, align 4
+  data: zeros 4
+object m5: int, external linkage, definition, align 4
+  data: zeros 4
+object m6: unsigned int, external linkage, definition, align 4
+  data: zeros 4
+object m7: int, external linkage, definition, align 4
+  data: zeros 4
+object m8: long, external linkage, definition, align 8
+  data: zeros 8
+object m9: int, external linkage, definition, align 4
+  data: zeros 4
+object m10: int, external linkage, definition, align 4
+  data: zeros 4
+object m11: int, external linkage, definition, align 4
+  data: zeros 4
+object m12: int, external linkage, definition, align 4
+  data: zeros 4
+object p0: int *, external linkage, definition, align 8
+  data: zeros 8
+object n0: long, external linkage, definition, align 8
+  data: zeros 8
+object n1: long, external linkage, definition, align 8
+  data: zeros 8
+object n2: long, external linkage, definition, align 8
+  data: zeros 8
+object n3: long, external linkage, definition, align 8
+  data: zeros 8
+object n4: long, external linkage, definition, align 8
+  data: int8 1
+object n5: long, external linkage, definition, align 8
+  data: int8 1
+object n6: long, external linkage, definition, align 8
+  data: zeros 8
+object n7: long, external linkage, definition, align 8
+  data: int8 18446744073709551615
+object n8: int, external linkage, definition, align 4
+  data: int4 1
+object n9: long, external linkage, definition, align 8
+  data: zeros 8
+object n10: long, external linkage, definition, align 8
+  data: zeros 8
+object n11: long, external linkage, definition, align 8
+  data: zeros 8
+object n12: long, external linkage, definition, align 8
+  data: int8 4
+object n13: long, external linkage, definition, align 8
+  data: addr g+0
+object n14: long, external linkage, definition, align 8
+  data: addr g+4
+object n15: int *, external linkage, definition, align 8
+  data: addr g+0
+object n16: long, external linkage, definition, align 8
+  data: zeros 8
+object n17: long, external linkage, definition, align 8
+  data: int8 1
+object n18: long, external linkage, definition, align 8
+  data: zeros 8
+object c0: long, external linkage, definition, align 8
+  data: zeros 8
+object c1: long, external linkage, definition, align 8
+  data: zeros 8
+object c2: long, external linkage, definition, align 8
+  data: int8 3
+object c3: int, external linkage, definition, align 4
+  data: int4 4294967295
+object c4: double, external linkage, definition, align 8
+  data: f64 0x3ff0000000000000
+object c5: long, external linkage, definition, align 8
+  data: int8 5
+object c6: long, external linkage, definition, align 8
+  data: int8 4
+object c7: long, external linkage, definition, align 8
+  data: addr g+0
+object c8: long, external linkage, definition, align 8
+  data: addr g+4
+object c9: long, external linkage, definition, align 8
+  data: int8 1
+object c10: long, external linkage, definition, align 8
+  data: int8 1
+object c11: long, external linkage, definition, align 8
+  data: int8 2
+object c12: long, external linkage, definition, align 8
+  data: zeros 8
+object c13: int, external linkage, definition, align 4
+  data: int4 2
+object c14: int *, external linkage, definition, align 8
+  data: int8 8
+object c15: long, external linkage, definition, align 8
+  data: zeros 8
+object c16: int *, external linkage, definition, align 8
+  data: addr g+4
+object t: struct T, external linkage, definition, align 8
+  data: int8 1 zeros 8 addr g+0
+function f: void (void), external linkage, no definition

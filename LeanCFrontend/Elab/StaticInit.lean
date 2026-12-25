@@ -193,6 +193,14 @@ def fltArith (op : ArithOp) (a b : FloatBits) : Option FloatBits := do
     return FloatBits.qNaN a.format (if op == .add || op == .sub then false else a.signbit != b.signbit)
   return r
 
+/-- Whether two values are the same: integers, or floating parts with the
+same bits (`0.0` and `-0.0` are not). -/
+def CVal.same : CVal → CVal → Bool
+  | .int a, .int b => a == b
+  | .flt a, .flt b => a == b
+  | .cpx a b, .cpx c d => a == c && b == d
+  | _, _ => false
+
 /-- Whether a value is zero, for `!`, `&&`, `||`, `?:` and `_Bool`. -/
 def CVal.isZero : CVal → Bool
   | .int v => v == 0
@@ -455,6 +463,18 @@ def weakUndefined (s : State) (sym : String) : Bool :=
 
 /-! ## The truth and comparison of pointer constants -/
 
+/-- Whether the lvalue `y` is a thread-local object, or a member of one. -/
+partial def threadLocalRoot (s : State) (y : AExpr) : Bool :=
+  match y.node with
+  | .member z _ _ | .bitField z _ _ => threadLocalRoot s z
+  | .var (.global sym _) =>
+    let idx := if sym.startsWith "\x00g" then (sym.drop 2).toNat?
+      else match s.symbols[sym]? with
+        | some (.global idx) => some idx
+        | _ => none
+    ((idx.bind (s.globals[·]?)).map (·.threadLocal)).getD false
+  | _ => false
+
 /-- What the symbol (or key, `linkKey`) of an address is the address of,
 for folding its truth and comparisons: an object (its extent, `none`
 while its type is incomplete; whether it is an alias of another symbol), a
@@ -687,6 +707,11 @@ not exact with an operand part that is a signalling NaN or a NaN result part;
 evaluates the same expression. -/
 abbrev AEval := StateT (Option SrcPos) CEval
 
+/-- The result or error of `m`, the state as it leaves it (unchanged on
+an error). -/
+@[inline] def AEval.attempt {α : Type} (m : AEval α) : AEval (Except ConstError α) :=
+  tryCatch (Except.ok <$> m) fun err => pure (.error err)
+
 /-- Pointer constants (`ptrConst`), recording free floating operations in
 the conditions they evaluate, as `AEval`. -/
 abbrev PEval := StateT (Option SrcPos) Option
@@ -743,7 +768,19 @@ merges share rather than copy; and `convs` holds the conversions applied
 to the whole sum since, newest first (a chunk of each of its terms'
 trails when it is merged, so that a conversion costs nothing per
 address): the conversions a pointer constant written back for the
-address replaces (`AddrSum.replaced`, #451). -/
+address replaces (`AddrSum.replaced`, #451). An integer computed from
+addresses in a type of another width (#631) has `bits`, that width; in
+any, `exts` holds the extensions of such integers to a wider type, each
+the sum extended (of its own width, `bits`), whether it is sign-extended
+(`true`) or zero-extended, and its coefficient: the value is `off` plus
+each address of `terms` and each extension of `exts` times its
+coefficient, modulo 2^`bits` (2^(pointer width) without). A conversion to
+a narrower type keeps the low bits, so the sum's arithmetic carries over
+(`narrow`); an extension does not (it is not additive), so it is an opaque
+part, the same only as an extension of the same sum (`same`). Only a sum
+of pointer width without extensions is an address (`plain?`, `truth`,
+`intToPtrStep`); of the others, only an integer computed from them is a
+constant. -/
 structure AddrSum where
   off : Int
   terms : List (AddrKey × Int × Trail) := []
@@ -752,8 +789,21 @@ structure AddrSum where
   ovf : Bool := false
   conds : List (AExpr × AExpr × Bool) := []
   convs : List ConvKind := []
+  bits : Option Nat := none
+  exts : List (Bool × AddrSum × Int) := []
 
 namespace AddrSum
+
+/-- Whether `a` is an integer: no address in it (`off`). -/
+def isInt (a : AddrSum) : Bool := a.terms.isEmpty && a.exts.isEmpty
+
+/-- Whether `a` and `b` are the same sum, part by part (normalised,
+`addScaled`): of the same width, offset, addresses and extensions. -/
+partial def sameSum (a b : AddrSum) : Bool :=
+  a.off == b.off && a.bits == b.bits && a.terms.length == b.terms.length &&
+    a.terms.all (fun (k, x, _) => b.terms.any fun (k', y, _) => k == k' && x == y) &&
+    a.exts.length == b.exts.length &&
+    a.exts.all fun (sg, x, c) => b.exts.any fun (sg', y, c') => sg == sg' && c == c' && sameSum x y
 
 /-- `a` plus `c` times `b`, modulo 2^`w`. -/
 def addScaled (w : Nat) (a b : AddrSum) (c : Int) : AddrSum :=
@@ -767,9 +817,32 @@ def addScaled (w : Nat) (a b : AddrSum) (c : Int) : AddrSum :=
     let rest := ts.filter (·.1 != k)
     let z := (y + c * x) % m
     if z == 0 then rest else rest ++ [(k, z, tr)]
-  { off := (a.off + c * b.off) % m, terms,
+  -- (An extension is one part: of the same sign and sum, the same, #631.)
+  let exts := b.exts.foldl (init := a.exts) fun es (sg, x, cx) =>
+    let same (e : Bool × AddrSum × Int) : Bool := e.1 == sg && sameSum e.2.1 x
+    let y := ((es.find? same).map (·.2.2)).getD 0
+    let rest := es.filter (!same ·)
+    let z := (y + c * cx) % m
+    if z == 0 then rest else rest ++ [(sg, x, z)]
+  { off := (a.off + c * b.off) % m, terms, exts, bits := a.bits <|> b.bits,
     wits := a.wits ++ b.wits.filter fun (k, _) => !a.wits.any (·.1 == k),
     ub := a.ub <|> b.ub, ovf := a.ovf || b.ovf, conds := a.conds ++ b.conds }
+
+/-- `a` converted to an integer type of `w` bits, narrower than its own
+(#631): the low `w` bits of its value, an extension of `exts` from a type
+at least as wide replaced by the sum it extends (whose low bits it has),
+so that what cancels out in the wider type cancels out here; at the
+pointer's width (`p` bits), without `bits`. The conversion (`k`) applies
+to the whole. -/
+def narrow (w p : Nat) (a : AddrSum) (k : ConvKind) : AddrSum :=
+  let m : Int := (2 ^ w : Nat)
+  let base : AddrSum := { off := 0, ub := a.ub, ovf := a.ovf }
+  let r := base.addScaled w { a with exts := [], bits := none } 1
+  let r := a.exts.foldl (init := r) fun r (sg, x, c) =>
+    if w ≤ x.bits.getD p then r.addScaled w x c
+    else if c % m == 0 then r
+    else { r with exts := r.exts ++ [(sg, x, c % m)] }
+  { r with bits := if w == p || r.isInt then none else some w, convs := [k] }
 
 /-- The kinds of the source's conversions that the pointer constant of
 the address `key` that `a` is written back as (`ptrExpr`), converted to
@@ -788,8 +861,7 @@ def withFlags (r : AddrSum) (xs : List AddrSum) : AddrSum :=
 /-- Whether `a` and `b` are the same value modulo 2^`w`. -/
 def same (w : Nat) (a b : AddrSum) : Bool :=
   let m : Int := (2 ^ w : Nat)
-  a.off % m == b.off % m && a.terms.length == b.terms.length &&
-    a.terms.all fun (k, x, _) => b.terms.any fun (k', y, _) => k == k' && x == y
+  sameSum { a with off := a.off % m } { b with off := b.off % m }
 
 /-- The offset of `a`, an address plus an offset modulo 2^(pointer
 width), as a signed offset (`x - 8`, as GCC writes it). -/
@@ -803,7 +875,7 @@ def lit (a : AddrSum) (x : AExpr) : AExpr := .mk (.intConst a.off) x.ty .rvalue 
 
 /-- Whether `a` is the integer `c` modulo 2^`w`. -/
 def isConst (w : Nat) (a : AddrSum) (c : Int) : Bool :=
-  a.terms.isEmpty && a.off % ((2 ^ w : Nat) : Int) == c % ((2 ^ w : Nat) : Int)
+  a.isInt && a.off % ((2 ^ w : Nat) : Int) == c % ((2 ^ w : Nat) : Int)
 
 /-- The pointer constant whose value is the address `key` plus `off`
 bytes: its witness, or, at another offset, the witness converted to `char
@@ -842,6 +914,7 @@ def keepConds (a : AddrSum) (fold : AExpr → AExpr) (q : AExpr) : AExpr :=
 not `(unsigned long)&s + 4`): its key and offset, when its only term is
 the address of its witness, with the witness's offset. -/
 def plain? (a : AddrSum) (t : Target) : Option (AddrKey × Int) :=
+  if a.bits.isSome || !a.exts.isEmpty then none else
   match a.terms with
   | [(key, 1, _)] =>
     match a.wits.find? (·.1 == key) with
@@ -858,7 +931,7 @@ null, that of an undefined weak symbol). An address plus an offset, or
 another sum, is refused, as GCC does. -/
 def truth (s : State) (a : AddrSum) : PEval Bool :=
   if a.ub.isSome then failure
-  else if a.terms.isEmpty then pure (a.off != 0)
+  else if a.isInt then pure (a.off != 0)
   else match a.plain? s.target with
     | some ((sym, none), o) => match ptrTruthE s { val := .addr sym o } with
       | .ok v => pure v
@@ -948,13 +1021,42 @@ expression kept for a pointer one (`AddrSum.conds`); and, where nothing
 is kept, a pointer constant (`ptrVal`, of a difference) and a truth
 (`truth`, of `!`, `&&` and `||`). `addrSum` keeps the expressions as they
 are; the fold of a pointer constant (`foldPtrConds`), folded, from its
-evaluation of each node (#406). -/
+evaluation of each node (#406). With `gnu` (a static initialiser's,
+`IntPtrMemo.gnu`), it also folds what GCC folds algebraically (#631): a
+sum in an integer type of another width than a pointer's (`AddrSum.bits`),
+and a conditional whose condition's truth is not known, but whose
+evaluation C defines (`defined`, `Elab.anyValueWhy`: `none`), between
+arms of the same value. -/
 structure AddrOps where
   arith : AExpr → AEval CVal
   ptr : AExpr → PEval (PVal × AExpr)
   cond : AExpr → PEval ((Bool × Bool) × AExpr)
   ptrVal : AExpr → PEval PVal
   truth : AExpr → PEval (Bool × Bool)
+  gnu : Bool := false
+  defined : AExpr → Option String := fun _ => some "not checked"
+  sameExpr : AExpr → AExpr → Bool := fun _ _ => false
+
+/-- Whether the pointer constants `a` and `b` are written the same way, but
+for their places in the source: the same constructors, symbols and
+constant indices (`&a[1]` and `a + 1` are not, though their values are),
+as GCC compares the arms of a conditional whose condition it does not
+know (#631). -/
+partial def samePtrShape (s : State) (a b : AExpr) : Bool :=
+  let idx (i : AExpr) : Option Int := ((evalIntConst s i.toAstConst).run false).toOption.map (·.1)
+  sameQualType a.ty b.ty && a.cat == b.cat &&
+  match a.node, b.node with
+  | .paren x _, _ => samePtrShape s x b
+  | _, .paren y _ => samePtrShape s a y
+  | .var (.global x _), .var (.global y _) | .stringLit x, .stringLit y => x == y
+  | .addrOf x, .addrOf y => samePtrShape s x y
+  | .deref x i, .deref y j => i == j && samePtrShape s x y
+  | .member x c i, .member y d j => c == d && i == j && samePtrShape s x y
+  | .conv k x _ _ _, .conv k' y _ _ _ => k == k' && samePtrShape s x y
+  | .ptrAdd p i sz sub, .ptrAdd q j sz' sub' =>
+    sz == sz' && sub == sub' && (idx i).isSome && idx i == idx j && samePtrShape s p q
+  | .intConst v, .intConst v' => v == v'
+  | _, _ => false
 
 /-- `ptrEval` of an integer `a` (`addrSum`) converted to a pointer: an
 address converted to an integer and back, as GCC folds it (`(int
@@ -967,6 +1069,7 @@ is an integer, and converted to a pointer it is that integer-valued
 pointer, its bits modulo 2^(pointer width), as GCC folds it wherever it
 folds `(int *)5` (#629). -/
 def intToPtrStep (s : State) (bounds : Bool) (a : AddrSum) : Option PVal :=
+  if a.bits.isSome || !a.exts.isEmpty then none else
   match a.terms with
   | [] => some { val := .int (a.off % (2 ^ (8 * s.target.pointer.size) : Nat)), ub := a.ub, ovf := a.ovf }
   | [((sym, none), 1, _)] =>
@@ -979,6 +1082,23 @@ def intToPtrStep (s : State) (bounds : Bool) (a : AddrSum) : Option PVal :=
   | [((f, some l), 1, _)] =>
     if a.off == 0 then some { val := .label f l, ub := a.ub, ovf := a.ovf } else none
   | _ => none
+
+/-- The width of the integer type `ty` (not `_Bool`) in which `addrSumWith`
+carries a sum of addresses: a pointer's, or with `gnu` any (#631). -/
+def sumWidth (s : State) (gnu : Bool) (ty : CType) : Option Nat :=
+  match intKindOf? s ty with
+  | some k =>
+    if k == .bool then none
+    else
+      let w := 8 * (s.target.intLayout k).size
+      if w == 8 * s.target.pointer.size || gnu then some w else none
+  | none => none
+
+/-- Whether `ty` is a signed integer type. -/
+def signedIntType (s : State) (ty : CType) : Bool :=
+  match intKindOf? s ty with
+  | some k => decide (s.target.intMin k < 0)
+  | none => false
 
 /-- The value of an integer constant expression computed from address
 constants (`AddrSum`), its parts evaluated by `ops` (`addrSum`, and
@@ -993,9 +1113,12 @@ constant; `/` by 1 (or -1, signed), and `%` by them, which is 0; `&` with
 all ones or 0, `|` with 0 or all ones, `^` with 0, and `&`, `|` and `^`
 of a value with itself; shifts by 0; unary `-` and `~`; and a conditional
 whose condition is constant (`truthP`). The difference of two pointers
-into the same object is the integer (`&a[2] - &a[0]`). Other operators
-and conversions to other types are refused: their results are not an
-address plus an offset. Each result carries the `ub` and `ovf` of every
+into the same object is the integer (`&a[2] - &a[0]`). With `ops.gnu`
+(a static initialiser's, #631), a conversion to an integer type of another
+width is carried too (`AddrSum.bits`, `AddrSum.exts`), and so is a
+conditional whose condition's truth is not known between arms of the same
+value (`AddrOps.defined`). Other operators and conversions to other types
+are refused: their results are not an address plus an offset. Each result carries the `ub` and `ovf` of every
 pointer and integer constant it is computed from (`AddrSum`); a
 comparison of values C does not define is refused. -/
 partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum := do
@@ -1003,16 +1126,12 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
   | .ok ((.int v, f), ovf) => set f; return { off := v, ovf }
   | _ =>
   let t := s.target
-  let w := 8 * t.pointer.size
+  let pw := 8 * t.pointer.size
+  let widthOf := sumWidth s ops.gnu
+  let w := (widthOf e.ty.ty).getD pw
   let m : Int := (2 ^ w : Nat)
   let kind := intKindOf? s e.ty.ty
-  let ptrWide (ty : CType) : Bool :=
-    match intKindOf? s ty with
-    | some k => k != .bool && (t.intLayout k).size == t.pointer.size
-    | none => false
-  let signed := match kind with
-    | some k => decide (t.intMin k < 0)
-    | none => false
+  let signed := signedIntType s e.ty.ty
   -- `e` with the integer operands `xs` that its address terms cancelled
   -- out of replaced by their values (`(unsigned long)&x - (unsigned
   -- long)&x + 1 > 0`), folded by `evalArith`.
@@ -1022,27 +1141,35 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
       set f; pure ({ (({ off := v, ovf } : AddrSum).withFlags xs) with conds := xs.foldl (· ++ ·.conds) [] })
     | _ => failure
   -- The value of `e`: an integer wrapped to its type, or a sum of
-  -- addresses in an integer of pointer width.
+  -- addresses in an integer type that carries one (`widthOf`).
   let res (a : AddrSum) : PEval AddrSum :=
-    if a.terms.isEmpty then
+    if a.isInt then
       match kind with
-      | some k => pure { a with off := wrapTo t k a.off }
+      | some k => pure { a with off := wrapTo t k a.off, bits := none, exts := [] }
       | none => failure
-    else if ptrWide e.ty.ty then pure a else failure
+    else match widthOf e.ty.ty with
+      | some w' => pure { a with bits := if w' == pw then none else some w' }
+      | none => failure
   match e.node with
   | .conv .pointerToInt a _ _ _ =>
-    if !ptrWide e.ty.ty then failure
-    let (p, w) ← ops.ptr a
+    let some w' := widthOf e.ty.ty | failure
+    let (p, wit) ← ops.ptr a
     let fl : AddrSum := { off := 0, ub := p.ub, ovf := p.ovf }
-    match p.val with
-    | .int v => res { fl with off := v }
-    | .addr sym o =>
-      pure { fl with off := o % m, terms := [((sym, none), 1, [[.pointerToInt]])], wits := [((sym, none), w, o)] }
-    | .label f l =>
-      pure { fl with terms := [((f, some l), 1, [[.pointerToInt]])], wits := [((f, some l), w, 0)] }
+    let a0 : AddrSum := match p.val with
+      | .int v => { fl with off := v }
+      | .addr sym o =>
+        { fl with off := o % ((2 ^ pw : Nat) : Int), terms := [((sym, none), 1, [[.pointerToInt]])], wits := [((sym, none), wit, o)] }
+      | .label f l => { fl with terms := [((f, some l), 1, [[.pointerToInt]])], wits := [((f, some l), wit, 0)] }
+    if w' == pw then res a0
+    -- (Narrower, its low bits; wider, sign-extended, as GCC converts a
+    -- pointer, #631.)
+    else if w' < pw then res { a0.narrow w' pw .pointerToInt with convs := [] }
+    else if a0.isInt then
+      res { a0 with off := if a0.off ≥ 2 ^ (pw - 1) then a0.off - (2 ^ pw : Nat) else a0.off }
+    else res { off := 0, ub := a0.ub, ovf := a0.ovf, exts := [(true, a0, 1)] }
   | .conv k x fc fa rp =>
     let a ← addrSumWith s ops x
-    if a.terms.isEmpty then fold (.conv k (a.lit x) fc fa rp) [a]
+    if a.isInt then fold (.conv k (a.lit x) fc fa rp) [a]
     -- An address is true, converted to `_Bool` by a cast (GCC refuses
     -- the implicit conversion, `_Bool b = (unsigned long)&x;`, as not
     -- computable at load time).
@@ -1051,7 +1178,18 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
       else if a.ub.isSome then return { off := 0, ub := a.ub, ovf := a.ovf }
       else return { off := if ← a.truth s then 1 else 0, ovf := a.ovf }
     else if !(k matches .intPromotion | .usualArith | .cast | .assign) then failure
-    else if ptrWide x.ty.ty then res { a with convs := k :: a.convs } else failure
+    else match widthOf x.ty.ty, widthOf e.ty.ty with
+      | some w₁, some w₂ =>
+        -- (The same width: the same value, the conversion on the path of
+        -- each address; narrower, its low bits; wider, an extension of a
+        -- sum of pointer width, as an opaque part, #631.)
+        if w₂ == w₁ then
+          res { a with convs := k :: a.convs, exts := a.exts.map fun (sg, y, c) => (sg, { y with convs := k :: y.convs }, c) }
+        else if w₂ < w₁ then res (a.narrow w₂ pw k)
+        else
+          res { off := 0, ub := a.ub, ovf := a.ovf,
+                exts := [(signedIntType s x.ty.ty, { a with convs := k :: a.convs, bits := if w₁ == pw then none else some w₁ }, 1)] }
+      | _, _ => failure
   | .ptrDiff l r sz =>
     let pl ← ops.ptrVal l
     let pr ← ops.ptrVal r
@@ -1064,15 +1202,15 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
   | .arith op k l r fa =>
     let a ← addrSumWith s ops l
     let b ← addrSumWith s ops r
-    if a.terms.isEmpty && b.terms.isEmpty then return ← fold (.arith op k (a.lit l) (b.lit r) fa) [a, b]
+    if a.isInt && b.isInt then return ← fold (.arith op k (a.lit l) (b.lit r) fa) [a, b]
     let c (x : AddrSum) (v : Int) := x.isConst w v
     let z : AddrSum := { off := 0 }
     let v ← match op with
       | .add => res (a.addScaled w b 1)
       | .sub => res (a.addScaled w b (-1))
       | .mul =>
-        if a.terms.isEmpty then res (z.addScaled w b a.off)
-        else if b.terms.isEmpty then res (z.addScaled w a b.off)
+        if a.isInt then res (z.addScaled w b a.off)
+        else if b.isInt then res (z.addScaled w a b.off)
         else failure
       | .div =>
         if c b 1 then res a
@@ -1090,20 +1228,38 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
       | .bitXor =>
         if c b 0 then res a else if c a 0 then res b
         else if a.same w b then res z else failure
-      | .shl | .shr => if b.terms.isEmpty && b.off == 0 then res a else failure
+      | .shl | .shr => if b.isInt && b.off == 0 then res a else failure
     return { v.withFlags [a, b] with conds := a.conds ++ b.conds }
   | .unary op k x =>
     let a ← addrSumWith s ops x
-    if a.terms.isEmpty then return ← fold (.unary op k (a.lit x)) [a]
+    if a.isInt then return ← fold (.unary op k (a.lit x)) [a]
     match op with
     | .neg => res ({ off := 0 : AddrSum }.addScaled w a (-1))
     | .bitNot => res ({ off := -1 : AddrSum }.addScaled w a (-1))
   | .cond c x y =>
-    let ((v, o), k) ← ops.cond c
-    let r ← addrSumWith s ops (if v then x else y)
-    -- (A pointer condition, for the address written back: `conds`.)
-    let cs := if c.ty.ty.isPointer || c.ty.ty matches .nullptr then (c, k, v) :: r.conds else r.conds
-    res { r with ovf := r.ovf || o, conds := cs }
+    match (ops.cond c).run (← get) with
+    | some (((v, o), k), f) =>
+      set f
+      let r ← addrSumWith s ops (if v then x else y)
+      -- (A pointer condition, for the address written back: `conds`.)
+      let cs := if c.ty.ty.isPointer || c.ty.ty matches .nullptr then (c, k, v) :: r.conds else r.conds
+      res { r with ovf := r.ovf || o, conds := cs }
+    | none =>
+      -- A condition whose truth is not known, but whose evaluation C
+      -- defines (`AddrOps.defined`), between arms of the same value: that
+      -- value, as GCC folds it (#631), the conditions of neither arm kept
+      -- (neither is known to be evaluated). Each address must be that of
+      -- the same pointer constant in both (`wits`), as GCC compares them:
+      -- not `&a[1]` and `a` plus 4.
+      if !ops.gnu then failure
+      let r ← addrSumWith s ops x
+      let r' ← addrSumWith s ops y
+      let sameWits := r.terms.all fun (key, _, _) =>
+        match r.wits.find? (·.1 == key), r'.wits.find? (·.1 == key) with
+        | some (_, p, o), some (_, p', o') => o == o' && ops.sameExpr p p'
+        | _, _ => false
+      if !r.same w r' || !sameWits || (ops.defined c).isSome then failure
+      res { r.withFlags [r'] with conds := [] }
   | .logNot x =>
     let (v, o) ← ops.truth x
     return { off := if v then 0 else 1, ovf := o }
@@ -1121,7 +1277,9 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
     if l.ty.ty.isPointer || r.ty.ty.isPointer then failure
     let a ← addrSumWith s ops l
     let b ← addrSumWith s ops r
-    if a.terms.isEmpty && b.terms.isEmpty then return ← fold (.cmp op k (a.lit l) (b.lit r) fa) [a, b]
+    if a.isInt && b.isInt then return ← fold (.cmp op k (a.lit l) (b.lit r) fa) [a, b]
+    -- (Of the operands' type.)
+    let w := (widthOf l.ty.ty).getD pw
     let ovf := a.ovf || b.ovf
     -- (Of values C defines: otherwise not known, for the consumer to
     -- refuse with the reason.)
@@ -1145,7 +1303,7 @@ partial def addrSumWith (s : State) (ops : AddrOps) (e : AExpr) : PEval AddrSum 
     | _, _, _ =>
       -- A difference that is an integer (`(unsigned long)&x + 1 !=
       -- (unsigned long)&x`).
-      if d.terms.isEmpty && (op matches .eq | .ne) then bool ((d.off != 0) == (op == .ne))
+      if d.isInt && (op matches .eq | .ne) then bool ((d.off != 0) == (op == .ne))
       -- An address against 0: true if not null; unsigned, it is greater.
       else if b.isConst w 0 then
         match op with
@@ -1395,6 +1553,13 @@ that one (`((int *)(long)((int *)(long)1 ? 1 : 0) ? 1 : 0)`, exponential
 in the depth: 37 s at 16 levels, #607). -/
 structure IntPtrMemo where
   map : Std.TreeMap Nat (List (AExpr × Bool × Thunk IntPtrPart)) := {}
+  /-- Whether the evaluators fold what GCC folds algebraically in a static
+  initialiser (#631): `x * 0` of an operand whose value is not known
+  (`evalArith`), a conditional between arms of the same value whose
+  condition's truth is not known (`evalArith`, `addrSum`), and sums of
+  addresses in integers of another width than a pointer's (`addrSum`).
+  Not in a `constexpr` initialiser nor anywhere else, which GCC refuses. -/
+  gnu : Bool := false
 
 /-- The entry of the integer `x` in `m` (`IntPtrMemo`): whether it is made
 of the constructors `sameExprC` compares exactly (`simple`), and its part.
@@ -1415,7 +1580,7 @@ the constructors `sameExprC` compares exactly. (A persistent map: each
 part's thunk keeps the memo it was made with, #607's review.) -/
 def IntPtrMemo.insert (m : IntPtrMemo) (x : AExpr) (simple : Bool) (v : Thunk IntPtrPart) :
     IntPtrMemo :=
-  { map := m.map.insert x.span.packed ((x, simple, v) :: (m.map[x.span.packed]?.getD [])) }
+  { m with map := m.map.insert x.span.packed ((x, simple, v) :: (m.map[x.span.packed]?.getD [])) }
 
 mutual
 /-- Fold an arithmetic constant expression (C11 6.6p8): integer, floating
@@ -1581,6 +1746,24 @@ partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval 
     | .cpx .., _ => notC "a complex operand"
   | .logNot x => return .int (if ← truthA x then 0 else 1)
   | .arith op kind l r _ =>
+    -- In a static initialiser, an integer product with a factor 0 is 0,
+    -- as GCC folds it, whatever the value of the other factor, whose
+    -- evaluation must be defined for every value (`anyValueWhy`, #631).
+    if memo.gnu && op matches .mul && e.ty.ty.isInteger then
+      let vl ← AEval.attempt (evalArith s (memo := memo) l)
+      let vr ← AEval.attempt (evalArith s (memo := memo) r)
+      let other : Option (AExpr × ConstError) := match vl, vr with
+        | .error err, .ok (.int 0) => some (l, err)
+        | .ok (.int 0), .error err => some (r, err)
+        | _, _ => none
+      if let some (x, err@(.notConstant ..)) := other then
+        match anyValueWhy s memo x with
+        | none => return .int 0
+        | some why => throw (.notConstant x.loc why)
+      match vl, vr with
+      | .ok (.int a), .ok (.int b) => return .int (← foldIntArith e.loc op kind a b)
+      | .error err, _ | _, .error err => throw err
+      | _, _ => notC "mixed integer and floating operands"
     match ← evalArith s (memo := memo) l, ← evalArith s (memo := memo) r with
     -- The operator applies to the operands' values, already evaluated.
     | .int a, .int b => return .int (← foldIntArith e.loc op kind a b)
@@ -1616,7 +1799,27 @@ partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval 
   | .logOr l r =>
     if ← truthA l then return .int 1
     return .int (if ← truthA r then 1 else 0)
-  | .cond c a b => if ← truthA c then evalArith s (memo := memo) a else evalArith s (memo := memo) b
+  | .cond c a b =>
+    if !memo.gnu then return ← (if ← truthA c then evalArith s (memo := memo) a else evalArith s (memo := memo) b)
+    match ← AEval.attempt (truthA c) with
+    | .ok v => if v then evalArith s (memo := memo) a else evalArith s (memo := memo) b
+    | .error err =>
+      -- In a static initialiser, a condition whose truth is not known
+      -- between arms of the same value, which C determines (no free
+      -- floating operation): that value, as GCC folds it, if the
+      -- condition's evaluation is defined for every value
+      -- (`anyValueWhy`, #631).
+      let .notConstant .. := err | throw err
+      let arm (x : AExpr) : AEval (Option (CVal × Option SrcPos)) := do
+        match ← AEval.attempt (monadLift ((evalArith s x memo).run none) : AEval (CVal × Option SrcPos)) with
+        | .ok r => pure (some r)
+        | .error _ => pure none
+      let (some (va, fa), some (vb, fb)) := (← arm a, ← arm b) | throw err
+      -- (Both free, or neither: then the first arm's free operation.)
+      if !va.same vb || fa.isSome != fb.isSome then throw err
+      if let some why := anyValueWhy s memo c then throw (.notConstant c.loc why)
+      modify (· <|> fa)
+      return va
   | .builtin b args _ _ =>
     -- A bit builtin of a constant, where it is defined, as `evalIntConst`.
     match b.bitWidth?, args.toList with
@@ -1755,7 +1958,8 @@ operation of the constants it evaluates (`PEval`). -/
 partial def addrSum (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : PEval AddrSum :=
   addrSumWith s { arith := fun x => evalArith s x memo, ptr := fun a => return (← ptrEval s a true memo, a),
                   cond := fun c => return ((← truthP s c memo), c), ptrVal := fun a => ptrEval s a true memo,
-                  truth := fun x => truthP s x memo } e
+                  truth := fun x => truthP s x memo, gnu := memo.gnu, defined := anyValueWhy s memo,
+                  sameExpr := samePtrShape s } e
 
 /-- The truth of the scalar `x` (a condition) whose value is a constant
 computed from addresses, with whether an integer on its path overflowed:
@@ -1773,6 +1977,176 @@ partial def truthP (s : State) (x : AExpr) (memo : IntPtrMemo := {}) : PEval (Bo
     | _ =>
       let a ← addrSum s (memo := memo) x
       pure (← a.truth s, a.ovf)
+
+/-- Whether the evaluation of `x`, an operand of a static initialiser that
+is not a constant, is defined whatever the values of the objects it reads
+and of the addresses in it (#631): `none` if so, else why not. Such an
+operand is kept only where the result does not depend on its value (`x *
+0`, `evalArith`; the condition of a conditional whose arms have the same
+value, `evalArith`, `addrSumWith`), as GCC folds it. It has no side
+effect (`hasSideEffects`, as GCC counts them), and is made of: constants
+and pointer constants (`ptrEval`, as C defines them, `PVal.ub`); integers
+computed from addresses (`addrSum`); reads of objects that are not
+volatile (an atomic one's is a load, which is not), designated by static
+lvalues as C defines them (`lvalP`, not the undefined weak symbols, which
+may be null) or thread-local (the same in every thread, for this); and,
+on these, the conversions between arithmetic types (but from a floating
+type to an integer one, undefined out of range, 6.3.1.4p1), `~`, `!`,
+`&`, `|`, `^`, comparisons (of pointers, equality only: 6.5.8p5), `&&`,
+`||` and `?:`, and the operators that may overflow (6.5p5) only where they
+cannot: on unsigned integers or floating values, or with an operand that
+makes them exact (`x + 0`, `x - 0`, `x * 1`, `x * 0`); `/` and `%` by a
+constant other than 0 (and -1, signed); shifts by a constant less than
+the width, `<<` of an unsigned value only. -/
+partial def anyValueWhy (s : State) (memo : IntPtrMemo) (x : AExpr) : Option String :=
+  if hasSideEffects x true then some "an expression with a side effect"
+  else match anyVal s memo x with
+    | .ok _ => none
+    | .error why => some why
+
+/-- `anyValueWhy`, with the value of `x` when it is a constant (`some`), or
+`none` when it depends on the value of an object or an address. -/
+partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (Option CVal) := do
+  let t := s.target
+  let isPtr (ty : CType) : Bool := ty.isPointer || ty matches .nullptr
+  -- The node `n` (`x`'s, with its operands' values in place) folded.
+  let here (n : ExprNode) : Except String (Option CVal) :=
+    match ((evalArith s (.mk n x.ty x.cat x.loc x.span) memo).run' none).run false with
+    | .ok (v, _) => pure (some v)
+    | .error (.notConstant _ why) => throw why
+    | .error (.divByZero _) => throw "division by zero in a constant expression"
+    | .error (.unsupported _ _ msg) => throw msg
+  -- An operand's value in its place, when it is one.
+  let lit (y : AExpr) (v : CVal) : Option AExpr := match v with
+    | .int i => some (.mk (.intConst i) y.ty.unqual .rvalue y.loc y.span)
+    | .flt b => some (.mk (.floatConst b) y.ty.unqual .rvalue y.loc y.span)
+    | .cpx .. => none
+  -- An integer computed from addresses, as C defines it (`addrSum`): the
+  -- arithmetic GCC folds on them is not refused here.
+  let sum (why : String) : Except String (Option CVal) :=
+    match (addrSum s x memo).run' none with
+    | some a =>
+      match a.ub with
+      | some u => throw u
+      | none => pure (if a.isInt then some (.int a.off) else none)
+    | none => throw why
+  let kind := intKindOf? s x.ty.ty
+  let signed := kind.any (t.isSigned ·)
+  let overflowWhy := "signed arithmetic on a value that is not known, which C does not define where it overflows (6.5p5)"
+  -- A read of the object `y`.
+  let read (y : AExpr) : Except String (Option CVal) := do
+    if y.ty.quals.volatile then throw "a volatile object's value"
+    if threadLocalRoot s y then return none
+    -- (A bit-field, in the object its structure is.)
+    let y := match y.node with
+      | .bitField z _ _ => z
+      | _ => y
+    match (lvalP s y true memo).run' none with
+    | some l =>
+      if let some u := l.ub then throw u
+      if weakUndefined s l.sym then
+        throw "the value of an undefined weak symbol, whose address may be null"
+      return none
+    | none => throw "the value of an object that is not designated by an address constant, which may not be an object (6.5.3.2p4)"
+  if isPtr x.ty.ty then
+    if let .conv .lvalue y _ _ _ := x.node then
+      if (namedConstantT s y).isNone then return ← read y
+    match (ptrEval s x true memo).run' none with
+    | some pv => if let some u := pv.ub then throw u else return none
+    | none =>
+      -- (The address of a thread-local object, which is not null.)
+      match x.node with
+      | .addrOf y | .conv .arrayDecay y _ _ _ => if threadLocalRoot s y then return none
+      | _ => pure ()
+      throw "a pointer that is not an address constant"
+  match x.node with
+  | .conv .lvalue y _ _ _ =>
+    if (namedConstantT s y).isSome then here x.node else read y
+  | .conv .pointerToInt y _ _ _ =>
+    -- (Of a pointer whose value is not known too: `(long)p`.)
+    match (addrSum s x memo).run' none with
+    | some a => if let some u := a.ub then throw u else return (if a.isInt then some (.int a.off) else none)
+    | none => do let _ ← anyVal s memo y; return none
+  | .conv k y fc fa rp =>
+    match ← anyVal s memo y with
+    | some v => here ((lit y v).map (.conv k · fc fa rp) |>.getD x.node)
+    | none =>
+      if !(k matches .intPromotion | .usualArith | .cast | .assign | .toBool) then
+        throw "a conversion that is not allowed in an arithmetic constant expression"
+      if kind.isSome && !(k matches .toBool) && !y.ty.ty.isInteger && !isPtr y.ty.ty then
+        throw "a floating value converted to an integer, which C does not define where it is out of range (6.3.1.4)"
+      return none
+  | .unary op k y =>
+    match ← anyVal s memo y with
+    | some v => here ((lit y v).map (.unary op k ·) |>.getD x.node)
+    | none => if op matches .neg && signed then sum overflowWhy else return none
+  | .logNot y =>
+    match ← anyVal s memo y with
+    | some v => here ((lit y v).map (.logNot ·) |>.getD x.node)
+    | none => return none
+  | .arith op k l r fa =>
+    let vl ← anyVal s memo l
+    let vr ← anyVal s memo r
+    match vl, vr with
+    | some a, some b => here ((do pure (ExprNode.arith op k (← lit l a) (← lit r b) fa)).getD x.node)
+    | _, _ =>
+    if !x.ty.ty.isInteger then return none
+    let isInt (v : Option CVal) (c : Int) : Bool := match v with
+      | some (.int i) => i == c
+      | _ => false
+    let width := (kind.map (t.intWidth ·)).getD 0
+    let amount : Option Int := match vr with
+      | some (.int i) => some i
+      | _ => none
+    match op with
+    | .mul =>
+      if isInt vl 0 || isInt vr 0 then return some (.int 0)
+      if !signed || isInt vl 1 || isInt vr 1 then return none
+      sum overflowWhy
+    | .add => if !signed || isInt vl 0 || isInt vr 0 then return none else sum overflowWhy
+    | .sub => if !signed || isInt vr 0 then return none else sum overflowWhy
+    | .div | .rem =>
+      if (amount.any (· != 0)) && (!signed || amount != some (-1 : Int)) then return none
+      sum "a division by a value that may be 0 (or -1), which C does not define (6.5.5p5)"
+    | .shl | .shr =>
+      if (amount.any fun n => 0 ≤ n && n < (width : Int)) && (op matches .shr || !signed) then return none
+      sum "a shift C does not define for every value of its operands (6.5.7)"
+    | .bitAnd | .bitOr | .bitXor => return none
+  | .cmp op k l r fa =>
+    let vl ← anyVal s memo l
+    let vr ← anyVal s memo r
+    match vl, vr with
+    | some a, some b => here ((do pure (ExprNode.cmp op k (← lit l a) (← lit r b) fa)).getD x.node)
+    | _, _ =>
+      if (isPtr l.ty.ty || isPtr r.ty.ty) && !(op matches .eq | .ne) then
+        sum "an ordered comparison of pointers that may not point into one object (6.5.8p5)"
+      else return none
+  | .logAnd l r | .logOr l r =>
+    let and := x.node matches .logAnd ..
+    let vl ← anyVal s memo l
+    -- (The right operand is not evaluated when the left decides.)
+    if let some a := vl then
+      if a.isZero == and then return some (.int (if and then 0 else 1))
+    match vl, ← anyVal s memo r with
+    | some _, some b => return some (.int (if b.isZero then 0 else 1))
+    | _, _ => return none
+  | .cond c a b =>
+    let truth : Option Bool ← if isPtr c.ty.ty then do
+        let _ ← anyVal s memo c
+        pure (((ptrEval s c true memo).run' none).bind fun p => (ptrTruthE s p).toOption)
+      else pure ((← anyVal s memo c).map (!·.isZero))
+    match truth with
+    | some v => anyVal s memo (if v then a else b)
+    | none =>
+      match ← anyVal s memo a, ← anyVal s memo b with
+      | some va, some vb => return (if va.same vb then some va else none)
+      | _, _ => return none
+  | _ =>
+    match ((evalArith s x memo).run' none).run false with
+    | .ok (v, _) => return some v
+    | .error (.notConstant _ why) => sum why
+    | .error (.divByZero _) => throw "division by zero in a constant expression"
+    | .error (.unsupported _ _ msg) => throw msg
 
 /-- The value before the conversion of the integer `x` that `ptrEval`
 converts to a pointer (`IntPtrPart`), evaluated with `memo`. -/
@@ -1922,6 +2296,8 @@ where
         let pv : Thunk (Option PVal) := Thunk.mk fun _ => a?.bind (intToPtrStep s true)
         match a? with
         | some a =>
+          -- (Not an integer of another width than a pointer's, #631.)
+          if a.bits.isSome || !a.exts.isEmpty then (e, pv) else
           match a.terms with
           -- An integer (`intToPtrStep`): that integer constant converted
           -- to a pointer, its conditions not kept, as for any arithmetic
@@ -2029,7 +2405,8 @@ where
   addrSumV (x : AExpr) (keepConds : Bool) : Option AddrSum :=
     (addrSumWith s { arith := fun x => evalArith s x memo, ptr := (ptrV · keepConds), cond := (condV · keepConds),
                      ptrVal := fun a => ptrEval s a true memo,
-                     truth := fun x => truthP s x memo } x).run' none
+                     truth := fun x => truthP s x memo, gnu := memo.gnu, defined := anyValueWhy s memo,
+                     sameExpr := samePtrShape s } x).run' none
   /-- `ptrEval s a` (`addrSum`'s), with `a` folded. -/
   ptrV (a : AExpr) (keepConds : Bool) : PEval (PVal × AExpr) :=
     let (a', pa) := foldPtrCondsV a keepConds
@@ -2085,7 +2462,7 @@ where
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc e.span
   -- (The integers converted to pointers in `e`, evaluated once for the
   -- evaluations below, `IntPtrMemo`.)
-  let memo := intPtrMemo s {} e
+  let memo := intPtrMemo s { gnu := true } e
   -- A pointer constant converted to `_Bool` keeps its operand (as one
   -- converted to an integer does), with the conditions on its path folded
   -- (`foldPtrConds`); its value is 0 or 1 (`ptrTruth`).
@@ -2150,13 +2527,15 @@ where
       if let .conv k x fc fa rp := e.node then
         if intKindOf? s ty.ty |>.isNone then
           if let some (a, free) := (addrSum s x memo).run none then
-            if a.terms.isEmpty && a.ub.isNone then
+            if a.isInt && a.ub.isNone then
               if let .ok ((.flt v, free'), ovf) := (evalArithF s (mk (.conv k (a.lit x) fc fa rp)) memo).run false then
                 if a.ovf || ovf then modify fun (o, f) => (o.push e.loc, f)
                 noteStaticFree (free <|> free')
                 return mk (.floatConst v)
       if let some (a, free) := (addrSum s e memo).run none then
-        match a.terms, intKindOf? s ty.ty with
+        -- (A sum with extensions, of an integer wider than a pointer, is
+        -- not a constant, #631.)
+        match (if a.exts.isEmpty then a.terms else [(("", none), 0, [])]), intKindOf? s ty.ty with
         | [], some k =>
           -- (An integer from addresses C defines: `AddrSum.ub`.)
           if let some why := a.ub then
@@ -2165,7 +2544,7 @@ where
           noteStaticFree free
           return mk (.intConst (wrapTo s.target k a.off))
         | [(key, 1, _)], some _ =>
-          if (typeLayout s ty.ty).map (·.size) == some s.target.pointer.size then
+          if a.bits.isNone && a.exts.isEmpty && (typeLayout s ty.ty).map (·.size) == some s.target.pointer.size then
             if let some q := a.ptrExpr s key (a.signedOff s.target) e.loc e.span then
               if a.ovf then modify fun (o, f) => (o.push e.loc, f)
               noteStaticFree free
