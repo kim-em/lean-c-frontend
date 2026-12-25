@@ -172,10 +172,12 @@ def refuseNonUtf8 (t : Tok) : PPM ω Unit := reportNonUtf8 t t.pfile t.pline t.p
 
 /-- The lexer's diagnostics about an identifier that the preprocessor cannot
 name as GCC 14 does: a named universal character name in one
-(`unsupported.named-escape`) and one not valid in an identifier
-(`lex.bad-ucn`). They are errors wherever the text is lexed: a skipped
-group's directive, `_Pragma`'s operand and `-D` too. -/
-def refusedIdent (id : String) : Bool := id == "unsupported.named-escape" || id == "lex.bad-ucn"
+(`unsupported.named-escape`), one not valid in an identifier
+(`lex.bad-ucn`, also in a pp-number) and a combining mark first
+(`lex.bad-ident-start`). They are errors wherever the text is lexed: a
+skipped group's directive, `_Pragma`'s operand and `-D` too. -/
+def refusedIdent (id : String) : Bool :=
+  id == "unsupported.named-escape" || id == "lex.bad-ucn" || id == "lex.bad-ident-start"
 
 def lexCfgOf (cfg : Config) (f : FileState) : LexCfg :=
   { trigraphs := cfg.trigraphs, c23 := cfg.c23, unicodePrefixes := cfg.dialect.hasUnicodeLiterals, gnu := cfg.dialect.gnu, sfile := f.fid, lineDelta := f.delta, sys := f.sys, ofile := f.ofid + 1,
@@ -365,12 +367,17 @@ entry `k` of the directive `embedAt`, if any. -/
 @[noinline] def packOut' (offset len : Nat) : Nat := packOut offset len
 
 /-- With `track` (`Config.track`), `tr` with the provenance of the output
-token `t`, which ends at `stop` in the text; `embedAt` is `St.embedAt`. -/
-@[noinline] def trackEmit (track : Bool) (t : Tok) (stop : Nat) (embedAt : Option (Nat × Nat × Nat))
-    (tr : Track) : Track :=
+token `t`, which ends at `stop` in the text, on the presumed line `line` of
+the presumed file `file`; `embedAt` is `St.embedAt`. -/
+@[noinline] def trackEmit (track : Bool) (t : Tok) (stop : Nat) (file line : Nat)
+    (embedAt : Option (Nat × Nat × Nat)) (tr : Track) : Track :=
   if !track then tr else
   let len := t.text.utf8ByteSize
   let k := tr.trackOuts.size
+  -- A source token after a spliced one with no white space between is
+  -- written on the line where that one starts, as GCC writes it
+  -- (`Writer.token`).
+  let tr := if t.pfile == file && t.pline != line then { tr with trackLines := tr.trackLines.push (k, t.pline) } else tr
   { tr with trackCols := tr.trackCols.push t.pcol, trackExps := tr.trackExps.push t.exp,
             trackSpellFiles := tr.trackSpellFiles.push (packSpell t.ofile t.origin),
             trackSpellBegs := tr.trackSpellBegs.push t.obeg,
@@ -385,7 +392,7 @@ def emit (t : Tok) : PPM ω Unit := do
   modify fun st =>
     let w := st.w.token st.names t
     { st with w, outToks := pushWhen st.cfg.collect st.outToks t,
-              tr := trackEmit st.cfg.track t w.buf.utf8ByteSize st.embedAt st.tr }
+              tr := trackEmit st.cfg.track t w.buf.utf8ByteSize w.curFile w.curLine st.embedAt st.tr }
   -- At the output line the token was written on, as the external
   -- preprocessor's output is checked.
   if t.nonUtf8 then
@@ -492,9 +499,13 @@ of a string literal without its quotes, as GCC 14 does in every dialect
 * named universal characters, `\N{...}`, which are not supported (they
   need the names of Unicode): an error, `unsupported.named-escape`;
 * any other escape is its character, with a warning.
+With `iso` (an ISO dialect, outside system headers), each GNU escape (`\e`,
+`\E`, `\(`, `\{`, `\[`, `\%` and the well-formed delimited ones) is also an
+error, as in a literal (`Syntax.Token.gnuOnly`) and as GCC 14's
+-pedantic-errors (#626).
 The name ends at its first NUL byte, as GCC's does (`"a\0b.c"` names
 `a`). -/
-def unescapeFileName (bs : ByteArray) : ByteArray × Array EscapeProblem := Id.run do
+def unescapeFileName (bs : ByteArray) (iso : Bool := false) : ByteArray × Array EscapeProblem := Id.run do
   let isOct (b : UInt8) := b ≥ 48 && b ≤ 55
   let isHex (b : UInt8) := (b ≥ 48 && b ≤ 57) || (b ≥ 65 && b ≤ 70) || (b ≥ 97 && b ≤ 102)
   let hexVal (b : UInt8) : Nat :=
@@ -504,6 +515,8 @@ def unescapeFileName (bs : ByteArray) : ByteArray × Array EscapeProblem := Id.r
   let spell (i j : Nat) : String := String.fromUTF8Lossy (bs.extract i j)
   let error (msg : String) : EscapeProblem := (true, "cpp.line", msg)
   let warning (msg : String) : EscapeProblem := (false, "cpp.line", msg)
+  let gnu (i j : Nat) : EscapeProblem :=
+    error s!"the escape sequence '{spell i j}' requires a GNU dialect"
   let mut o : ByteArray := .empty
   let mut probs : Array EscapeProblem := #[]
   let mut i := 0
@@ -524,6 +537,8 @@ def unescapeFileName (bs : ByteArray) : ByteArray × Array EscapeProblem := Id.r
       | 40 | 123 | 91 | 37 => some e
       | _ => none
     if let some v := simple then
+      if iso && (e == 101 || e == 69 || e == 40 || e == 123 || e == 91 || e == 37) then
+        probs := probs.push (gnu i (i + 2))
       o := o.push v
       i := i + 2
     else if isOct e || ((e == 120 || e == 111) && get (i + 2) == 123) then
@@ -550,6 +565,7 @@ def unescapeFileName (bs : ByteArray) : ByteArray × Array EscapeProblem := Id.r
         probs := probs.push (error "empty delimited escape sequence")
         i := j + 1
       else
+        if iso && delimited then probs := probs.push (gnu i (j + 1))
         if big then probs := probs.push (warning s!"{what} escape sequence out of range")
         o := o.push v.toUInt8
         i := if delimited then j + 1 else j
@@ -594,6 +610,7 @@ def unescapeFileName (bs : ByteArray) : ByteArray × Array EscapeProblem := Id.r
           value := if j == start then none else some v
           if j == start then
             probs := probs.push (error s!"{spell i (j + 1)} is not a valid universal character")
+          else if iso then probs := probs.push (gnu i (j + 1))
           i := j + 1
       else if j < start + (if e == 117 then 4 else 8) then
         probs := probs.push (error s!"incomplete universal character name {spell i j}")
@@ -1995,6 +2012,7 @@ partial def lineDirective (ts : Array Tok) (marker : Bool) : PPM ω Unit := do
       let body := stringContents s
       let (bytes, probs) := unescapeFileName
         (if s.nonUtf8 then Str.decodeNonUtf8 body else body.toUTF8)
+        (iso := !(← get).cfg.dialect.gnu && !d.sys)
       -- As GCC, at the operand where the directive uses it (the macro name
       -- for a name from a macro), in the directive's file.
       let at_ := if s.exp == 0 then s else

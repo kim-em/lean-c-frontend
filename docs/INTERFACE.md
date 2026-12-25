@@ -1930,6 +1930,30 @@ the default) records expansions. With it, the chain is also given as notes
 from a macro argument), the form the text output shows. Warnings are omitted under `-w`, as in the text form.
 The exit status does not depend on the format.
 
+A program that lexes and parses preprocessed text itself, rather than
+through an entry point above, gets the same places from the built-in
+preprocessor's provenance (`InternalCpp.Result.provenance`, recorded with
+`Config.track`):
+
+```lean
+def Syntax.parseTextFull (d : Dialect) (file text : String) (x86 : Bool := false) :
+    Syntax.TranslationUnit × Array Diagnostic × Std.HashSet String
+def Syntax.parseTextFullWithProvenance (d : Dialect) (file text : String)
+    (prov? : Option InternalCpp.Provenance) (x86 : Bool := false) :
+    Syntax.TranslationUnit × Array Diagnostic × Std.HashSet String
+theorem parseTextFullWithProvenance_none (d : Dialect) (file text : String) (x86 : Bool) :
+    Syntax.parseTextFullWithProvenance d file text none x86 = Syntax.parseTextFull d file text x86
+```
+
+Both return the tree, the lexer's and parser's diagnostics and the files
+that line markers flag as system headers. `Syntax.parseTextFull` (in
+`LeanCFrontend.Syntax.Parser`) gives columns in the text. With a
+provenance (`LeanCFrontend.Frontend`), each token has its exact place, as
+in the frontend's own run: that of its spelling in the file, across line
+splices and trigraphs, or that of the outermost macro name for a token
+produced by macro replacement; and a diagnostic there has the expansion
+notes and chain (#625).
+
 For example:
 
 ```json

@@ -154,11 +154,59 @@ def lexerTests : List TestCase :=
       ("lex.bad-escape", "'\\x{' not terminated with '}' after \\x{4")],
    checkEq "a named universal character is not supported"
      (errId "\"\\N{LATIN SMALL LETTER E WITH ACUTE}\"") (some "unsupported.named-escape"),
-   -- The diagnostics about an escape are at the escape (#600).
-   checkEq "an escape's diagnostic is at the escape"
+   -- The diagnostics about an escape are where GCC 14 reports them
+   -- (#625): in a string literal, at the token after it and the literals
+   -- concatenated with it (or the end of the text); in a character
+   -- constant, at the constant.
+   checkEq "an escape's diagnostic is where GCC 14 reports it"
      (((lex Dialect.default "t.c" "int s = u8\"ab\\q\" \"\\x\";\n  'x\\u12';").2.map
        fun d => (d.pos.line, d.pos.col, d.pos.offset, d.start)).toList)
-     [(1, 14, 13, 13), (1, 19, 18, 18), (2, 5, 27, 27)],
+     [(1, 22, 21, 21), (1, 22, 21, 21), (2, 3, 25, 25)],
+   checkEq "an escape's diagnostic after a string literal on another line, and at the end of the text"
+     (((lex Dialect.default "t.c" "f(\"\\q\"\n\n  \"a\"\n  ) \"\\q\"").2.map
+       fun d => (d.pos.line, d.pos.col, d.start)).toList)
+     [(4, 3, 16), (4, 9, 22)],
+   -- A stray character between the literal and the next token: the
+   -- diagnostics stay in text order.
+   checkEq "an escape's diagnostic after a stray character"
+     (((lex Dialect.default "t.c" "\"\\q\" @ ;").2.map fun d => (d.id, d.pos.col)).toList)
+     [("lex.stray-character", 6), ("lex.bad-escape", 8)],
+   checkEq "an escape's diagnostic in an unterminated literal is at the literal"
+     (((lex Dialect.default "t.c" "x = \"\\q\n;").2.map fun d => (d.id, d.pos.col)).toList)
+     [("lex.bad-escape", 5), ("lex.unterminated-string", 5)],
+   -- `\é` (`\` and a character from 0x80) in a system header is that
+   -- character in a literal without a prefix or with `u8`, as GCC 14
+   -- (#626); elsewhere, and with another prefix, an error, about the
+   -- whole character.
+   checkEq "\\é in a system header"
+     (((lex Dialect.default "t.c" "# 1 \"s.h\" 3\n\"\\é\" u8\"\\é\" '\\é'").1.toList.take 3).map (·.kind),
+      ((lex Dialect.default "t.c" "# 1 \"s.h\" 3\n\"\\é\" u8\"\\é\" '\\é'").2.size))
+     ([.str { pfx := .none, elems := #[.codePoint 0xE9] }, .str { pfx := .utf8, elems := #[.codePoint 0xE9] },
+       .char { pfx := .none, elems := #[.codePoint 0xE9] }], 0),
+   checkEq "\\é elsewhere, and in a wide literal in a system header"
+     (((lex Dialect.default "t.c" "\"\\é\";\n# 1 \"s.h\" 3\nL\"\\é\" u\"\\é\";").2.map fun d => (d.id, d.message)).toList)
+     [("lex.bad-escape", "unknown escape sequence '\\é'"), ("lex.bad-escape", "unknown escape sequence '\\é'"),
+      ("lex.bad-escape", "unknown escape sequence '\\é'")],
+   -- A combining mark (C11 Annex D.2) first in an identifier, as GCC 14
+   -- in every dialect (#626); after the first character it is allowed.
+   checkEq "a combining mark first in an identifier"
+     (((lex Dialect.default "t.c" "\\u0301 \\u{301}a \\U000020D0 \u0301b a\\u0301 a\u0301 \\u0300\\u0301").2.map
+       fun d => (d.id, d.pos.col, d.message)).toList)
+     [("lex.bad-ident-start", 1, "universal character \\u0301 is not valid at the start of an identifier"),
+      ("lex.bad-ident-start", 8, "universal character \\u{301} is not valid at the start of an identifier"),
+      ("lex.bad-ident-start", 17, "universal character \\U000020D0 is not valid at the start of an identifier"),
+      ("lex.bad-ident-start", 28, "extended character \u0301 is not valid at the start of an identifier"),
+      ("lex.bad-ident-start", 44, "universal character \\u0300 is not valid at the start of an identifier")],
+   checkEq "the other characters may start an identifier"
+     ((lex Dialect.default "t.c" "\\u02FF \\u0370 \\u1DBF \\u1E00 \\u20CF \\u2100 \\uFE1F \\uFE30 \\u0E31 \\u0660").2.size) 0,
+   -- The GNU extension diagnostic of an escape (`Token.gnuOnly`), where
+   -- GCC 14's -pedantic-errors reports it, as the lexer's (#625).
+   checkEq "a GNU escape's diagnostic in a string literal is at the token after it"
+     (((parseText c17 "t.c" "const char *s = \"\\e\" \"x\";\nint c = '\\e';").2.map
+       fun d => (d.id, d.range.map (·.start.line), d.range.map (·.start.col))).toList)
+     [("lex.bad-escape", some 1, some 25), ("lex.bad-escape", some 2, some 9)],
+   checkEq "no delimited universal character name, so no error, in c17"
+     (((lex c17 "t.c" "\\u{301}").2.map (·.id)).toList) ["lex.stray-character"],
    -- In identifiers and pp-numbers GCC 14 reads delimited and named
    -- universal character names in the GNU dialects only (#600).
    checkEq "a delimited universal character name in an identifier"

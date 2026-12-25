@@ -6,6 +6,7 @@ import LeanCFrontend.Syntax.Token
 import LeanCFrontend.Dialect
 import Std.Data.HashMap
 import Std.Data.HashSet
+import LeanCFrontend.Util.Sort
 
 /-!
 # The lexer
@@ -25,8 +26,10 @@ works directly on the UTF-8 bytes. It understands:
 GNU spellings outside the GNU dialects (binary constants before C23, the
 `\e` escape, GCC 14's delimited escapes `\x{41}`) are lexed and tagged
 (`Token.gnuOnly`): whether they are allowed depends on `__extension__`,
-which only the parser sees. A diagnostic about an escape in a literal is at
-the escape (docs/DIALECTS.md, *Escape sequences*).
+which only the parser sees. A diagnostic about an escape in a literal is
+where GCC 14 reports it: at a character constant, and at the token after a
+string literal and the string literals concatenated with it
+(docs/DIALECTS.md, *Escape sequences*).
 
 Columns are 1-based byte columns in the preprocessed text, and each token
 has its byte range in it (`Token.start` and `Token.stop`). Its offset in
@@ -228,6 +231,35 @@ def ucnValue? (bs : ByteArray) (i len : Nat) : Option Nat := Id.run do
   let mut v := 0
   for k in [a:b] do v := min (v * 16 + hexVal (get k)) 0x110000
   return some v
+
+/-- Whether a character may not start an identifier: C11 Annex D.2's
+ranges, combining marks, which GCC 14 rejects there in every dialect
+(6.4.2.1p3 makes one undefined behaviour, #626). -/
+def notInitial (cp : Nat) : Bool :=
+  (0x300 ≤ cp && cp ≤ 0x36F) || (0x1DC0 ≤ cp && cp ≤ 0x1DFF) ||
+    (0x20D0 ≤ cp && cp ≤ 0x20FF) || (0xFE20 ≤ cp && cp ≤ 0xFE2F)
+
+/-- For an identifier at `i` in `bs` whose first character may not start
+one (`notInitial`), written as a universal character name (`\u0301`; with
+`gnu`, also `\u{301}`) or in UTF-8, the message of its error
+(`lex.bad-ident-start`), as GCC 14's. -/
+def badIdentStart? (bs : ByteArray) (i : Nat) (gnu : Bool) : Option String :=
+  let b := if h : i < bs.size then bs[i] else 0
+  let spell (len : Nat) := String.fromUTF8? (bs.extract i (i + len)) |>.getD "?"
+  if b == 92 then
+    let len := ucnLen bs i gnu
+    match if len == 0 then none else ucnValue? bs i len with
+    | some cp =>
+      if notInitial cp then some s!"universal character {spell len} is not valid at the start of an identifier"
+      else none
+    | none => none
+  else if b ≥ 0x80 then
+    match decodeUtf8 bs i with
+    | some (cp, len) =>
+      if notInitial cp then some s!"extended character {spell len} is not valid at the start of an identifier"
+      else none
+    | none => none
+  else none
 
 /-- Parse the suffix of an integer constant (C11 6.4.4.1). -/
 def parseIntSuffix (s : String) : Option (Bool × LongSuffix) :=
@@ -448,6 +480,10 @@ structure LexState where
   base : Nat := 0
   counted : Std.HashMap String Nat := {}
   content : Bool := false
+  /-- The indices in `diags` of the diagnostics about an escape (or byte)
+  in a string literal, at the literal for now: `lex` moves them to the
+  token after it (`atNextToken`). -/
+  strDiags : Array Nat := #[]
 
 /-- The literal elements for the bytes below 0x80, built once. -/
 def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
@@ -460,7 +496,10 @@ at exactly that place (the same offset and length) is that output token: it
 gets its column and `Token.pp` `k + 1`. Any other token, one the lexer
 reads differently from the preprocessor, keeps its column in the text and
 has no provenance; see `Frontend.lexPreprocessed`. (A pp-number that is no
-constant, `08`, `1é` or `1\u00e9`, is one token, `errorConstant`.)
+constant, `08`, `1é` or `1\u00e9`, is one token, `errorConstant`.) With
+`sysHeader`, the text starts in a system header, as after a line marker
+with flag 3 (the preprocessor's `#if` reads a character constant of one so,
+#626).
 
 Each token's `SrcPos.offset` is its offset in its presumed file's text
 (#402): the lines of `src` that the line markers assign to that file, one
@@ -472,14 +511,14 @@ header's offsets. The lexer counts as it goes: `LexState.base` is
 subtracted from a byte's place in `src` to give its offset in its file, and
 changes only at the end of a blank line or of a line marker, after the
 tokens and diagnostics before it, so each gets its offset as it is made. -/
-def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[]) :
-    Array Token × Array LexDiag := Id.run do
+def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[])
+    (sysHeader : Bool := false) : Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
   let n := bs.size
   let kws := keywordTable d
   let get (i : Nat) : UInt8 := if i < n then bs[i]! else 0
   let mut st : LexState :=
-    { file, line := 1, lineStart := 0, sysHeader := false, tokens := #[], diags := #[] }
+    { file, line := 1, lineStart := 0, sysHeader, tokens := #[], diags := #[] }
   let mut i := 0
   let mut atLineStart := true
   -- `fuel` bounds the loop: every iteration consumes at least one byte.
@@ -647,6 +686,9 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           d.gnu && delimitedUcnLen bs k > 0
         else get (k + 1) == 117 || get (k + 1) == 85)
     if isIdStart b || ucnAt i then
+      -- A combining mark first (`\u0301`), as GCC 14 (#626).
+      if b == 92 || b ≥ 0x80 then
+        if let some msg := badIdentStart? bs i d.gnu then st := err st "lex.bad-ident-start" msg
       let mut j := i
       let mut name : ByteArray := .empty
       while j < n && (isIdCont (get j) || ucnAt j) do
@@ -877,14 +919,44 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'" else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
       st := err st "lex.stray-character" s!"stray {shown} in program"
       i := i + 1
-  if !outs.isEmpty then
-    st := { st with tokens := withCols cols outs st.tokens, diags := diagCols cols outs st.diags }
   -- A last line of white space alone, without a newline, is blank too.
   let base := if !st.content && st.lineStart < i then st.base + (i - st.lineStart) else st.base
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - base }
+  if !st.strDiags.isEmpty then
+    st := { st with diags := atNextToken st.tokens eofPos i st.diags st.strDiags }
+  if !outs.isEmpty then
+    st := { st with tokens := withCols cols outs st.tokens, diags := diagCols cols outs st.diags }
   let toks := st.tokens.push { kind := .eof, pos := eofPos, start := i, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return (toks, st.diags)
 where
+  /-- Move each diagnostic about an escape (or byte) in a string literal,
+  the diagnostics `ds` at the indices `idx` (in text order; each at its
+  literal), to the first token after the literal and the string literals
+  that follow it, which are concatenated with it: there GCC 14 reports it
+  (also through a macro or a line splice, where that token's place is
+  exact as the place of a byte inside a literal is not), or to the end of
+  the text (`eof`, at `eofStart`). A literal that is no token (an
+  unterminated one) keeps its diagnostics. The diagnostics stay in text
+  order, as `diagCols` reads them. -/
+  atNextToken (toks : Array Token) (eof : SrcPos) (eofStart : Nat) (ds : Array LexDiag)
+      (idx : Array Nat) : Array LexDiag := Id.run do
+    let mut ds := ds
+    let mut t := 0
+    let mut moved := false
+    for di in idx do
+      let d := ds[di]!
+      while t < toks.size && toks[t]!.start < d.start do t := t + 1
+      if t < toks.size && toks[t]!.start == d.start && toks[t]!.kind matches .str _ then
+        let mut u := t + 1
+        while u < toks.size && toks[u]!.kind matches .str _ do u := u + 1
+        let (pos, start) := if h : u < toks.size then (toks[u].pos, toks[u].start) else (eof, eofStart)
+        ds := ds.set! di { d with pos, start }
+        moved := true
+    -- Back in text order (a stray character, which is no token, may be
+    -- between the literal and the token after it).
+    if moved && !(List.range (ds.size - 1)).all (fun k => ds[k]!.start ≤ ds[k + 1]!.start) then
+      ds := ArraySort.mergeSortBy (fun a b => a.start < b.start) ds
+    return ds
   /-- Join the tokens to the preprocessor's output tokens by their place in
   the text (both are in text order): correct the column of each token that
   is an output token, and set its `Token.pp`. -/
@@ -940,12 +1012,14 @@ where
       else (j, elems)
     else (j, elems)
   termination_by bs.size - j
-  /-- A diagnostic about the escape (or byte) at `k` in the literal whose
-  token is at `pos` and at `start` in the text: it is at that place, not at
-  the literal's start (#600). (A literal is on one line.) -/
-  errAtPos (pos : SrcPos) (start : Nat) (st : LexState) (k : Nat) (id msg : String) : LexState :=
-    let here : SrcPos := { pos with col := pos.col + (k - start), offset := pos.offset + (k - start) }
-    { st with diags := st.diags.push { pos := here, id, message := msg, start := k } }
+  /-- A diagnostic about an escape (or byte) in the literal whose token is
+  at `pos` and at `start` in the text, where GCC 14 reports it (#625): at
+  the literal for a character constant (`str` false); for a string
+  literal, at the token after it, where `lex` moves it
+  (`LexState.strDiags`, `atNextToken`). -/
+  errAtPos (pos : SrcPos) (start : Nat) (str : Bool) (st : LexState) (id msg : String) : LexState :=
+    let st := if str then { st with strDiags := st.strDiags.push st.diags.size } else st
+    { st with diags := st.diags.push { pos, id, message := msg, start } }
   /-- The bytes from `a` to `b` in `bs`, as written (for a diagnostic). -/
   spellAt (bs : ByteArray) (a b : Nat) : String := String.fromUTF8? (bs.extract a b) |>.getD "\\"
   /-- Lex a character constant or string literal whose opening quote is at
@@ -1031,16 +1105,16 @@ where
               k := k + 1
             let what := if ucn then "lex.bad-ucn" else "lex.bad-escape"
             if get k != 125 || k ≥ n then
-              st := errAtPos pos start st j what
+              st := errAtPos pos start (!isChar) st what
                 s!"'\\{Char.ofNat e.toNat}\{' not terminated with '}' after {spellAt bs j k}"
               bad := true
               j := k
             else if k == j + 3 then
-              st := errAtPos pos start st j what "empty delimited escape sequence"
+              st := errAtPos pos start (!isChar) st what "empty delimited escape sequence"
               bad := true
               j := k + 1
             else if ucn && !validUcn v then
-              st := errAtPos pos start st j "lex.bad-ucn" "invalid universal character name"
+              st := errAtPos pos start (!isChar) st "lex.bad-ucn" "invalid universal character name"
               bad := true
               j := k + 1
             else
@@ -1048,7 +1122,7 @@ where
               elems := elems.push (if ucn && v ≥ 0x80 then .codePoint v else .unit v)
               j := k + 1
           else if e == 111 then
-            st := errAtPos pos start st j "lex.bad-escape" "'\\o' not followed by '{'"
+            st := errAtPos pos start (!isChar) st "lex.bad-escape" "'\\o' not followed by '{'"
             bad := true
             j := j + 2
           else if e == 78 then
@@ -1060,16 +1134,16 @@ where
               k := k + 1
               while k < n && isUcnNameChar (get k) do k := k + 1
             if get (j + 2) != 123 then
-              st := errAtPos pos start st j "lex.bad-escape" "'\\N' not followed by '{'"
+              st := errAtPos pos start (!isChar) st "lex.bad-escape" "'\\N' not followed by '{'"
               j := j + 2
             else if get k != 125 || k ≥ n then
-              st := errAtPos pos start st j "lex.bad-escape" s!"'\\N\{' not terminated with '}' after {spellAt bs j k}"
+              st := errAtPos pos start (!isChar) st "lex.bad-escape" s!"'\\N\{' not terminated with '}' after {spellAt bs j k}"
               j := k
             else if k == j + 3 then
-              st := errAtPos pos start st j "lex.bad-escape" "empty named universal character escape sequence"
+              st := errAtPos pos start (!isChar) st "lex.bad-escape" "empty named universal character escape sequence"
               j := k + 1
             else
-              st := errAtPos pos start st j "unsupported.named-escape"
+              st := errAtPos pos start (!isChar) st "unsupported.named-escape"
                 s!"the named universal character {spellAt bs j (k + 1)} is not supported"
               j := k + 1
             bad := true
@@ -1080,7 +1154,7 @@ where
               v := v * 16 + hexVal (get k)
               k := k + 1
             if k == j + 2 then
-              st := errAtPos pos start st j "lex.bad-escape" "\\x used with no following hex digits"
+              st := errAtPos pos start (!isChar) st "lex.bad-escape" "\\x used with no following hex digits"
               bad := true
             elems := elems.push (.unit v)
             j := k
@@ -1092,7 +1166,7 @@ where
               let h := get (j + 2 + t)
               if isHexDigit h then v := v * 16 + hexVal h else good := false
             if !good || !validUcn v then
-              st := errAtPos pos start st j "lex.bad-ucn" "invalid universal character name"
+              st := errAtPos pos start (!isChar) st "lex.bad-ucn" "invalid universal character name"
               bad := true
               j := j + 2
             else
@@ -1106,17 +1180,26 @@ where
             elems := elems.push (.unit e.toNat)
             j := j + 2
           else
-            let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}" else "\\"
-            st := errAtPos pos start st j "lex.bad-escape" s!"unknown escape sequence '{shown}'"
-            bad := true
-            j := j + 2
+            -- A character from 0x80 after the backslash is read whole: in a
+            -- system header, in a literal without a prefix or with `u8`, as
+            -- in GCC 14, it is that character (`"\é"` is `"é"`, #626); with
+            -- another prefix GCC 14 rejects it there too.
+            let (cp, len) := if e ≥ 0x80 then (decodeUtf8 bs (j + 1)).getD (0, 1) else (0, 1)
+            if st.sysHeader && len > 1 && (pfx == .none || pfx == .utf8) then
+              elems := elems.push (.codePoint cp)
+            else
+              let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}"
+                else if len > 1 then "\\" ++ spellAt bs (j + 1) (j + 1 + len) else "\\"
+              st := errAtPos pos start (!isChar) st "lex.bad-escape" s!"unknown escape sequence '{shown}'"
+              bad := true
+            j := j + 1 + len
       else if c ≥ 0x80 then
         match decodeUtf8 bs j with
         | some (cp, len) =>
           elems := elems.push (.codePoint cp)
           j := j + len
         | none =>
-          st := errAtPos pos start st j "lex.bad-utf8" "invalid UTF-8 in literal"
+          st := errAtPos pos start (!isChar) st "lex.bad-utf8" "invalid UTF-8 in literal"
           bad := true
           j := j + 1
       else

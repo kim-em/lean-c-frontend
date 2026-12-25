@@ -47,8 +47,15 @@ refused (`unsupported.named-escape`: it needs the names of Unicode). In an
 identifier or pp-number, GCC 14 reads a delimited or named universal
 character name only in the GNU dialects (`a\u{e9}` is `aé`), and so does
 the frontend (docs/PREPROCESSING.md, *Tokens*). The diagnostics about an
-escape are at the escape itself (GCC 14 reports those in a string literal
-at the token after it); the GNU extension diagnostic is at the literal.
+escape, the GNU extension diagnostic among them, are where GCC 14 reports
+them (#625): in a character constant, at the constant; in a string
+literal, at the token after it and the string literals concatenated with
+it (also when the literal comes from a macro, or has a line splice in it).
+
+In a system header, an unknown escape is its character, without a
+diagnostic, as in GCC 14 (#591); so is `\` followed by a character from
+0x80 (`"\é"` is `"é"`) in a literal without a prefix or with `u8` (#626).
+With another prefix GCC 14 rejects it there too, and so does the frontend.
 
 ## Pointers to character types of different signedness
 

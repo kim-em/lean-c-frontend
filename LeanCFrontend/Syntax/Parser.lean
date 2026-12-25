@@ -286,15 +286,30 @@ def span (start l : Loc) : P Loc := do
   let s ← get
   return { l with first := start.first, last := origIdx s (s.pos - 1) }
 
-/-- The diagnostic of a GNU spelling (`Token.gnuOnly`) consumed outside
-`__extension__` (`ext`) and system headers. Not inlined, as the helpers
-below: a branch between reading the state and rebuilding it would keep the
-compiler from rebuilding it in place. -/
-@[noinline] def gnuDiag (ext : Bool) (t : Token) (diags : Array Diagnostic) : Array Diagnostic :=
+/-- The diagnostic of a GNU spelling (`Token.gnuOnly`), the token `t` at
+`pos` in `toks`, consumed outside `__extension__` (`ext`) and system
+headers: at the token, or for a string literal (a GNU escape in it), at the
+token after it and the string literals concatenated with it, where GCC 14
+reports it, as the lexer reports the other escape diagnostics
+(`Syntax.lex`, #625). Not inlined, as the helpers below: a branch between
+reading the state and rebuilding it would keep the compiler from
+rebuilding it in place. -/
+@[noinline] def gnuDiag (ext : Bool) (toks : Array Token) (pos : Nat) (t : Token)
+    (diags : Array Diagnostic) : Array Diagnostic :=
   match t.gnuOnly with
   | some (id, msg) =>
-    if ext || t.sysHeader then diags else diags.push (Diagnostic.error id msg (some ⟨t.pos, t.pos⟩))
+    if ext || t.sysHeader then diags else
+    let p := if t.kind matches .str _ then afterStrings (pos + 1) else t.pos
+    diags.push (Diagnostic.error id msg (some ⟨p, p⟩))
   | none => diags
+where
+  /-- The place of the first token from `k` that is no string literal (the
+  last token, the end of file, is none). -/
+  afterStrings (k : Nat) : SrcPos :=
+    if h : k < toks.size then
+      if toks[k].kind matches .str _ then afterStrings (k + 1) else toks[k].pos
+    else t.pos
+  termination_by toks.size - k
 
 /-- The position after `pos` in a stream of `size` tokens: the end-of-file
 token is never passed. -/
@@ -316,7 +331,7 @@ def advance : P Unit := modify fun s =>
   if h : s.pos < s.toks.size then
     let pos := s.pos
     let log := s.log
-    let s := { s with pos := nextPos pos s.toks.size, diags := gnuDiag s.ext s.toks[pos] s.diags }
+    let s := { s with pos := nextPos pos s.toks.size, diags := gnuDiag s.ext s.toks pos s.toks[pos] s.diags }
     if log then logCtx pos s else s
   else s
 
@@ -2589,7 +2604,10 @@ def parse (d : Dialect) (toks : Array Token) (x86 : Bool := false) : Translation
   (tu, ds)
 
 /-- Lex and parse preprocessed text. Also returns the files that line
-markers flagged as system headers. -/
+markers flagged as system headers. The places are those in the text; with
+the built-in preprocessor's provenance of the text,
+`Syntax.parseTextFullWithProvenance` (`LeanCFrontend.Frontend`) gives each
+token's place in the file, as the frontend's own run does. -/
 def parseTextFull (d : Dialect) (file text : String) (x86 : Bool := false) :
     TranslationUnit × Array Diagnostic × Std.HashSet String :=
   let (toks, lexDiags) := lex d file text

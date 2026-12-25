@@ -1,0 +1,8 @@
+object s: const char [3], internal linkage, definition, align 1, read-only
+  data: int1 195 int1 169 zeros 1
+object t: const char [4], internal linkage, definition, align 1, read-only
+  data: int1 97 int1 195 int1 169 zeros 1
+object u: int, internal linkage, definition, align 4
+  data: int4 3
+string .str.u.0: 3 units of char
+function main: int (void), external linkage, external definition

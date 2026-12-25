@@ -94,6 +94,12 @@ structure Provenance where
   or after `#pragma GCC system_header` or a line marker with flag 3):
   `2 * (1 + index) + sys` (`Provenance.site?`). -/
   sites : Array Nat := #[]
+  /-- The output tokens written on another line of the text than their own
+  presumed line, in order: the index of the output token and that line. A
+  source token after a spliced one (a string literal) with no white space
+  between is written on the line where that one starts, as GCC writes it,
+  so that its column (`cols`) is on another line (#625). -/
+  lines : Array (Nat × Nat) := #[]
   /-- The sources of bytes read: the main file's buffer first (index 0),
   then each file read through the host, once per path; each with its name
   and its bytes (none for the standard input). -/
@@ -455,7 +461,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
-             outs := st.trackOuts, sites := st.trackSites, sources := st.trackSources,
+             outs := st.trackOuts, sites := st.trackSites, lines := st.trackLines, sources := st.trackSources,
              direct := st.trackDirect, dirs := st.trackDirs, incls := st.trackIncls, embeds := st.trackEmbeds,
              records := st.exps, names := st.names, history }
     else none

@@ -354,6 +354,10 @@ structure Track where
   /-- With `Config.track`: for each output token, its expansion site
   (`Tok.site`), for declaration provenance. -/
   trackSites : Array Nat := #[]
+  /-- With `Config.track`: the output tokens written on another line than
+  their own (`Provenance.lines`): the index of the output token and its
+  presumed line. -/
+  trackLines : Array (Nat × Nat) := #[]
   /-- With `Config.track`: the sources of bytes read (`FileState.src`): the
   main file's buffer first, then each file read through the host, once per
   path; each with its name and its bytes (none for the standard input). -/
@@ -455,6 +459,7 @@ structure St (ω : Type) where
 @[inline] def St.trackSpellEnds (st : St ω) : Array Nat := st.tr.trackSpellEnds
 @[inline] def St.trackOuts (st : St ω) : Array Nat := st.tr.trackOuts
 @[inline] def St.trackSites (st : St ω) : Array Nat := st.tr.trackSites
+@[inline] def St.trackLines (st : St ω) : Array (Nat × Nat) := st.tr.trackLines
 @[inline] def St.trackSources (st : St ω) : Array (String × Option ByteArray) := st.tr.trackSources
 @[inline] def St.trackSourceIds (st : St ω) : HashMap String Nat := st.tr.trackSourceIds
 @[inline] def St.trackDirect (st : St ω) : Array (Nat × Nat) := st.tr.trackDirect

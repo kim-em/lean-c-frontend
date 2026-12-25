@@ -1,0 +1,7 @@
+object x: int, internal linkage, definition, align 4
+  data: zeros 4
+object y: int, internal linkage, definition, align 4
+  data: zeros 4
+object z: int, internal linkage, definition, align 4
+  data: zeros 4
+function main: int (void), external linkage, external definition

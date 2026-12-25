@@ -103,6 +103,11 @@ def number (t : Tok) : IfM IfVal := do
   | .error (id, msg) => fail msg id
   | .ok (.float _) => fail s!"floating constant in preprocessor expression" "cpp.if-number"
   | .ok (.int lit) =>
+    -- A binary constant before C23 is a GNU extension: an error in the ISO
+    -- dialects outside system headers, as in the lexer (`Token.gnuOnly`)
+    -- and as GCC 14's -pedantic-errors (#603).
+    if lit.base == .binary && !cfg.dialect.gnu && cfg.dialect.std != .c23 && !t.sys then
+      fail s!"binary constant '{t.text}' requires C23, a GNU dialect or '__extension__'" "lex.binary-constant"
     if lit.value ≥ (modulus cfg).toNat then
       fail s!"integer constant '{t.text}' is too large for its type" "cpp.if-number"
     if lit.unsigned then return ⟨lit.value, true⟩
@@ -115,8 +120,15 @@ def number (t : Tok) : IfM IfVal := do
 
 /-- The value of a character constant, as the elaborator computes it. -/
 def charConst (t : Tok) : IfM IfVal := do
-  let (ts, ds) := Syntax.lex cfg.dialect "" t.text
+  -- Lexed as in its file: in a system header, with a system header's rules
+  -- (an unknown escape is its character, #626).
+  let (ts, ds) := Syntax.lex cfg.dialect "" t.text (sysHeader := t.sys)
   if let some d := ds[0]? then fail d.message d.id
+  -- A GNU escape (`'\e'`, `'\x{41}'`) in an ISO dialect, outside system
+  -- headers: an error, as in a literal outside `#if` (`Token.gnuOnly`) and
+  -- as GCC 14's -pedantic-errors (#626, #603).
+  if let some (id, msg) := ts[0]?.bind (·.gnuOnly) then
+    if !t.sys then fail msg id
   match ts[0]?.map (·.kind) with
   | some (Syntax.TokKind.char lit) =>
     let tg := cfg.target

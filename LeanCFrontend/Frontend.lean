@@ -184,22 +184,35 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
     let (toks, lexDiags) := Syntax.lex d name text
     return (toks, lexDiags, none)
   let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs
-  -- A diagnostic inside an output token (`LexDiag.pp`, not at its start):
-  -- at the column of the outermost macro name for a token produced by
-  -- macro replacement, as every diagnostic there, and at its place in the
-  -- token's spelling otherwise, when the spelling is the token's text byte
-  -- for byte (as long as it: a splice or trigraph in it, which the text no
-  -- longer has, makes it longer); else at the token's column (an escape in
-  -- a literal, #600).
+  -- A diagnostic inside an output token (`LexDiag.pp`, not at its start)
+  -- is at the token's column, which is exact (that of the outermost macro
+  -- name for a token produced by macro replacement), where a place inside
+  -- the token's text need not be: the text has no splice or trigraph that
+  -- the spelling has, nor the place of the macro (#625). (The lexer gives
+  -- none now: it reports an escape in a literal at a token's start,
+  -- `Syntax.lex`.)
   let lexDiags := lexDiags.map fun ld => Id.run do
     if ld.pp == 0 then return ld
     let k := ld.pp - 1
-    let first := prov.outs[k]! / 16777216
     let col := prov.cols[k]?.getD 0
-    if first == ld.start || col == 0 then return ld
-    let exact := (prov.spellEnds[k]?.getD 0) - (prov.spellBegs[k]?.getD 0) == prov.outs[k]! % 16777216
-    let col := if prov.exps[k]! != 0 || !exact then col else col + (ld.start - first)
+    if prov.outs[k]! / 16777216 == ld.start || col == 0 then return ld
     return { ld with pos := { ld.pos with col } }
+  -- An output token written on another line than its own
+  -- (`InternalCpp.Provenance.lines`), and a diagnostic at its start, get
+  -- that line.
+  let (toks, lexDiags) := if prov.lines.isEmpty then (toks, lexDiags) else
+    let fix {α : Type} [Inhabited α] (xs : Array α) (pp : α → Nat) (at? : α → Bool) (set : α → Nat → α) : Array α := Id.run do
+      let mut xs := xs
+      let mut j := 0
+      for i in [0:xs.size] do
+        let x := xs[i]!
+        if pp x == 0 || !at? x then continue
+        while j < prov.lines.size && prov.lines[j]!.1 + 1 < pp x do j := j + 1
+        if j < prov.lines.size && prov.lines[j]!.1 + 1 == pp x then xs := xs.set! i (set x prov.lines[j]!.2)
+      return xs
+    (fix toks (·.pp) (fun _ => true) fun t line => { t with pos := { t.pos with line } },
+     fix lexDiags (·.pp) (fun ld => prov.outs[ld.pp - 1]! / 16777216 == ld.start)
+       fun ld line => { ld with pos := { ld.pos with line } })
   let byPos := Thunk.mk fun _ => Id.run do
     let mut byPos : Std.HashMap (String × Nat) Nat := {}
     for t in toks do
@@ -569,6 +582,36 @@ def lexDiagnostic (opts : Options) (ld : Syntax.LexDiag) : Diagnostic :=
   if ld.id == "unsupported.bitint" && opts.profile.rejects .bitInt then asProfile .bitInt
   else if ld.id == "unsupported.complex" && opts.profile.rejects .complex then asProfile .complex
   else Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+
+/-- `Syntax.parseTextFull` with the provenance of the text, when the
+built-in preprocessor wrote it (`InternalCpp.Result.provenance`, recorded
+with `Config.track`): lex and parse the preprocessed text `text`, whose
+first presumed file is `file`, and return the tree, the lexer's and
+parser's diagnostics and the files that line markers flagged as system
+headers. With the provenance, as the frontend's own run does
+(`lexPreprocessed`), each token and so each diagnostic has its exact
+column, that of its spelling in the file (across line splices and
+trigraphs, which the text no longer has) or of the outermost macro name for
+a token produced by macro replacement, rather than its column in the text,
+and a diagnostic there has the notes and expansion chain of the macros
+(`TokenOrigins.annotate`). Without it, this is `Syntax.parseTextFull`
+(`parseTextFullWithProvenance_none`). -/
+def Syntax.parseTextFullWithProvenance (d : Dialect) (file text : String)
+    (prov? : Option InternalCpp.Provenance) (x86 : Bool := false) :
+    Syntax.TranslationUnit × Array Diagnostic × Std.HashSet String :=
+  match prov? with
+  | none => Syntax.parseTextFull d file text x86
+  | some _ =>
+    let (toks, lexDiags, origins) := lexPreprocessed d file text prov?
+    let ds := lexDiags.map fun ld => Diagnostic.error ld.id ld.message (some ⟨ld.pos, ld.pos⟩)
+    let sys := Syntax.systemFiles toks
+    let (tu, pds) := Syntax.parse d toks x86
+    (tu, TokenOrigins.annotate origins (ds ++ pds), sys)
+
+/-- Without a provenance, `Syntax.parseTextFullWithProvenance` is
+`Syntax.parseTextFull`. -/
+theorem parseTextFullWithProvenance_none (d : Dialect) (file text : String) (x86 : Bool) :
+    Syntax.parseTextFullWithProvenance d file text none x86 = Syntax.parseTextFull d file text x86 := rfl
 
 /-- Run the preprocessor, lexer and parser on a file, with the external
 preprocessor environment already probed and checked
