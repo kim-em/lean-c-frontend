@@ -900,9 +900,16 @@ def Slot.id? : Slot → Option Nat
   | .fresh g | .shared g => some g
   | .pending => none
 
+/-- Pairs of enum entries, each once, in order, with the set of them (so
+that adding to them costs the pairs added, not a scan of those before). -/
+abbrev EnumPairs := Array (Nat × Nat) × Std.HashSet (Nat × Nat)
+
+/-- No pairs. -/
+def EnumPairs.none : EnumPairs := (#[], {})
+
 /-- `acc`, then the pairs of `l` not in it. -/
-def mergeNew (acc l : List (Nat × Nat)) : List (Nat × Nat) :=
-  if l.isEmpty then acc else acc ++ l.filter (!acc.contains ·)
+def mergeNew (acc l : EnumPairs) : EnumPairs :=
+  l.1.foldl (fun (a, seen) p => if seen.contains p then (a, seen) else (a.push p, seen.insert p)) acc
 
 mutual
 /-- The pairs of enum entries of two units' declarations of one entity that
@@ -910,24 +917,24 @@ occupy the same positions of its type, each once, in the order of their
 first positions (the return type of a function type before its
 parameters). The specification, by structural recursion; `enumPairsCM`
 computes it. -/
-def enumPairsC : CType → CType → List (Nat × Nat)
+def enumPairsC : CType → CType → EnumPairs
   | .pointer (.mk t _ _), .pointer (.mk t' _ _) => enumPairsC t t'
   | .array (.mk t _ _) _, .array (.mk t' _ _) _ => enumPairsC t t'
   | .atomic a _ _, .atomic b _ _ => enumPairsC a b
   | .function f, .function g => enumPairsF f g
-  | .enum i, .enum j => [(i, j)]
-  | _, _ => []
+  | .enum i, .enum j => (#[(i, j)], ({} : Std.HashSet (Nat × Nat)).insert (i, j))
+  | _, _ => .none
 termination_by structural a => a
 
-def enumPairsQ : QualType → QualType → List (Nat × Nat)
+def enumPairsQ : QualType → QualType → EnumPairs
   | .mk t _ _, .mk t' _ _ => enumPairsC t t'
 termination_by structural a => a
 
-def enumPairsF : FunType → FunType → List (Nat × Nat)
+def enumPairsF : FunType → FunType → EnumPairs
   | .mk r ps _ _, .mk r' ps' _ _ => enumPairsL (enumPairsQ r r') ps ps'
 termination_by structural f => f
 
-def enumPairsL (acc : List (Nat × Nat)) : List QualType → List QualType → List (Nat × Nat)
+def enumPairsL (acc : EnumPairs) : List QualType → List QualType → EnumPairs
   | .mk t _ _ :: as, .mk t' _ _ :: bs => enumPairsL (mergeNew acc (enumPairsC t t')) as bs
   | _, _ => acc
 termination_by structural l => l
@@ -968,7 +975,7 @@ partial def enumPairsFM (S : Squash (PairMemo enumPairsC)) (f g : FunType) :
 
 /-- `enumPairsL`, tail recursive (a prototype may have very many
 parameters). -/
-partial def enumPairsLM (S : Squash (PairMemo enumPairsC)) (acc : List (Nat × Nat)) :
+partial def enumPairsLM (S : Squash (PairMemo enumPairsC)) (acc : EnumPairs) :
     (l l' : List QualType) → PairRes enumPairsC (enumPairsL acc l l')
   | .mk t _ _ :: as, .mk t' _ _ :: bs =>
     let r := enumPairsCM S t t'
@@ -980,7 +987,7 @@ end
 
 /-- The pairs of enum entries of two units' declarations of one entity that
 occupy the same positions of its type (`enumPairsC`). -/
-def enumPairs (a b : CType) : List (Nat × Nat) := (enumPairsCM default a b).1.2
+def enumPairs (a b : CType) : Array (Nat × Nat) := (enumPairsCM default a b).1.2.1
 
 /-- The linked composite and enum tables: per unit, the linked entry of
 each of its entries, and the linked entries with the unit and entry each

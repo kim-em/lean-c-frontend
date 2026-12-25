@@ -162,6 +162,7 @@
 # re-recorded with the #628 branch binary: an escape out of range in a string literal initialising an array of unknown size is reported once, not twice
 # added with the #628 branch binary: identifier characters (C11 Annex D.1), UCNs in skipped groups, escapes by expansion site, #if constants from macros, U+10FFFF
 # re-recorded with the #628 branch binary after review: spliced-literal-adjacent gains the tokens next to a spliced literal
+# added with the #620 branch binary: the new multi-unit test chain_function_typedefs (its two files, each also with --erase-enums)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -2535,6 +2536,10 @@ tests/interp/listorder/issue166.c e1119f5c44194a7d8d3466cade15260a1e4c452786e0fc
 tests/interp/listorder/issue166.c@-std=gnu17,--erase-enums e1119f5c44194a7d8d3466cade15260a1e4c452786e0fc0d387b4a63f11c2c7f
 tests/interp/listorder/volatile_literal_override.c a6a7d58e3fd7e80949e407b13e0957c36638a9acd0f46f4a459d578834285a85
 tests/interp/listorder/volatile_literal_override.c@-std=gnu17,--erase-enums a6a7d58e3fd7e80949e407b13e0957c36638a9acd0f46f4a459d578834285a85
+tests/interp/multi/chain_function_typedefs/a.c 019ce20120b22095be36439f94b3938f97763a317fbf0c96b12056a688a8e262
+tests/interp/multi/chain_function_typedefs/a.c@-std=gnu17,--erase-enums 4f9ea78d2c697e01b58d97da5c85344251b1429bb6d6fa28ca3e2ad503908479
+tests/interp/multi/chain_function_typedefs/b.c b9c5ed31c4fba4ce7a6d6538a99a8561dac039b36bf626fc05a22cccbef889cc
+tests/interp/multi/chain_function_typedefs/b.c@-std=gnu17,--erase-enums 84e0b769646765426380a1e1ac0b230c097c39e0e5c2184af6b29e312f35b66c
 tests/interp/multi/incomplete_atomic_handles/a.c f4804d005dc358c08258c84be0f0e0d0cf7f058329a672e46ae409248a5d0885
 tests/interp/multi/incomplete_atomic_handles/a.c@-std=gnu17,--erase-enums f4804d005dc358c08258c84be0f0e0d0cf7f058329a672e46ae409248a5d0885
 tests/interp/multi/incomplete_atomic_handles/b.c 3e77e62ec2a31bd811ce08b2800985843507e58f0c579168ffe091c351d04e11
