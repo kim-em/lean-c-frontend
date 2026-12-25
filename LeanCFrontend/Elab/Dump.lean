@@ -293,7 +293,7 @@ which no other walk of the type touches (#616: a count of the trees of
 nodes when its pointee has a typedef name of a type not a pointer (a
 parameter adjusted from a function typedef, `void (F *)`, whose
 pointee `showQualType` prints). A type for which it is not `0` from
-`TypeNames.limit + 1` is small (`surelySmall`, `summaryTypeSlow`). -/
+`TypeNames.limit + 1` is small (`summaryTypeSlow`; `fuelL` for `surelySmall`). -/
 def fuelU : QualType → Nat → Bool → Nat
   | _, 0, _ => 0
   | .mk (.pointer p) _ none, n + 1, k => fuelU p n k
@@ -770,15 +770,50 @@ def largeType (s : State) (q : QualType) : SumM String := do
       else namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
     | none => namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
 
+mutual
+/-- `fuelU q n false`, but, with `look`, a pointer type with a typedef
+name that `showQualType` prints by that name (`shownName`) counting as
+one node: `look` is set below a function type, at its return and
+parameter types. -/
+def fuelL (s : State) : QualType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .mk (.pointer p) _ none, n + 1, k => fuelL s p n k
+  | q@(.mk (.pointer _) _ (some _)), n + 1, k =>
+    if k && (showQualType.shownName s q).isSome then n else 0
+  | .mk _ _ (some _), n + 1, _ => n
+  | .mk (.array p _) _ none, n + 1, k => fuelL s p n k
+  | .mk (.atomic b _ _) _ none, n + 1, k => fuelLC s b n k
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1, _ => fuelLL s ps (fuelL s r n true)
+  | _, n + 1, _ => n
+termination_by structural q => q
+/-- `fuelL` of the type `t` without a typedef name. -/
+def fuelLC (s : State) : CType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .pointer p, n + 1, k | .array p _, n + 1, k => fuelL s p n k
+  | .atomic b _ _, n + 1, k => fuelLC s b n k
+  | .function (.mk r ps _ _), n + 1, _ => fuelLL s ps (fuelL s r n true)
+  | _, n + 1, _ => n
+termination_by structural t => t
+/-- `fuelL` of each parameter type in turn, with `look`. -/
+def fuelLL (s : State) : List QualType → Nat → Nat
+  | _, 0 => 0
+  | [], n => n
+  | p :: ps, n => fuelLL s ps (fuelL s p n true)
+termination_by structural l => l
+end
+
 /-- Whether `showQualType` prints `q` with at most `TypeNames.limit`
-nodes, decided without looking a typedef name up and in at most 17
-steps: a type printed by a typedef name not of a pointer type
-(`shownName`), or of at most 16 nodes by `fuelU` (which, unlike a count
-of the tree, stops at most typedef names, as `showQualType` does). -/
-@[inline] def surelySmall (q : QualType) : Bool :=
+nodes, decided in at most 17 steps: a type printed by a typedef name not
+of a pointer type (`shownName`), or of at most 16 nodes by `fuelL`
+(which, unlike a count of the tree, stops at typedef names, as
+`showQualType` does, looking up only those of pointer types below a
+function type: #616, the 256000 pointers to functions of a parameter of
+a typedef of a pointer type of `callback-globals` took 110M more
+instructions through `showSmall`). -/
+@[inline] def surelySmall (s : State) (q : QualType) : Bool :=
   match q.ty with
-  | .pointer _ => q.written.isNone && fuelU q 17 false != 0
-  | .array .. | .function _ | .atomic .. => q.written.isSome || fuelU q 17 false != 0
+  | .pointer _ => q.written.isNone && fuelL s q 17 false != 0
+  | .array .. | .function _ | .atomic .. => q.written.isSome || fuelL s q 17 false != 0
   | _ => true
 
 /-- What `showQualType` prints for `c` unqualified pointers without a
@@ -817,15 +852,17 @@ that assigns `t` and `n`, without returning them, so that these types
 take no more than `showQualType` does: #616, a pair of the text and the
 names returned for each type, and a count of its nodes before it was
 printed, took 17M more instructions for the 128000 members of
-`shared-types`.) `summary` appends what comes before a type to its
-output before it prints the type, as before the names: a line built
-after its type was printed took 14% more time for the 160000 pointer
-objects of `pointer-cond-inits`, in as many instructions. -/
+`shared-types`.) `summary` makes what comes before a type on its line
+before it prints the type, and appends the line to its output after,
+as before the names: a line made after its type was printed took 14%
+more time for the 160000 pointer objects of `pointer-cond-inits`, and
+one appended in parts 7% more for `callback-globals`, in as many
+instructions. -/
 syntax "sumtype " ident " ← " term:max term:max ident : doElem
 
 macro_rules
   | `(doElem| sumtype $t:ident ← $s $q $n:ident) =>
-    `(doElem| if surelySmall $q then $t:ident := showQualType $s $q else do
+    `(doElem| if surelySmall $s $q then $t:ident := showQualType $s $q else do
         let c := ptrRun $q (Emit.TypeNames.limit - 1) 0
         let r := dropPtrs $q c
         match (if r.written.isSome then showQualType.shownName $s r else none) with
@@ -867,13 +904,13 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         (if c.mayAlias then ", may_alias" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
     for m in c.members do
       let n := m.name.getD "<anonymous>"
-      out := out ++ s!"  {n}: "
+      let pre := s!"  {n}: "
       let mut t := ""
       sumtype t ← s m.type names
       match m.bitField with
       | some b =>
-        out := out ++ t ++ s!" : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n"
-      | none => out := out ++ t ++ s!" at byte {m.offset}\n"
+        out := out ++ (pre ++ t ++ s!" : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n")
+      | none => out := out ++ (pre ++ t ++ s!" at byte {m.offset}\n")
   for h : i in [0:p.enums.size] do
     let e := p.enums[i]
     out := out ++ s!"enum #{i} {e.tag.getD "<anonymous>"}: " ++
@@ -895,10 +932,10 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
        | none => "") ++
       (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
   for g in p.globals do
-    out := out ++ s!"object {g.name}: "
+    let pre := s!"object {g.name}: "
     let mut t := ""
     sumtype t ← s g.type names
-    out := out ++ t ++ objectTail g
+    out := out ++ (pre ++ t ++ objectTail g)
     if let some gi := g.init then
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
         | .zeros n => s!" zeros {n}"
@@ -911,10 +948,10 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         | .labelAddr f l => s!" label {f}:&&{l}") ++ "\n"
   for st in p.strings do
     let q : QualType := .ofType (.int st.elem)
-    out := out ++ s!"string {st.symbol}: {st.units.size} units of "
+    let pre := s!"string {st.symbol}: {st.units.size} units of "
     let mut t := ""
     sumtype t ← s q names
-    out := out ++ t ++ (if st.func then " (__func__)" else "") ++ "\n"
+    out := out ++ (pre ++ t ++ (if st.func then " (__func__)" else "") ++ "\n")
   let functionType (f : FunctionDecl) : QualType :=
     .mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none
   let functionTail (f : FunctionDecl) : String :=
@@ -925,11 +962,11 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       (if f.attrs.weak then ", weak" else "") ++
       (match f.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
   for f in p.functions do
-    out := out ++ s!"function {f.name}: "
+    let pre := s!"function {f.name}: "
     let q := functionType f
     let mut t := ""
     sumtype t ← s q names
-    out := out ++ t ++ functionTail f
+    out := out ++ (pre ++ t ++ functionTail f)
     if let some b := f.body then
       let all := stmtAtomics #[] b.body
       let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
@@ -964,16 +1001,16 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       for a in all.filter fun a => a.startsWith "asm" || a.startsWith "pragma " do
         out := out ++ "  " ++ a ++ "\n"
   for g in p.sharedGlobals do
-    out := out ++ s!"shared object {g.name}: "
+    let pre := s!"shared object {g.name}: "
     let mut t := ""
     sumtype t ← s g.type names
-    out := out ++ t ++ objectTail g
+    out := out ++ (pre ++ t ++ objectTail g)
   for f in p.sharedFunctions do
-    out := out ++ s!"shared function {f.name}: "
+    let pre := s!"shared function {f.name}: "
     let q := functionType f
     let mut t := ""
     sumtype t ← s q names
-    out := out ++ t ++ functionTail f
+    out := out ++ (pre ++ t ++ functionTail f)
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
   return out ++ Id.run ((summaryTypeDefs s).run' names)

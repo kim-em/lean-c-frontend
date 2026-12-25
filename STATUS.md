@@ -514,8 +514,9 @@ Not yet complete, and what remains for each:
     was printed; and the parts of a large type were walked once for its
     key and again for its text. A type is now printed by `showQualType`
     alone when it surely has at most `TypeNames.limit` nodes, found
-    without a typedef name looked up and without walking below one
-    (`Elab.surelySmall`, `Elab.fuelU`: a count of 17 nodes of the tree
+    without walking below a typedef name, and looking up only those of
+    pointer types among a function type's parameters and return type
+    (`Elab.surelySmall`, `Elab.fuelL`: a count of 17 nodes of the tree
     walked the 32000 pointers to block-scope typedefs of
     `block-statics` below their names, 105 ms, 55 before the names and
     now), or when it is unqualified pointers to a typedef name of a
@@ -537,10 +538,13 @@ Not yet complete, and what remains for each:
     of 3000 dimensions: 4.8 s, 0.13 with the counts and now), and a
     return type is counted before the parameters (1000 functions of a
     typedef of 300 parameters returning a chain of 512 pointers: 4.5 s,
-    0.12). A line is built around its type as before the names: one
-    built after its type was printed took 14% more time for the 160000
-    pointer objects of `pointer-cond-inits` (148 ms, 130 before the
-    names), in as many instructions. The summary is unchanged. What
+    0.12). A line is made around its type as before the names, its
+    beginning before the type is printed and the whole appended to the
+    output after: one made after its type was printed took 14% more time
+    for the 160000 pointer objects of `pointer-cond-inits` (148 ms, 130
+    before the names), and one appended in parts 7% more for the 256000
+    function pointers of `callback-globals`, in as many instructions.
+    The summary is unchanged. What
     remains is the cost of the names themselves: `composite-chains`
     names 15490 levels of its pointer chains (11 ms at 8000, 1.2 before
     the names, when its output was a thirtieth of the size).
