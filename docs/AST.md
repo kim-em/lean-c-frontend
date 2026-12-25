@@ -4613,13 +4613,61 @@ agree:
   the initialiser has a free floating operation would depend on the
   condition; complex arms too; an address in them, also in an extension
   to a wider type (below), that of a pointer constant written the same
-  way in both, up to its place in the source, as GCC compares them: `g ?
+  way in both, up to its place in the source and what GCC folds before
+  it compares them (below), as GCC compares them: `g ?
   (long)&g + 4 : 4 + (long)&g` is `pointerToInt` of `(char *)&g + 4`, the
   conditions of neither arm kept, but `&w ? (long)&a[1] : 4 + (long)a` is
   `init.not-constant`). Pointer arms too: `g ? &a[1] : &a[1]` is the
   pointer constant `&a[1]`, the conditional not kept (`Elab.ptrEqualArms`),
   but `&w ? &a[1] : a + 1` is `init.not-constant`, as GCC says. An index
-  is folded so (`&a[g * 0 + 1]` is `&a[1]`, `Elab.indexValue`). The other
+  is folded so (`&a[g * 0 + 1]` is `&a[1]`, `Elab.indexValue`). Arms are
+  compared as GCC compares them after its folds (#638, black-box tests,
+  GCC 14; `Elab.sameFolded`): without parentheses, conversions between
+  pointers or to the same integer type, `&*p` and `*&x`, an addition or
+  subtraction of 0 and a product by 1 (`g ? &a[1] : &a[1] + 0`, `g ?
+  (int *)&a[1] : &a[1]`), indices and integer constants by value (`g ?
+  &a[g * 0 + 1] : &a[1]`), a conditional by its selected arm or, when
+  its condition's truth is not known, by its arms when they are the same
+  (`g ? (l ? &a[1] : &a[1]) : &a[1]` is `&a[1]`, but `g ? (l ? &a[1] :
+  &a[2]) : (l ? &a[1] : &a[2])` is `init.not-constant`, as GCC says), and
+  string literals by their elements (`g ? "ab" : "ab"` is the first, as
+  C allows, 6.4.5p7, also in an integer, `g ? (long)"ab" : (long)"ab"`;
+  not `g ? "a\0b" : "a\0c"`, nor a `__func__`; as arms only, not as
+  operands of `==` or `-`, so `(g ? "ab" : "ab") == "ab"`, which GCC
+  folds, is `init.not-constant` as `"a" == "a"` is); but `&a[1]` is not `&a[0]
+  + 1`, nor `a[1]` `*(a + 1)`, as GCC says. Pointer arms must also reach
+  the same extent: `g ? (int *)(void *)&a[0][0] + 3 : &a[0][0] + 3`, which
+  GCC folds, is `init.not-constant`. The same comparison folds an
+  operation between an operand whose value is not known and itself: `x -
+  x` and `x ^ x` are 0, `x == x`, `x <= x` and `x >= x` 1, and `x != x`,
+  `x < x` and `x > x` 0, of integers (and `==` and `!=` of pointers, `pg
+  == pg`; not of floating values, a NaN being unequal to itself, so not
+  `d < d`, which GCC folds to 0), with the operands of `+`, `*`, `&`, `|`,
+  `^`, `==` and `!=` in either order and `x < y` the same as `y > x`
+  (`(u + 1) - (1 + u)`, `(g < 1) - (1 > g)`, `a[1] - 1[a]` and `s.x -
+  (&s)->x` are 0). And an operation whose value does not depend on an
+  operand not known: `x & 0` is 0, `x | -1` all ones in its type, `x % 1`
+  0, `x && 0` 0 and `x || 1` 1 (that right operand without a free
+  floating operation, which only some values of `x` evaluate, as for the
+  arms of `?:` above: not `g && (0.0 / 0.0 == 0)`, which GCC folds). An
+  operand with a conditional on a pointer condition in it is left to the
+  integers computed from addresses, which keep those conditions (#367,
+  below): `(&x ? (long)&s : 0) - (&f ? (long)&s : 0)` keeps both, and `(&x
+  ? g : 0) & 0` and `(&x ? g : 0) == (&x ? g : 0)`, which GCC folds, are
+  `init.not-constant`. Each
+  operand not kept must be defined, as the other factor of `x * 0` must
+  (below): `(g + 1) - (g + 1)`, `w - w`, `*p == *p`, `g % -1` (`INT_MIN %
+  -1` is undefined, 6.5.5p6), `g / g` and `p - p` of a pointer object
+  (which may be null, 6.5.6p9), which GCC folds as if C defined them, are
+  `init.not-constant`. The indices, conditions and constants of the
+  operands compared are evaluated without the folds that compare
+  operands (of an operand with itself, and of arms that are pointer
+  constants or addresses), so that no comparison evaluates an operand
+  again through another, in time exponential in their nesting
+  (`IntPtrMemo.same`): `g ? &a[1] : &a[(g - g) + 1]` and `g ? &a[1] :
+  &a[(g ? &a[1] : &a[1]) == &a[1]]`, which GCC folds, are
+  `init.not-constant`; as is the other algebra GCC does, `(u + 1) - u`,
+  `-u + u`, `~u + u`. The other
   factor, and the condition, must have no side effect where they are
   evaluated (as GCC counts them: a call, or the value of a volatile or
   atomic object, is `init.not-constant`, as GCC says; not in an operand of

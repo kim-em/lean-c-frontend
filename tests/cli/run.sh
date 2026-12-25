@@ -1965,5 +1965,44 @@ printf 'int g;\nint q = g ? (0.0 / 0.0 != 0) : 1;\n' > sa-free-arm.c
 expect static-algebraic-free-arm 1 "[init.not-constant]" - -- sa-free-arm.c
 printf 'int g;\nint q = g ? (0.0 / 0.0 != 0) : (0.0 / 0.0 != 0);\n' > sa-free-arms.c
 expect static-algebraic-free-arms 0 - "int4 1" -- -w --emit=summary sa-free-arms.c
+# Differences by design (#638): GCC 14 folds these, the frontend does not.
+# A right operand of && or || that decides, with a free floating operation
+# (0.0 / 0.0 is invalid), evaluated only for some values of the left one,
+# as the free arm above; without one, it is folded.
+printf 'int g;\nint q = g && (0.0 / 0.0 == 0);\n' > si-free-right.c
+expect static-identity-free-right 1 "[init.not-constant]" - -- si-free-right.c
+printf 'int g;\nint q = g && (1.0 / 2.0 == 0);\n' > si-right.c
+expect static-identity-right 0 - "zeros 4" -- -w --emit=summary si-right.c
+# A floating comparison of an operand with itself: the frontend folds
+# none, as not every floating value is equal to itself.
+printf 'double d;\nint q = d < d;\n' > si-float-cmp.c
+expect static-identity-float-cmp 1 "[init.not-constant]" - -- si-float-cmp.c
+# The indices of operands compared are folded without the folds that
+# compare operands (of an operand with itself, and of a conditional's
+# arms), so that a comparison evaluates no operand again through another;
+# an index that GCC's other identities fold is.
+printf 'int g, a[4];\nint *q = g ? &a[1] : &a[(g - g) + 1];\n' > si-index-self.c
+expect static-identity-index-self 1 "[init.not-constant]" - -- si-index-self.c
+printf 'int g, a[4];\nint *q = g ? &a[1] : &a[(g & 0) + 1];\n' > si-index.c
+expect static-identity-index 0 - "addr a+4" -- -w --emit=summary si-index.c
+printf 'int g, a[4];\nint *q = g ? &a[1] : &a[(g ? &a[1] : &a[1]) == &a[1]];\n' > si-index-arms.c
+expect static-identity-index-arms 1 "[init.not-constant]" - -- si-index-arms.c
+# Other algebra: a sum whose operands cancel out but are not the same.
+printf 'unsigned u;\nunsigned q = (u + 1) - u;\n' > si-algebra.c
+expect static-identity-algebra 1 "[init.not-constant]" - -- si-algebra.c
+# Pointer arms of the same value but different extents (GCC: a+12): a
+# pointer converted through void * reaches the whole object, an element
+# pointer does not.
+printf 'extern int g;\nint a[2][2];\nint *p = g ? (int *)(void *)&a[0][0] + 3 : &a[0][0] + 3;\n' > si-arms-extents.c
+expect static-identity-arms-extents 1 "[init.not-constant]" - -- si-arms-extents.c
+# Equal string literals are the same arm, but not then equal to a third
+# literal (GCC: 1), as "a" == "a" is not folded (6.4.5p7).
+printf 'extern int g;\nint q = (g ? "ab" : "ab") == "ab";\n' > si-arms-cond-strings.c
+expect static-identity-arms-cond-strings 1 "[init.not-constant]" - -- si-arms-cond-strings.c
+# A comparison of operands with a conditional on a pointer condition is
+# left to the integers computed from addresses, which keep its conditions
+# (#367; GCC: 1).
+printf 'int x, g;\nint q = (&x ? g : 0) == (&x ? g : 0);\n' > si-cmp-ptr-cond.c
+expect static-identity-cmp-ptr-cond 1 "[init.not-constant]" - -- si-cmp-ptr-cond.c
 echo "$pass CLI checks passed"
 exit $fail

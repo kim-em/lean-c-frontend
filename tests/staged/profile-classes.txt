@@ -44,6 +44,7 @@ tests/elab/ok/pragma-fenv-access.c stmt-expr
 tests/elab/ok/return-void-expression.c stmt-expr
 tests/elab/ok/sizeof-erased-vm.c vla
 tests/elab/ok/static-algebraic.c thread-local,complex,int128
+tests/elab/ok/static-identities.c thread-local
 tests/elab/ok/stdatomic.c stmt-expr,atomics
 tests/elab/ok/stmt-expr-lvalue.c vla,bit-field-type
 tests/elab/ok/thread-local.c atomics,thread-local

@@ -2070,6 +2070,22 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   (`[pointerToInt, cast, cast, intToPointer]`), conversions between
   integers as before. A consumer that needs the operands reads the typed
   source tree. Not in `asm` immediates, nor in integer constant expressions.
+- **Static initialisers fold GCC's identities (#638; more programs
+  accepted, no change to the AST or its JSON format; docs/AST.md, *Static
+  and thread storage*).** The arms of a conditional whose condition's
+  truth is not known are compared after GCC's folds (`g ? &a[g * 0 + 1] :
+  &a[1]`, `g ? &a[1] : &a[1] + 0`, `g ? "ab" : "ab"`, conditionals nested
+  in the arms), and, of operands whose values are not known, `x - x`, `x ^
+  x`, `x == x` (and the other comparisons of an integer with itself, and
+  `==` and `!=` of a pointer), `x & 0`, `x | -1`, `x % 1`, `x && 0` and `x
+  || 1` are folded, each only where the operands not kept are defined for
+  every value (so `(g + 1) - (g + 1)`, `w - w` of an undefined weak `w`,
+  `g % -1`, `g / g` and `p - p`, which GCC folds, stay
+  `init.not-constant`; floating comparisons, `d < d`, are not folded by
+  design). Two string literals of the same elements as arms are the
+  first (as arms only: `"a" == "a"` stays refused); pointer arms must
+  also have the same extents. Not in `asm` immediates, nor in integer
+  constant expressions.
 - **`--empty-params-as-void` only refuses (#460; a change of the option's
   meaning, and of what the capability `empty-ident-list-as-void`
   announces, which keeps its name; no change to the AST or its JSON
