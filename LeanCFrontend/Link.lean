@@ -118,14 +118,190 @@ namespace LeanCFrontend.Link
 
 open Ast
 
-structure Remap where
+/-- The renumbering of a unit's types: its composite and enum entries by
+their linked numbers, and the layouts of atomic types of composites. -/
+structure TypeRemap where
   comp : Array Nat
   enum : Array Nat
-  sym : String → String
   /-- The size and alignment of each complete composite (by its new
   number): those of an atomic type of it formed while it was incomplete,
   which records 0 for both until then (`Elab.makeAtomic`). -/
   atomicLayout : Nat → Option (Nat × Nat) := fun _ => none
+
+/-- The atomic version of the renumbered type `b`, recorded with size `sz`
+and alignment `al`: an atomic structure or union formed while it was
+incomplete (recorded with 0 for both) gets its layout. -/
+def TypeRemap.atomicOf (r : TypeRemap) (b : CType) (sz al : Nat) : CType :=
+  match b, sz, al with
+  | .composite id, 0, 0 =>
+    match r.atomicLayout id with
+    | some (s, a) => .atomic b s a
+    | none => .atomic b 0 0
+  | _, _, _ => .atomic b sz al
+
+mutual
+/-- A type of the unit, renumbered (the specification: `TypeRemap.ctM`
+computes it once per shared node). -/
+def TypeRemap.ct (r : TypeRemap) : CType → CType
+  | .pointer q => .pointer (r.qt q)
+  | .array e n => .array (r.qt e) n
+  | .function f => .function (r.ft f)
+  | .composite id => .composite (r.comp[id]?.getD id)
+  | .enum id => .enum (r.enum[id]?.getD id)
+  | .atomic b sz al => r.atomicOf (r.ct b) sz al
+  | t => t
+termination_by t => sizeOf t
+
+def TypeRemap.qt (r : TypeRemap) : QualType → QualType
+  | .mk t q w => .mk (r.ct t) q w
+termination_by q => sizeOf q
+
+-- (`List.map` runs as the tail-recursive `List.mapTR`: a prototype may have
+-- very many parameters.)
+def TypeRemap.ft (r : TypeRemap) : FunType → FunType
+  | .mk ret ps v p => .mk (r.qt ret) (ps.attach.map fun ⟨q, _⟩ => r.qt q) v p
+termination_by f => sizeOf f
+decreasing_by
+  all_goals simp_wf
+  all_goals first | omega | (have := List.sizeOf_lt_of_mem ‹_›; omega)
+end
+
+theorem TypeRemap.ft_mk (r : TypeRemap) (ret : QualType) (ps : List QualType) (v p : Bool) :
+    r.ft (.mk ret ps v p) = .mk (r.qt ret) (ps.map r.qt) v p := by
+  rw [TypeRemap.ft]
+  congr 1
+  induction ps with
+  | nil => rfl
+  | cons q ps ih => simp
+
+/-! ### Renumbering shared types
+
+The elaborator shares the components of types, so a type can be
+exponentially larger as a tree than in memory (a chain of typedefs of
+function types, each taking and returning the one before, issue #620), and
+`TypeRemap.ct`, which follows the tree, builds the whole tree. `ctM`
+renumbers each node of a function type once, through a memo of the
+renumbered nodes keyed by their address in memory (`RemapMemo`), so that
+the renumbered type shares its nodes as the type does. The memo is a
+`Squash` of entries that carry their proof, so that what the walk returns
+does not depend on the addresses; the compiled code runs `ctM` in place of
+`ct` (`mapQT_eq_fast`), from the memo of the unit's declared types
+(`Remap.types`, which `link` fills). -/
+
+/-- Renumbered function types, by the address of the node: those of the
+unit's declared types (`base`, which `Remap.warm` fills and the walks of
+the link only read, so that each walk from it does not copy it), and those
+recorded since (`extra`). -/
+structure RemapMemo (r : TypeRemap) where
+  base : Std.HashMap UInt64 (CType × CType)
+  okb : ∀ (k : UInt64) (e : CType × CType), base[k]? = some e → e.2 = r.ct e.1
+  extra : Std.HashMap UInt64 (CType × CType)
+  oke : ∀ (k : UInt64) (e : CType × CType), extra[k]? = some e → e.2 = r.ct e.1
+
+def RemapMemo.empty (r : TypeRemap) : RemapMemo r :=
+  ⟨{}, fun _ _ he => by simp at he, {}, fun _ _ he => by simp at he⟩
+
+instance (r : TypeRemap) : Inhabited (Squash (RemapMemo r)) := ⟨Squash.mk (.empty r)⟩
+
+/-- The entry of `t` in `m` under key `k`: checked to be of `t` by the
+pointer-equality shortcut of `ptrSame`, which holds at once (an entry is
+recorded under the key of its own address, and the memo keeps its node
+alive). -/
+def RemapMemo.find {r : TypeRemap} (m : Std.HashMap UInt64 (CType × CType))
+    (ok : ∀ (k : UInt64) (e : CType × CType), m[k]? = some e → e.2 = r.ct e.1) (k : UInt64)
+    (t : CType) : Option { x : CType // x = r.ct t } :=
+  match h : m[k]? with
+  | some e => if hs : CType.ptrSame e.1 t then some ⟨e.2, by rw [ok k e h, CType.ptrSame_eq hs]⟩ else none
+  | none => none
+
+/-- The renumbering of `t` recorded under key `k`. -/
+def RemapMemo.get {r : TypeRemap} (M : RemapMemo r) (k : UInt64) (t : CType) :
+    Option { x : CType // x = r.ct t } :=
+  (RemapMemo.find M.base M.okb k t).or (RemapMemo.find M.extra M.oke k t)
+
+/-- Record `x`, the renumbering of `t`, under key `k` (in `extra`). -/
+def RemapMemo.set {r : TypeRemap} (M : RemapMemo r) (k : UInt64) (t x : CType) (h : x = r.ct t) :
+    RemapMemo r :=
+  { M with
+    extra := M.extra.insert k (t, x)
+    oke := fun k' e he => by
+      simp only [Std.HashMap.getElem?_insert] at he
+      split at he
+      next => simp only [Option.some.injEq] at he; rw [← he]; exact h
+      next => exact M.oke k' e he }
+
+/-- The memo with what it records since `base` made its `base`, when that
+is empty (after `Remap.warm`'s walks, which start from an empty memo). -/
+def RemapMemo.freeze {r : TypeRemap} (M : RemapMemo r) : RemapMemo r :=
+  if M.base.isEmpty then ⟨M.extra, M.oke, {}, fun _ _ he => by simp at he⟩ else M
+
+/-- What a walk through a `RemapMemo r` returns: the memo, and a result that
+is `x`. -/
+abbrev RemapRes {α : Type} (r : TypeRemap) (x : α) := { p : Squash (RemapMemo r) × α // p.2 = x }
+
+instance {α : Type} (r : TypeRemap) (x : α) : Subsingleton (RemapRes r x) :=
+  ⟨fun ⟨⟨a, b⟩, ha⟩ ⟨⟨c, d⟩, hc⟩ => by
+    simp only at ha hc; subst ha; subst hc; rw [Subsingleton.elim a c]⟩
+
+instance {α : Type} (r : TypeRemap) (x : α) : Inhabited (RemapRes r x) := ⟨⟨(default, x), rfl⟩⟩
+
+mutual
+/-- `r.ct t`, through the memo `S` at function types with components of
+their own (`FunType.isFlatParts`), the nodes reached along several paths.
+(Each a `partial def` whose result carries its proof.) -/
+partial def TypeRemap.ctM (r : TypeRemap) (S : Squash (RemapMemo r)) (t : CType) : RemapRes r (r.ct t) :=
+  match ht : t with
+  | .pointer q =>
+    let x := r.qtM S q
+    ⟨(x.1.1, .pointer x.1.2), by rw [x.2]; simp only [TypeRemap.ct]⟩
+  | .array e n =>
+    let x := r.qtM S e
+    ⟨(x.1.1, .array x.1.2 n), by rw [x.2]; simp only [TypeRemap.ct]⟩
+  | .function f =>
+    if f.isFlatParts then ⟨(S, r.ct (.function f)), rfl⟩
+    else
+      withPtrAddr t (fun u =>
+        let k := PairMemo.key u
+        Squash.lift S fun M =>
+          match M.get k t with
+          | some x => ⟨(S, x.1), by rw [x.2, ht]⟩
+          | none =>
+            let y := r.ftM S f
+            have hv : CType.function y.1.2 = r.ct t := by rw [ht, y.2]; simp only [TypeRemap.ct]
+            ⟨(Squash.lift y.1.1 fun M' => Squash.mk (M'.set k t _ hv), .function y.1.2), by
+              show CType.function y.1.2 = _; rw [hv, ht]⟩)
+        (fun _ _ => Subsingleton.elim _ _)
+  | .atomic b sz al =>
+    let x := r.ctM S b
+    ⟨(x.1.1, r.atomicOf x.1.2 sz al), by rw [x.2]; simp only [TypeRemap.ct]⟩
+  | t => ⟨(S, r.ct t), rfl⟩
+
+partial def TypeRemap.qtM (r : TypeRemap) (S : Squash (RemapMemo r)) (q : QualType) : RemapRes r (r.qt q) :=
+  match q with
+  | .mk t qs w =>
+    let x := r.ctM S t
+    ⟨(x.1.1, .mk x.1.2 qs w), by rw [x.2]; simp only [TypeRemap.qt]⟩
+
+partial def TypeRemap.ftM (r : TypeRemap) (S : Squash (RemapMemo r)) (f : FunType) : RemapRes r (r.ft f) :=
+  match f with
+  | .mk ret ps v p =>
+    let x := r.qtM S ret
+    let l := r.paramsM x.1.1 ps []
+    ⟨(l.1.1, .mk x.1.2 l.1.2 v p), by rw [TypeRemap.ft_mk]; show FunType.mk x.1.2 l.1.2 v p = _; rw [x.2, l.2]; simp⟩
+
+/-- The renumbered parameters `ps`, after `acc` reversed (tail recursive: a
+prototype may have very many parameters). -/
+partial def TypeRemap.paramsM (r : TypeRemap) (S : Squash (RemapMemo r)) :
+    (ps acc : List QualType) → RemapRes r (acc.reverse ++ ps.map r.qt)
+  | [], acc => ⟨(S, acc.reverse), by simp⟩
+  | q :: ps, acc =>
+    let x := r.qtM S q
+    let y := r.paramsM x.1.1 ps (x.1.2 :: acc)
+    ⟨y.1, by rw [y.2, x.2]; simp⟩
+end
+
+structure Remap extends TypeRemap where
+  sym : String → String
   /-- The unit's entry of each symbol that other names share, by symbol:
   whether it is a function, and its type (before renumbering), for
   `lowerShared`. -/
@@ -135,38 +311,36 @@ structure Remap where
   output again turns the calls of its helpers back into the elementwise
   builtins, `Emit.Elementwise.raise`). -/
   rewrite : Option (Expr → Option Expr) := none
+  /-- The renumbered function types of the unit's declarations (`warm`),
+  which each renumbering starts from (`mapQT_eq_fast`): so that the types
+  of the program share their renumbered nodes as they share their nodes. -/
+  types : Squash (RemapMemo toTypeRemap) := default
 
-mutual
-def mapCT (r : Remap) : CType → CType
-  | .pointer q => .pointer (mapQT r q)
-  | .array e n => .array (mapQT r e) n
-  | .function f => .function (mapFT r f)
-  | .composite id => .composite (r.comp[id]?.getD id)
-  | .enum id => .enum (r.enum[id]?.getD id)
-  | .atomic b sz al =>
-    let b := mapCT r b
-    match b, sz, al with
-    | .composite id, 0, 0 =>
-      match r.atomicLayout id with
-      | some (s, a) => .atomic b s a
-      | none => .atomic b 0 0
-    | _, _, _ => .atomic b sz al
-  | t => t
-termination_by t => sizeOf t
+instance : Inhabited Remap := ⟨{ comp := #[], enum := #[], sym := id }⟩
 
-def mapQT (r : Remap) : QualType → QualType
-  | .mk t q w => .mk (mapCT r t) q w
-termination_by q => sizeOf q
+def mapCT (r : Remap) (t : CType) : CType := r.toTypeRemap.ct t
+def mapQT (r : Remap) (q : QualType) : QualType := r.toTypeRemap.qt q
+def mapFT (r : Remap) (f : FunType) : FunType := r.toTypeRemap.ft f
 
--- (`List.map` runs as the tail-recursive `List.mapTR`: a prototype may have
--- very many parameters.)
-def mapFT (r : Remap) : FunType → FunType
-  | .mk ret ps v p => .mk (mapQT r ret) (ps.attach.map fun ⟨q, _⟩ => mapQT r q) v p
-termination_by f => sizeOf f
-decreasing_by
-  all_goals simp_wf
-  all_goals first | omega | (have := List.sizeOf_lt_of_mem ‹_›; omega)
-end
+/-- `mapCT`, `mapQT` and `mapFT` as the compiled code runs them: through the
+memo, from `Remap.types`. -/
+def mapCTFast (r : Remap) (t : CType) : CType := (r.toTypeRemap.ctM r.types t).1.2
+def mapQTFast (r : Remap) (q : QualType) : QualType := (r.toTypeRemap.qtM r.types q).1.2
+def mapFTFast (r : Remap) (f : FunType) : FunType := (r.toTypeRemap.ftM r.types f).1.2
+
+@[csimp] theorem mapCT_eq_fast : @mapCT = @mapCTFast := by
+  funext r t; exact (r.toTypeRemap.ctM r.types t).2.symm
+@[csimp] theorem mapQT_eq_fast : @mapQT = @mapQTFast := by
+  funext r q; exact (r.toTypeRemap.qtM r.types q).2.symm
+@[csimp] theorem mapFT_eq_fast : @mapFT = @mapFTFast := by
+  funext r f; exact (r.toTypeRemap.ftM r.types f).2.symm
+
+/-- `r` with the renumbered nodes of the types `qs` and of the function
+types `fs` recorded (`Remap.types`). -/
+def Remap.warm (r : Remap) (qs : Array QualType) (fs : Array FunType) : Remap :=
+  let S := qs.foldl (fun S q => (r.toTypeRemap.qtM S q).1.1) r.types
+  let S := fs.foldl (fun S f => (r.toTypeRemap.ftM S f).1.1) S
+  { r with types := Squash.lift S fun M => Squash.mk M.freeze }
 
 def mapStep (r : Remap) : SubobjectStep → SubobjectStep
   | .member c i => .member (r.comp[c]?.getD c) i
@@ -394,106 +568,279 @@ structure CompatMemo where
   same : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
   differ : Std.HashMap (Nat × Nat) (Std.HashSet (Nat × Nat)) := {}
 
-/-- What one check of `crossCompat` has found: the pairs of composites it
-assumes compatible, and those it has found incompatible. -/
-structure CompatRun where
-  assumed : Std.HashSet (Nat × Nat) := {}
-  failed : Std.HashSet (Nat × Nat) := {}
+/-- Pairs of composites, of the unit `pu` and of the unit `pv`. -/
+abbrev CompPairs := Std.HashSet (Nat × Nat)
 
-/-- The compatibility of types of two different units `pu` and `pv` (C11
-6.2.7p1; the check that `linkKey`'s key only approximates): two structures
-or unions of the same kind and tag (or both untagged) whose members, in
-order (for unions, by name and the unnamed ones in their order,
-`linkedMemberPairs`), have the same names,
-offsets, widths and qualifiers and compatible types, those reached through
-pointers included; a tagged one incomplete in either unit is compatible
-with any of its tag (which binds it to the completion, `linkTables`).
-Types that C makes compatible but that are not the same are compatible:
-an array of unknown length and one of a constant length (6.7.6.2p6), a
-function type without a prototype and a prototype whose parameter types
-the default argument promotions leave unchanged (6.7.6.3p15), an
-enumerated type and its compatible integer type (6.7.2.2p4). Two
-compatible composites that are not the same type stay two entries, which
-list each other (`Composite.linkedCompatible`): the entry that two
-composites share has one list of members, of the types of one unit, which
-must be each unit's own (the checker compares a member's type with the
-type of the access, `Check.WellTyped`), and the units refer to members by
-position, so that each unit's objects keep their own types (issue #577).
+/-- The pairs of `a` and those of `b`. -/
+def unionPairs (a b : CompPairs) : CompPairs :=
+  if b.isEmpty then a else if a.isEmpty then b else b.fold (·.insert ·) a
+
+/-- Both: the pairs of both, or none if either is. -/
+def andPairs : Option CompPairs → Option CompPairs → Option CompPairs
+  | some a, some b => some (unionPairs a b)
+  | _, _ => none
+
+/-- What one check of `crossCompat` compares: the types of the units `pu`
+and `pv`, identical ones only with `strict`, and the pairs of their
+composites already found compatible (`known`) and incompatible
+(`failed`). -/
+structure CrossCtx where
+  strict : Bool
+  pu : Program
+  pv : Program
+  known : CompPairs
+  failed : CompPairs
+
+/-- The conditions on two function types with return types `r` and `r'`,
+parameters `ps` and `ps'`, variadic `v` and `v'`, and prototyped `pr` and
+`pr'`, besides the compatibility of their return types and (when both are
+prototypes) of their parameter types (`crossF`): identically qualified
+return types; when both are prototypes or with `strict`, the same number of
+parameters, variadic or not alike, and prototypes or not alike; and a
+prototype against a function type without one (6.7.6.3p15) is not variadic
+and has parameter types that the default argument promotions leave
+unchanged. -/
+def crossFHead (x : CrossCtx) (r r' : QualType) (ps ps' : List QualType) (v v' pr pr' : Bool) : Bool :=
+  r.quals.cvr == r'.quals.cvr &&
+    if x.strict || (pr && pr') then ps.length == ps'.length && v == v' && pr == pr'
+    else if pr then !v && ps.all (linkPromotionInvariant x.pu.enums ·.ty)
+    else if pr' then !v' && ps'.all (linkPromotionInvariant x.pv.enums ·.ty)
+    else true
+
+/-- Composite `i` of `pu` against composite `j` of `pv` (`crossC`): of the
+same kind and tag (or both untagged); a tagged one incomplete in either unit
+is compatible with any of its tag (which binds it to the completion,
+`linkTables`; with `strict`, only when it is incomplete in both), the pair
+needing nothing more; otherwise the pair itself, unless it is known
+already. -/
+def crossComp (x : CrossCtx) (i j : Nat) : Option CompPairs :=
+  match x.pu.composites[i]?, x.pv.composites[j]? with
+  | some c, some d =>
+    if c.isUnion != d.isUnion || c.tag != d.tag then none
+    else if c.tag.isSome && (!c.complete || !d.complete) then
+      if !x.strict || c.complete == d.complete then some {} else none
+    else if x.known.contains (i, j) then some {}
+    else if x.failed.contains (i, j) then none
+    else some (({} : CompPairs).insert (i, j))
+  | _, _ => none
+
+/-- Two enumerations: by tag when either is only declared (the forward
+declaration is bound to the definition, `linkTables`), and otherwise the
+same tag, compatible type and enumerators, in any order, the key by which
+they share an entry (`enumKey`). -/
+def crossEnum (x : CrossCtx) (i j : Nat) : Bool :=
+  match x.pu.enums[i]?, x.pv.enums[j]? with
+  | some e, some f =>
+    if enumForward e || enumForward f then e.tag.isSome && e.tag == f.tag else enumKey e == enumKey f
+  | _, _ => false
+
+mutual
+/-- The compatibility of a type of `pu` and a type of `pv`, relative to
+their composites (see `crossCompat`): `none` when they are not compatible
+whatever their composites, and otherwise the pairs of composites (neither
+known nor tagged and incomplete, `crossComp`) whose compatibility makes
+them compatible. The specification, by structural recursion; `crossCM`
+decides it. -/
+def crossC (x : CrossCtx) : CType → CType → Option CompPairs
+  | .pointer (.mk t q _), .pointer (.mk t' q' _) => if q.cvr == q'.cvr then crossC x t t' else none
+  | .array (.mk t q _) n, .array (.mk t' q' _) n' =>
+    -- 6.7.6.2p6: lengths that are not both constants.
+    if q.cvr != q'.cvr then none
+    else if n != n' && (x.strict || n.isFixedLen && n'.isFixedLen) then none
+    else crossC x t t'
+  | .function f, .function g => crossF x f g
+  | .composite i, .composite j => crossComp x i j
+  | .enum i, .enum j => if crossEnum x i j then some {} else none
+  -- 6.7.2.2p4: an enumerated type and its compatible integer type.
+  | .enum e, .int k => if !x.strict && (x.pu.enums[e]?.map (·.compatible)) == some k then some {} else none
+  | .int k, .enum e => if !x.strict && (x.pv.enums[e]?.map (·.compatible)) == some k then some {} else none
+  | .atomic a _ _, .atomic b _ _ => crossC x a b
+  -- Two types without components, the same; types of different kinds.
+  | a, b => if a.same b then some {} else none
+termination_by structural a => a
+
+def crossQ (x : CrossCtx) : QualType → QualType → Option CompPairs
+  | .mk t _ _, .mk t' _ _ => crossC x t t'
+termination_by structural a => a
+
+def crossF (x : CrossCtx) : FunType → FunType → Option CompPairs
+  | .mk r ps v pr, .mk r' ps' v' pr' =>
+    if crossFHead x r r' ps ps' v v' pr pr' then
+      if pr && pr' then crossL x (crossQ x r r') ps ps' else crossQ x r r'
+    else none
+termination_by structural f => f
+
+/-- `acc` and the parameters, pairwise (the qualifiers of parameters do not
+take part, 6.7.6.3p15). -/
+def crossL (x : CrossCtx) (acc : Option CompPairs) : List QualType → List QualType → Option CompPairs
+  | .mk t _ _ :: as, .mk t' _ _ :: bs => crossL x (andPairs acc (crossC x t t')) as bs
+  | _, _ => acc
+termination_by structural l => l
+end
+
+theorem crossL_none (x : CrossCtx) : ∀ l l' : List QualType, crossL x none l l' = none
+  | .mk t _ _ :: as, .mk t' _ _ :: bs => by simp only [crossL, andPairs]; exact crossL_none x as bs
+  | [], _ => by simp [crossL]
+  | _ :: _, [] => by simp [crossL]
+
+/-- The memo of `crossC`: pairs of function types, by the pair of their
+addresses (`PairMemo`). -/
+abbrev CrossMemo (x : CrossCtx) := PairMemo (crossC x)
+
+mutual
+/-- `crossC`, through the memo of pairs of function types with components
+of their own (`FunType.isFlatParts`), so that a pair of nodes met along
+several paths (typedefs of function types each taking and returning the one
+before, issue #620) is compared once. There is no pointer-equality
+shortcut: the types are of two units, whose numbers differ. (Each a
+`partial def` whose result carries its proof.) -/
+partial def crossCM (x : CrossCtx) (S : Squash (CrossMemo x)) (a b : CType) :
+    PairRes (crossC x) (crossC x a b) :=
+  match ha : a, hb : b with
+  | .pointer (.mk t q w), .pointer (.mk t' q' w') =>
+    if h : (q.cvr == q'.cvr) = true then
+      let r := crossCM x S t t'
+      ⟨r.1, by rw [r.2]; simp [crossC, h]⟩
+    else ⟨(S, none), by simp [crossC, h]⟩
+  | .array (.mk t q w) n, .array (.mk t' q' w') n' =>
+    if h : (q.cvr != q'.cvr || n != n' && (x.strict || n.isFixedLen && n'.isFixedLen)) = true then
+      ⟨(S, none), by
+        simp only [Bool.or_eq_true] at h
+        rcases h with h | h <;> simp [crossC, h]⟩
+    else
+      let r := crossCM x S t t'
+      ⟨r.1, by
+        simp only [Bool.or_eq_true, not_or] at h
+        rw [r.2]; simp [crossC, h.1, h.2]⟩
+  | .function f, .function g =>
+    if f.isFlatParts then ⟨(S, crossF x f g), by simp [crossC]⟩
+    else
+      let r := PairMemo.through S a b fun S =>
+        let r := crossFM x S f g
+        ⟨r.1, by rw [r.2, ha, hb]; simp [crossC]⟩
+      ⟨r.1, by rw [r.2, ha, hb]⟩
+  | .atomic a' _ _, .atomic b' _ _ =>
+    let r := crossCM x S a' b'
+    ⟨r.1, by rw [r.2]; simp [crossC]⟩
+  | a, b => ⟨(S, crossC x a b), rfl⟩
+
+partial def crossQM (x : CrossCtx) (S : Squash (CrossMemo x)) (a b : QualType) :
+    PairRes (crossC x) (crossQ x a b) :=
+  match a, b with
+  | .mk t _ _, .mk t' _ _ =>
+    let r := crossCM x S t t'
+    ⟨r.1, by rw [r.2]; simp [crossQ]⟩
+
+partial def crossFM (x : CrossCtx) (S : Squash (CrossMemo x)) (f g : FunType) :
+    PairRes (crossC x) (crossF x f g) :=
+  match f, g with
+  | .mk r ps v pr, .mk r' ps' v' pr' =>
+    if h : crossFHead x r r' ps ps' v v' pr pr' = true then
+      let rr := crossQM x S r r'
+      if hp : (pr && pr') = true then
+        let rl := crossLM x rr.1.1 rr.1.2 ps ps'
+        ⟨rl.1, by rw [rl.2, rr.2]; simp only [crossF, h, hp, ite_true]⟩
+      else ⟨rr.1, by rw [rr.2]; simp only [crossF, h, hp, ite_true]; rfl⟩
+    else ⟨(S, none), by simp [crossF, h]⟩
+
+/-- `crossL`, tail recursive (a prototype may have very many parameters),
+stopping at the first incompatible pair. -/
+partial def crossLM (x : CrossCtx) (S : Squash (CrossMemo x)) (acc : Option CompPairs) :
+    (l l' : List QualType) → PairRes (crossC x) (crossL x acc l l')
+  | .mk t q w :: as, .mk t' q' w' :: bs =>
+    match hacc : acc with
+    | none => ⟨(S, none), (crossL_none x _ _).symm⟩
+    | some _ =>
+      let r := crossCM x S t t'
+      let rs := crossLM x r.1.1 (andPairs acc r.1.2) as bs
+      ⟨rs.1, by rw [rs.2, r.2, hacc]; simp only [crossL]⟩
+  | [], l' => ⟨(S, acc), by simp [crossL]⟩
+  | l@(_ :: _), [] => ⟨(S, acc), by cases l <;> simp [crossL]⟩
+end
+
+/-- The compatibility of composite `i` of unit `pu` and composite `j` of
+unit `pv` (C11 6.2.7p1; the check that `linkKey`'s key only approximates):
+two structures or unions of the same kind and tag (or both untagged) whose
+members, in order (for unions, by name and the unnamed ones in their order,
+`linkedMemberPairs`), have the same names, offsets, widths and qualifiers
+and compatible types, those reached through pointers included; a tagged one
+incomplete in either unit is compatible with any of its tag (which binds it
+to the completion, `linkTables`). Types that C makes compatible but that
+are not the same are compatible: an array of unknown length and one of a
+constant length (6.7.6.2p6), a function type without a prototype and a
+prototype whose parameter types the default argument promotions leave
+unchanged (6.7.6.3p15), an enumerated type and its compatible integer type
+(6.7.2.2p4). Two compatible composites that are not the same type stay two
+entries, which list each other (`Composite.linkedCompatible`): the entry
+that two composites share has one list of members, of the types of one
+unit, which must be each unit's own (the checker compares a member's type
+with the type of the access, `Check.WellTyped`), and the units refer to
+members by position, so that each unit's objects keep their own types
+(issue #577).
 
 `strict` checks instead that the two types are identical: the same types,
 members in the same order, and a tagged composite incomplete in one unit
 only when it is in the other. Identical types are compatible with the same
 types, and share one entry.
 
-The check is coinductive: a pair of composites met again while it is
-being compared (a structure with a pointer to itself) is assumed compatible
-(`CompatRun.assumed`), so that a recursive type terminates; the check of a
-pair succeeds when no mismatch is found under those assumptions, which then
-all hold. A mismatch does not depend on the assumptions: each pair of
-composites found incompatible is recorded (`CompatRun.failed`). The pairs
-of `known` and `knownFailed` (`crossCompatMemo`: found compatible, or not,
-already) are not compared again. -/
-partial def crossCompat (strict : Bool) (pu pv : Program)
-    (known knownFailed : Std.HashSet (Nat × Nat)) (a b : CType) : StateM CompatRun Bool :=
-  let go := crossCompat strict pu pv known knownFailed
-  match a, b with
-  | .pointer q, .pointer q' => if qualKey q != qualKey q' then pure false else go q.ty q'.ty
-  | .array e n, .array e' n' =>
-    -- 6.7.6.2p6: lengths that are not both constants.
-    if qualKey e != qualKey e' then pure false
-    else if n != n' && (strict || (n matches .fixed _) && (n' matches .fixed _)) then pure false
-    else go e.ty e'.ty
-  | .function (.mk r ps v pr), .function (.mk r' ps' v' pr') => do
-    if qualKey r != qualKey r' then return false
-    if strict || (pr && pr') then
-      if ps.length != ps'.length || v != v' || pr != pr' then return false
-    else if pr then
-      -- 6.7.6.3p15: a prototype and a function type without one.
-      if v || !ps.all (linkPromotionInvariant pu.enums ·.ty) then return false
-    else if pr' then
-      if v' || !ps'.all (linkPromotionInvariant pv.enums ·.ty) then return false
-    if !(← go r.ty r'.ty) then return false
-    if pr && pr' then
-      for (x, y) in ps.zip ps' do
-        if !(← go x.ty y.ty) then return false
-    return true
-  | .composite i, .composite j => do
-    let (some c, some d) := (pu.composites[i]?, pv.composites[j]?) | return false
-    if c.isUnion != d.isUnion || c.tag != d.tag then return false
-    if c.tag.isSome && (!c.complete || !d.complete) then
-      return !strict || c.complete == d.complete
-    if known.contains (i, j) || (← get).assumed.contains (i, j) then return true
-    if knownFailed.contains (i, j) || (← get).failed.contains (i, j) then return false
-    modify fun s => { s with assumed := s.assumed.insert (i, j) }
-    let fail : StateM CompatRun Bool := do
-      modify fun s => { s with failed := s.failed.insert (i, j) }
-      return false
-    if c.size != d.size || c.align != d.align || c.members.size != d.members.size then return ← fail
+The check is coinductive: every pair of composites that the members of a
+pair compared reach (`crossC`) is compared in turn, once, assuming the pairs
+being compared compatible, so that a recursive type (a structure with a
+pointer to itself) terminates; the check succeeds when no mismatch is found
+under those assumptions, which then all hold, and returns those pairs. A
+mismatch does not depend on the assumptions, and makes the pair compared
+incompatible, and so every pair that reached it: on failure, the check
+returns those pairs. The pairs of `known` and `knownFailed`
+(`crossCompatMemo`: found compatible, or not, already) are not compared
+again, and the pairs of types of the members, through one memo of pairs of
+function types (`crossCM`), each once. -/
+def crossCompat (strict : Bool) (pu pv : Program) (known knownFailed : CompPairs) (i j : Nat) :
+    Bool × CompPairs := Id.run do
+  let x : CrossCtx := { strict, pu, pv, known, failed := knownFailed }
+  let some first := crossComp x i j | return (false, {})
+  if first.isEmpty then return (true, {})
+  let mut S : Squash (CrossMemo x) := default
+  let mut seen : CompPairs := first
+  -- The pair whose members reached each pair, for the pairs that a
+  -- mismatch makes incompatible.
+  let mut parent : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
+  let mut todo : Array (Nat × Nat) := #[(i, j)]
+  let mut bad : Option (Nat × Nat) := none
+  while h : todo.size > 0 do
+    let (i', j') := todo[todo.size - 1]
+    todo := todo.pop
+    let (some c, some d) := (pu.composites[i']?, pv.composites[j']?) | bad := some (i', j'); break
+    if c.size != d.size || c.align != d.align || c.members.size != d.members.size then
+      bad := some (i', j'); break
     -- The members of the same names of two unions, in any order
     -- (`linkedMemberPairs`); identical ones are in the same order.
-    let pairs := if strict then some (c.members.zip d.members) else linkedMemberPairs c d
-    let some pairs := pairs | return ← fail
+    let some pairs := if strict then some (c.members.zip d.members) else linkedMemberPairs c d
+      | bad := some (i', j'); break
+    let mut ok := true
     for (m, n) in pairs do
-      if m.name != n.name || qualKey m.type != qualKey n.type || m.offset != n.offset ||
-          m.bitField.map (·.width) != n.bitField.map (·.width) then return ← fail
-      if !(← go m.type.ty n.type.ty) then return ← fail
-    return true
-  -- Two enumerations: by tag when either is only declared (the forward
-  -- declaration is bound to the definition, `linkTables`), and otherwise
-  -- the same tag, compatible type and enumerators, in any order, the key
-  -- by which they share an entry (`enumKey`).
-  | .enum i, .enum j =>
-    pure <| match pu.enums[i]?, pv.enums[j]? with
-      | some e, some f =>
-        if enumForward e || enumForward f then e.tag.isSome && e.tag == f.tag else enumKey e == enumKey f
-      | _, _ => false
-  -- 6.7.2.2p4: an enumerated type and its compatible integer type.
-  | .enum e, .int k => pure (!strict && (pu.enums[e]?.map (·.compatible)) == some k)
-  | .int k, .enum e => pure (!strict && (pv.enums[e]?.map (·.compatible)) == some k)
-  | .atomic x _ _, .atomic y _ _ => go x y
-  | .pointer _, _ | .array .., _ | .function _, _ | .composite _, _ | .enum _, _ | .atomic .., _ => pure false
-  | _, .pointer _ | _, .array .. | _, .function _ | _, .composite _ | _, .enum _ | _, .atomic .. => pure false
-  | x, y => pure (reprStr x == reprStr y)
+      if m.name != n.name || m.type.quals.cvr != n.type.quals.cvr || m.offset != n.offset ||
+          m.bitField.map (·.width) != n.bitField.map (·.width) then ok := false; break
+      let r := crossCM x S m.type.ty n.type.ty
+      S := r.1.1
+      match r.1.2 with
+      | none => ok := false; break
+      | some ps =>
+        for p in ps do
+          if !seen.contains p then
+            seen := seen.insert p; parent := parent.insert p (i', j'); todo := todo.push p
+    if !ok then bad := some (i', j'); break
+  match bad with
+  | none => return (true, seen)
+  | some p =>
+    -- The pair, and the pairs whose members reached it, back to `(i, j)`.
+    let mut out : CompPairs := {}
+    let mut p := p
+    for _ in [0:seen.size] do
+      out := out.insert p
+      match parent[p]? with
+      | some q => p := q
+      | none => break
+    return (false, out)
 
 /-- Whether composite `i` of unit `u` and composite `j` of unit `v` are
 compatible (`crossCompat`; identical, with `strict`), through the memo of
@@ -513,14 +860,14 @@ def crossCompatMemo (strict : Bool) (units : Array Program) (memo : CompatMemo)
   else
     match units[u]?, units[v]? with
     | some pu, some pv =>
-      let (ok, run) := (crossCompat strict pu pv known knownFailed (.composite i) (.composite j)).run {}
+      let (ok, found) := crossCompat strict pu pv known knownFailed i j
       -- (Erased first, so that the sets are extended in place.)
       if ok then
         let yes := yes.erase (u, v)
-        (true, pack (yes.insert (u, v) (run.assumed.fold (·.insert ·) known)) no)
+        (true, pack (yes.insert (u, v) (unionPairs known found)) no)
       else
         let no := no.erase (u, v)
-        (false, pack yes (no.insert (u, v) (run.failed.fold (·.insert ·) knownFailed)))
+        (false, pack yes (no.insert (u, v) (unionPairs knownFailed found)))
     | _, _ => (false, pack yes no)
 
 /-- The key of a complete composite by which `linkTables` looks for the
@@ -553,18 +900,94 @@ def Slot.id? : Slot → Option Nat
   | .fresh g | .shared g => some g
   | .pending => none
 
-/-- The pairs of composite and enum entries of two units' declarations of
-one entity that occupy the same positions of its type. -/
-partial def typePairs (a b : CType) (acc : Array (Bool × Nat × Nat)) : Array (Bool × Nat × Nat) :=
-  match a, b with
-  | .pointer x, .pointer y => typePairs x.ty y.ty acc
-  | .array x _, .array y _ => typePairs x.ty y.ty acc
-  | .atomic x _ _, .atomic y _ _ => typePairs x y acc
-  | .function (.mk r ps _ _), .function (.mk r' ps' _ _) =>
-    (ps.zip ps').foldl (fun acc (x, y) => typePairs x.ty y.ty acc) (typePairs r.ty r'.ty acc)
-  | .composite i, .composite j => acc.push (true, i, j)
-  | .enum i, .enum j => acc.push (false, i, j)
+/-- Pairs of enum entries, each once, in order, with the set of them (so
+that adding to them costs the pairs added, not a scan of those before). -/
+abbrev EnumPairs := Array (Nat × Nat) × Std.HashSet (Nat × Nat)
+
+/-- No pairs. -/
+def EnumPairs.none : EnumPairs := (#[], {})
+
+/-- `acc`, then the pairs of `l` not in it. -/
+def mergeNew (acc l : EnumPairs) : EnumPairs :=
+  l.1.foldl (fun (a, seen) p => if seen.contains p then (a, seen) else (a.push p, seen.insert p)) acc
+
+mutual
+/-- The pairs of enum entries of two units' declarations of one entity that
+occupy the same positions of its type, each once, in the order of their
+first positions (the return type of a function type before its
+parameters). The specification, by structural recursion; `enumPairsCM`
+computes it. -/
+def enumPairsC : CType → CType → EnumPairs
+  | .pointer (.mk t _ _), .pointer (.mk t' _ _) => enumPairsC t t'
+  | .array (.mk t _ _) _, .array (.mk t' _ _) _ => enumPairsC t t'
+  | .atomic a _ _, .atomic b _ _ => enumPairsC a b
+  | .function f, .function g => enumPairsF f g
+  | .enum i, .enum j => (#[(i, j)], ({} : Std.HashSet (Nat × Nat)).insert (i, j))
+  | _, _ => .none
+termination_by structural a => a
+
+def enumPairsQ : QualType → QualType → EnumPairs
+  | .mk t _ _, .mk t' _ _ => enumPairsC t t'
+termination_by structural a => a
+
+def enumPairsF : FunType → FunType → EnumPairs
+  | .mk r ps _ _, .mk r' ps' _ _ => enumPairsL (enumPairsQ r r') ps ps'
+termination_by structural f => f
+
+def enumPairsL (acc : EnumPairs) : List QualType → List QualType → EnumPairs
+  | .mk t _ _ :: as, .mk t' _ _ :: bs => enumPairsL (mergeNew acc (enumPairsC t t')) as bs
   | _, _ => acc
+termination_by structural l => l
+end
+
+mutual
+/-- `enumPairsC`, through a memo of pairs of function types with
+components of their own (`FunType.isFlatParts`), so that a pair of nodes
+met along several paths is walked once (issue #620). -/
+partial def enumPairsCM (S : Squash (PairMemo enumPairsC)) (a b : CType) :
+    PairRes enumPairsC (enumPairsC a b) :=
+  match ha : a, hb : b with
+  | .pointer (.mk t _ _), .pointer (.mk t' _ _) =>
+    let r := enumPairsCM S t t'
+    ⟨r.1, by rw [r.2]; simp [enumPairsC]⟩
+  | .array (.mk t _ _) _, .array (.mk t' _ _) _ =>
+    let r := enumPairsCM S t t'
+    ⟨r.1, by rw [r.2]; simp [enumPairsC]⟩
+  | .atomic a' _ _, .atomic b' _ _ =>
+    let r := enumPairsCM S a' b'
+    ⟨r.1, by rw [r.2]; simp [enumPairsC]⟩
+  | .function f, .function g =>
+    if f.isFlatParts then ⟨(S, enumPairsF f g), by simp [enumPairsC]⟩
+    else
+      let r := PairMemo.through S a b fun S =>
+        let r := enumPairsFM S f g
+        ⟨r.1, by rw [r.2, ha, hb]; simp [enumPairsC]⟩
+      ⟨r.1, by rw [r.2, ha, hb]⟩
+  | a, b => ⟨(S, enumPairsC a b), rfl⟩
+
+partial def enumPairsFM (S : Squash (PairMemo enumPairsC)) (f g : FunType) :
+    PairRes enumPairsC (enumPairsF f g) :=
+  match f, g with
+  | .mk (.mk t q w) ps _ _, .mk (.mk t' q' w') ps' _ _ =>
+    let r := enumPairsCM S t t'
+    let rl := enumPairsLM r.1.1 r.1.2 ps ps'
+    ⟨rl.1, by rw [rl.2, r.2]; simp [enumPairsF, enumPairsQ]⟩
+
+/-- `enumPairsL`, tail recursive (a prototype may have very many
+parameters). -/
+partial def enumPairsLM (S : Squash (PairMemo enumPairsC)) (acc : EnumPairs) :
+    (l l' : List QualType) → PairRes enumPairsC (enumPairsL acc l l')
+  | .mk t _ _ :: as, .mk t' _ _ :: bs =>
+    let r := enumPairsCM S t t'
+    let rs := enumPairsLM r.1.1 (mergeNew acc r.1.2) as bs
+    ⟨rs.1, by rw [rs.2, r.2]; simp only [enumPairsL]⟩
+  | [], l' => ⟨(S, acc), by simp [enumPairsL]⟩
+  | l@(_ :: _), [] => ⟨(S, acc), by cases l <;> simp [enumPairsL]⟩
+end
+
+/-- The pairs of enum entries of two units' declarations of one entity that
+occupy the same positions of its type (`enumPairsC`). -/
+def enumPairs (a b : CType) : Array (Nat × Nat) := (enumPairsCM default a b).1.2.1
 
 /-- The linked composite and enum tables: per unit, the linked entry of
 each of its entries, and the linked entries with the unit and entry each
@@ -746,14 +1169,13 @@ def linkTables (units : Array Program) :
       for (u, a) in ds do
         for (v, b) in ds do
           if u == v then continue
-          for (isComp, i, j) in typePairs a b #[] do
-            if !isComp then
-              match eslots[u]![i]?, eslots[v]![j]? with
-              | some .pending, some s =>
-                if let some g := s.id? then
-                  if tagOfE g == pendTagE u i && (tagOfE g).isSome then
-                    eslots := eslots.modify u (·.set! i (.shared g)); changed := true
-              | _, _ => pure ()
+          for (i, j) in enumPairs a b do
+            match eslots[u]![i]?, eslots[v]![j]? with
+            | some .pending, some s =>
+              if let some g := s.id? then
+                if tagOfE g == pendTagE u i && (tagOfE g).isSome then
+                  eslots := eslots.modify u (·.set! i (.shared g)); changed := true
+            | _, _ => pure ()
   -- What remains: one shared incomplete entry per tag and set of the
   -- completions it is compatible with (`Composite.linkedForward`: those of
   -- other units, when there are several), whatever the order.
@@ -923,7 +1345,10 @@ def link (units : Array Program) : Except String Program := do
   -- layout from the unit that completes it.
   let layouts : Array (Option (Nat × Nat)) := csrc.map fun (u, i) =>
     compositeLayouts units[u]!.composites i
-  let remap (u : Nat) : Remap :=
+  -- Each unit's renumbering, with the renumbered function types of its
+  -- declarations (`Remap.warm`), so that the linked program's types share
+  -- their nodes as the unit's do.
+  let remaps : Array Remap := (List.range units.size).toArray.map fun u =>
     let p := units[u]!
     let shared : Std.HashSet String :=
       (p.sharedGlobals.map (·.symbol) ++ p.sharedFunctions.map (·.symbol)).foldl (·.insert ·) {}
@@ -933,8 +1358,17 @@ def link (units : Array Program) : Except String Program := do
         if shared.contains g.symbol then m.insert g.symbol (false, g.type) else m) {}
       p.functions.foldl (fun m f =>
         if shared.contains f.symbol then m.insert f.symbol (true, .ofType (.function f.type)) else m) m
-    { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join,
-      owners }
+    let r : Remap :=
+      { comp := cmaps[u]!, enum := emaps[u]!, sym := syms[u]!, atomicLayout := fun id => (layouts[id]?).join,
+        owners }
+    let locals (f : FunctionDecl) : Array QualType :=
+      match f.body with
+      | some b => b.params.map (·.var.type) ++ b.params.map (·.incoming) ++ b.locals.map (·.type)
+      | none => #[]
+    r.warm (p.typedefs.map (·.2) ++ p.composites.flatMap (·.members.map (·.type)) ++
+        (p.globals ++ p.sharedGlobals).map (·.type) ++ (p.functions ++ p.sharedFunctions).flatMap locals)
+      ((p.functions ++ p.sharedFunctions).map (·.type))
+  let remap (u : Nat) : Remap := remaps[u]!
   -- A union is transparent when it is in any unit.
   -- A structure or union `may_alias` in one unit and defined without it in
   -- another is not supported: the linked entry is one, and an access

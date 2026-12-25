@@ -414,6 +414,9 @@
       "preprocess": 6.373396473347791,
       "serialise": 0.9687622520191328
     },
+    "linked-chains": {
+      "link": 23.239354626571213
+    },
     "macro-argument": {
       "check": 0.08392533597507723,
       "elaborate": 0.15090527523234745,

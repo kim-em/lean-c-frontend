@@ -6,7 +6,10 @@ For each input shape, generate inputs of doubling size, run
 `lean-cfront --time-phases` on each (best of several runs) and check the
 following. Each input is run twice: with the default `--emit=summary`,
 measuring every phase, and with `--emit=json`, measuring the `serialise`
-phase only (the JSON encoder), as the shape `NAME [json]`.
+phase only (the JSON encoder), as the shape `NAME [json]`. A shape of
+LINKED is of several translation units, linked and run (`--run` with each
+unit's file): its generator gives the source of each, and it is measured
+in its `link` phase only.
 
   * scaling: no phase's time grows by more than 2.5 per doubling of the
     input at every pair of adjacent sizes whose times are long enough to
@@ -128,7 +131,10 @@ PHASES = ["preprocess", "lex", "parse", "elaborate", "check", "serialise"]
 # The phases of `--emit=reconstruct` (the reconstruction test, PLAN.md,
 # *Source fidelity*), which stops after parsing; ORDER lists every phase.
 RECONSTRUCT_PHASES = ["preprocess", "lex", "parse", "reconstruct"]
-ORDER = PHASES + ["reconstruct"]
+# The phases of a run of several translation units (`--run`, LINKED,
+# with `--no-check`): each unit's elaboration, the link and the run.
+LINK_PHASES = ["elaborate", "link", "run"]
+ORDER = PHASES + ["reconstruct", "link", "run"]
 UNMEASURED = set()
 
 
@@ -1114,6 +1120,35 @@ def gen_typeof_pointer_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_linked_chains(n):
+    """Two translation units, linked (`--run`): each with the chain of n
+    typedefs of `pointer-function-chain` (the k-th about 2^k nodes as a
+    tree), over a pointer to a function of an enumerated type returning a
+    pointer to a structure, a structure with a member of the chain's last
+    type, and a function of it, defined in one unit and declared in the
+    other; the second unit has a structure and an enumeration of its own
+    first, so that the link renumbers the other unit's. The link compares
+    the units' structures (`Link.crossCompat`) and the types of the
+    function's declarations (`Link.enumPairs`) through the chain, and
+    renumbers the second unit's types (`Link.mapQT`), each node once: on
+    d52be3b9, all three followed the tree, and two units with a chain 18
+    deep took 1.5 s to link (issue #620)."""
+    chain = ["enum E { E0 };", "struct B { int v; };", "typedef struct B *(*T0)(enum E);"]
+    chain += [f"typedef T{i - 1} (*T{i})(T{i - 1});" for i in range(1, n + 1)]
+    chain.append(f"struct S {{ T{n} m; struct S *next; }};")
+    a = chain + ["struct S s;", f"T{n} f(T{n} x) {{ return x; }}",
+                 "int main(void) { return s.m != 0 || f(0) != 0; }"]
+    b = ["enum Y { Y0 };", "struct X { char c; };"] + chain + [
+        "extern struct S s;", f"T{n} f(T{n});", "struct S *ps = &s;"]
+    return ["\n".join(a) + "\n", "\n".join(b) + "\n"]
+
+
+# Shapes of several translation units, whose generators give the source of
+# each (`gen_linked_chains`), measured in the link phase only, with --run
+# (EMIT): the elaboration of each unit is the single-unit shapes', and the
+# interpreter's run is not for these shapes to measure.
+LINKED = {"linked-chains"}
+
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
 # whose types block-shared-chain [json] tests the JSON encoder on,
@@ -1138,7 +1173,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"],
         "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"],
         "callback-bounds": ["--no-check"], "int-pointer-conditions": [],
-        "typeof-pointer-chain": ["--no-check"]}
+        "typeof-pointer-chain": ["--no-check"], "linked-chains": ["--run", "--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1530,6 +1565,14 @@ SHAPES = [
     # Only the 9R14's baseline is recorded; the CI runners' come from the
     # next perf-baselines dispatch.
     ("separate-chains", gen_separate_chains, [500, 1000, 2000]),
+    # linked-chains (LINKED) from 32000, where the link takes 40 ms or more
+    # on an AMD EPYC 9R14 host: 207, 562, 1422 and 3030 ms from 32000 to
+    # 256000 there (2.72, 2.53 and 2.13 per doubling, the step of the
+    # caches until 128000, as for the units' checks, 317, 863, 2308 and
+    # 5004 ms: 2.72, 2.67 and 2.17), 25 s per run at 256000 (13.5 s to
+    # elaborate the two units). Only the 9R14's baseline is recorded, in
+    # "default"; the CI runners' come from the next perf-baselines dispatch.
+    ("linked-chains", gen_linked_chains, [32000, 64000, 128000, 256000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host). Its summary took 2.9
@@ -1636,6 +1679,7 @@ COVERED = {
     "block-chain-params": {"check"},
     "global-refs": {"check"},
     "separate-chains": {"elaborate", "check"},
+    "linked-chains": {"link"},
     "block-vla-sizeof": {"check"},
     "def-chain-params": {"elaborate"},
     "emit-c-typeof-params": {"serialise"},
@@ -1652,10 +1696,11 @@ COVERED = {
 }
 
 
-def parse_phases(stderr, expected):
+def parse_phases(stderr, expected, repeated=()):
     """The phase times on standard error, which must be exactly the phases
-    `expected`, each once; those in UNMEASURED are dropped. Raises
-    ValueError otherwise."""
+    `expected`, each once but those of `repeated` (each unit's, of a run of
+    several units, LINKED: their sum); those in UNMEASURED are dropped.
+    Raises ValueError otherwise."""
     phases = {}
     for line in stderr.splitlines():
         parts = line.split()
@@ -1663,15 +1708,15 @@ def parse_phases(stderr, expected):
             continue
         if len(parts) != 4 or parts[3] != "ms":
             raise ValueError(f"malformed timing line: {line!r}")
-        if parts[1] in phases:
+        if parts[1] in phases and parts[1] not in repeated:
             raise ValueError(f"phase {parts[1]} reported twice")
-        phases[parts[1]] = float(parts[2])
+        phases[parts[1]] = phases.get(parts[1], 0.0) + float(parts[2])
     if set(phases) != set(expected):
         raise ValueError(f"phases reported: {sorted(phases)}; expected: {sorted(expected)}")
     return {k: v for k, v in phases.items() if k not in UNMEASURED}
 
 
-def run_best(cmd, runs=RUNS, expected=PHASES):
+def run_best(cmd, runs=RUNS, expected=PHASES, repeated=()):
     """Run `cmd` `runs` times; return the minimum time of each phase."""
     best = {}
     for _ in range(runs):
@@ -1679,7 +1724,7 @@ def run_best(cmd, runs=RUNS, expected=PHASES):
         if r.returncode != 0:
             sys.exit(f"command failed ({r.returncode}): {' '.join(cmd)}\n{r.stderr[:2000]}")
         try:
-            phases = parse_phases(r.stderr, expected)
+            phases = parse_phases(r.stderr, expected, repeated)
         except ValueError as e:
             sys.exit(f"bad timing output from {' '.join(cmd)}: {e}\n{r.stderr[:2000]}")
         for k, v in phases.items():
@@ -1691,9 +1736,10 @@ def calibrate(exe, runs=RUNS):
     return run_best([exe, f"--calibrate={CALIBRATION_N}"], runs, expected=["calibrate"])["calibrate"]
 
 
-def measure_rounds(exe, paths, runs=RUNS, extra=(), expected=PHASES):
+def measure_rounds(exe, paths, runs=RUNS, extra=(), expected=PHASES, repeated=()):
     """The phase times of each of `paths` (the sizes of a shape, smallest
-    first) and the calibration time, each the minimum over `runs` rounds.
+    first; at each, a path, or the list of the paths of its units, LINKED)
+    and the calibration time, each the minimum over `runs` rounds.
     A round runs every path once, in order, and then the calibration, so
     that a change in the machine's load between the sizes, or between the
     largest and the calibration, affects all of them: the ratios of their
@@ -1705,8 +1751,9 @@ def measure_rounds(exe, paths, runs=RUNS, extra=(), expected=PHASES):
     samples = [[] for _ in paths]
     for _ in range(runs):
         for i, path in enumerate(paths):
-            ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, path], runs=1,
-                          expected=expected)
+            units = path if isinstance(path, list) else [path]
+            ps = run_best([exe, "--time-phases", *extra, "-o", os.devnull, *units], runs=1,
+                          expected=expected, repeated=repeated)
             samples[i].append(ps)
             for k, v in ps.items():
                 best[i][k] = min(v, best[i].get(k, v))
@@ -1754,17 +1801,29 @@ def measure(exe, tmp, only=None, largest_only=False, progress=None):
             sizes = sizes[-1:]
         paths = []
         for n in sizes:
+            if name in LINKED:
+                units = [os.path.join(tmp, f"{name}-{n}-{k}.c") for k in range(len(gen(1)))]
+                if not all(os.path.exists(u) for u in units):
+                    for u, src in zip(units, gen(n)):
+                        with open(u, "w") as f:
+                            f.write(src)
+                paths.append(units)
+                continue
             path = os.path.join(tmp, f"{name}-{n}.c")
             if not os.path.exists(path):
                 with open(path, "w") as f:
                     f.write(gen(n))
             paths.append(path)
+        phases = LINK_PHASES if name in LINKED else PHASES
         expected = (RECONSTRUCT_PHASES if name in RECONSTRUCT
-                    else [p for p in PHASES if p != "check"] if "--no-check" in extra else PHASES)
-        times, cals[shape], samples = measure_rounds(exe, paths, extra=extra, expected=expected)
-        if is_json:
-            times = [{"serialise": ps["serialise"]} for ps in times]
-            samples = [[{"serialise": ps["serialise"]} for ps in size] for size in samples]
+                    else [p for p in phases if p != "check"] if "--no-check" in extra else phases)
+        repeated = ("elaborate", "check") if name in LINKED else ()
+        times, cals[shape], samples = measure_rounds(exe, paths, extra=extra, expected=expected,
+                                                     repeated=repeated)
+        keep = "serialise" if is_json else "link" if name in LINKED else None
+        if keep is not None:
+            times = [{keep: ps[keep]} for ps in times]
+            samples = [[{keep: ps[keep]} for ps in size] for size in samples]
         results[shape] = list(zip(sizes, times))
         rounds[shape] = samples
         if progress is not None:
@@ -1996,6 +2055,22 @@ def self_test():
             raise AssertionError(f"bad timing output accepted: {bad!r}")
         except ValueError:
             pass
+    # A run of several units reports each unit's phases (summed), only
+    # those it is allowed to repeat.
+    two_units = "phase elaborate 1.000 ms\nphase elaborate 2.500 ms\nphase link 4.000 ms\nphase run 1.000 ms\n"
+    assert parse_phases(two_units, LINK_PHASES, ("elaborate",)) == \
+        {"elaborate": 3.5, "link": 4.0, "run": 1.0}
+    try:
+        parse_phases(two_units + "phase link 1.000 ms\n", LINK_PHASES, ("elaborate",))
+        raise AssertionError("a repeated link phase was accepted")
+    except ValueError:
+        pass
+    # Each shape of LINKED has several units, is run (EMIT) and is for its
+    # link phase.
+    for name, gen, sizes in SHAPES:
+        if name in LINKED:
+            assert len(gen(sizes[0])) >= 2 and "--run" in EMIT.get(name, []), name
+            assert COVERED.get(name) == {"link"}, name
     cal = {"s": 100.0}
     def bfails(results, base):
         return baseline_failures(normalised(results, cal), base, long_phases(results))
