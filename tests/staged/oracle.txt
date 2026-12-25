@@ -157,6 +157,8 @@
 # issue-580 branch binary at bbc2ca18: tests/interp/multi/{tag_compat_enum_order,tag_compat_untagged_rivals_ab,tag_compat_untagged_rivals_ba,tag_union_anonymous_order,ub_tag_nontransitive_int_read} added (#580, Codex review)
 # issue-625 build (lean-cfront of this branch): escape diagnostics where GCC 14 reports them, at the token after a string literal and at a character constant (#625); diffed against a build of origin/main (ec2bbf49): only the diagnostic's place changes (and the line, after the comment line added to the elab fixtures)
 # issue-625 build (lean-cfront of this branch): the fixtures of #625 and #626
+# lean-cfront built at 81f15b37 (#629): new static-int-pointer-zero fixtures
+# lean-cfront built at 1c47f0db (#629, Codex review): new fixtures
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1027,6 +1029,10 @@ tests/elab/fail/sizeof-function-iso.c ae4aaf434aa8ee48c68e3c43819444d1c33dec279b
 tests/elab/fail/sizeof-incomplete.c 6de6176d07eb86d12ba6b53cbe0991b9f787f6be7fcc2e4fd704af46249f1e3a
 tests/elab/fail/static-array-incomplete.c 5cd3605a588e3ec3870f42d965168db60bfdc79c83ea7dfa54bebf5faa8b9540
 tests/elab/fail/static-assert.c f47edeb6ba8375c68a1c61cb013da472dc951bc9e9933a774ca9532c540a1bce
+tests/elab/fail/static-int-pointer-zero-bitfield.c 62831999ee68b8e7941290317c8f2c9aa20fc1ecfe0726b2fdb54b71c8e41943
+tests/elab/fail/static-int-pointer-zero-compare-address.c 106b0baa112520a043026e5c258afcdd5ad306f4baa243d0947098404f68ed3c
+tests/elab/fail/static-int-pointer-zero-outside.c e97bbf37a14d764c5a316e19eab84135531709644f08426edd4874e3c460132a
+tests/elab/fail/static-int-pointer-zero-two-objects.c 3d4c14348991c3e002506a172290aa18a8d9448ab97c49b4fbddc989d17d13c2
 tests/elab/fail/stmt-break-outside.c ab20652880eae6531f0824e453f8f37086427a07167a764d542a3904bc245574
 tests/elab/fail/stmt-case-not-constant.c fa950f9cda489295ba56ab72e3975b3bb167aba9818bc296abeada48d1993909
 tests/elab/fail/stmt-case-outside.c e18bce31972bdc50418e7bd42a881d602a73f3878a378fd1e65690987cf6d1db
@@ -1575,6 +1581,9 @@ tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f5
 tests/elab/ok/static-int-pointer-conditions.c b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--target=x86_64-linux-ldbl64 f45846149767751480fe0b90068d6929a3d28bfd375f3564a8e563dd40a79cf6
+tests/elab/ok/static-int-pointer-zero.c 681d19dcfa240d94714626ce5f5a908134858b4a78ef19bac555610fb722973d
+tests/elab/ok/static-int-pointer-zero.c@-std=gnu17,--erase-enums 681d19dcfa240d94714626ce5f5a908134858b4a78ef19bac555610fb722973d
+tests/elab/ok/static-int-pointer-zero.c@-std=gnu17,--target=x86_64-linux-ldbl64 777c47c13ed6b1ecc4596809e0e2fb968a2a3cbf933cf8497452181ec48a397c
 tests/elab/ok/static-typeof-call-keys.c ed86d88ff8a8d2db294efd7f837304f0ca97b68a45514d28acee63426ecea0f0
 tests/elab/ok/static-typeof-call-keys.c@-std=gnu17,--erase-enums ed86d88ff8a8d2db294efd7f837304f0ca97b68a45514d28acee63426ecea0f0
 tests/elab/ok/static-typeof-call-keys.c@-std=gnu17,--target=x86_64-linux-ldbl64 5eb0ea1b79a62513544f680729fba1cf8595f438a622dc138cc7a9fdefab4659
@@ -2475,6 +2484,8 @@ tests/interp/floating/nan_payload_convert.c f3e87a357a7ed88c2694be84955dfc794d7f
 tests/interp/floating/nan_payload_convert.c@-std=gnu17,--erase-enums f3e87a357a7ed88c2694be84955dfc794d7fc4f7d8bcb133b06f25eb2e58c48d host
 tests/interp/floating/ptr_cond_static.c 92141ceab74634100146beec6eb2a1c2713add2dbf4a5ce49ad4505afd30ebde
 tests/interp/floating/ptr_cond_static.c@-std=gnu17,--erase-enums 92141ceab74634100146beec6eb2a1c2713add2dbf4a5ce49ad4505afd30ebde
+tests/interp/floating/ptr_int_static.c 464e8436e6411723a61710c12fbf5ca598a3ba77c74024c1dadce4053f98e598
+tests/interp/floating/ptr_int_static.c@-std=gnu17,--erase-enums 464e8436e6411723a61710c12fbf5ca598a3ba77c74024c1dadce4053f98e598
 tests/interp/floating/qnan_exact.c 5188b975c1bca6d71231a61ab7dc83a47b42f6974d12eb02d392708c42671848
 tests/interp/floating/qnan_exact.c@-std=gnu17,--erase-enums 5188b975c1bca6d71231a61ab7dc83a47b42f6974d12eb02d392708c42671848
 tests/interp/floating/runtime_nan.c ef205ddf5bfd0a538ebd1a62f4c20a49169d9e5aa0d4355dc235f91a635279b5

@@ -1,0 +1,72 @@
+composite #1 struct S: size 16, align 8
+  x: int * at byte 0
+  y: int * at byte 8
+composite #2 struct B: size 16, align 8
+  u: unsigned long : 64 at byte 0 (unit 0+8, bit 0)
+  v: unsigned int : 3 at byte 8 (unit 8+4, bit 0)
+  w: _Bool : 1 at byte 8 (unit 8+1, bit 3)
+object g: int, external linkage, tentative definition, align 4
+object a: int [4], external linkage, tentative definition, align 16
+object p0: int *, external linkage, definition, align 8
+  data: zeros 8
+object p1: int *, external linkage, definition, align 8
+  data: zeros 8
+object p2: int *, external linkage, definition, align 8
+  data: int8 5
+object p3: int *, external linkage, definition, align 8
+  data: zeros 8
+object p4: int *, external linkage, definition, align 8
+  data: int8 18446744073709551608
+object p5: int *, external linkage, definition, align 8
+  data: zeros 8
+object p6: int *, external linkage, definition, align 8
+  data: zeros 8
+object p7: int *, external linkage, definition, align 8
+  data: zeros 8
+object p8: int *, external linkage, definition, align 8
+  data: zeros 8
+object p9: int *, external linkage, definition, align 8
+  data: int8 4
+object p10: int *, external linkage, definition, align 8
+  data: zeros 8
+object p11: int *, external linkage, definition, align 8
+  data: int8 4
+object p12: int *, external linkage, definition, align 8
+  data: zeros 8
+object p13: int *, external linkage, definition, align 8
+  data: addr g+0
+object p14: int *, external linkage, definition, align 8
+  data: zeros 8
+object p15: int *, external linkage, definition, align 8
+  data: addr g+4
+object p16: int *, external linkage, definition, align 8
+  data: int8 44
+object p17: int *, external linkage, definition, align 8
+  data: int8 12
+object p18: int *, external linkage, definition, align 8
+  data: zeros 8
+object v0: void *, external linkage, definition, align 8
+  data: zeros 8
+object fp0: void (*)(void), external linkage, definition, align 8
+  data: int8 16
+object b0: _Bool, external linkage, definition, align 1
+  data: zeros 1
+object b1: _Bool, external linkage, definition, align 1
+  data: int1 1
+object q0: int, external linkage, definition, align 4
+  data: int4 1
+object q1: int, external linkage, definition, align 4
+  data: int4 1
+object q2: int, external linkage, definition, align 4
+  data: int4 1
+object q3: int, external linkage, definition, align 4
+  data: zeros 4
+object l0: long, external linkage, definition, align 8
+  data: int8 4
+object l1: long, external linkage, definition, align 8
+  data: addr g+4
+object s: struct S, external linkage, definition, align 8
+  data: zeros 8 int8 4
+object bf: struct B, external linkage, definition, align 8
+  data: int1 5 zeros 7 int1 13 zeros 7
+function f: void (void), external linkage, no definition
