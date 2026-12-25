@@ -849,6 +849,13 @@ yes3
     "#include \"s.h\"\n" "x y"
     { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#if '\\e' == 27 && 0b1\nx\n#endif\n#if '\\q' == 'q'\ny\n#endif\n")] },
   fails "#if '\\q' outside a system header" "#if '\\q' == 'q'\ny\n#endif" ["lex.bad-escape"],
+  -- By where the directive is, not where the tokens were spelled, as GCC
+  -- 14: a system header's macro in the program's #if is checked, the
+  -- program's macro in a system header's #if is not.
+  fails "a system header's macro in the program's #if, in c17" "#include \"s.h\"\n#if SE\n#endif"
+    ["lex.bad-escape"] { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#define SE '\\e'\n")] },
+  pp "the program's macro in a system header's #if, in c17" "#define UE '\\e' + 0b1\n#include \"s.h\"\n" "x"
+    { dialect := ⟨.c17, false⟩, files := [("s.h", "#pragma GCC system_header\n#if UE\nx\n#endif\n")] },
   pp "#if identifiers are 0" "#if UNDEFINED || 0\nno\n#else\nyes\n#endif" "yes",
   pp "#elif chain" "#define V 2\n#if V == 1\none\n#elif V == 2\ntwo\n#elif 1/0\nbad\n#else\nelse\n#endif" "two",
   pp "#ifdef and #ifndef" "#define X\n#ifdef X\na\n#endif\n#ifndef X\nb\n#endif\n#ifndef Y\nc\n#endif" "a c",
@@ -958,6 +965,15 @@ def phases : List TestCase := [
     let got := r.diagnostics.toList.map fun d => (d.id, d.message, d.range.map (·.start.line), d.range.map (·.start.col))
     if !r.ok && got == [("lex.bad-ucn", "\\u{41} is not a valid universal character", some 1, some 11),
         ("lex.bad-ucn", "\\u0041 is not a valid universal character", some 2, some 12)] then none
+    else s!"{r.ok} {got}",
+  -- Each one, as GCC 14 reports each, at the token.
+  custom "every universal character name not valid in a pp-number or identifier"
+      "#define X 1\\u0041\\u0042\nint a\\u0043\\u00e9\\u0044;" fun r =>
+    let got := r.diagnostics.toList.map fun d => (d.message, d.range.map (·.start.col))
+    if !r.ok && got == [("\\u0041 is not a valid universal character", some 11),
+        ("\\u0042 is not a valid universal character", some 11),
+        ("\\u0043 is not a valid universal character in an identifier", some 5),
+        ("\\u0044 is not a valid universal character in an identifier", some 5)] then none
     else s!"{r.ok} {got}",
   diags "no universal character name in a c17 pp-number, 1\\u{41}" "#define X 1\\u{41}\n" []
     { dialect := ⟨.c17, false⟩ },

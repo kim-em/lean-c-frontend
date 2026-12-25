@@ -1792,7 +1792,7 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM ω (
     | "limit", some c =>
       let (es, _) ← expandList c at_
       let es := es.map fun x => if x.kind == .ident then mkTok .number "0" x else x
-      match evalIf { dialect := (← get).cfg.dialect, target := (← get).cfg.target } es with
+      match evalIf { dialect := (← get).cfg.dialect, target := (← get).cfg.target, sys := at_.sys } es with
       | .ok (v, _) =>
         if v.v < 0 then
           if !check then err "cpp.embed" "negative #embed limit" (some t)
@@ -1962,7 +1962,7 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
     refuseNonUtf8 b
     return false
   let st ← get
-  match evalIf { dialect := st.cfg.dialect, target := st.cfg.target } r with
+  match evalIf { dialect := st.cfg.dialect, target := st.cfg.target, sys := d.sys } r with
   | .ok (v, ws) =>
     for (i, id, msg) in ws do
       warn id msg (some (r[i]?.getD d))

@@ -398,11 +398,11 @@ def ucnEnd? (bs : ByteArray) (i : Nat) (gnu : Bool := false) : Option Nat := Id.
     if !isHexB (rawAt bs j) || j ≥ bs.size then return none
   return some (i + 2 + k)
 
-/-- The spelling of the first universal character name between `i` and
-`stop` in `bs` (an identifier or pp-number) that is not valid in an
-identifier (`Syntax.validUcn`: `\u0041`, `\u{41}`), if there is one. -/
-def invalidUcn? (bs : ByteArray) (gnu : Bool) (i stop : Nat) : Option String :=
-  (List.range (stop - i)).findSome? fun k =>
+/-- The spellings of the universal character names between `i` and `stop`
+in `bs` (an identifier or pp-number) that are not valid in an identifier
+(`Syntax.validUcn`: `\u0041`, `\u{41}`), in order: GCC 14 reports each. -/
+def invalidUcns (bs : ByteArray) (gnu : Bool) (i stop : Nat) : List String :=
+  (List.range (stop - i)).filterMap fun k =>
     let len := Syntax.ucnLen bs (i + k) gnu
     if len == 0 then none else
     match Syntax.ucnValue? bs (i + k) len with
@@ -584,13 +584,11 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         -- One that is not valid in an identifier (`\u0041`, `\u{41}`) is an
         -- error, as in GCC 14, also in an unused macro definition, before
         -- it can name a macro (`Tok.name` would read it as `A`).
-        let acc := match if ucn then invalidUcn? bs cfg.gnu i d else none with
-          | some sp =>
-            let bd : LexDiag :=
-              { id := "lex.bad-ucn", line := l + 1, col := col, warning := false,
-                msg := s!"{sp} is not a valid universal character in an identifier" }
-            { acc with diags := acc.diags.push bd }
-          | none => acc
+        let acc := (if ucn then invalidUcns bs cfg.gnu i d else []).foldl (init := acc) fun acc sp =>
+          let bd : LexDiag :=
+            { id := "lex.bad-ucn", line := l + 1, col := col, warning := false,
+              msg := s!"{sp} is not a valid universal character in an identifier" }
+          { acc with diags := acc.diags.push bd }
         -- A combining mark first (`\u0301`, or in UTF-8), as GCC 14
         -- (#626), also where the identifier is not used.
         let acc := match if ch == 92 || ch ≥ 0x80 then Syntax.badIdentStart? bs i cfg.gnu else none with
@@ -618,13 +616,12 @@ partial def lexLine (s : Src) (cfg : LexCfg) (lp : LexPos) : LineOut :=
         -- A universal character name in it that is not valid in an
         -- identifier (`1\u0041`; 6.4.3p2) is an error, as in GCC 14 and
         -- as in an identifier, also where the pp-number is not used (#626).
-        let acc := match if hasBackslash bs i j then invalidUcn? bs cfg.gnu i j else none with
-          | some sp =>
+        let acc := (if hasBackslash bs i j then invalidUcns bs cfg.gnu i j else []).foldl (init := acc)
+          fun acc sp =>
             let bd : LexDiag :=
               { id := "lex.bad-ucn", line := l + 1, col := col, warning := false,
                 msg := s!"{sp} is not a valid universal character" }
             { acc with diags := acc.diags.push bd }
-          | none => acc
         go j l false { acc with toks := toks.push (mk .number j) }
       else
       -- Punctuators.

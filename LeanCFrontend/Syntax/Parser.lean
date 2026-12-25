@@ -167,6 +167,9 @@ structure PCold where
   or `[[...]]`, from its first token to its last (in the order read; a
   specifier read again after a rollback is there again). -/
   specifiers : Array Loc := #[]
+  /-- The index of the token after the last run of string literals whose
+  end `gnuStep` found (0: none): the literals of a run share it. -/
+  strRunEnd : Nat := 0
   deriving Inhabited
 
 structure PState where
@@ -286,30 +289,28 @@ def span (start l : Loc) : P Loc := do
   let s ← get
   return { l with first := start.first, last := origIdx s (s.pos - 1) }
 
-/-- The diagnostic of a GNU spelling (`Token.gnuOnly`), the token `t` at
-`pos` in `toks`, consumed outside `__extension__` (`ext`) and system
-headers: at the token, or for a string literal (a GNU escape in it), at the
-token after it and the string literals concatenated with it, where GCC 14
-reports it, as the lexer reports the other escape diagnostics
-(`Syntax.lex`, #625). Not inlined, as the helpers below: a branch between
-reading the state and rebuilding it would keep the compiler from
-rebuilding it in place. -/
-@[noinline] def gnuDiag (ext : Bool) (toks : Array Token) (pos : Nat) (t : Token)
-    (diags : Array Diagnostic) : Array Diagnostic :=
-  match t.gnuOnly with
-  | some (id, msg) =>
-    if ext || t.sysHeader then diags else
-    let p := if t.kind matches .str _ then afterStrings (pos + 1) else t.pos
-    diags.push (Diagnostic.error id msg (some ⟨p, p⟩))
-  | none => diags
-where
-  /-- The place of the first token from `k` that is no string literal (the
-  last token, the end of file, is none). -/
-  afterStrings (k : Nat) : SrcPos :=
-    if h : k < toks.size then
-      if toks[k].kind matches .str _ then afterStrings (k + 1) else toks[k].pos
-    else t.pos
-  termination_by toks.size - k
+/-- The diagnostic of a GNU spelling (`Token.gnuOnly`), the token at `pos`,
+consumed outside `__extension__` (`PState.ext`) and system headers: at the
+token, or for a string literal (a GNU escape in it), at the token after it
+and the string literals concatenated with it, where GCC 14 reports it, as
+the lexer reports the other escape diagnostics (`Syntax.lex`, #625). The
+end of a run of literals is found once (`PCold.strRunEnd`). Not inlined,
+as the helpers below: a branch between reading the state and rebuilding it
+would keep the compiler from rebuilding it in place; `advance` calls it
+only for a token with a GNU spelling. -/
+@[noinline] def gnuStep (s : PState) (pos : Nat) : PState := Id.run do
+  let some t := s.toks[pos]? | return s
+  let some (id, msg) := t.gnuOnly | return s
+  if s.ext || t.sysHeader then return s
+  let mut s := s
+  let p ← if t.kind matches .str _ then do
+      if s.cold.strRunEnd ≤ pos then
+        let mut u := pos + 1
+        while u < s.toks.size && s.toks[u]!.kind matches .str _ do u := u + 1
+        s := { s with cold.strRunEnd := u }
+      pure ((s.toks[s.cold.strRunEnd]?.map (·.pos)).getD t.pos)
+    else pure t.pos
+  return { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨p, p⟩)) }
 
 /-- The position after `pos` in a stream of `size` tokens: the end-of-file
 token is never passed. -/
@@ -331,7 +332,8 @@ def advance : P Unit := modify fun s =>
   if h : s.pos < s.toks.size then
     let pos := s.pos
     let log := s.log
-    let s := { s with pos := nextPos pos s.toks.size, diags := gnuDiag s.ext s.toks pos s.toks[pos] s.diags }
+    let s := if s.toks[pos].gnuOnly.isSome then gnuStep s pos else s
+    let s := { s with pos := nextPos pos s.toks.size }
     if log then logCtx pos s else s
   else s
 
@@ -417,13 +419,13 @@ def expectIdent (ctx : String) : P (Loc × String) := do
   | .ident n => advance; return (l, n)
   | t => fail "parse.expected" s!"expected identifier {ctx}, found {describe t}"
 
-/-- `max`, not inlined (see `gnuDiag`). -/
+/-- `max`, not inlined (see `gnuStep`). -/
 @[noinline] def maxN (a b : Nat) : Nat := max a b
 
 /-- Enter a nested construct; fails cleanly beyond `maxNesting`. -/
 def nest (x : P α) : P α := do
   let d := (← get).depth
-  -- The state is rebuilt in a branch of its own (see `gnuDiag`).
+  -- The state is rebuilt in a branch of its own (see `gnuStep`).
   if d ≥ maxNesting then
     fail "parse.too-deeply-nested" s!"too deeply nested (the limit is {maxNesting} levels)"
   else
@@ -2431,27 +2433,6 @@ def translationUnit : P TranslationUnit := do
     -- Defensive: every iteration consumes a token.
     if (← get).pos == m.pos && (← peek) != .eof then advance
   return { decls }
-
-/-- Whether a pragma is one whose position GCC's parser checks, so that it
-may only appear between declarations, statements or members, or before a
-sub-statement: `pack`, `weak`, `redefine_extname`, `scalar_storage_order`,
-`message`, and the `GCC` pragmas `visibility`, `diagnostic`, `optimize`,
-`push_options`, `pop_options`, `reset_options`, `target`, `ivdep`,
-`unroll`, `novector` and `pch_preprocess`. GCC ignores every other pragma
-(it names no pragma it knows, or is handled by the preprocessor), wherever
-it appears. -/
-def positionalPragma (text : String) : Bool :=
-  let spaced := text.map fun c => if c.isWhitespace then ' ' else c
-  let words := (spaced.splitOn " ").filter (!·.isEmpty) |>.map fun w =>
-    (w.splitOn "(").headD ""
-  match words with
-  | w :: rest =>
-    ["pack", "weak", "redefine_extname", "scalar_storage_order", "message"].contains w ||
-    (w == "GCC" && match rest with
-      | w2 :: _ => ["visibility", "diagnostic", "optimize", "push_options", "pop_options",
-          "reset_options", "target", "ivdep", "unroll", "novector", "pch_preprocess"].contains w2
-      | [] => false)
-  | [] => false
 
 /-- Take the pragmas that GCC ignores wherever they appear (see
 `positionalPragma`) out of the token stream, so that they cannot interrupt

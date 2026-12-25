@@ -171,6 +171,13 @@ def lexerTests : List TestCase :=
    checkEq "an escape's diagnostic after a stray character"
      (((lex Dialect.default "t.c" "\"\\q\" @ ;").2.map fun d => (d.id, d.pos.col)).toList)
      [("lex.stray-character", 6), ("lex.bad-escape", 8)],
+   -- Every literal of a run shares the token after it; a pragma the parser
+   -- ignores is no part of the run's end (GCC 14 concatenates the literals
+   -- on either side of it), a positional one is.
+   checkEq "the escape diagnostics of a run of literals, across an ignored pragma"
+     (((lex Dialect.default "t.c" "\"\\q\" \"\\q\"\n#pragma foo\n\"\\q\" ;\n\"\\q\"\n#pragma pack(1)\n;").2.map
+       fun d => (d.pos.line, d.pos.col)).toList)
+     [(3, 6), (3, 6), (3, 6), (5, 1)],
    checkEq "an escape's diagnostic in an unterminated literal is at the literal"
      (((lex Dialect.default "t.c" "x = \"\\q\n;").2.map fun d => (d.id, d.pos.col)).toList)
      [("lex.bad-escape", 5), ("lex.unterminated-string", 5)],
@@ -205,6 +212,10 @@ def lexerTests : List TestCase :=
      (((parseText c17 "t.c" "const char *s = \"\\e\" \"x\";\nint c = '\\e';").2.map
        fun d => (d.id, d.range.map (·.start.line), d.range.map (·.start.col))).toList)
      [("lex.bad-escape", some 1, some 25), ("lex.bad-escape", some 2, some 9)],
+   checkEq "GNU escapes' diagnostics in a run of string literals"
+     (((parseText c17 "t.c" "const char *s = \"\\e\" \"\\(\" \"x\" \"\\%\";").2.map
+       fun d => (d.id, d.range.map (·.start.col))).toList)
+     [("lex.bad-escape", some 35), ("lex.bad-escape", some 35), ("lex.bad-escape", some 35)],
    checkEq "no delimited universal character name, so no error, in c17"
      (((lex c17 "t.c" "\\u{301}").2.map (·.id)).toList) ["lex.stray-character"],
    -- In identifiers and pp-numbers GCC 14 reads delimited and named

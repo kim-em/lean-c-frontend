@@ -485,6 +485,27 @@ structure LexState where
   token after it (`atNextToken`). -/
   strDiags : Array Nat := #[]
 
+/-- Whether a pragma is one whose position GCC's parser checks, so that it
+may only appear between declarations, statements or members, or before a
+sub-statement: `pack`, `weak`, `redefine_extname`, `scalar_storage_order`,
+`message`, and the `GCC` pragmas `visibility`, `diagnostic`, `optimize`,
+`push_options`, `pop_options`, `reset_options`, `target`, `ivdep`,
+`unroll`, `novector` and `pch_preprocess`. GCC ignores every other pragma
+(it names no pragma it knows, or is handled by the preprocessor), wherever
+it appears. -/
+def positionalPragma (text : String) : Bool :=
+  let spaced := text.map fun c => if c.isWhitespace then ' ' else c
+  let words := (spaced.splitOn " ").filter (!·.isEmpty) |>.map fun w =>
+    (w.splitOn "(").headD ""
+  match words with
+  | w :: rest =>
+    ["pack", "weak", "redefine_extname", "scalar_storage_order", "message"].contains w ||
+    (w == "GCC" && match rest with
+      | w2 :: _ => ["visibility", "diagnostic", "optimize", "push_options", "pop_options",
+          "reset_options", "target", "ivdep", "unroll", "novector", "pch_preprocess"].contains w2
+      | [] => false)
+  | [] => false
+
 /-- The literal elements for the bytes below 0x80, built once. -/
 def asciiUnits : Array StrElem := (Array.range 128).map StrElem.unit
 
@@ -929,10 +950,19 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
   let toks := st.tokens.push { kind := .eof, pos := eofPos, start := i, sysHeader := st.sysHeader, sysFile := st.sysFile }
   return (toks, st.diags)
 where
+  /-- A string literal, or a pragma that GCC ignores wherever it is
+  (`positionalPragma`), which the parser takes out of the stream: the
+  literals on either side of one are concatenated (`atNextToken`). -/
+  concatenated (k : TokKind) : Bool :=
+    match k with
+    | .str _ => true
+    | .pragma text => !positionalPragma text
+    | _ => false
   /-- Move each diagnostic about an escape (or byte) in a string literal,
   the diagnostics `ds` at the indices `idx` (in text order; each at its
   literal), to the first token after the literal and the string literals
-  that follow it, which are concatenated with it: there GCC 14 reports it
+  that follow it (and the pragmas the parser ignores between them,
+  `concatenated`), which are concatenated with it: there GCC 14 reports it
   (also through a macro or a line splice, where that token's place is
   exact as the place of a byte inside a literal is not), or to the end of
   the text (`eof`, at `eofStart`). A literal that is no token (an
@@ -942,13 +972,17 @@ where
       (idx : Array Nat) : Array LexDiag := Id.run do
     let mut ds := ds
     let mut t := 0
+    -- The token after the run of literals the last one moved was in: the
+    -- literals of a run share it, so each token is passed once.
+    let mut u := 0
     let mut moved := false
     for di in idx do
       let d := ds[di]!
       while t < toks.size && toks[t]!.start < d.start do t := t + 1
       if t < toks.size && toks[t]!.start == d.start && toks[t]!.kind matches .str _ then
-        let mut u := t + 1
-        while u < toks.size && toks[u]!.kind matches .str _ do u := u + 1
+        if u ≤ t then
+          u := t + 1
+          while u < toks.size && concatenated toks[u]!.kind do u := u + 1
         let (pos, start) := if h : u < toks.size then (toks[u].pos, toks[u].start) else (eof, eofStart)
         ds := ds.set! di { d with pos, start }
         moved := true

@@ -82,7 +82,7 @@ stdof() {
 # error: MESSAGE). It must differ exactly so, in 1 and 5 (otherwise the
 # entry is stale, and the run fails); with an older GCC, or another
 # compiler, it is checked as any other file. A MAJOR of 0 is a difference
-# by design, with every GCC: in the ISO dialects the built-in preprocessor
+# by design, with every GCC and Clang: in the ISO dialects the built-in preprocessor
 # rejects the GNU extensions in `#if` and `#line` as -pedantic-errors does,
 # which the external one is not run with (docs/PREPROCESSING.md,
 # "Differences from GCC"; #626, #603).
@@ -101,16 +101,19 @@ case $EXT_GCC in __clang__[0-9]*) EXT_GCC=${EXT_GCC#__clang__} ;; *) EXT_GCC="" 
 # with this external GCC; sets vd_since, vd_diag, vd_summary and vd_reason.
 version_dependent() {
   local e
-  [ "$1" = "$ROOT" ] && [ -n "$EXT_GCC" ] || return 1
+  [ "$1" = "$ROOT" ] || return 1
   for e in "${VERSION_DEPENDENT[@]}"; do
     IFS='|' read -r vd_file vd_since vd_diag vd_summary vd_reason <<< "$e"
-    [ "$vd_file" = "$2" ] && [ "$EXT_GCC" -ge "$vd_since" ] && return 0
+    [ "$vd_file" = "$2" ] || continue
+    # A difference by design holds with any external compiler (Clang too).
+    [ "$vd_since" = 0 ] && return 0
+    [ -n "$EXT_GCC" ] && [ "$EXT_GCC" -ge "$vd_since" ] && return 0
   done
   return 1
 }
 # known_note FILE: the note on a known difference, for the summary line.
 known_note() {
-  if [ "$vd_since" = 0 ]; then echo "; $1 differs by design, with GCC $EXT_GCC: $vd_reason"
+  if [ "$vd_since" = 0 ]; then echo "; $1 differs by design, with $EXT_CC: $vd_reason"
   else echo "; $1 differs as known from GCC $vd_since on, with GCC $EXT_GCC: $vd_reason"; fi
 }
 
