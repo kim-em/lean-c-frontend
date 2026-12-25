@@ -2015,24 +2015,28 @@ printf 'int g, h;\nint q = h * (g && (0.0 / 0.0 == 0));\n' > si-free-drop-and.c
 expect static-identity-free-drop-and 1 "[init.not-constant]" - -- si-free-drop-and.c
 printf 'int g, h;\nint q = h * (g ? (0.0 / 0.0 == 0) : 0);\n' > si-free-drop-cond.c
 expect static-identity-free-drop-cond 1 "[init.not-constant]" - -- si-free-drop-cond.c
-# Time bounds (#638's review), each well under 1 s on a development host:
-# a chain of 1000 differences of addresses (accepted) and of objects
+# Time bounds (#638's review, #648), each well under 1 s on a development
+# host: a chain of 1000 differences of addresses (accepted) and of objects
 # (refused), which compared the operands of each difference in time cubic
-# in its length (14 s and 21 s); and 24 levels of `& 0` and of `* 0`
-# (#631) of sums of addresses, whose checks that the operands they drop
+# in its length (14 s and 21 s), and a chain of 1000 `^` of an address
+# (0.9 s on a198b949); and 200 levels of `& 0`, `* 0` (#631), `% 1` and
+# `| -1` of sums of addresses, whose checks that the operands they drop
 # are defined checked each part again (exponential: over 60 s at 12
-# levels).
+# levels; then about n^3 to n^4 until #648: 1.5 s at 64 levels of `& 0`,
+# 80 s at 200).
 python3 -I -c "
 t = ['(long)&x'] + [('- (long)&x' if i % 2 == 0 else '+ (long)&x') for i in range(1000)]
 open('si-time-addr-chain.c', 'w').write('int x;\nlong q = ' + ' '.join(t) + ';\n')
 t = ['g'] + [('- h' if i % 2 == 0 else '- g') for i in range(1000)]
 open('si-time-obj-chain.c', 'w').write('int g, h;\nint q = ' + ' '.join(t) + ';\n')
-for op in ('&', '*'):
+open('si-time-xor-chain.c', 'w').write('int x;\nlong q = ' + ' ^ '.join(['(long)&x'] * 1001) + ';\n')
+for name, op in (('and', '& 0'), ('mul', '* 0'), ('rem', '% 1'), ('or', '| -1')):
     e = '(long)&x'
-    for _ in range(24):
-        e = '((' + e + ' ' + op + ' 0) + (long)&x + 1)'
-    open('si-time-' + ('and' if op == '&' else 'mul') + '-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')"
-for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" and-checks:0:"addr x+1" mul-checks:0:"addr x+1"; do
+    for _ in range(200):
+        e = '((' + e + ' ' + op + ') + (long)&x + 1)'
+    open('si-time-' + name + '-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')"
+for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" xor-chain:0:"addr x+0" and-checks:0:"addr x+1" \
+    mul-checks:0:"addr x+1" rem-checks:0:"addr x+1" or-checks:0:"addr x+0"; do
   n=${t%%:*}; rest=${t#*:}; code=${rest%%:*}; want=${rest#*:}
   timeout 10 "$BIN" --emit=summary si-time-$n.c > out.txt 2> err.txt; got=$?
   if [ "$got" = "$code" ] && cat out.txt err.txt | grep -qF -- "$want"; then pass=$((pass+1)); else
