@@ -197,22 +197,37 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
     let col := prov.cols[k]?.getD 0
     if prov.outs[k]! / 16777216 == ld.start || col == 0 then return ld
     return { ld with pos := { ld.pos with col } }
-  -- An output token written on another line than its own
-  -- (`InternalCpp.Provenance.lines`), and a diagnostic at its start, get
-  -- that line.
-  let (toks, lexDiags) := if prov.lines.isEmpty then (toks, lexDiags) else
-    let fix {α : Type} [Inhabited α] (xs : Array α) (pp : α → Nat) (at? : α → Bool) (set : α → Nat → α) : Array α := Id.run do
-      let mut xs := xs
-      let mut j := 0
-      for i in [0:xs.size] do
-        let x := xs[i]!
-        if pp x == 0 || !at? x then continue
-        while j < prov.lines.size && prov.lines[j]!.1 + 1 < pp x do j := j + 1
-        if j < prov.lines.size && prov.lines[j]!.1 + 1 == pp x then xs := xs.set! i (set x prov.lines[j]!.2)
-      return xs
-    (fix toks (·.pp) (fun _ => true) fun t line => { t with pos := { t.pos with line } },
-     fix lexDiags (·.pp) (fun ld => prov.outs[ld.pp - 1]! / 16777216 == ld.start)
-       fun ld line => { ld with pos := { ld.pos with line } })
+  -- Every output token is on its own presumed line in the text: the
+  -- writer starts a new line for a token on a later line than the one
+  -- written, also one right after a spliced token, which GCC writes on
+  -- that token's line (#628), and writes a line marker before one on an
+  -- earlier line (after a `#line` in an invocation's arguments, #642;
+  -- `InternalCpp.Writer.token`), so the text gives each its line.
+  -- A diagnostic other than about a literal at the start of a pp-number or
+  -- other character spelled in a macro's arguments
+  -- (`InternalCpp.Provenance.written`) is where it is written, as GCC 14
+  -- reports it (#642). Both are in text order.
+  -- So is the diagnostic of such a constant with a GNU spelling, which
+  -- the parser reports (`Token.writtenAt`).
+  let (toks, lexDiags) := if prov.written.isEmpty then (toks, lexDiags) else Id.run do
+    let ws := prov.written
+    let mut ds := lexDiags
+    let mut j := 0
+    for i in [0:ds.size] do
+      let d := ds[i]!
+      if d.pp == 0 || d.lit || prov.outs[d.pp - 1]! / 16777216 != d.start then continue
+      while j < ws.size && ws[j]!.1 + 1 < d.pp do j := j + 1
+      if let some (k, line, col) := ws[j]? then
+        if k + 1 == d.pp then ds := ds.set! i { d with pos := { d.pos with line, col } }
+    let mut ts := toks
+    j := 0
+    for i in [0:ts.size] do
+      let t := ts[i]!
+      if t.pp == 0 || t.gnuOnly.isNone || !(t.kind matches .int _ || t.kind matches .float _) then continue
+      while j < ws.size && ws[j]!.1 + 1 < t.pp do j := j + 1
+      if let some (k, line, col) := ws[j]? then
+        if k + 1 == t.pp then ts := ts.set! i { t with writtenAt := some (line, col) }
+    return (ts, ds)
   -- A diagnostic about a literal (`LexDiag.lit`) at the start of an
   -- output token produced by an invocation that ends at a `)` in the
   -- file, at a character constant or the token after a string literal, is

@@ -295,7 +295,9 @@ token, or for a string literal (a GNU escape in it), at the token after it
 and the string literals concatenated with it, where GCC 14 reports it, as
 the lexer reports the other escape diagnostics (`Syntax.lex`, #625), and
 for a literal or token after it from a function-like macro, where the
-outermost invocation ends (`Token.litAt`, #634). The
+outermost invocation ends (`Token.litAt`, #634), and for a constant
+spelled in a macro's arguments, where it is written (`Token.writtenAt`,
+#642). The
 end of a run of literals is found once (`PCold.strRunEnd`). Not inlined,
 as the helpers below: a branch between reading the state and rebuilding it
 would keep the compiler from rebuilding it in place; `advance` calls it
@@ -315,7 +317,11 @@ only for a token with a GNU spelling. -/
         s := { s with cold.strRunEnd := u }
       pure ((s.toks[s.cold.strRunEnd]?.map (·.litAt)).getD t.pos)
     else if t.kind matches .char _ then pure t.litAt
-    else pure t.pos
+    -- A constant spelled in a macro's arguments: where it is written
+    -- (`Token.writtenAt`, #642).
+    else match t.writtenAt with
+      | some (line, col) => pure { t.pos with line, col }
+      | none => pure t.pos
   return { s with diags := s.diags.push (Diagnostic.error id msg (some ⟨p, p⟩)) }
 
 /-- The position after `pos` in a stream of `size` tokens: the end-of-file

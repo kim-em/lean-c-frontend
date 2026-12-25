@@ -107,14 +107,15 @@ structure Provenance where
   or after `#pragma GCC system_header` or a line marker with flag 3):
   `2 * (1 + index) + sys` (`Provenance.site?`). -/
   sites : Array Nat := #[]
-  /-- The output tokens written on another line of the text than their own
-  presumed line, in order: the index of the output token and that line, so
-  that its column (`cols`) is on that line (#625). The writer starts a new
-  line for a source token on a later line than the one written, also one
-  right after a spliced token, which GCC writes on that token's line
-  (`Writer.token`, #628), so this is empty unless a token's presumed line
-  is earlier than the line written. -/
-  lines : Array (Nat × Nat) := #[]
+  /-- The pp-numbers and other characters produced by macro replacement
+  from tokens spelled in the arguments of the invocations of their chain
+  (`ID(08)`, `ID(@)`; or pasted to such a token), in the presumed file of
+  the outermost invocation, at another place than its name, in order: the
+  index of the output token and the presumed line and column of its
+  spelling. GCC 14 reports a diagnostic about such a constant or
+  character there, where it is written, rather than at the macro name
+  (`Frontend.lexPreprocessed`, #642). -/
+  written : Array (Nat × Nat × Nat) := #[]
   /-- The output tokens produced by a macro invocation whose outermost
   invocation ends at a closing `)` spelled in the file where it is, in
   runs of consecutive output tokens with the same place, in order: the
@@ -491,7 +492,7 @@ def runCore {ω : Type} (host : Host ω) (cfg : Config) (predefined : List Macro
   let provenance := if cfg.track && ok then
       some { cols := st.trackCols, exps := st.trackExps, spellFiles := st.trackSpellFiles,
              spellBegs := st.trackSpellBegs, spellEnds := st.trackSpellEnds,
-             outs := st.trackOuts, sites := st.trackSites, lines := st.trackLines, ends := endRuns st.trackEnds st.trackOuts.size, sources := st.trackSources,
+             outs := st.trackOuts, sites := st.trackSites, written := st.trackWritten, ends := endRuns st.trackEnds st.trackOuts.size, sources := st.trackSources,
              direct := st.trackDirect, dirs := st.trackDirs, incls := st.trackIncls, embeds := st.trackEmbeds,
              records := st.exps, names := st.names, history }
     else none

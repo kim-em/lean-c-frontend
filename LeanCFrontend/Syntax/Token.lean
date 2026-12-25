@@ -262,6 +262,12 @@ structure Token where
   reports a diagnostic about an escape in a literal at the token
   (`Token.litAt`, #634); none otherwise. -/
   invEnd : Option (Nat × Nat) := none
+  /-- With the built-in preprocessor's provenance, for a constant with a
+  GNU spelling (`gnuOnly`) produced by macro replacement from a token
+  spelled in a macro's arguments: the presumed line and column of that
+  spelling (`InternalCpp.Provenance.written`), where GCC 14 reports the
+  diagnostic (`Parser.gnuStep`, #642); none otherwise. -/
+  writtenAt : Option (Nat × Nat) := none
   deriving Repr, Inhabited, BEq
 
 /-- Where a diagnostic about an escape in a literal (or about the value of

@@ -237,14 +237,15 @@ def newExp (name : String) (n : Tok) (arg := false) (inner := 0) (close? : Optio
     (inv := 0) : PPM ω Nat :=
   modifyGet fun st =>
     let r : ExpRec := { name, file := n.sfile, line := n.sline, col := n.col, parent := n.exp, arg, inner }
+    let exps := st.exps
     let r := if !st.cfg.track then r
-      else if arg then { r with inv }
+      else if arg then
+        { r with inv, argOnly := inner == 0 || (exps[inner]?.map (·.argOnly)).getD false }
       else
         let oend := match close? with
           | some c => if c.ofile == n.ofile && c.exp == n.exp && n.oend ≤ c.oend then c.oend else n.oend
           | none => n.oend
         { r with ofile := n.ofile, obeg := n.obeg, oend }
-    let exps := st.exps
     let k := exps.size
     let root := if n.exp == 0 then (if arg && r.inv != 0 then r.inv else k)
       else (exps[n.exp]?.map (·.root)).getD n.exp
@@ -415,17 +416,31 @@ entry `k` of the directive `embedAt`, if any. -/
 /-- `packOut`, not inlined (see `pushWhen`). -/
 @[noinline] def packOut' (offset len : Nat) : Nat := packOut offset len
 
+/-- The token `t`, produced by macro replacement, is a pp-number or another
+character spelled in the arguments of the invocations of its chain, in the
+presumed file of the outermost one, at another place than that
+invocation's name: every record of its chain is an argument record
+(`ExpRec.argOnly`) down to a token read from the file (a token pasted to it
+keeps its spelling place, `paste`). GCC 14 reports a diagnostic about it
+there (`Provenance.written`, #642). Not inlined (see `pushWhen`). -/
+@[noinline] def writtenInArgs (exps : Array ExpRec) (t : Tok) : Bool :=
+  t.exp != 0 && (t.kind == .number || t.kind == .other) && t.sfile == t.pfile &&
+    !(t.sline == t.pline && t.col == t.pcol) && (exps[t.exp]?.map (·.argOnly)).getD false
+
 /-- With `track` (`Config.track`), `tr` with the provenance of the output
-token `t`, which ends at `stop` in the text, on the presumed line `line` of
-the presumed file `file`; `embedAt` is `St.embedAt`. -/
-@[noinline] def trackEmit (track : Bool) (t : Tok) (stop : Nat) (file line : Nat)
-    (embedAt : Option (Nat × Nat × Nat)) (tr : Track) : Track :=
+token `t`, which ends at `stop` in the text, on its presumed line (the
+writer writes every token there, `Writer.token`, #642); `embedAt` is
+`St.embedAt`; with `written`, `t` is `writtenInArgs`. -/
+@[noinline] def trackEmit (track : Bool) (t : Tok) (stop : Nat)
+    (embedAt : Option (Nat × Nat × Nat)) (written : Bool) (tr : Track) : Track :=
   if !track then tr else
   let len := t.text.utf8ByteSize
   let k := tr.trackOuts.size
-  -- A token written on another line than its presumed one
-  -- (`Provenance.lines`).
-  let tr := if t.pfile == file && t.pline != line then { tr with trackLines := tr.trackLines.push (k, t.pline) } else tr
+  -- A pp-number or other character spelled in an argument
+  -- (`Provenance.written`).
+  -- (A `#line 0` gives line 0, which a diagnostic shows as line 1, as the
+  -- lexer does.)
+  let tr := if written then { tr with trackWritten := tr.trackWritten.push (k, max t.sline 1, t.col) } else tr
   -- Where the outermost invocation of a token from a macro ends, as far
   -- as it is read now (`Provenance.ends`, `pushEnd`).
   { tr with trackCols := tr.trackCols.push t.pcol, trackExps := tr.trackExps.push t.exp,
@@ -443,7 +458,8 @@ def emit (t : Tok) : PPM ω Unit := do
   modify fun st =>
     let w := st.w.token st.names t
     { st with w, outToks := pushWhen st.cfg.collect st.outToks t,
-              tr := trackEmit st.cfg.track t w.buf.utf8ByteSize w.curFile w.curLine st.embedAt st.tr }
+              tr := trackEmit st.cfg.track t w.buf.utf8ByteSize st.embedAt
+                (st.cfg.track && t.exp != 0 && writtenInArgs st.exps t) st.tr }
   -- At the output line the token was written on, as the external
   -- preprocessor's output is checked.
   if t.nonUtf8 then
@@ -1183,8 +1199,10 @@ partial def collectArgs (m : Macro) (name : Tok) :
   return some (args, omitted, close)
 
 /-- Macro-replace tokens on their own. Returns the result and the white
-space that its end passes on. -/
-partial def expandList (ts : Array Tok) (at_ : Tok) : PPM ω (Array Tok × Bool) := do
+space that its end passes on. With `ifAts` (a `#if` condition, `evalCond`),
+`St.ifAts` is set to where the outermost invocation of each token of the
+result ends as far as it is read when the token is produced (#642). -/
+partial def expandList (ts : Array Tok) (at_ : Tok) (ifAts := false) : PPM ω (Array Tok × Bool) := do
   let st ← get
   if st.nesting ≥ st.cfg.limits.maxNesting then
     fatal "cpp.expansion-depth"
@@ -1193,9 +1211,20 @@ partial def expandList (ts : Array Tok) (at_ : Tok) : PPM ω (Array Tok × Bool)
   set { st with ctxs := st.ctxs.push { toks := ts, barrier := true }, pending := false,
                 cold.nesting := st.nesting + 1 }
   let mut out : Array Tok := #[]
+  let mut ats : Array (Option (Nat × Nat)) := #[]
   repeat
     let some t ← nextExpanded | break
     out := out.push t
+    -- The latest closing `)` read so far of an invocation in the chain of
+    -- the token's outermost invocation (`St.ifEnds`): GCC 14 evaluates a
+    -- `#if` condition as its tokens are produced, before it reads further.
+    -- Only a character constant's diagnostics are placed so (`evalCond`).
+    if ifAts then
+      if t.exp == 0 || t.kind != .char then ats := ats.push none
+      else
+        let st ← get
+        ats := ats.push ((st.ifEnds.find? (·.1 == (t.pfile, t.pline, t.pcol))).map (·.2))
+  if ifAts then modify fun st => { st with ifAts := ats }
   let trail := (← get).pending
   modify fun st => { st with ctxs := st.ctxs.pop, pending := savedPending, cold.nesting := st.nesting - 1 }
   return (out, trail)
@@ -2043,9 +2072,9 @@ partial def ifdefCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
 
 /-- Evaluate a `#if` or `#elif` condition. -/
 partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
-  modify fun st => { st with inIf := true, ifEnds := #[] }
+  modify fun st => { st with inIf := true, ifEnds := #[], ifAts := #[] }
   let r ← try
-      let (es, _) ← keepingPragma (expandList rest d)
+      let (es, _) ← keepingPragma (expandList rest d (ifAts := true))
       pure es
     finally
       modify fun st => { st with inIf := false }
@@ -2056,16 +2085,17 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
     return false
   let st ← get
   -- A diagnostic about a character constant's value (`IfDiag`) from a
-  -- macro invocation is where the outermost invocation ends: its closing
-  -- `)` (`st.ifEnds`), or the macro name of an object-like macro, in the
-  -- directive's file, with the macros' notes, as GCC 14 places it; one
-  -- spelled in the directive outside every invocation is at the constant,
-  -- the place GCC 14 gives (#628).
+  -- macro invocation is where the outermost invocation ends as far as it
+  -- is read when the constant is produced: the latest closing `)` then
+  -- (`St.ifAts`; `#define H(x) x + ID` and `H('ab')(1)`: that of `H`,
+  -- #642), or the macro name of an object-like macro, in the directive's
+  -- file, with the macros' notes, as GCC 14 places it; one spelled in the
+  -- directive outside every invocation is at the constant, the place
+  -- GCC 14 gives (#628).
   let at_ (i : Nat) (value : Bool) (dflt : Tok) : Tok :=
     let t := r[i]?.getD dflt
     if !value || t.exp == 0 then t else
-    let (line, col) := ((st.ifEnds.find? (·.1 == (t.pfile, t.pline, t.pcol))).map (·.2)).getD
-      (t.pline, t.pcol)
+    let (line, col) := ((st.ifAts[i]?).getD none).getD (t.pline, t.pcol)
     { t with sfile := t.pfile, sline := line, col, sys := d.sys, text := "" }
   match evalIf { dialect := st.cfg.dialect, target := st.cfg.target, sys := d.sys } r with
   | .ok (v, ws) =>

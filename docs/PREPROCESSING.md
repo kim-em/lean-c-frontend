@@ -1529,7 +1529,9 @@ presumed file and line, with its system-header flag:
   names the line the text is already on;
 - a token from a macro replacement, including the tokens of its
   arguments, is written on the line of the outermost macro name; a source
-  token after a multi-line invocation starts a new line, and so does one
+  token after a multi-line invocation starts a new line (after a line
+  marker, when a `#line` in the invocation's arguments moved the presumed
+  line back, as GCC writes it, #642), and so does one
   that follows another source token with no white space between, on an
   earlier line (as after a spliced string literal), which GCC writes on
   that one's line: so the text alone gives it its line, also to
@@ -1680,6 +1682,17 @@ Where the built-in preprocessor knowingly differs from GCC:
 - The location of a `#include` whose header name comes from a macro is
   the header name's token in the `#include` line (GCC points into the
   macro definition).
+- Columns count bytes (docs/AST.md, *Source positions*): a tab is one
+  column, and so is each byte of a multibyte character, which is GCC 14's
+  `-fdiagnostics-column-unit=byte`. By default GCC 14 gives display
+  columns, as a terminal shows the line: a tab moves to the next multiple
+  of `-ftabstop` (8) plus one, a multibyte UTF-8 character is one column,
+  and a wide (East Asian) character two. So after a tab, or a non-ASCII
+  character, earlier on the line, the column of a diagnostic is not GCC's
+  default column; the line is. A diagnostic about a `#pragma` line is in
+  column 1 of its line (in the text, where the line is written), where GCC
+  14 reports its own diagnostics about a pragma at one of its tokens
+  (`pack`, `weak`), or with no column. Both by design (#642).
 - Columns of macro-replaced tokens in the text are those of GCC in the
   common cases (above) but not in every case (for example GCC writes a
   token after a macro that expands to nothing at the macro's column); the

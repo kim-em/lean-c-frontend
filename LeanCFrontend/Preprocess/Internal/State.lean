@@ -380,10 +380,11 @@ structure Track where
   /-- With `Config.track`: for each output token, its expansion site
   (`Tok.site`), for declaration provenance. -/
   trackSites : Array Nat := #[]
-  /-- With `Config.track`: the output tokens written on another line than
-  their own (`Provenance.lines`): the index of the output token and its
-  presumed line. -/
-  trackLines : Array (Nat × Nat) := #[]
+  /-- With `Config.track`: the pp-numbers and other characters produced by
+  macro replacement from tokens spelled in an invocation's arguments
+  (`Provenance.written`): the index of the output token and the presumed
+  line and column of its spelling. -/
+  trackWritten : Array (Nat × Nat × Nat) := #[]
   /-- With `Config.track`: where the invocations of the output tokens
   end (`Provenance.ends`, `Ends`): one field, which most tokens leave as
   it is, since every field is copied for each token. -/
@@ -455,6 +456,13 @@ structure St (ω : Type) where
   (`ID(ID('ab'))`, `#define F ID` and `F('ab')`). GCC 14 reports a
   diagnostic about a character constant from a macro there (#628). -/
   ifEnds : Array ((Nat × Nat × Nat) × (Nat × Nat)) := #[]
+  /-- After a `#if` line is expanded: for each token of the result, where
+  `ifEnds` put the end of its outermost invocation when the token was
+  produced (none: a token spelled in the directive, or one from an
+  object-like macro that reaches no closing `)` of the directive). GCC 14
+  reports a diagnostic about a character constant from a macro there,
+  before the rest of the line is read (#642). -/
+  ifAts : Array (Option (Nat × Nat)) := #[]
   exps : Array ExpRec := #[default]
   work : Nat := 0
   w : Writer := {}
@@ -495,7 +503,7 @@ structure St (ω : Type) where
 @[inline] def St.trackSpellEnds (st : St ω) : Array Nat := st.tr.trackSpellEnds
 @[inline] def St.trackOuts (st : St ω) : Array Nat := st.tr.trackOuts
 @[inline] def St.trackSites (st : St ω) : Array Nat := st.tr.trackSites
-@[inline] def St.trackLines (st : St ω) : Array (Nat × Nat) := st.tr.trackLines
+@[inline] def St.trackWritten (st : St ω) : Array (Nat × Nat × Nat) := st.tr.trackWritten
 @[inline] def St.trackEnds (st : St ω) : Array Nat := st.tr.ends.runs
 @[inline] def St.trackSources (st : St ω) : Array (String × Option ByteArray) := st.tr.trackSources
 @[inline] def St.trackSourceIds (st : St ω) : HashMap String Nat := st.tr.trackSourceIds
