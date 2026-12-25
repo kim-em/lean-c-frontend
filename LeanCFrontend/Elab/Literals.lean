@@ -138,6 +138,10 @@ def stringUnits (pos : SrcPos) (lit : StrLit) : ElabM (Array Nat × IntKind) := 
     permissiveError pos "const.escape-out-of-range" s!"escape sequence out of range for the string's element type{note}"
   return (units.map (· % limit) |>.push 0, ek)
 
+/-- The number of code units of a string literal including the terminating
+null (`stringUnits`), without its diagnostics. -/
+def stringLength (lit : StrLit) : Nat := (encodeElems lit.pfx lit.elems).size + 1
+
 /-- The bytes of a string literal in an `asm` statement (template,
 constraint or clobber): an ordinary string literal, whose bytes
 (characters in UTF-8, and byte escapes) are the text. A null character is

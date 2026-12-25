@@ -204,6 +204,52 @@ def lexerTests : List TestCase :=
       ("lex.bad-ident-start", 17, "universal character \\U000020D0 is not valid at the start of an identifier"),
       ("lex.bad-ident-start", 28, "extended character \u0301 is not valid at the start of an identifier"),
       ("lex.bad-ident-start", 44, "universal character \\u0300 is not valid at the start of an identifier")],
+   -- A character outside C11 Annex D.1 in an identifier (6.4.2.1p3), as
+   -- GCC 14 in every dialect (#628): an error as a universal character
+   -- name (in a pp-number too); in UTF-8, a stray character, whole.
+   checkEq "a universal character name outside Annex D.1 in an identifier or pp-number"
+     (((lex Dialect.default "t.c" "a\\u00a0 \\u00d7 b\\u{3000} 1\\uFE45 c\\u0040").2.map
+       fun d => (d.id, d.pos.col, d.message)).toList)
+     [("lex.bad-ucn", 1, "universal character \\u00a0 is not valid in an identifier"),
+      ("lex.bad-ucn", 9, "universal character \\u00d7 is not valid in an identifier"),
+      ("lex.bad-ucn", 16, "universal character \\u{3000} is not valid in an identifier"),
+      ("lex.bad-ucn", 26, "universal character \\uFE45 is not valid in an identifier"),
+      ("lex.bad-suffix", 26, "invalid suffix '\\uFE45' on integer constant '1\\uFE45'"),
+      ("lex.bad-ucn", 34, "universal character \\u0040 is not valid in an identifier")],
+   checkEq "the ends of Annex D.1's ranges, U+FD3E and $ in identifiers"
+     ((lex Dialect.default "t.c" "a\\u00a8 a\\u00ff \\u2054 \\uFD3E \\uFE47 \\U000EFFFD a\\u0024 a¨").2.size) 0,
+   checkEq "a UTF-8 character outside Annex D.1 is a stray character"
+     ((lex Dialect.default "t.c" "a\u00a0b 1\u00d7").1.toList.map (·.kind),
+      ((lex Dialect.default "t.c" "a\u00a0b 1\u00d7").2.map fun d => (d.id, d.pos.col)).toList)
+     ([.ident "a", .ident "b", .int { value := 1, base := .decimal, unsigned := false, long := .none }, .eof],
+      [("lex.stray-character", 2), ("lex.stray-character", 7)]),
+   -- U+110000 to U+7FFFFFFF in a literal: GCC 14 accepts them in the GNU
+   -- dialects with a warning, which is not among the frontend's (#628).
+   checkEq "universal character names outside the UCS codespace in literals"
+     (((lex Dialect.default "t.c" "\"\\U00110000\" \"\\u{110000}\" '\\u{7FFFFFFF}' \"\\U80000000\" \"\\u{FFFFFFFFFF}\" ;").2.map
+       fun d => (d.id, d.message)).toList)
+     [("lex.bad-ucn", "\\U00110000 is outside the UCS codespace"),
+      ("lex.bad-ucn", "\\u{110000} is outside the UCS codespace"),
+      ("lex.bad-ucn", "\\u{7FFFFFFF} is outside the UCS codespace"),
+      ("lex.bad-ucn", "invalid universal character name"),
+      ("lex.bad-ucn", "invalid universal character name")],
+   checkEq "U+10FFFF in literals"
+     ((lex Dialect.default "t.c" "\"\\U0010FFFF\" \"\\u{10FFFF}\" '\\u{0010FFFF}'").2.size) 0,
+   -- The escapes of a literal from the built-in preprocessor are read with
+   -- the rules of its expansion site (`sites`), not of the file it was
+   -- spelled in (#628): a system header's literal used in the program, and
+   -- the program's used in a system header.
+   checkEq "a literal's escapes are read by its expansion site"
+     (let text := "# 1 \"s.h\" 3\n\"\\q\" \"\\e\";\n# 3 \"t.c\"\n\"\\q\" '\\e';\n"
+      let at_ (sub : String) : Nat := (text.splitOn sub)[0]!.utf8ByteSize
+      let o1 := at_ "\"\\q\" \"\\e\";"
+      let o2 := at_ "\"\\q\" '\\e';"
+      let outs := #[o1 * 16777216 + 4, (o1 + 5) * 16777216 + 4, o2 * 16777216 + 4, (o2 + 5) * 16777216 + 4]
+      let (toks, ds) := lex c17 "t.c" text #[0, 0, 0, 0] outs (sites := #[2, 2, 3, 3])
+      (ds.map (·.id) |>.toList, (toks.filterMap (·.gnuOnly)).size,
+       toks.toList.filterMap fun t => match t.kind with
+         | .str l => some l.elems | .char l => some l.elems | _ => none))
+     (["lex.bad-escape"], 1, [#[], #[.unit 27], #[.unit 113], #[.unit 27]]),
    checkEq "the other characters may start an identifier"
      ((lex Dialect.default "t.c" "\\u02FF \\u0370 \\u1DBF \\u1E00 \\u20CF \\u2100 \\uFE1F \\uFE30 \\u0E31 \\u0660").2.size) 0,
    -- The GNU extension diagnostic of an escape (`Token.gnuOnly`), where

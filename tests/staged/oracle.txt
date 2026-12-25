@@ -159,6 +159,9 @@
 # issue-625 build (lean-cfront of this branch): the fixtures of #625 and #626
 # lean-cfront built at 81f15b37 (#629): new static-int-pointer-zero fixtures
 # lean-cfront built at 1c47f0db (#629, Codex review): new fixtures
+# re-recorded with the #628 branch binary: an escape out of range in a string literal initialising an array of unknown size is reported once, not twice
+# added with the #628 branch binary: identifier characters (C11 Annex D.1), UCNs in skipped groups, escapes by expansion site, #if constants from macros, U+10FFFF
+# re-recorded with the #628 branch binary after review: spliced-literal-adjacent gains the tokens next to a spliced literal
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -796,6 +799,8 @@ tests/elab/fail/enum-std-attr-tag-c23.c 0860ffb0eabdfc8610e332433b2266e8e84be2a6
 tests/elab/fail/enum-value-not-integer.c 9c7bac39618a03a968c17dd48741415658fa780c7b39d5cfe1841791ad591e2f
 tests/elab/fail/escape-after-splice.c f73c3526b5bec3debc104e5dd85c7fe5b0a04f2de031f5f345a76507123b4aaa
 tests/elab/fail/escape-from-macro.c bd729975359022072e4d824aa55e899798574c7b7bcb372154baf0182cf2b38a
+tests/elab/fail/escape-from-system-macro-c17.c 2cb77562205a0c1564ae9f2e39874d39fe2d900a288680f7a27b37270a774ed1
+tests/elab/fail/escape-out-of-range-array.c 4937eb54e3b27902f5eb444ef5eceb40173f2db1cd798d161697bf66980a0428
 tests/elab/fail/extension-line-alias.c c18bbc73ddd35e2789451ac73866a397f184b016198305abbc2609c2d352bb1d
 tests/elab/fail/extern-after-block-static.c 1e58c27c000347705c4a23e7c6b2606cf4946683dc9fd620751a354f026c45bc
 tests/elab/fail/extern-block-complete-later.c 2ed04cd25050cf8f001841ae21f9419c62751808f35609039339da00af78e51b
@@ -842,10 +847,14 @@ tests/elab/fail/gnu-inline-mismatch.c 9d8014cd32bc25bff23b01f781e9eda1288ceba121
 tests/elab/fail/gnu-inline-twice.c 964e3ce26b843d5cbf1374ec8e3fba4cddcb46b2acc661fe0418caa5e79f34c1
 tests/elab/fail/ident-start-combining-utf8.c d9d18725f1e06362a6040337b9b8efe7183a8e2b95b267a2211c72e58250ef1b
 tests/elab/fail/ident-start-combining.c c6c8b8acdfab37b4f5e2593f47db4b77e495687a9439fd0813ff86805ca9ec30
+tests/elab/fail/ident-start-skipped.c b43294f5944a5c1b1a96222675e9b32a4ea3c47ff33f23389de4332e88315b9e
+tests/elab/fail/ident-ucn-annex-d.c bad1b5452eeaa5cc5391550345e969abcfaa449ea0e4d79d5cbe003738cd51b7
+tests/elab/fail/ident-utf8-annex-d.c 466c32431dc1f9d9edd655bc91cc36bd98831350c704727f03cdbd61536b9dc7
 tests/elab/fail/identifier-list-c23.c 7e6371349783ffd5dce0fac7f0bccce0a43ec72cd677214847396f93cb4a01b2
 tests/elab/fail/identifier-list-declaration.c b28159f9393d725ee3bc2b11562b0246c9e7e3e2f5cd28068343ee48fdc4d33c
 tests/elab/fail/identifier-list-nested.c 0f812a956dd3723171e6e6dccf13829d287be3c0ef65a127766faa3b477bfc06
 tests/elab/fail/if-binary-constant-c17.c 6bc47c5b045dfe36fe3afefa392cab5ca893240a5296d668b7bb5c8063911e50
+tests/elab/fail/if-char-from-macro.c 1bfb3c77a49c6364dc0c9b2eb712446e1654674ff699d836c3c798dbf4c4fa0d
 tests/elab/fail/if-gnu-escape-c17.c cca5986b3aeda68710169f62214ffd5e5a1d989ed45038053e44a49dbc39b418
 tests/elab/fail/implicit-after-block-builtin.c f94cfa08b09962ca73a45e7a8c81c4b8847161311d144a5c597bd8a4ac46b92b
 tests/elab/fail/implicit-after-block-builtin.c@-std=gnu17 fd648b186abc156dff7e8134ab6d8a9db55f16545b4f606a12eda5eec99f9908
@@ -1085,8 +1094,8 @@ tests/elab/fail/stmt-return-value.c 4972b8ac37bfdfeb603c3a4971f05185ec0662034ab0
 tests/elab/fail/stmt-switch-type.c 6f4560b3de542a4eee9c29b4fe29666e702245039e3f4b74d37fda32a4d7025c
 tests/elab/fail/stmt-undefined-label.c 6f2e37386afb1ee045d50b3da9c72ff7cade97ca0676b63ff34034f04478d3b8
 tests/elab/fail/string-escape-location-braced.c facf84152b07153393238aff4940f10e20162d5111cc1b9c34ed9349f68011fe
-tests/elab/fail/string-escape-location.c 91fcae8c3f94f77e61f895c9fe494ae4bcca860f58dd489c9074acaf5353e148
-tests/elab/fail/string-escape-out-of-range-u16.c 6741068188cab8d4b901b4fc89f0e33aebd2fa6ab341b49e4b05510f82f642e9
+tests/elab/fail/string-escape-location.c 4022f2d6a41799ba06c5e74d3617d2e92ae7e39ee3b19bba17a760a11f9f914b
+tests/elab/fail/string-escape-out-of-range-u16.c 1bd4ddf6e613a2af715b80e2d7b675200039ce19001ce395ca02bfcb069f1cb7
 tests/elab/fail/struct-nested-redefinition.c 3dfe5737b0d04061d30c98426e7cd59822abe01529722ba943c10420335c3f7e
 tests/elab/fail/struct-no-named-members.c a9c138053402fd120c387883840bf4dd2f702f22b895d66ca5740bb47d4e8a1d
 tests/elab/fail/struct-std-attr-tag-pointer-c23.c cd2e2a577192b33076cb9a49a548b99a7c60dd34b4068429ff7996d1d2b47aa7
@@ -1136,7 +1145,10 @@ tests/elab/fail/typedef-inline.c 3b876cbe86c22f0d92cf35ac4388864e25277b0de8a0e64
 tests/elab/fail/typedef-redefinition.c 948fc7ed25f331d1b798b6216c65f532a13da40b2ab1d9cdddad1297af9cd822
 tests/elab/fail/typeof-bitfield.c f918e8d93fbd0f69560f0835205f0edd6b60ade837a892b85c1d36c34af56578
 tests/elab/fail/u8-char-too-long.c b37f3c4226bcd120f3faaee34a061ca02f64824d7b28c9b5082081d605c86b81
+tests/elab/fail/ucn-outside-codespace.c d9b60824fe8b0ed3cd7202763308f915214740d322367a181a531fec22207eea
 tests/elab/fail/ucn-pp-number.c dff39834e8355ff10b2866b0ca87052684597ecb7f9a0a1ef11fbd0c2041e255
+tests/elab/fail/ucn-skipped-annex-d.c faa410ca13a1c2337f78db8118d3c044de901f6e83f15de72b9705bf129c1532
+tests/elab/fail/ucn-skipped-group.c 71324ff6067d76d472f9ae94aba6ed58ee4f5901951130e16666ecd8686bd197
 tests/elab/fail/undeclared.c 262c72979f8e2001c04bfdbe08105c783c96fb39308b9ba7a6559888ab62ddf9
 tests/elab/fail/union-nested-redefinition.c 852ca334a4fcb6c39fe599e6418e32665fc3d8d3d2e547b3a2dbf0fc73ad16ab
 tests/elab/fail/unsupported-vla-unspecified-size-use.c ee22207a532ff05b4ae5cd01963b620feaf5cb68d358ad8f0e68f31f0c0866e8
@@ -1452,6 +1464,9 @@ tests/elab/ok/enum-packed.c@-std=c17,--target=x86_64-linux-ldbl64 1d0c98350dfb16
 tests/elab/ok/enum-range-extension.c c5192cbe30fc8860ba580b9efb11b9902abe7d3176c78a357c2609719e176ef4
 tests/elab/ok/enum-range-extension.c@-std=c17,--erase-enums 79fc0e760deba091974dc20a4f3a08a5ea7b4482916bc6b1653dbc2e0e206619
 tests/elab/ok/enum-range-extension.c@-std=c17,--target=x86_64-linux-ldbl64 b9fa4637891d12551f7ffe3d9cbde0ecbfec765444065147bbd6cfdacc79bc8a
+tests/elab/ok/escape-to-system-header.c e7401c0b3e63336e65506a446786e2430199cc4a118c30fea3b1ec02c0c21b2d
+tests/elab/ok/escape-to-system-header.c@-std=c17,--erase-enums e7401c0b3e63336e65506a446786e2430199cc4a118c30fea3b1ec02c0c21b2d
+tests/elab/ok/escape-to-system-header.c@-std=c17,--target=x86_64-linux-ldbl64 eb7e81d6dec85950226ff3f4defa777475016d2627138a8e4219b27cf8284380
 tests/elab/ok/extension-empty-init-c99.c 8e5234e4ad7616ea1b998075fcdcf7fed0b8a37bc59a248a30589bfdf649e00d
 tests/elab/ok/extension-empty-init-c99.c@-std=c99,--erase-enums 8e5234e4ad7616ea1b998075fcdcf7fed0b8a37bc59a248a30589bfdf649e00d
 tests/elab/ok/extension-empty-init-c99.c@-std=c99,--target=x86_64-linux-ldbl64 3ade56f3f57815c5f923b3502fbc1c2c8fae5f14772ca72ab18ef83251a9c5c0
@@ -1578,6 +1593,9 @@ tests/elab/ok/sizeof-erased-vm.c 6170be3b6736a9974f55ad09960cd84eb12586c32b74970
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--erase-enums 6170be3b6736a9974f55ad09960cd84eb12586c32b74970d4a26778f57eb6528
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--reject=vla 3e41eb6783e5061cdc940a05fc8e78bb717cfbc1ea021574308f94451531edf9
 tests/elab/ok/sizeof-erased-vm.c@-std=gnu17,--target=x86_64-linux-ldbl64 43345f551cf5a40d56c6853ff842c6f101cfe46bb21d2b96c437ba932b522c8f
+tests/elab/ok/spliced-literal-adjacent.c 27837f76c6f9db56dbd91b51a42994d4dd16c1bbfeb1f03f26c8e29adac91511
+tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--erase-enums 27837f76c6f9db56dbd91b51a42994d4dd16c1bbfeb1f03f26c8e29adac91511
+tests/elab/ok/spliced-literal-adjacent.c@-std=gnu17,--target=x86_64-linux-ldbl64 669ba39d566845e3d1663e4d0a028051dab7f58027860309f8fe4b7b70e577d1
 tests/elab/ok/static-int-pointer-conditions.c b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums b152fc2ae93e720ecc46adc2f2054e02ab0dfbb336eb3d80ecbdc683974c9480
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--target=x86_64-linux-ldbl64 f45846149767751480fe0b90068d6929a3d28bfd375f3564a8e563dd40a79cf6
@@ -1642,6 +1660,9 @@ tests/elab/ok/typedef-aligned.c@-std=gnu17,--target=x86_64-linux-ldbl64 533d7dc4
 tests/elab/ok/types.c 85a64dabd48a4195d3db1232d1c826d8bc204877b55f0e2e9c69c9dfb2b621a9
 tests/elab/ok/types.c@-std=gnu17,--erase-enums 85a64dabd48a4195d3db1232d1c826d8bc204877b55f0e2e9c69c9dfb2b621a9
 tests/elab/ok/types.c@-std=gnu17,--target=x86_64-linux-ldbl64 6109904ddc72ced923821ab68fc20c5238b0e52fc6da6ffc093284448968d846
+tests/elab/ok/ucn-codespace-end.c 9a4d3d5361789e160197cea282c541cb1991a18200c82ab228c4bd72ff9f6987
+tests/elab/ok/ucn-codespace-end.c@-std=gnu17,--erase-enums 9a4d3d5361789e160197cea282c541cb1991a18200c82ab228c4bd72ff9f6987
+tests/elab/ok/ucn-codespace-end.c@-std=gnu17,--target=x86_64-linux-ldbl64 bd76e3c862341c0aec962dc03634799acf3a2eb806e9cc058d83dd691245d964
 tests/elab/ok/va-start-null-pointer.c 6b688b2ad956f0a23b5ba32fbfdf938d7a4aa70615e5571e99a06e368286180f
 tests/elab/ok/va-start-null-pointer.c@-std=gnu17,--erase-enums 6b688b2ad956f0a23b5ba32fbfdf938d7a4aa70615e5571e99a06e368286180f
 tests/elab/ok/va-start-null-pointer.c@-std=gnu17,--target=x86_64-linux-ldbl64 57e2560174f516bcf13a5f695a35eb8d1f424ed46d5fc47079fa96f12ec0d113
@@ -1894,9 +1915,9 @@ tests/elab/warn/qualified-function-pointer-volatile.c@-std=gnu17,--erase-enums 0
 tests/elab/warn/stmt-expr-lvalue-pointer-to-int.c 98cd930a7d897b59e786f0ee926b3af329e4203df4432f4ea56c17bf66959986
 tests/elab/warn/stmt-expr-lvalue-pointer-to-int.c@-std=gnu17 28d1a02dc792265e6f5720921b3433f6561206219520742621fe9d6de03ed181
 tests/elab/warn/stmt-expr-lvalue-pointer-to-int.c@-std=gnu17,-fpermissive,--erase-enums 98cd930a7d897b59e786f0ee926b3af329e4203df4432f4ea56c17bf66959986
-tests/elab/warn/string-escape-out-of-range-permissive.c c7c5b1702a6991dca882b0df4cd2dd1e387b04afaff7c466ed4e4a9957096958
-tests/elab/warn/string-escape-out-of-range-permissive.c@-std=gnu17 526c70d34e5a61732dee1a81234ff1dde7192bf9c231a7d4958b7c21d3ab21d9
-tests/elab/warn/string-escape-out-of-range-permissive.c@-std=gnu17,-fpermissive,--erase-enums c7c5b1702a6991dca882b0df4cd2dd1e387b04afaff7c466ed4e4a9957096958
+tests/elab/warn/string-escape-out-of-range-permissive.c 360698e8f7c0b140c0a1c4a7c6a608223e313bff134c5aa6f7d2a23bc6cc61e6
+tests/elab/warn/string-escape-out-of-range-permissive.c@-std=gnu17 a6689609d4a61dc533965de2367f00eff30d724a652a4f127138225cabe71fd0
+tests/elab/warn/string-escape-out-of-range-permissive.c@-std=gnu17,-fpermissive,--erase-enums 360698e8f7c0b140c0a1c4a7c6a608223e313bff134c5aa6f7d2a23bc6cc61e6
 tests/elab/warn/tentative-array.c 3eb4add4b26d4893c2c41d9d46f6384fefb7871662fb0e3ac7cf740872346d0f
 tests/elab/warn/tentative-array.c@-std=gnu17,--erase-enums 3eb4add4b26d4893c2c41d9d46f6384fefb7871662fb0e3ac7cf740872346d0f
 tests/elab/warn/warning-after-system-macro.c 5f82b57314030940990322e785dc1130c9d162cf140842f66331de109ed03c27 host

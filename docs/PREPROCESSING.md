@@ -1261,9 +1261,14 @@ apply across them), and then the main file.
   (and is continued by a splice). An unterminated `/*` comment is an error
   (`cpp.unterminated-comment`).
 - **Tokens** follow C11 6.4, longest match first, with digraphs.
-  Identifiers may contain `$`, any UTF-8 character from 0x80 and universal
-  character names (a byte that is not UTF-8 is an error where it reaches
-  the output, *Source bytes*); `\u00E9`, `\U000000E9` and `é` are the same identifier
+  Identifiers may contain `$`, the UTF-8 characters from 0x80 of C11
+  Annex D.1 and universal character names (a byte that is not UTF-8 is an
+  error where it reaches the output, *Source bytes*). Annex D.1's ranges are
+  read as GCC 14 reads them in every dialect, found black-box over every
+  code point: they also take U+FD3E and U+FD3F (`Syntax.identRanges`). A
+  UTF-8 character outside them is no identifier character: it is a token of
+  its own (`a b`, with U+00A0 in UTF-8, is three), which the parser
+  rejects as a stray character, as GCC 14 does (#628). `\u00E9`, `\U000000E9` and `é` are the same identifier
   (for macro names, parameters, `defined` and `#ifdef`), and the spelling
   is kept for `#` and the output. In the GNU dialects, as in GCC 14, so is
   the delimited `\u{E9}` (also in a pp-number, `1\u{e9}`; an empty or
@@ -1272,7 +1277,8 @@ apply across them), and then the main file.
   identifier and refused (`unsupported.named-escape`); in the ISO dialects
   GCC 14 reads `\u{` and `\N{` there as a `\` and an identifier, and so
   does the preprocessor. A universal character name that is not valid in
-  an identifier (`\u0041`, `\u{41}`) is an error (`lex.bad-ucn`), as in
+  an identifier (`\u0041`, `\u{41}`, and one outside Annex D.1, `\u00a0`,
+  6.4.2.1p3, #628; `\u0024` is `$`) is an error (`lex.bad-ucn`), as in
   GCC 14, before it can name a macro, and so is one in a pp-number
   (`1\u0041`, 6.4.3p2; #626). A combining mark first in an identifier
   (C11 Annex D.2: U+0300 to U+036F, U+1DC0 to U+1DFF, U+20D0 to U+20FF and
@@ -1281,9 +1287,14 @@ apply across them), and then the main file.
   (#626; 6.4.2.1p3 makes it undefined behaviour). These are errors
   wherever the identifier or pp-number is lexed: a line that is not
   skipped (also an unused macro definition), a directive in a skipped
-  group, `_Pragma`'s operand and a `-D` option (#600). (GCC 14 also
-  reports them in the other lines of a skipped group, which the
-  preprocessor does not lex.) pp-numbers follow 6.4.8, with C23 digit separators
+  group, `_Pragma`'s operand and a `-D` option (#600). The other lines of
+  a skipped group are lexed for the first two (universal character names
+  are formed in translation phase 3, before conditional inclusion), as
+  GCC 14 reports them there, when they have a `\u`, a `\U` or a byte from
+  0x80 outside comments and literals (#628; in C23 dialects a digit
+  separator in a pp-number starts no character constant there, so
+  `1'000\u0041` is rejected); a named universal character
+  there is not refused, as GCC 14 accepts one with a valid name. pp-numbers follow 6.4.8, with C23 digit separators
   (`1'000`) in C23 dialects (in `#if`, a separator must be between digits,
   as for the frontend's lexer). `::` is one punctuator in C23 dialects. The
   encoding prefixes are `L`, `u`, `U` and `u8` (on character constants only
@@ -1362,8 +1373,13 @@ looked at beyond its directive name.
   `cpp.if-escape` in every mode, where the elaborator's
   `const.escape-out-of-range` is an error without `-fpermissive`; with
   `--cpp=external`, a GCC host warns alike, `cpp.warning`, while a Clang
-  host rejects the escape, `cpp.error`), integer
-  constants with their suffixes (one too large for `intmax_t` is unsigned,
+  host rejects the escape, `cpp.error`; a diagnostic about a character
+  constant's value, its escapes or its length, is at the constant, or for
+  one from a macro where the outermost invocation ends, with the macros'
+  notes: at the macro name of an object-like macro, at the last closing
+  `)` that the invocation reaches for a function-like one (`ID('ab')`, and
+  `F('ab')` with `#define F ID`), as GCC 14 reports it, #628),
+  integer constants with their suffixes (one too large for `intmax_t` is unsigned,
   with `cpp.if-unsigned`, or an error if it does not fit `uintmax_t`),
   short-circuit evaluation (division by zero is an error only in an
   evaluated operand), and the overflow warning `cpp.if-overflow`. Shifts by
@@ -1511,10 +1527,12 @@ presumed file and line, with its system-header flag:
   names the line the text is already on;
 - a token from a macro replacement, including the tokens of its
   arguments, is written on the line of the outermost macro name; a source
-  token after a multi-line invocation starts a new line; a source token
-  that follows another source token with no white space between stays on
-  its line (as after a spliced string literal), and the provenance gives
-  its own line (`InternalCpp.Provenance.lines`, #625);
+  token after a multi-line invocation starts a new line, and so does one
+  that follows another source token with no white space between, on an
+  earlier line (as after a spliced string literal), which GCC writes on
+  that one's line: so the text alone gives it its line, also to
+  `Syntax.parseTextFull` without the provenance (#628, #625;
+  `tests/cpp/agree.sh` allows that difference);
 - a token is in a system header when it is spelled in one: a macro defined
   in a system header and used in user code gives system tokens (so a
   marker with or without flag 3 can come in the middle of a line); its

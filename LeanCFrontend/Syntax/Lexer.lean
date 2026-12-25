@@ -132,7 +132,9 @@ def errorConstant : TokKind := .int { value := 0, base := .decimal, unsigned := 
 
 private def isDigit (b : UInt8) : Bool := b ≥ 48 && b ≤ 57
 private def isAlpha (b : UInt8) : Bool := (b ≥ 65 && b ≤ 90) || (b ≥ 97 && b ≤ 122)
-private def isIdStart (b : UInt8) : Bool := isAlpha b || b == 95 || b == 36 || b ≥ 0x80
+/-- An identifier character below 0x80 that may start one. (A character
+from 0x80 is one if `utf8IdentLen` says so.) -/
+private def isIdStart (b : UInt8) : Bool := isAlpha b || b == 95 || b == 36
 private def isIdCont (b : UInt8) : Bool := isIdStart b || isDigit b
 private def isHexDigit (b : UInt8) : Bool :=
   isDigit b || (b ≥ 65 && b ≤ 70) || (b ≥ 97 && b ≤ 102)
@@ -185,6 +187,61 @@ def encodeUtf8 (cp : Nat) : List UInt8 :=
 def validUcn (cp : Nat) : Bool :=
   (cp ≥ 0xA0 || cp == 0x24 || cp == 0x40 || cp == 0x60) &&
     !(cp ≥ 0xD800 && cp ≤ 0xDFFF) && cp ≤ 0x10FFFF
+
+/-- The ranges of the characters from U+00A0 that may be part of an
+identifier, as GCC 14 reads them in every dialect (found black-box over
+every code point, as a universal character name and in UTF-8): C11 Annex
+D.1's, but for U+FD3E and U+FD3F, which GCC 14 also accepts (6.4.2.1p3
+makes the others undefined behaviour). In order, each `(first, last)`. -/
+def identRanges : Array (Nat × Nat) := #[
+  (0xA8, 0xA8), (0xAA, 0xAA), (0xAD, 0xAD), (0xAF, 0xAF), (0xB2, 0xB5), (0xB7, 0xBA),
+  (0xBC, 0xBE), (0xC0, 0xD6), (0xD8, 0xF6), (0xF8, 0x167F), (0x1681, 0x180D),
+  (0x180F, 0x1FFF), (0x200B, 0x200D), (0x202A, 0x202E), (0x203F, 0x2040), (0x2054, 0x2054),
+  (0x2060, 0x218F), (0x2460, 0x24FF), (0x2776, 0x2793), (0x2C00, 0x2DFF), (0x2E80, 0x2FFF),
+  (0x3004, 0x3007), (0x3021, 0x302F), (0x3031, 0xD7FF), (0xF900, 0xFDCF), (0xFDF0, 0xFE44),
+  (0xFE47, 0xFFFD), (0x10000, 0x1FFFD), (0x20000, 0x2FFFD), (0x30000, 0x3FFFD),
+  (0x40000, 0x4FFFD), (0x50000, 0x5FFFD), (0x60000, 0x6FFFD), (0x70000, 0x7FFFD),
+  (0x80000, 0x8FFFD), (0x90000, 0x9FFFD), (0xA0000, 0xAFFFD), (0xB0000, 0xBFFFD),
+  (0xC0000, 0xCFFFD), (0xD0000, 0xDFFFD), (0xE0000, 0xEFFFD)]
+
+/-- Whether a character from U+00A0 may be part of an identifier
+(`identRanges`): one that may not is no identifier character in UTF-8 (a
+stray character, as in GCC 14) and an error as a universal character name
+(`identUcnProblem?`). -/
+def identChar (cp : Nat) : Bool := Id.run do
+  -- The last range whose first character is at most `cp`, by bisection.
+  let mut lo := 0
+  let mut hi := identRanges.size
+  while lo + 1 < hi do
+    let mid := (lo + hi) / 2
+    if identRanges[mid]!.1 ≤ cp then lo := mid else hi := mid
+  let (a, b) := identRanges[lo]!
+  return a ≤ cp && cp ≤ b
+
+/-- The error about the universal character name `spell`, of value `cp`,
+in an identifier or pp-number, if any, as GCC 14 reports it
+(`lex.bad-ucn`): one that is not valid (6.4.3p2, `validUcn`), or one that
+is valid but names a character outside `identRanges` (C11 6.4.2.1p3,
+Annex D.1); `$` (`\u0024`) is an identifier character, as in GCC. `what`
+ends the message of the first kind. -/
+def identUcnProblem? (cp : Nat) (spell : String) (what := " in an identifier") : Option String :=
+  if !validUcn cp then some s!"{spell} is not a valid universal character{what}"
+  else if cp != 0x24 && !identChar cp then
+    some s!"universal character {spell} is not valid in an identifier"
+  else none
+
+/-- The length of the character at `i` in `bs` from 0x80 that continues an
+identifier: a UTF-8 character that may be one (`identChar`), or a byte that
+is not UTF-8 (read as part of the identifier, and refused elsewhere); 0 for
+a UTF-8 character that may not, such as U+00A0, which is a stray character,
+as in GCC 14. -/
+def utf8IdentLen (bs : ByteArray) (i : Nat) : Nat :=
+  if h : i < bs.size then
+    if bs[i] < 0x80 then 0 else
+    match decodeUtf8 bs i with
+    | some (cp, len) => if identChar cp then len else 0
+    | none => 1
+  else 0
 
 /-- A character of the name in a named universal character name
 (`\N{LATIN SMALL LETTER E WITH ACUTE}`): GCC 14 also reads lower case
@@ -484,6 +541,9 @@ structure LexState where
   in a string literal, at the literal for now: `lex` moves them to the
   token after it (`atNextToken`). -/
   strDiags : Array Nat := #[]
+  /-- The first output entry (`lex`'s `outs`) that may be at or after the
+  next literal (`lex`'s `escSys`). -/
+  siteK : Nat := 0
 
 /-- Whether a pragma is one whose position GCC's parser checks, so that it
 may only appear between declarations, statements or members, or before a
@@ -520,7 +580,13 @@ has no provenance; see `Frontend.lexPreprocessed`. (A pp-number that is no
 constant, `08`, `1é` or `1\u00e9`, is one token, `errorConstant`.) With
 `sysHeader`, the text starts in a system header, as after a line marker
 with flag 3 (the preprocessor's `#if` reads a character constant of one so,
-#626).
+#626). With `sites` (`InternalCpp.Provenance.sites`, for the same output
+entries as `outs`), the escapes of a literal that is an output token are
+read with the rules of its expansion site, the file of the outermost macro
+name for one produced by macro replacement, rather than of the file it was
+spelled in (the line markers' flag), as GCC 14 reads them: a literal from
+a system header's macro used in the program is the program's, and one
+from the program's macro used in a system header is the header's (#628).
 
 Each token's `SrcPos.offset` is its offset in its presumed file's text
 (#402): the lines of `src` that the line markers assign to that file, one
@@ -533,11 +599,25 @@ subtracted from a byte's place in `src` to give its offset in its file, and
 changes only at the end of a blank line or of a line marker, after the
 tokens and diagnostics before it, so each gets its offset as it is made. -/
 def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[])
-    (sysHeader : Bool := false) : Array Token × Array LexDiag := Id.run do
+    (sysHeader : Bool := false) (sites : Array Nat := #[]) : Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
   let n := bs.size
   let kws := keywordTable d
   let get (i : Nat) : UInt8 := if i < n then bs[i]! else 0
+  -- Whether the escapes of the literal at `start` in the text are read
+  -- with a system header's rules: by its expansion site, if it is an
+  -- output token with one (`sites`), else by the line markers. Literals
+  -- are met in text order, as the output entries are, so `LexState.siteK`
+  -- only moves forward.
+  let escSys (st : LexState) (start : Nat) : LexState × Bool := Id.run do
+    if sites.isEmpty then return (st, st.sysHeader)
+    let mut k := st.siteK
+    while k < outs.size && outs[k]! / 16777216 < start do k := k + 1
+    let st := { st with siteK := k }
+    if k < outs.size && outs[k]! / 16777216 == start then
+      let s := sites[k]?.getD 0
+      if s ≥ 2 then return (st, s % 2 == 1)
+    return (st, st.sysHeader)
   let mut st : LexState :=
     { file, line := 1, lineStart := 0, sysHeader, tokens := #[], diags := #[] }
   let mut i := 0
@@ -706,13 +786,17 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
         (if get (k + 2) == 123 && (get (k + 1) == 117 || get (k + 1) == 78) then
           d.gnu && delimitedUcnLen bs k > 0
         else get (k + 1) == 117 || get (k + 1) == 85)
-    if isIdStart b || ucnAt i then
+    -- A character from 0x80 continues an identifier if it may be part of
+    -- one (C11 Annex D.1, `utf8IdentLen`); another is a stray character,
+    -- as in GCC 14 (#628).
+    let utf8At (k : Nat) : Bool := get k ≥ 0x80 && utf8IdentLen bs k > 0
+    if isIdStart b || utf8At i || ucnAt i then
       -- A combining mark first (`\u0301`), as GCC 14 (#626).
       if b == 92 || b ≥ 0x80 then
         if let some msg := badIdentStart? bs i d.gnu then st := err st "lex.bad-ident-start" msg
       let mut j := i
       let mut name : ByteArray := .empty
-      while j < n && (isIdCont (get j) || ucnAt j) do
+      while j < n && (isIdCont (get j) || utf8At j || ucnAt j) do
         let c := get j
         if c == 92 && get (j + 2) == 123 && (get (j + 1) == 117 || get (j + 1) == 78) then
           -- A delimited or named universal character name (GNU): a valid
@@ -723,6 +807,9 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           match ucnValue? bs j len with
           | some v =>
             if validUcn v then
+              -- One outside C11 Annex D.1 is an error, as in GCC 14 (#628).
+              if let some msg := identUcnProblem? v (spellAt bs j (j + len)) then
+                st := err st "lex.bad-ucn" msg
               for x in encodeUtf8 v do name := name.push x
             else
               st := err st "lex.bad-ucn" "invalid universal character name in identifier"
@@ -754,6 +841,9 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
               j := j + 1
               t := t + 1
           else
+            -- One outside C11 Annex D.1 is an error, as in GCC 14 (#628).
+            if let some msg := identUcnProblem? v (spellAt bs j (j + 2 + len)) then
+              st := err st "lex.bad-ucn" msg
             for x in encodeUtf8 v do name := name.push x
             j := j + 2 + len
         else if c ≥ 0x80 then
@@ -786,7 +876,8 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       | some pfx =>
         i := j
         -- Fall through to the literal code below, with the prefix.
-        let (st', i') := lexQuoted d bs i pfx pos here st
+        let (st', sys) := escSys st here
+        let (st', i') := lexQuoted d bs i pfx pos here sys st'
         st := st'
         i := i'
       | none =>
@@ -805,7 +896,8 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       continue
     -- Character constants and string literals without a prefix.
     if b == 34 || b == 39 then
-      let (st', i') := lexQuoted d bs i .none pos here st
+      let (st', sys) := escSys st here
+      let (st', i') := lexQuoted d bs i .none pos here sys st'
       st := st'
       i := i'
       continue
@@ -814,10 +906,10 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       let mut j := i + 1
       let mut text : ByteArray := ByteArray.empty.push b
       let mut hasSep := false
-      while j < n && (isIdCont (get j) || get j == 46 ||
+      while j < n && (isIdCont (get j) || utf8At j || get j == 46 ||
           ((get j == 43 || get j == 45) &&
             (let p := get (j - 1); p == 101 || p == 69 || p == 112 || p == 80)) ||
-          (get j == 39 && isIdCont (get (j + 1))) ||
+          (get j == 39 && (isIdCont (get (j + 1)) || utf8At (j + 1))) ||
           (get j == 92 && ucnLen bs j d.gnu > 0)) do
         if get j == 39 then
           -- A digit separator (C23 6.4.4.1), validated below.
@@ -828,10 +920,17 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
           -- 6.4.8), as in GCC (`1\u00e9` is one, with an invalid suffix),
           -- kept as written; in the GNU dialects, so do GCC 14's delimited
           -- and named ones (`1\u{e9}`). One that is not valid in an
-          -- identifier is also reported, as GCC reports it.
+          -- identifier (also one outside C11 Annex D.1, #628) is also
+          -- reported, as GCC reports it.
           let len := ucnLen bs j d.gnu
-          if !((ucnValue? bs j len).all validUcn) then
-            st := err st "lex.bad-ucn" "invalid universal character name in identifier"
+          if let some msg := (ucnValue? bs j len).bind (identUcnProblem? · (spellAt bs j (j + len))) then
+            st := err st "lex.bad-ucn" msg
+          for t in [0:len] do text := text.push (get (j + t))
+          j := j + len
+        else if get j ≥ 0x80 then
+          -- A UTF-8 character that may be part of an identifier (C11
+          -- Annex D.1), whole (#628).
+          let len := max 1 (utf8IdentLen bs j)
           for t in [0:len] do text := text.push (get (j + t))
           j := j + len
         else
@@ -937,9 +1036,14 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
       st := push st (.punct p) (i + 1)
       i := i + 1
     | none =>
-      let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'" else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
+      -- A UTF-8 character that may not be part of an identifier (C11 Annex
+      -- D.1: U+00A0) is one stray character, as in GCC 14 (#628).
+      let (cp, len) := if b ≥ 0x80 then (decodeUtf8 bs i).getD (0, 1) else (0, 1)
+      let shown := if b ≥ 32 && b < 127 then s!"'{Char.ofNat b.toNat}'"
+        else if len > 1 then s!"'{Char.ofNat cp}' (U+{(String.ofList (Nat.toDigits 16 cp)).toUpper})"
+        else s!"byte 0x{String.ofList (Nat.toDigits 16 b.toNat)}"
       st := err st "lex.stray-character" s!"stray {shown} in program"
-      i := i + 1
+      i := i + len
   -- A last line of white space alone, without a newline, is blank too.
   let base := if !st.content && st.lineStart < i then st.base + (i - st.lineStart) else st.base
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - base }
@@ -1054,12 +1158,22 @@ where
   errAtPos (pos : SrcPos) (start : Nat) (str : Bool) (st : LexState) (id msg : String) : LexState :=
     let st := if str then { st with strDiags := st.strDiags.push st.diags.size } else st
     { st with diags := st.diags.push { pos, id, message := msg, start } }
+  /-- The message about the universal character name `spell` of value `v`
+  in a literal that is not valid (`validUcn`). One from U+110000 to
+  U+7FFFFFFF is outside the UCS codespace: GCC 14 accepts it with a warning
+  in the GNU dialects (in the ISO dialects its -pedantic-errors rejects it),
+  which the frontend does not, as that warning is not among PLAN.md's
+  (docs/DIALECTS.md, *Escape sequences*, #628). -/
+  badUcnMessage (v : Nat) (spell : String) : String :=
+    if 0x110000 ≤ v && v ≤ 0x7FFFFFFF then s!"{spell} is outside the UCS codespace"
+    else "invalid universal character name"
   /-- The bytes from `a` to `b` in `bs`, as written (for a diagnostic). -/
   spellAt (bs : ByteArray) (a b : Nat) : String := String.fromUTF8? (bs.extract a b) |>.getD "\\"
   /-- Lex a character constant or string literal whose opening quote is at
-  `i`. -/
+  `i`; with `sys`, its escapes are read with a system header's rules (`lex`'s
+  `escSys`). -/
   lexQuoted (d : Dialect) (bs : ByteArray) (i : Nat) (pfx : EncPrefix) (pos : SrcPos) (start : Nat)
-      (st : LexState) : LexState × Nat := Id.run do
+      (sys : Bool) (st : LexState) : LexState × Nat := Id.run do
     let n := bs.size
     let get (k : Nat) : UInt8 := if k < n then bs[k]! else 0
     let q := get i
@@ -1133,9 +1247,9 @@ where
             let ucn := e == 117
             while k < n && digit (get k) do
               v := v * (if e == 111 then 8 else 16) + hexVal (get k)
-              -- (A universal character name above U+10FFFF is invalid
+              -- (A universal character name above U+7FFFFFFF is invalid
               -- whatever its digits: the work stays linear in them.)
-              if ucn then v := min v 0x110000
+              if ucn then v := min v 0x80000000
               k := k + 1
             let what := if ucn then "lex.bad-ucn" else "lex.bad-escape"
             if get k != 125 || k ≥ n then
@@ -1148,7 +1262,7 @@ where
               bad := true
               j := k + 1
             else if ucn && !validUcn v then
-              st := errAtPos pos start (!isChar) st "lex.bad-ucn" "invalid universal character name"
+              st := errAtPos pos start (!isChar) st "lex.bad-ucn" (badUcnMessage v (spellAt bs j (k + 1)))
               bad := true
               j := k + 1
             else
@@ -1200,13 +1314,14 @@ where
               let h := get (j + 2 + t)
               if isHexDigit h then v := v * 16 + hexVal h else good := false
             if !good || !validUcn v then
-              st := errAtPos pos start (!isChar) st "lex.bad-ucn" "invalid universal character name"
+              st := errAtPos pos start (!isChar) st "lex.bad-ucn"
+                (if good then badUcnMessage v (spellAt bs j (j + 2 + len)) else "invalid universal character name")
               bad := true
               j := j + 2
             else
               elems := elems.push (if v < 0x80 then .unit v else .codePoint v)
               j := j + 2 + len
-          else if st.sysHeader && j + 1 < n && e != 10 && e < 0x80 then
+          else if sys && j + 1 < n && e != 10 && e < 0x80 then
             -- An unknown escape in a system header: GCC 14 gives no
             -- diagnostic there (elsewhere it warns, in every dialect) and
             -- takes the character itself. (Not a malformed `\o` or `\N`,
@@ -1219,7 +1334,7 @@ where
             -- in GCC 14, it is that character (`"\é"` is `"é"`, #626); with
             -- another prefix GCC 14 rejects it there too.
             let (cp, len) := if e ≥ 0x80 then (decodeUtf8 bs (j + 1)).getD (0, 1) else (0, 1)
-            if st.sysHeader && len > 1 && (pfx == .none || pfx == .utf8) then
+            if sys && len > 1 && (pfx == .none || pfx == .utf8) then
               elems := elems.push (.codePoint cp)
             else
               let shown := if e ≥ 32 && e < 127 then s!"\\{Char.ofNat e.toNat}"
@@ -1253,7 +1368,10 @@ where
       if !bad then st := err st "lex.empty-char" "empty character constant"
       elems := elems.push (.unit 0)
     let kind : TokKind := if isChar then .char { pfx, elems } else .str { pfx, elems }
-    let gnuOnly := gnuEscape.map fun e =>
+    -- None with a system header's rules (`sys`), which the parser does not
+    -- check again for a literal, whose line markers' flag need not be its
+    -- context (`Parser.gnuStep`).
+    let gnuOnly := if sys then none else gnuEscape.map fun e =>
         ("lex.bad-escape", s!"the escape sequence '{e}' requires a GNU dialect or '__extension__'")
     st := { st with tokens := st.tokens.push { kind, pos, start, stop := j, sysHeader := st.sysHeader, sysFile := st.sysFile, gnuOnly } }
     return (st, j)

@@ -551,8 +551,10 @@ def entryPoints : List TestCase :=
      (run fromMacro false, full fromMacro) ([("lex.bad-escape", 2, 31, [])], [("lex.bad-escape", 2, 31, [])]),
    checkEq "a spliced literal, with the provenance: GCC 14's 2:8"
      (run spliced true) [("lex.bad-escape", 2, 8, [])],
-   checkEq "a spliced literal, without the provenance: in the text"
-     (run spliced false, full spliced) ([("lex.bad-escape", 1, 46, [])], [("lex.bad-escape", 1, 46, [])]),
+   -- The token after it is written on its own line, so that the text
+   -- gives it (#628).
+   checkEq "a spliced literal, without the provenance: GCC 14's 2:8 too"
+     (run spliced false, full spliced) ([("lex.bad-escape", 2, 8, [])], [("lex.bad-escape", 2, 8, [])]),
    checkEq "before a token from a macro, with the provenance: its notes"
      (run beforeMacro true) [("lex.bad-escape", 2, 22, ["in expansion of macro 'SEMI'"])],
    -- Source text that needs no preprocessing (no line splice, macro or

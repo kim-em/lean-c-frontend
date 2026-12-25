@@ -183,7 +183,7 @@ def lexPreprocessed (d : Dialect) (name text : String) (prov? : Option InternalC
   let some prov := prov? |
     let (toks, lexDiags) := Syntax.lex d name text
     return (toks, lexDiags, none)
-  let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs
+  let (toks, lexDiags) := Syntax.lex d name text prov.cols prov.outs (sites := prov.sites)
   -- A diagnostic inside an output token (`LexDiag.pp`, not at its start)
   -- is at the token's column, which is exact (that of the outermost macro
   -- name for a token produced by macro replacement), where a place inside

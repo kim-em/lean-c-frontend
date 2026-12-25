@@ -1,0 +1,9 @@
+object v: const char *, internal linkage, definition, align 8
+  data: addr .str.v.0+0
+object w: const char *, internal linkage, definition, align 8
+  data: addr .str.w.0+0
+object c: int, internal linkage, definition, align 4
+  data: int4 27
+string .str.v.0: 2 units of char
+string .str.w.0: 2 units of char
+function main: int (void), external linkage, external definition

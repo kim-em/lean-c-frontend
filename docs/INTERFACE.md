@@ -1952,7 +1952,12 @@ provenance (`LeanCFrontend.Frontend`), each token has its exact place, as
 in the frontend's own run: that of its spelling in the file, across line
 splices and trigraphs, or that of the outermost macro name for a token
 produced by macro replacement; and a diagnostic there has the expansion
-notes and chain (#625).
+notes and chain (#625). With a provenance, too, the escapes of a literal
+from a macro are read with the rules of the place where the macro is used,
+as GCC 14 reads them (a system header's or the program's, #628;
+docs/DIALECTS.md, *Escape sequences*). The built-in preprocessor writes each
+token on its own presumed line (a token right after a spliced literal
+too, #628), so both give each token its line.
 
 For example:
 

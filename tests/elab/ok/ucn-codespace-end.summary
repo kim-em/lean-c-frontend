@@ -1,0 +1,11 @@
+object s: const char [5], internal linkage, definition, align 1, read-only
+  data: int1 244 int1 143 int1 191 int1 191 zeros 1
+object a¨: int, external linkage, definition, align 4
+  data: int4 1
+object aÿ: int, external linkage, definition, align 4
+  data: int4 2
+object a󯿽: int, external linkage, definition, align 4
+  data: int4 3
+object a$: int, external linkage, definition, align 4
+  data: int4 4
+function main: int (void), external linkage, external definition

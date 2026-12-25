@@ -63,6 +63,23 @@ In a system header, an unknown escape is its character, without a
 diagnostic, as in GCC 14 (#591); so is `\` followed by a character from
 0x80 (`"\é"` is `"é"`) in a literal without a prefix or with `u8` (#626).
 With another prefix GCC 14 rejects it there too, and so does the frontend.
+A literal from a macro is read, as GCC 14 reads it, with the rules of the
+place where the macro is used (the outermost macro name), not of the file
+the macro is defined in (#628): a system header's `"\e"` used in `-std=c17`
+code is an error, and the program's `"\q"` used in a system header is `q`.
+This needs the built-in preprocessor's provenance (the frontend's own run,
+`Syntax.parseTextFullWithProvenance`); without it, from the text alone
+(`--cpp=external`, `Syntax.parseTextFull`), a literal is read with the rules
+of the file the line markers give it, which for a macro's token is the file
+of its definition.
+
+A universal character name above U+10FFFF (up to U+7FFFFFFF) in a literal,
+`"\U00110000"` or `"\u{110000}"`, is outside the UCS codespace: GCC 14
+accepts it in the GNU dialects with a warning, enabled by default and not
+among the frontend's (PLAN.md, *Diagnostics*), encoding the value beyond
+Unicode, and rejects it with `-pedantic-errors`. The frontend rejects it in
+every dialect (`lex.bad-ucn`, "outside the UCS codespace", #628); U+10FFFF
+is accepted.
 
 ## Pointers to character types of different signedness
 

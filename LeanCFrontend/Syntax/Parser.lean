@@ -301,7 +301,10 @@ only for a token with a GNU spelling. -/
 @[noinline] def gnuStep (s : PState) (pos : Nat) : PState := Id.run do
   let some t := s.toks[pos]? | return s
   let some (id, msg) := t.gnuOnly | return s
-  if s.ext || t.sysHeader then return s
+  -- A literal's GNU escape is tagged only where the lexer read it with the
+  -- program's rules, by its expansion site, which its line markers' flag
+  -- need not give (a system header's macro used in the program, #628).
+  if s.ext || (t.sysHeader && !(t.kind matches .str _ || t.kind matches .char _)) then return s
   let mut s := s
   let p ← if t.kind matches .str _ then do
       if s.cold.strRunEnd ≤ pos then

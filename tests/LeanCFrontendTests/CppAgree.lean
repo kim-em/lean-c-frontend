@@ -185,12 +185,7 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
     for k in [0:api.size] do
       let a := api[k]!
       let l := lexed[k]!
-      -- A token written on the line of the token before it (a source token
-      -- after a spliced line with no white space between, as GCC does) lexes
-      -- on an earlier line than it is in.
-      let kept := k > 0 && a.line > l.pos.line && l.pos.line == lexed[k-1]!.pos.line &&
-        a.file == lexed[k-1]!.pos.file
-      if a.file != l.pos.file || (a.line != l.pos.line && !kept) then
+      if a.file != l.pos.file || a.line != l.pos.line then
         return .error s!"token interface: token {k} '{a.text}' is at {a.file}:{a.line}, \
           but lexes at {l.pos.file}:{l.pos.line}"
       -- Its value: the text has its spelling at the lexed token's offset,
@@ -208,8 +203,24 @@ def compareFile (checked : ExternalCpp.CheckedEnv) (opts : Options) (file : Stri
         return .error s!"token interface: token {k} '{a.text}' has system-header flag \
           {a.sysHeader}, but lexes with {l.sysHeader}"
   let n := min e.toks.size i.toks.size
+  -- Within a run of tokens accepted by `spliced`: whether the previous
+  -- token was.
+  let mut run := false
   for k in [0:n] do
-    if !same e.toks[k]! i.toks[k]! then
+    let a := e.toks[k]!
+    let b := i.toks[k]!
+    -- GCC writes the source tokens that follow a spliced one with no white
+    -- space between them on that one's line, the built-in preprocessor on
+    -- their own (#628): the external token is then on the line of the one
+    -- before it, written next to it, and the internal one after a line
+    -- break, or (`run`) on the line of the one before it.
+    let spliced := k > 0 && b.pos.line > a.pos.line && b.pos.file == a.pos.file &&
+      e.toks[k-1]!.pos.line == a.pos.line && e.toks[k-1]!.stop == a.start &&
+      ((String.Pos.Raw.extract int.text ⟨i.toks[k-1]!.stop⟩ ⟨b.start⟩).contains '\n' ||
+        (run && i.toks[k-1]!.pos.line == b.pos.line && i.toks[k-1]!.stop == b.start)) &&
+      same a { b with pos := { b.pos with line := a.pos.line } }
+    run := spliced
+    if !same a b && !spliced then
       let ctx (ts : Array Syntax.Token) := ", ".intercalate
         ((ts.extract (k - min k 2) (k + 3)).toList.map showTok)
       return .error s!"token {k}: external {showTok e.toks[k]!}, internal {showTok i.toks[k]!}\n  \
