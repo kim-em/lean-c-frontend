@@ -205,26 +205,218 @@ Neither text has a generated name in it, and only the first has typedef
 names, so the two kinds and the types classed by hash (which have a
 component by name) never print the same. -/
 
-/-- `n` minus the number of nodes of a type that `showQualType` prints (a
-typedef name it prints counting as one), or 0 when that is `n` or more: a
-bounded amount of work. -/
-partial def printedFuel (s : State) (q : QualType) (n : Nat) : Nat :=
+/-- `n` minus the number of array dimensions of `t`, or none when that is
+`n` or more (`showQualType` walks them, `showQualType.elemQuals`, to print
+a typedef name of an array type). -/
+partial def arrayDimsFuel (t : CType) (n : Nat) : Option Nat :=
+  match t with
+  | .array e _ => if n == 0 then none else arrayDimsFuel e.ty (n - 1)
+  | _ => some n
+
+/-- The number of pointers from `q` down, at most `n`, that `showQualType`
+prints as a bare `*`: unqualified pointers without a typedef name (which
+`showSmall` and `flatWalk` prepend at once, not one at a time: a long
+chain of them is not copied at each level, #616). -/
+def ptrRun : QualType → Nat → Nat → Nat
+  | .mk (.pointer p) qs none, n + 1, c =>
+    if qs.const || qs.volatile || qs.restrict then c else ptrRun p n (c + 1)
+  | _, _, c => c
+
+/-- `q` below `n` pointers. -/
+def dropPtrs : QualType → Nat → QualType
+  | .mk (.pointer p) _ _, n + 1 => dropPtrs p n
+  | q, _ => q
+
+/-- `n` minus the nodes `showQualType` prints for `q`, or 0 when that is
+`n` or more, without printing them: a typedef name counting as one (as
+`showSmall` counts it), and with `dims` its array type's dimensions too
+(as `flatWalk` does). At most `n` steps. -/
+partial def countFuel (s : State) (q : QualType) (n : Nat) (dims : Bool) : Nat :=
   if n == 0 then 0 else
   match showQualType.shownName s q with
-  | some _ => n - 1
+  | some _ => if dims then (arrayDimsFuel q.ty (n - 1)).getD 0 else n - 1
   | none =>
     match q.ty with
-    | .pointer p | .array p _ => printedFuel s p (n - 1)
+    | .pointer p | .array p _ => countFuel s p (n - 1) dims
     | .function f => Id.run do
-      -- (Stopping at no fuel: a wide parameter list is not walked for each
-      -- declaration of its type.)
-      let mut k := printedFuel s f.ret (n - 1)
+      let mut k := countFuel s f.ret (n - 1) dims
       for x in f.params do
         if k == 0 then break
-        k := printedFuel s x k
+        k := countFuel s x k dims
       return k
-    | .atomic b _ _ => printedFuel s (.ofType b) (n - 1)
+    | .atomic b _ _ => countFuel s (.ofType b) (n - 1) dims
     | _ => n - 1
+
+mutual
+/-- `n` minus the number of nodes of the tree of `q` above its nodes with
+a typedef name, these counting as one each, or `0` when that is `n` or
+more: fewer than `showQualType` prints (`countFuel`), found without a
+typedef name looked up or anything printed (`TypeNames.fuelC`). A type
+for which it is `0` from `TypeNames.limit + 1` is large, and neither
+`showSmall` nor `flatWalk` walks it: they would print as much of it as
+the fuel allows, to discard it (#616: 1.6 s for the 32000 chained
+function pointers of `typeof-pointer-chain`, 0.40 without). -/
+def fuelW : QualType → Nat → Nat
+  | _, 0 => 0
+  | .mk _ _ (some _), n + 1 => n
+  | .mk (.pointer p) _ none, n + 1 | .mk (.array p _) _ none, n + 1 => fuelW p n
+  | .mk (.atomic b _ _) _ none, n + 1 => fuelWC b n
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1 => fuelWL ps (fuelW r n)
+  | _, n + 1 => n
+termination_by structural q => q
+/-- `fuelW` of the type `t` without a typedef name. -/
+def fuelWC : CType → Nat → Nat
+  | _, 0 => 0
+  | .pointer p, n + 1 | .array p _, n + 1 => fuelW p n
+  | .atomic b _ _, n + 1 => fuelWC b n
+  | .function (.mk r ps _ _), n + 1 => fuelWL ps (fuelW r n)
+  | _, n + 1 => n
+termination_by structural t => t
+/-- `fuelW` of each type in turn. -/
+def fuelWL : List QualType → Nat → Nat
+  | _, 0 => 0
+  | [], n => n
+  | p :: ps, n => fuelWL ps (fuelW p n)
+termination_by structural l => l
+end
+
+mutual
+/-- `n` minus the number of nodes of the tree of `q` above its nodes of
+types not pointers with a typedef name, these counting as one each, or
+`0` when that is `n` or more: as many as `showQualType` prints (`countFuel`)
+or more, found without a typedef name looked up or anything printed
+(`TypeNames.fuelC`). A pointer type with a typedef name counts as `n`:
+its count would need its name looked up, and its pointee's tree walked,
+which no other walk of the type touches (#616: a count of the trees of
+32000 pointers to block-scope typedefs of pointer types,
+`block-statics`, took longer than printing them); with `peek`, as two
+nodes when its pointee has a typedef name of a type not a pointer (a
+parameter adjusted from a function typedef, `void (F *)`, whose
+pointee `showQualType` prints). A type for which it is not `0` from
+`TypeNames.limit + 1` is small (`summaryTypeSlow`; `fuelL` for `surelySmall`). -/
+def fuelU : QualType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .mk (.pointer p) _ none, n + 1, k => fuelU p n k
+  | .mk (.pointer _) _ (some _), _ + 1, false => 0
+  | .mk (.pointer (.mk (.pointer _) _ _)) _ (some _), _ + 1, true => 0
+  | .mk (.pointer (.mk _ _ (some _))) _ (some _), n + 1, true => n - 1
+  | .mk (.pointer _) _ (some _), _ + 1, true => 0
+  | .mk _ _ (some _), n + 1, _ => n
+  | .mk (.array p _) _ none, n + 1, k => fuelU p n k
+  | .mk (.atomic b _ _) _ none, n + 1, k => fuelUC b n k
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1, k => fuelUL ps (fuelU r n k) k
+  | _, n + 1, _ => n
+termination_by structural q => q
+/-- `fuelU` of the type `t` without a typedef name. -/
+def fuelUC : CType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .pointer p, n + 1, k | .array p _, n + 1, k => fuelU p n k
+  | .atomic b _ _, n + 1, k => fuelUC b n k
+  | .function (.mk r ps _ _), n + 1, k => fuelUL ps (fuelU r n k) k
+  | _, n + 1, _ => n
+termination_by structural t => t
+/-- `fuelU` of each type in turn. -/
+def fuelUL : List QualType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | [], n, _ => n
+  | p :: ps, n, k => fuelUL ps (fuelU p n k) k
+termination_by structural l => l
+end
+
+/-- Whether `fuelW` finds `q` large: more than `TypeNames.limit` nodes. -/
+@[inline] def surelyLarge (q : QualType) : Bool := fuelW q (Emit.TypeNames.limit + 1) == 0
+
+/-- The fuel `showSmall` returns when it gives up: more than it starts
+with. -/
+def showSmall.gaveUp : Nat := Emit.TypeNames.limit + 2
+
+/-- What `showQualType` prints for `q` when it prints it by the typedef
+name `nm` (`shownName`): one node. -/
+@[inline] def namedText (q : QualType) (nm : String) : String :=
+  let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
+  if qs.isEmpty then nm else qs ++ " " ++ nm
+
+/-- `showQualType s q inner` and the fuel left (`go`) when it prints at
+most `TypeNames.limit` nodes (a typedef name it prints counting as one),
+and otherwise no fuel, or `gaveUp` (the count is then `countFuel`'s): the
+printer's own walk (`showQualType.go`, which it
+follows step for step), counting the nodes as it prints them, so that a
+summary of small types walks each type once, as before names were
+generated (#616: a count before the print made a second walk, which
+looked up each typedef name twice). It stops when the count reaches
+`TypeNames.limit + 1`: a bounded amount of work. -/
+partial def showSmall (s : State) (q : QualType) (inner : String := "") : String × Nat :=
+  go q inner false (Emit.TypeNames.limit + 1)
+where
+  /-- The text and the fuel left: `n` minus the nodes printed, or 0 (and
+  some prefix of the text) when that is `n` or more, or `gaveUp` at a
+  typedef name of an array type of 16 dimensions or more, whose
+  qualifiers `showQualType` collects from each (`elemQuals`): a type it
+  prints in full is walked once, but one that turns out too large would
+  have had them walked for nothing at each of its typedef names. -/
+  go (q : QualType) (inner : String) (innerIsPtr : Bool) (n : Nat) : String × Nat :=
+    if n == 0 then ("", 0) else
+    match showQualType.shownName s q with
+    | some nm =>
+      if q.ty matches .array .. && (arrayDimsFuel q.ty 16).isNone then ("", showSmall.gaveUp) else
+      let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
+      (showQualType.withInner (if qs.isEmpty then nm else qs ++ " " ++ nm) inner, n - 1)
+    | none =>
+      -- (`q` has a typedef name only if it is a pointer, whose `elemQuals`
+      -- are none.)
+      let qs := showQualType.quals q.quals
+      match q.ty with
+      | .pointer p =>
+        let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
+        let c := ptrRun p (n - 1) 0
+        go (dropPtrs p c) ("".pushn '*' c ++ star ++ inner) true (n - 1 - c)
+      | .array e len =>
+        let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+        let l := match len with
+          | .fixed k => toString k | .incomplete => "" | .variable _ | .unspecified => "*"
+        go e (i ++ "[" ++ l ++ "]") false (n - 1)
+      | .function f =>
+        -- (`showQualType` prints a qualified function type's unqualified
+        -- type, `q.unqual`, which has no typedef name, as this node.)
+        if !qs.isEmpty then
+          let (b, k) := fn f "" false (n - 1)
+          (showQualType.withInner (qs ++ " __typeof__(" ++ b ++ ")") inner, k)
+        else fn f inner innerIsPtr (n - 1)
+      | .atomic b _ _ =>
+        let (x, k) := go (.ofType b) "" false (n - 1)
+        let base := "_Atomic(" ++ x ++ ")"
+        (showQualType.withInner (if qs.isEmpty then base else qs ++ " " ++ base) inner, k)
+      | t =>
+        (showQualType.withInner (if qs.isEmpty then showQualType.baseName s t
+          else qs ++ " " ++ showQualType.baseName s t) inner, n - 1)
+  /-- An unqualified function type's text around `inner`, with `n` the
+  fuel left after its own node. -/
+  fn (f : FunType) (inner : String) (innerIsPtr : Bool) (n : Nat) : String × Nat := Id.run do
+    let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+    let mut k := n
+    let mut ps := ""
+    if f.prototyped then
+      if f.params.isEmpty && !f.variadic then ps := "void" else
+        for x in f.params do
+          -- (Stopping at no fuel: a wide parameter list is not walked for
+          -- each declaration of its type.)
+          if k == 0 || k == showSmall.gaveUp then break
+          -- (A parameter printed by a typedef name, as `go` prints it,
+          -- without a pair returned: #616. The text of a parameter is not
+          -- empty.)
+          let t ← match (if x.written.isSome && !(x.ty matches .array ..) then
+              showQualType.shownName s x else none) with
+            | some nm =>
+              k := k - 1
+              pure (namedText x nm)
+            | none =>
+              let (t, k') := go x "" false k
+              k := k'
+              pure t
+          ps := if ps.isEmpty then t else ps ++ ", " ++ t
+        if f.variadic then ps := if ps.isEmpty then "..." else ps ++ ", ..."
+    if k == 0 || k == showSmall.gaveUp then return ("", k)
+    go f.ret (i ++ "(" ++ ps ++ ")") false k
 
 /-- What the text of a type classed by its text (`flatParts`,
 `partsSmall`) leaves out: the composites and enums of its tags (`struct S`
@@ -238,6 +430,9 @@ structure TextKey where
   node : Nat := 0
   ids : Array Nat := #[]
   named : Bool := false
+  /-- Whether an array met has qualifiers, which `showQualType` does not
+  print and `plainType` prints on its elements (not part of the key). -/
+  arrayQuals : Bool := false
 
 /-- A node met with `may_alias` or not. -/
 @[inline] def TextKey.visit (k : TextKey) (mayAlias : Bool) : TextKey :=
@@ -249,25 +444,28 @@ structure TextKey where
   | .enum i => { k with ids := k.ids.push (3 * i + 1) }
   | _ => k
 
-/-- `n` minus the number of array dimensions of `t`, or none when that is
-`n` or more (`showQualType` walks them, `showQualType.elemQuals`, to print
-a typedef name of an array type). -/
-partial def arrayDimsFuel (t : CType) (n : Nat) : Option Nat :=
-  match t with
-  | .array e _ => if n == 0 then none else arrayDimsFuel e.ty (n - 1)
-  | _ => some n
+/-- `k` after the `n` pointers from `q` down (`ptrRun`), each one node. -/
+def visitPtrs : QualType → Nat → TextKey → TextKey
+  | .mk (.pointer p) qs _, n + 1, k => visitPtrs p n { k.visit qs.mayAlias with fuel := k.fuel - 1 }
+  | _, _, k => k
 
-/-- `printedFuel s q k.fuel` (a typedef name of an array type counting as
-one and its dimensions), with the key of `q`'s text (`TextKey`) added to
-`k`'s; no fuel left when `showQualType` would print a typedef name that is
-not one of the file's (`tdefs`, `Program.typedefs`) for this type, or that
-begins with `__lcf_t`, as the summary's generated names do: the text would
-not determine the type. With `extra`, `q` is the element of an array met
-with `may_alias` (`TypeNames.qv`); without a typedef name, the key is
-`plainKey`'s. (One structure, updated in place.) -/
+mutual
+/-- `showQualType` printing `q` around `inner` (`showSmall.go`, step for
+step), with `k.fuel` minus the nodes `showSmall` counts (a typedef name of
+an array type counting as one and its dimensions) and the key of `q`'s
+text (`TextKey`) added to `k`'s, in one walk; no fuel left (and some
+prefix of the text) when that is not positive, or when `showQualType`
+would print a typedef name that is not one of the file's (`tdefs`,
+`Program.typedefs`) for this type, or that begins with `__lcf_t`, as the
+summary's generated names do: the text would not determine the type. The
+key is in the order of the walk, a function's parameters before its return
+type, as the text has them. With `extra`, `q` is the element of an array
+met with `may_alias` (`TypeNames.qv`); without a typedef name, the key is
+`plainKey`'s, and the text `plainType`'s unless an array is qualified
+(`TextKey.arrayQuals`). (One structure, updated in place.) -/
 partial def flatWalk (s : State) (tdefs : Std.HashMap String CType) (q : QualType)
-    (k : TextKey) (extra : Bool := false) : TextKey :=
-  if k.fuel == 0 then k else
+    (inner : String) (innerIsPtr : Bool) (k : TextKey) (extra : Bool) : String × TextKey :=
+  if k.fuel == 0 then ("", k) else
   let m := q.quals.mayAlias || extra
   let k := { k.visit m with fuel := k.fuel - 1 }
   match showQualType.shownName s q with
@@ -275,52 +473,128 @@ partial def flatWalk (s : State) (tdefs : Std.HashMap String CType) (q : QualTyp
     let ok := !nm.startsWith "__lcf_t" && match tdefs[nm]? with
       | some t => sameCType t q.ty
       | none => false
-    if !ok then { k with fuel := 0 } else
-    { k with fuel := (arrayDimsFuel q.ty k.fuel).getD 0, named := true }
+    -- (Its dimensions counted before its qualifiers are collected from
+    -- them: at most `TypeNames.limit` of them.)
+    match (if ok then arrayDimsFuel q.ty k.fuel else none) with
+    | none => ("", { k with fuel := 0 })
+    | some fuel =>
+      let qs := showQualType.quals (q.quals.union (showQualType.elemQuals q))
+      (showQualType.withInner (if qs.isEmpty then nm else qs ++ " " ++ nm) inner,
+        { k with fuel, named := true })
   | none =>
+    -- (As in `showSmall.go`.)
+    let qs := showQualType.quals q.quals
     match q.ty with
-    | .pointer p => flatWalk s tdefs p k
-    | .array p _ => flatWalk s tdefs p k m
-    | .function f => Id.run do
-      let mut k := flatWalk s tdefs f.ret k
+    | .pointer p =>
+      let star := if qs.isEmpty then "*" else "*" ++ qs ++ (if inner.isEmpty then "" else " ")
+      let c := ptrRun p k.fuel 0
+      flatWalk s tdefs (dropPtrs p c) ("".pushn '*' c ++ star ++ inner) true (visitPtrs p c k) false
+    | .array e len =>
+      let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+      let l := match len with
+        | .fixed n => toString n | .incomplete => "" | .variable _ | .unspecified => "*"
+      let k := if (showQualType.quals q.quals).isEmpty then k else { k with arrayQuals := true }
+      flatWalk s tdefs e (i ++ "[" ++ l ++ "]") false k m
+    | .function f =>
+      if !qs.isEmpty then
+        let (b, k) := flatFun s tdefs f "" false k
+        (showQualType.withInner (qs ++ " __typeof__(" ++ b ++ ")") inner, k)
+      else flatFun s tdefs f inner innerIsPtr k
+    | .atomic b _ _ =>
+      let (x, k) := flatWalk s tdefs (.ofType b) "" false k false
+      let base := "_Atomic(" ++ x ++ ")"
+      (showQualType.withInner (if qs.isEmpty then base else qs ++ " " ++ base) inner, k)
+    | t =>
+      (showQualType.withInner (if qs.isEmpty then showQualType.baseName s t
+        else qs ++ " " ++ showQualType.baseName s t) inner, k.leaf t)
+
+/-- `flatWalk` of an unqualified function type's components (after its
+own node): its parameters, then its return type. With `reset`, each
+component from the fuel `TypeNames.limit + 1` (`flatParts`), the return
+type counted first (`countFuel`); none when one runs out of fuel. -/
+partial def flatFun (s : State) (tdefs : Std.HashMap String CType) (f : FunType)
+    (inner : String) (innerIsPtr : Bool) (k : TextKey) (reset : Bool := false) :
+    String × TextKey := Id.run do
+  let i := if innerIsPtr then "(" ++ inner ++ ")" else inner
+  -- (A return type too large rejects the type before its parameters are
+  -- walked, each from its own fuel.)
+  if reset && (surelyLarge f.ret || countFuel s f.ret (Emit.TypeNames.limit + 1) true == 0) then
+    return ("", { k with fuel := 0 })
+  let mut k := k
+  let mut ps := ""
+  if f.prototyped then
+    if f.params.isEmpty && !f.variadic then ps := "void" else
+      let mut first := true
       for x in f.params do
+        -- (Stopping at no fuel: a wide parameter list is not walked for
+        -- each declaration of its type.)
         if k.fuel == 0 then break
-        k := flatWalk s tdefs x k
-      return k
-    | .atomic b _ _ => flatWalk s tdefs (.ofType b) k
-    | t => k.leaf t
+        if reset && surelyLarge x then
+          k := { k with fuel := 0 }
+          break
+        let (t, k') := flatWalk s tdefs x "" false
+          (if reset then { k with fuel := Emit.TypeNames.limit + 1 } else k) false
+        k := k'
+        ps := if first then t else ps ++ ", " ++ t
+        first := false
+      if f.variadic then ps := if first then "..." else ps ++ ", ..."
+  if k.fuel == 0 then return ("", k)
+  flatWalk s tdefs f.ret (i ++ "(" ++ ps ++ ")") false
+    (if reset then { k with fuel := Emit.TypeNames.limit + 1 } else k) false
+end
 
 /-- For a type `showQualType` prints from its structure: whether each of
 its components (those `showQualType` prints it from: the pointee, the
-element type, the return and parameter types, the atomic type) prints
+element type, the parameter and return types, the atomic type) prints
 with at most `TypeNames.limit` nodes (`flatWalk`: a typedef name counting
 as one, and the dimensions of its array type), each typedef name the
-file's for its type; and if so the key of its text, which records whether
-one of them is a typedef name. At most `TypeNames.limit + 1` steps per
-component. -/
-def flatParts (s : State) (tdefs : Std.HashMap String CType) (q : QualType) : Option TextKey := do
-  let parts : List QualType := match q.ty with
-    | .pointer p | .array p _ => [p]
-    | .function f => f.ret :: f.params
-    | .atomic b _ _ => [.ofType b]
-    | _ => []
-  let mut k : TextKey := ({} : TextKey).visit q.quals.mayAlias
-  for c in parts do
-    k := flatWalk s tdefs c { k with fuel := Emit.TypeNames.limit + 1 }
-      (q.ty matches .array .. && q.quals.mayAlias)
-    if k.fuel == 0 then none
-  return k
+file's for its type; and if so `showQualType s q` and the key of its text,
+which records whether one of them is a typedef name. At most
+`TypeNames.limit + 1` steps per component, in the walk that prints it
+(#616: a walk to decide and another to print each took as long as the
+printing). -/
+def flatParts (s : State) (tdefs : Std.HashMap String CType) (q : QualType) :
+    Option (String × TextKey) :=
+  let k : TextKey := ({} : TextKey).visit q.quals.mayAlias
+  let fuel := Emit.TypeNames.limit + 1
+  let qs := showQualType.quals
+    (if q.written.isSome then q.quals.union (showQualType.elemQuals q) else q.quals)
+  let (t, k) := match q.ty with
+    | .pointer p =>
+      if surelyLarge p then ("", k) else
+      flatWalk s tdefs p (if qs.isEmpty then "*" else "*" ++ qs) true { k with fuel } false
+    | .array e len =>
+      if surelyLarge e then ("", k) else
+      let l := match len with
+        | .fixed n => toString n | .incomplete => "" | .variable _ | .unspecified => "*"
+      let k := if (showQualType.quals q.quals).isEmpty then k else { k with arrayQuals := true }
+      flatWalk s tdefs e ("[" ++ l ++ "]") false { k with fuel } q.quals.mayAlias
+    | .function f =>
+      if !qs.isEmpty then
+        let (b, k) := flatFun s tdefs f "" false { k with fuel } true
+        (qs ++ " __typeof__(" ++ b ++ ")", k)
+      else flatFun s tdefs f "" false { k with fuel } true
+    | .atomic b _ _ =>
+      if surelyLarge (.ofType b) then ("", k) else
+      let (x, k) := flatWalk s tdefs (.ofType b) "" false { k with fuel } false
+      let base := "_Atomic(" ++ x ++ ")"
+      (if qs.isEmpty then base else qs ++ " " ++ base, k)
+    -- (Not printed: `largeType` prints a type without components by
+    -- `namedType`.)
+    | _ => ("", { k with fuel })
+  if k.fuel == 0 then none else some (t, k)
 
 /-- The key (`TextKey`) of the text `plainType` prints for the type `t`
-met with the qualifiers `qs`: a walk of its structure, as `plainType`'s. -/
+met with the qualifiers `qs`: a walk of its structure, in the order of
+`flatWalk`'s (a function's parameters before its return type). -/
 partial def plainKey (t : CType) (qs : Quals) (k : TextKey) : TextKey :=
   let k := k.visit qs.mayAlias
   match t with
   | .pointer p => plainKey p.ty (Emit.TypeNames.qv p.quals {}) k
   | .array e _ => plainKey e.ty (Emit.TypeNames.qv e.quals qs) k
   | .function f =>
-    let k := plainKey f.ret.ty (Emit.TypeNames.qv f.ret.quals {}) k
-    f.params.foldl (fun k x => plainKey x.ty (Emit.TypeNames.qv x.quals {}) k) k
+    let k := f.params.foldl (fun k x => plainKey x.ty (Emit.TypeNames.qv x.quals {}) k) k
+    plainKey f.ret.ty (Emit.TypeNames.qv f.ret.quals {}) k
   | .atomic b _ _ => plainKey b {} k
   | t => k.leaf t
 
@@ -347,7 +621,8 @@ types with the same hash that print differently get different numbers),
 or by the text of their definition and its key (`TextKey`: `printed`, of
 those defined with their typedef names, by `flatParts`, and `plain`, of
 those printed in full, by `partsSmall`); and the file's typedefs
-(`Program.typedefs`), by name. -/
+(`Program.typedefs`), by name in `tdefs`, which the first large type
+builds (`largeType`: a summary of small types does not, #616). -/
 structure SumNames where
   tmemo : Squash (Emit.TypeNames.Memo .decls) := default
   pmemo : Squash (Emit.TypeNames.PMemo true) := default
@@ -355,7 +630,8 @@ structure SumNames where
   printed : Std.HashMap (String × Array Nat) Nat := {}
   plain : Std.HashMap (String × Array Nat) Nat := {}
   treps : Array SumRep := #[]
-  tdefs : Std.HashMap String CType := {}
+  typedefs : Array (String × QualType) := #[]
+  tdefs : Option (Std.HashMap String CType) := none
 
 abbrev SumM := StateM SumNames
 
@@ -475,28 +751,134 @@ partial def namedType (s : State) (t : CType) (qs : Quals) (inner : String) (inn
 nodes, as the summary prints it: by its generated names, by its text with
 its typedef names (`flatParts`), or by `namedType`. -/
 def largeType (s : State) (q : QualType) : SumM String := do
-    let tdefs ← modifyGet fun st => (st.tdefs, st)
+    let tdefs ← modifyGet fun st => match st.tdefs with
+      | some m => (m, st)
+      | none =>
+        let m := st.typedefs.foldl (fun m (n, t) => m.insert n t.ty) {}
+        (m, { st with tdefs := some m })
     match flatParts s tdefs q with
-    | some k =>
-      if k.named then SumNames.nameOfText (showQualType s q) k.ids true
+    | some (t, k) =>
+      if k.named then SumNames.nameOfText t k.ids true
       -- (Its parts print with their structure, so each has at most
       -- `TypeNames.limit` nodes as a tree: `partsSmall`.)
-      -- (`k` is then `plainKey`'s.)
+      -- (`k` is then `plainKey`'s, and `t` `plainType`'s unless an array
+      -- is qualified.)
       else if q.ty matches .function _ then
-        SumNames.nameOfText (plainType s q.ty (Emit.TypeNames.qv q.quals {}) "" false) k.ids false
+        SumNames.nameOfText
+          (if k.arrayQuals then plainType s q.ty (Emit.TypeNames.qv q.quals {}) "" false else t)
+          k.ids false
       else namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
     | none => namedType s q.ty (Emit.TypeNames.qv q.quals {}) "" false false false
 
-/-- A type as the summary prints it: by `showQualType`, unless that would
-print more than `TypeNames.limit` nodes, and otherwise by its generated
-names (`largeType`); with the summary's names, outside the monad (so that
-a summary of small types costs what it did before names were generated). -/
-@[inline] def summaryType (s : State) (q : QualType) (n : SumNames) : String × SumNames :=
-  if printedFuel s q (Emit.TypeNames.limit + 1) != 0 then (showQualType s q, n)
-  else (largeType s q).run n
+mutual
+/-- `fuelU q n false`, but, with `look`, a pointer type with a typedef
+name that `showQualType` prints by that name (`shownName`) counting as
+one node: `look` is set below a function type, at its return and
+parameter types. -/
+def fuelL (s : State) : QualType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .mk (.pointer p) _ none, n + 1, k => fuelL s p n k
+  | q@(.mk (.pointer p) _ (some nm)), n + 1, k =>
+    -- (`shownName`, without its lookup of the typedef in scope when there
+    -- is none, as in the summary's state.)
+    if !k then 0
+    else if s.ordinary.isEmpty then (if adjustedHas s.adjustedNames nm p.ty then 0 else n)
+    else if (showQualType.shownName s q).isSome then n else 0
+  | .mk _ _ (some _), n + 1, _ => n
+  | .mk (.array p _) _ none, n + 1, k => fuelL s p n k
+  | .mk (.atomic b _ _) _ none, n + 1, k => fuelLC s b n k
+  | .mk (.function (.mk r ps _ _)) _ none, n + 1, _ => fuelLL s ps (fuelL s r n true)
+  | _, n + 1, _ => n
+termination_by structural q => q
+/-- `fuelL` of the type `t` without a typedef name. -/
+def fuelLC (s : State) : CType → Nat → Bool → Nat
+  | _, 0, _ => 0
+  | .pointer p, n + 1, k | .array p _, n + 1, k => fuelL s p n k
+  | .atomic b _ _, n + 1, k => fuelLC s b n k
+  | .function (.mk r ps _ _), n + 1, _ => fuelLL s ps (fuelL s r n true)
+  | _, n + 1, _ => n
+termination_by structural t => t
+/-- `fuelL` of each parameter type in turn, with `look`. -/
+def fuelLL (s : State) : List QualType → Nat → Nat
+  | _, 0 => 0
+  | [], n => n
+  | p :: ps, n => fuelLL s ps (fuelL s p n true)
+termination_by structural l => l
+end
+
+/-- Whether `showQualType` prints `q` with at most `TypeNames.limit`
+nodes, decided in at most 17 steps: a type printed by a typedef name not
+of a pointer type (`shownName`), or of at most 16 nodes by `fuelL`
+(which, unlike a count of the tree, stops at typedef names, as
+`showQualType` does, looking up only those of pointer types below a
+function type: #616, the 256000 pointers to functions of a parameter of
+a typedef of a pointer type of `callback-globals` took 110M more
+instructions through `showSmall`). -/
+@[inline] def surelySmall (s : State) (q : QualType) : Bool :=
+  match q.ty with
+  | .pointer _ => q.written.isNone && fuelL s q 17 false != 0
+  | .array .. | .function _ | .atomic .. => q.written.isSome || fuelL s q 17 false != 0
+  | _ => true
+
+/-- What `showQualType` prints for `c` unqualified pointers without a
+typedef name (`ptrRun`) down to `q`, printed by the typedef name `nm`:
+`c + 1` nodes, at most `TypeNames.limit`. (#616: the 32000 pointers to
+block-scope typedefs of pointer types of `block-statics` were not small
+by `surelySmall`, and `showSmall`, which counts as it prints, took 13%
+longer than `showQualType`.) -/
+@[inline] def namedTextUnder (q : QualType) (c : Nat) (nm : String) : String :=
+  if c == 0 then namedText q nm else namedText q nm ++ " " ++ "".pushn '*' c
+
+/-- A type as the summary prints it: by `showQualType` (`showSmall`, in
+the same walk that counts its nodes),
+unless that would print more than `TypeNames.limit` nodes, and otherwise
+by its generated names (`largeType`); with the summary's names. -/
+def summaryTypeSlow (s : State) (q : QualType) (n : SumNames) : String × SumNames :=
+  if surelyLarge q then (largeType s q).run n else
+  -- (#616: the prototypes of `function-typedefs` and `wide-prototypes`,
+  -- of parameters of function typedefs, are small by `fuelU`, and
+  -- `showSmall` takes 9% longer than `showQualType`.)
+  if fuelU q (Emit.TypeNames.limit + 1) true != 0 then (showQualType s q, n) else
+  let (t, k) := showSmall s q
+  if k == showSmall.gaveUp then
+    if countFuel s q (Emit.TypeNames.limit + 1) false == 0 then (largeType s q).run n
+    else (showQualType s q, n)
+  else if k == 0 then (largeType s q).run n
+  else (t, n)
+
+/-- `sumtype t ← s q n` sets the variable `t` to the type `q` as the
+summary prints it: by `showQualType` when it surely prints at most
+`TypeNames.limit` nodes (`surelySmall`), or as unqualified pointers to a
+typedef name of a pointer type (`namedTextUnder`), as before names were
+generated, and otherwise by
+`summaryTypeSlow`, which updates the summary's names `n`. (A `doElem`
+that assigns `t` and `n`, without returning them, so that these types
+take no more than `showQualType` does: #616, a pair of the text and the
+names returned for each type, and a count of its nodes before it was
+printed, took 17M more instructions for the 128000 members of
+`shared-types`.) `summary` makes what comes before a type on its line
+before it prints the type, then the rest of the line onto it, and
+appends the line to its output after, as before the names: a line made
+after its type was printed took 14% more time for the 160000 pointer
+objects of `pointer-cond-inits`, one appended in parts 7% more for
+`callback-globals`, and one made of a separate tail 7% more for the
+128000 members of `shared-types`, in as many instructions. -/
+syntax "sumtype " ident " ← " term:max term:max ident : doElem
+
+macro_rules
+  | `(doElem| sumtype $t:ident ← $s $q $n:ident) =>
+    `(doElem| if surelySmall $s $q then $t:ident := showQualType $s $q else do
+        let c := ptrRun $q (Emit.TypeNames.limit - 1) 0
+        let r := dropPtrs $q c
+        match (if r.written.isSome then showQualType.shownName $s r else none) with
+        | some nm => $t:ident := namedTextUnder r c nm
+        | none =>
+          let (t', n') := summaryTypeSlow $s $q $n
+          $t:ident := t'
+          $n:ident := n')
 
 /-- The definitions of the generated type names the summary used
-(`summaryType`), `type __lcf_tK: ...` in the order of `K`, with those of
+(`sumtype`), `type __lcf_tK: ...` in the order of `K`, with those of
 the names they use in turn. -/
 partial def summaryTypeDefs (s : State) : SumM String := do
   let mut out := ""
@@ -512,8 +894,8 @@ partial def summaryTypeDefs (s : State) : SumM String := do
 
 def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : String := Id.run do
   let s := tablesState opts p
-  -- (The generated names, through every type printed: `summaryType`.)
-  let mut names : SumNames := { tdefs := p.typedefs.foldl (fun m (n, t) => m.insert n t.ty) {} }
+  -- (The generated names, through every type printed: `sumtype`.)
+  let mut names : SumNames := { typedefs := p.typedefs }
   let mut out := s!"translation unit {file}: {ndecls} external declarations\n"
   -- Entry 0 is `__builtin_va_list`'s structure.
   for h : i in [1:p.composites.size] do
@@ -527,20 +909,21 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         (if c.mayAlias then ", may_alias" else "") ++ (if c.hasFlexibleArray then ", flexible array member" else "") ++ "\n"
     for m in c.members do
       let n := m.name.getD "<anonymous>"
-      let (t, ns) := summaryType s m.type names
-      names := ns
+      let pre := s!"  {n}: "
+      let mut t := ""
+      sumtype t ← s m.type names
       match m.bitField with
       | some b =>
-        out := out ++ s!"  {n}: {t} : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n"
-      | none => out := out ++ s!"  {n}: {t} at byte {m.offset}\n"
+        out := out ++ s!"{pre}{t} : {b.width} at byte {m.offset} (unit {b.unitOffset}+{b.unitSize}, bit {b.bitPos})\n"
+      | none => out := out ++ s!"{pre}{t} at byte {m.offset}\n"
   for h : i in [0:p.enums.size] do
     let e := p.enums[i]
     out := out ++ s!"enum #{i} {e.tag.getD "<anonymous>"}: " ++
       (if e.complete then s!"compatible type {intKindSpelling e.compatible}" else "incomplete") ++
       (if e.fixedUnderlying then " (fixed)" else "") ++ "\n"
     for (n, v) in e.enumerators do out := out ++ s!"  {n} = {v}\n"
-  let objectLine (kw : String) (g : GlobalVar) (t : String) : String :=
-    s!"{kw} {g.name}: {t}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
+  let objectLine (head : String) (g : GlobalVar) : String :=
+    s!"{head}, {linkageName g.linkage} linkage, {statusName g.status}, align {g.align}" ++
       (if g.symbol != g.name then s!", symbol {g.symbol}" else "") ++
       (if g.readOnly then ", read-only" else "") ++
       (if g.threadLocal then ", thread-local" else "") ++
@@ -554,9 +937,10 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
        | none => "") ++
       (match g.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
   for g in p.globals do
-    let (t, ns) := summaryType s g.type names
-    names := ns
-    out := out ++ objectLine "object" g t
+    let pre := s!"object {g.name}: "
+    let mut t := ""
+    sumtype t ← s g.type names
+    out := out ++ objectLine (pre ++ t) g
     if let some gi := g.init then
       out := out ++ "  data:" ++ String.join (gi.flat.toList.map fun
         | .zeros n => s!" zeros {n}"
@@ -568,23 +952,26 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
         | .addr sym o => s!" addr {sym}{if o < 0 then toString o else "+" ++ toString o}"
         | .labelAddr f l => s!" label {f}:&&{l}") ++ "\n"
   for st in p.strings do
-    let (t, ns) := summaryType s (.ofType (.int st.elem)) names
-    names := ns
-    out := out ++ s!"string {st.symbol}: {st.units.size} units of {t}" ++
-      (if st.func then " (__func__)" else "") ++ "\n"
+    let q : QualType := .ofType (.int st.elem)
+    let pre := s!"string {st.symbol}: {st.units.size} units of "
+    let mut t := ""
+    sumtype t ← s q names
+    out := out ++ (pre ++ t ++ (if st.func then " (__func__)" else "") ++ "\n")
   let functionType (f : FunctionDecl) : QualType :=
     .mk (.function f.type) { const := f.typeQuals.const, volatile := f.typeQuals.volatile } none
-  let functionLine (kw : String) (f : FunctionDecl) (t : String) : String :=
-    s!"{kw} {f.name}: {t}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
+  let functionLine (head : String) (f : FunctionDecl) : String :=
+    s!"{head}, {linkageName f.linkage} linkage, {funDefName f.definition}" ++
       (if f.isInline then ", inline" else "") ++ (if f.noreturn then ", noreturn" else "") ++
       (if f.symbol != f.name then s!", symbol {f.symbol}" else "") ++
       (match f.align with | some a => s!", align {a}" | none => "") ++
       (if f.attrs.weak then ", weak" else "") ++
       (match f.ownAttrs with | some a => s!", own attributes{attrsSummary a}" | none => "") ++ "\n"
   for f in p.functions do
-    let (t, ns) := summaryType s (functionType f) names
-    names := ns
-    out := out ++ functionLine "function" f t
+    let pre := s!"function {f.name}: "
+    let q := functionType f
+    let mut t := ""
+    sumtype t ← s q names
+    out := out ++ functionLine (pre ++ t) f
     if let some b := f.body then
       let all := stmtAtomics #[] b.body
       let ops := all.filter fun a => !a.startsWith "asm" && !a.startsWith "pragma "
@@ -598,36 +985,37 @@ def summary (opts : Options) (file : String) (ndecls : Nat) (p : Program) : Stri
       if !vmps.isEmpty then
         let mut parts : Array String := #[]
         for q in vmps do
-          let (t, ns) := summaryType s q.var.type names
-          names := ns
+          -- (`t`, the function's type before.)
+          sumtype t ← s q.var.type names
           parts := parts.push s!"{q.var.name}: {t}"
         out := out ++ "  variably modified parameters: " ++ ", ".intercalate parts.toList ++ "\n"
       let vlas := b.locals.filter (·.type.ty.isVLA)
       if !vlas.isEmpty then
         let mut parts : Array String := #[]
         for v in vlas do
-          let (t, ns) := summaryType s v.type names
-          names := ns
+          sumtype t ← s v.type names
           parts := parts.push s!"{v.name}: {t}"
         out := out ++ "  variable length arrays: " ++ ", ".intercalate parts.toList ++ "\n"
       let regs := b.locals.filterMap fun v => v.asmRegister.map (v, ·)
       if !regs.isEmpty then
         let mut parts : Array String := #[]
         for (v, r) in regs do
-          let (t, ns) := summaryType s v.type names
-          names := ns
+          sumtype t ← s v.type names
           parts := parts.push s!"{v.name}: {t} in {r}"
         out := out ++ "  register variables: " ++ ", ".intercalate parts.toList ++ "\n"
       for a in all.filter fun a => a.startsWith "asm" || a.startsWith "pragma " do
         out := out ++ "  " ++ a ++ "\n"
   for g in p.sharedGlobals do
-    let (t, ns) := summaryType s g.type names
-    names := ns
-    out := out ++ objectLine "shared object" g t
+    let pre := s!"shared object {g.name}: "
+    let mut t := ""
+    sumtype t ← s g.type names
+    out := out ++ objectLine (pre ++ t) g
   for f in p.sharedFunctions do
-    let (t, ns) := summaryType s (functionType f) names
-    names := ns
-    out := out ++ functionLine "shared function" f t
+    let pre := s!"shared function {f.name}: "
+    let q := functionType f
+    let mut t := ""
+    sumtype t ← s q names
+    out := out ++ functionLine (pre ++ t) f
   for a in p.fileAsms do out := out ++ s!"file-scope asm {String.quote a.template}\n"
   for pr in p.pragmas do out := out ++ s!"file-scope pragma {String.quote pr.text}\n"
   return out ++ Id.run ((summaryTypeDefs s).run' names)
