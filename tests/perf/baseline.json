@@ -417,6 +417,9 @@
     "linked-chains": {
       "link": 23.239354626571213
     },
+    "linked-struct-chains": {
+      "link": 12.183074815100797
+    },
     "macro-argument": {
       "check": 0.08392533597507723,
       "elaborate": 0.15090527523234745,

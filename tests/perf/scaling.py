@@ -1143,11 +1143,39 @@ def gen_linked_chains(n):
     return ["\n".join(a) + "\n", "\n".join(b) + "\n"]
 
 
+def gen_linked_struct_chains(n):
+    """Two translation units, linked (`--run`): each with a chain of n
+    typedefs of function types, the k-th taking the one before twice and
+    returning a pointer to a structure of its own, under a structure with a
+    member of the last, declared first, so that its comparison
+    (`Link.crossCompat`) is the first to reach the n pairs of structures,
+    each not yet known; a function of the chain's last type is defined in
+    one unit and declared in the other, and the second unit has a
+    structure of its own first, so that the link renumbers the other
+    unit's. The pairs that the chain reaches below each level make a tree
+    whose subtrees are the memo's, shared, which the check visits once
+    each: on 0af23db2 each memoised level kept its own set of them,
+    quadratic in time and memory (8000 deep: 2.1 s and 1.7 GB to link),
+    and the memo of the pairs already settled copied its set at each
+    comparison, quadratic in the structures (issue #636)."""
+    chain = ["struct Top;", "struct S0 { int v; };", "typedef struct S0 *(*T0)(void);"]
+    for i in range(1, n + 1):
+        chain.append(f"struct S{i} {{ int v; }};")
+        chain.append(f"typedef struct S{i} *(*T{i})(T{i - 1}, T{i - 1});")
+    chain.append(f"struct Top {{ T{n} m; struct Top *next; }};")
+    a = chain + ["struct Top top;", f"T{n} f(T{n} x) {{ return x; }}",
+                 "int main(void) { return top.m != 0 || f(0) != 0; }"]
+    b = ["struct X { char c; };"] + chain + [
+        "extern struct Top top;", f"T{n} f(T{n});", "struct Top *pt = &top;"]
+    return ["\n".join(a) + "\n", "\n".join(b) + "\n"]
+
+
 # Shapes of several translation units, whose generators give the source of
-# each (`gen_linked_chains`), measured in the link phase only, with --run
-# (EMIT): the elaboration of each unit is the single-unit shapes', and the
-# interpreter's run is not for these shapes to measure.
-LINKED = {"linked-chains"}
+# each (`gen_linked_chains`, `gen_linked_struct_chains`), measured in the
+# link phase only, with --run (EMIT): the elaboration of each unit is the
+# single-unit shapes', and the interpreter's run is not for these shapes to
+# measure.
+LINKED = {"linked-chains", "linked-struct-chains"}
 
 # Shapes measured with an option other than the default emit, by name (or
 # with the default emit only, without a [json] variant: block-chain-params,
@@ -1173,7 +1201,8 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"],
         "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"],
         "callback-bounds": ["--no-check"], "int-pointer-conditions": [],
-        "typeof-pointer-chain": ["--no-check"], "linked-chains": ["--run", "--no-check"]}
+        "typeof-pointer-chain": ["--no-check"], "linked-chains": ["--run", "--no-check"],
+        "linked-struct-chains": ["--run", "--no-check"]}
 # --emit=c and --emit=decls on chains of types exponentially larger as trees
 # than in memory, and on long chains of pointers (issue #258: each type of
 # more than 256 nodes is printed by a generated name), by the shape whose
@@ -1573,6 +1602,15 @@ SHAPES = [
     # elaborate the two units). Only the 9R14's baseline is recorded, in
     # "default"; the CI runners' come from the next perf-baselines dispatch.
     ("linked-chains", gen_linked_chains, [32000, 64000, 128000, 256000]),
+    # linked-struct-chains (LINKED) from 8000, where the link takes 40 ms or
+    # more on an AMD EPYC 9R14 host: 100, 309, 711 and 1598 ms from 8000 to
+    # 64000 there (3.1, 2.3 and 2.25 per doubling, the step of the caches
+    # until 16000, as for the units' elaboration), 8.4 s per run at 64000,
+    # 660 MB. On 0af23db2: 2650, 11725 and 57565 ms from 8000 to 32000,
+    # 1.7, 6.8 and 25 GB (issue #636). Only the 9R14's baseline is recorded,
+    # in "default"; the CI runners' come from the next perf-baselines
+    # dispatch.
+    ("linked-struct-chains", gen_linked_struct_chains, [8000, 16000, 32000, 64000]),
     ("block-vla-sizeof", gen_block_vla_sizeof, [32000, 64000, 128000]),
     # def-chain-params from 32000: its elaboration is under MIN_MS below
     # that (56 ms at 32000 on an AMD EPYC 9R14 host). Its summary took 2.9
@@ -1680,6 +1718,7 @@ COVERED = {
     "global-refs": {"check"},
     "separate-chains": {"elaborate", "check"},
     "linked-chains": {"link"},
+    "linked-struct-chains": {"link"},
     "block-vla-sizeof": {"check"},
     "def-chain-params": {"elaborate"},
     "emit-c-typeof-params": {"serialise"},
