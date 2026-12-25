@@ -171,6 +171,7 @@
 # lean-cfront built at 82496f63 (#631): the review's fixes
 # re-recorded with the #634 branch binary: const.escape-out-of-range in a string literal at the token after it and the literals concatenated with it, as GCC 14 reports it (each output differs only by that diagnostic's column)
 # added with the #634 branch binary: escape diagnostics at the closing ) of a macro invocation, string literals' escapes by the place of the token after them
+# added with the #634 branch binary after the Codex review: escape diagnostics at the closing ) of a chained call across #if and a backward #line, and after __extension__ asm's template
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -316,6 +317,7 @@ tests/elab/fail/asm-constraint-alternatives.c 1b170045669100bba89a8fdecc3f33915e
 tests/elab/fail/asm-constraint-unsupported.c 73a53622b9f8ebfac4bfaf83102c34676a6cbba7091a27bced289381832c2207
 tests/elab/fail/asm-duplicate-name.c 0a1cbe80eb9e5e746113ca18061b9c7af13eb38a25b6ce7766d755f95492c6b8
 tests/elab/fail/asm-escape-out-of-range.c 3c5b2451892bdf99a792f482788590efd991e43036d6409da3b40f85da92eb3c
+tests/elab/fail/asm-extension-escape-out-of-range.c 834e5af6798044f57703a249e09881f9c78db12e5a98a0f8dd100184f8d44d4f
 tests/elab/fail/asm-goto.c 439374f9058d37387bae91036342ba919ae4597022250e85ccc76b3c3dfe8bdb
 tests/elab/fail/asm-immediate-not-constant.c 3c3144d48c339289861f33966e9c33c56518ca0874dff52bba72b2867d631956
 tests/elab/fail/asm-immediate-type.c 45ac4a6edc52968d64d2538d10ab416f8ed3de420481b1ecc9474b56f985fcf1
@@ -809,6 +811,8 @@ tests/elab/fail/enum-value-not-integer.c 9c7bac39618a03a968c17dd48741415658fa780
 tests/elab/fail/escape-after-splice.c f73c3526b5bec3debc104e5dd85c7fe5b0a04f2de031f5f345a76507123b4aaa
 tests/elab/fail/escape-from-macro.c bd729975359022072e4d824aa55e899798574c7b7bcb372154baf0182cf2b38a
 tests/elab/fail/escape-from-system-macro-c17.c 2cb77562205a0c1564ae9f2e39874d39fe2d900a288680f7a27b37270a774ed1
+tests/elab/fail/escape-macro-arg-directive.c 962a35ddcb726600d61d3295eab7bd3f99bb4eefcb56ccb6d60602f56c314260
+tests/elab/fail/escape-macro-arg-line-back.c 63a39b0ccf9ae51e3609ea67add1b4f19ef5fa16f29bb8231fbe4655c94b4977
 tests/elab/fail/escape-macro-arg-multiline.c c7d7ac46aedd3e88045136c01cdf4806f82b53f1d14d1e1636af5767f995923b
 tests/elab/fail/escape-macro-arg-string.c 9305ed74e6c9b10cf3c42b75875246b3344c9ada65c8a2a8132b12b1ce15788f
 tests/elab/fail/escape-macro-arg.c e16ddaf13180b9579348b00ab8c236537bbda48b73d58593b020b466adce02c5

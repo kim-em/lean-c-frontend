@@ -547,6 +547,7 @@ def entryPoints : List TestCase :=
   let beforeMacro := "#define SEMI ;\nconst char *s = \"\\q\" SEMI\n"
   let inArg := "#define ID(x) x\nint c = ID('\\q');\n"
   let multiLine := "#define ID(x) x\n#define FIRST(x) x[0]\nint c = ID(\n  FIRST(\"\\q\")\n  ) ;\n"
+  let beforePragma := "#define ID(x) x\nchar a[] = ID(\"\\q\")\n#pragma pack(1)\n;\n"
   [checkEq "a literal from a macro, with the provenance: GCC 14's 2:26"
      (run fromMacro true) [("lex.bad-escape", 2, 26, [])],
    checkEq "a literal from a macro, without the provenance: in the text"
@@ -567,6 +568,12 @@ def entryPoints : List TestCase :=
      (run inArg false) [("lex.bad-escape", 2, 9, [])],
    checkEq "before a token of a macro's replacement, over lines: GCC 14's 5:3"
      ((run multiLine true).map fun (i, l, c, _) => (i, l, c)) [("lex.bad-escape", 5, 3)],
+   -- A `#pragma` line after the literal has no invocation's end (Codex
+   -- review of #634): the diagnostic is at the pragma, on its line, as in
+   -- GCC 14 (whose column is that of `pack`).
+   checkEq "before a #pragma line after a macro's invocation: at the pragma's line"
+     ((run beforePragma true).filterMap fun (i, l, _, _) =>
+       if i == "lex.bad-escape" then some (i, l) else none) [("lex.bad-escape", 3)],
    -- Source text that needs no preprocessing (no line splice, macro or
    -- trigraph): GCC 14's places through `Syntax.parseTextFull`.
    checkEq "source text through parseTextFull: GCC 14's places"

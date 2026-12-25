@@ -85,13 +85,16 @@ literals concatenated with it, and for a token produced by a function-like
 macro invocation, where the outermost invocation ends (#634). The literal
 is the first one from the token `l.first`, which is at `l.pos` (the
 literal's, or that of an `asm` statement or operand whose first literal it
-is, a few tokens on). Without the tokens (a tree typed without them, or a
+is, a few tokens on; `l.first` may be a few tokens before it, as that of
+`__extension__ asm`). Without the tokens (a tree typed without them, or a
 place that is no token's), it is at `l.pos`. -/
 def litDiagPos (l : Syntax.Loc) : ElabM SrcPos := do
   let toks := (← get).declScopes.source.tokens
-  if !((toks[l.first]?.map (·.pos == l.pos)).getD false) then return l.pos
   let mut i := l.first
-  while i < toks.size && i < l.first + 8 &&
+  while i < toks.size && i < l.first + 4 && toks[i]!.pos != l.pos do i := i + 1
+  if !((toks[i]?.map (·.pos == l.pos)).getD false) then return l.pos
+  let first := i
+  while i < toks.size && i < first + 8 &&
       !(toks[i]!.kind matches .str _ || toks[i]!.kind matches .char _) do
     i := i + 1
   let some t := toks[i]? | return l.pos

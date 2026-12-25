@@ -1150,19 +1150,28 @@ where
     let toks := st.tokens
     let mut st := st
     let mut redo : Array (Nat × Bool) := #[]
+    -- The token after the run of literals the last one was in, and its
+    -- context: the literals of a run share it (`LexState.sysDep` is in
+    -- order), so each token is passed once, as in `atNextToken`.
+    let mut u := 0
+    let mut here := st.sysHeader
     for (ti, sys) in st.sysDep do
-      let mut u := ti + 1
-      while u < toks.size && concatenated toks[u]!.kind do u := u + 1
-      let ctx := match toks[u]? with
-        | some t => siteSys outs sites t.start t.sysHeader
-        | none => st.sysHeader
-      if ctx != sys then redo := redo.push (ti, ctx)
+      if u ≤ ti then
+        u := ti + 1
+        while u < toks.size && concatenated toks[u]!.kind do u := u + 1
+        here := match toks[u]? with
+          | some t => siteSys outs sites t.start t.sysHeader
+          | none => st.sysHeader
+      if here != sys then redo := redo.push (ti, here)
     if redo.isEmpty then return st
     -- The diagnostics, each with whether it is about a string literal
     -- (`LexState.strDiags`).
     let strSet : Std.HashSet Nat := st.strDiags.foldl (·.insert ·) {}
-    let mut ds : Array (LexDiag × Bool) := st.diags.mapIdx fun k x => (x, strSet.contains k)
     let mut tokens := st.tokens
+    -- The literals read again, by their place in the text, and their new
+    -- diagnostics, which replace theirs once all are read.
+    let mut redone : Std.HashSet Nat := {}
+    let mut added : Array (LexDiag × Bool) := #[]
     for (ti, ctx) in redo do
       let t := tokens[ti]!
       let .str s := t.kind | continue
@@ -1173,8 +1182,11 @@ where
       let (r, _) := lexQuoted d bs qi s.pfx t.pos t.start ctx scratch
       let some nt := r.tokens[0]? | continue
       tokens := tokens.set! ti { t with kind := nt.kind, gnuOnly := nt.gnuOnly }
-      ds := ds.filter fun (x, str) => !(str && x.lit && x.start == t.start)
-      ds := ds ++ r.diags.map (·, true)
+      redone := redone.insert t.start
+      added := added ++ r.diags.map (·, true)
+    let ds : Array (LexDiag × Bool) := (st.diags.mapIdx fun k x => (x, strSet.contains k)).filter
+      (fun (x, str) => !(str && x.lit && redone.contains x.start))
+    let ds := ds ++ added
     let sorted := ArraySort.mergeSortBy (fun a b => a.1.start < b.1.start) ds
     let mut strDiags := #[]
     for h : k in [0:sorted.size] do
