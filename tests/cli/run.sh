@@ -1965,5 +1965,79 @@ printf 'int g;\nint q = g ? (0.0 / 0.0 != 0) : 1;\n' > sa-free-arm.c
 expect static-algebraic-free-arm 1 "[init.not-constant]" - -- sa-free-arm.c
 printf 'int g;\nint q = g ? (0.0 / 0.0 != 0) : (0.0 / 0.0 != 0);\n' > sa-free-arms.c
 expect static-algebraic-free-arms 0 - "int4 1" -- -w --emit=summary sa-free-arms.c
+# Differences by design (#638): GCC 14 folds these, the frontend does not.
+# A right operand of && or || that decides, with a free floating operation
+# (0.0 / 0.0 is invalid), evaluated only for some values of the left one,
+# as the free arm above; without one, it is folded.
+printf 'int g;\nint q = g && (0.0 / 0.0 == 0);\n' > si-free-right.c
+expect static-identity-free-right 1 "[init.not-constant]" - -- si-free-right.c
+printf 'int g;\nint q = g && (1.0 / 2.0 == 0);\n' > si-right.c
+expect static-identity-right 0 - "zeros 4" -- -w --emit=summary si-right.c
+# A floating comparison of an operand with itself: the frontend folds
+# none, as not every floating value is equal to itself.
+printf 'double d;\nint q = d < d;\n' > si-float-cmp.c
+expect static-identity-float-cmp 1 "[init.not-constant]" - -- si-float-cmp.c
+# The indices of operands compared are folded without the folds that
+# compare operands (of an operand with itself, and of a conditional's
+# arms), so that a comparison evaluates no operand again through another;
+# an index that GCC's other identities fold is.
+printf 'int g, a[4];\nint *q = g ? &a[1] : &a[(g - g) + 1];\n' > si-index-self.c
+expect static-identity-index-self 1 "[init.not-constant]" - -- si-index-self.c
+printf 'int g, a[4];\nint *q = g ? &a[1] : &a[(g & 0) + 1];\n' > si-index.c
+expect static-identity-index 0 - "addr a+4" -- -w --emit=summary si-index.c
+printf 'int g, a[4];\nint *q = g ? &a[1] : &a[(g ? &a[1] : &a[1]) == &a[1]];\n' > si-index-arms.c
+expect static-identity-index-arms 1 "[init.not-constant]" - -- si-index-arms.c
+# Other algebra: a sum whose operands cancel out but are not the same.
+printf 'unsigned u;\nunsigned q = (u + 1) - u;\n' > si-algebra.c
+expect static-identity-algebra 1 "[init.not-constant]" - -- si-algebra.c
+# Pointer arms of the same value but different extents (GCC: a+12): a
+# pointer converted through void * reaches the whole object, an element
+# pointer does not.
+printf 'extern int g;\nint a[2][2];\nint *p = g ? (int *)(void *)&a[0][0] + 3 : &a[0][0] + 3;\n' > si-arms-extents.c
+expect static-identity-arms-extents 1 "[init.not-constant]" - -- si-arms-extents.c
+# Equal string literals are the same arm, but not then equal to a third
+# literal (GCC: 1), as "a" == "a" is not folded (6.4.5p7).
+printf 'extern int g;\nint q = (g ? "ab" : "ab") == "ab";\n' > si-arms-cond-strings.c
+expect static-identity-arms-cond-strings 1 "[init.not-constant]" - -- si-arms-cond-strings.c
+# A comparison of operands with a conditional on a pointer condition is
+# left to the integers computed from addresses, which keep its conditions
+# (#367; GCC: 1).
+printf 'int x, g;\nint q = (&x ? g : 0) == (&x ? g : 0);\n' > si-cmp-ptr-cond.c
+expect static-identity-cmp-ptr-cond 1 "[init.not-constant]" - -- si-cmp-ptr-cond.c
+# String arms of different element types (wchar_t and char32_t, of the
+# same values on x86-64; GCC: the first) are not the same arm.
+printf 'int g;\nconst void *q = g ? (const void *)L"ab" : (const void *)U"ab";\n' > si-arms-wide-strings.c
+expect static-identity-arms-wide-strings 1 "[init.not-constant]" - -- si-arms-wide-strings.c
+# A free floating operation in an operand evaluated for some values only,
+# found through the check of an operand a fold drops (`anyVal`, #638's
+# review; GCC: 0).
+printf 'int g, h;\nint q = h * (g && (0.0 / 0.0 == 0));\n' > si-free-drop-and.c
+expect static-identity-free-drop-and 1 "[init.not-constant]" - -- si-free-drop-and.c
+printf 'int g, h;\nint q = h * (g ? (0.0 / 0.0 == 0) : 0);\n' > si-free-drop-cond.c
+expect static-identity-free-drop-cond 1 "[init.not-constant]" - -- si-free-drop-cond.c
+# Time bounds (#638's review), each well under 1 s on a development host:
+# a chain of 1000 differences of addresses (accepted) and of objects
+# (refused), which compared the operands of each difference in time cubic
+# in its length (14 s and 21 s); and 24 levels of `& 0` and of `* 0`
+# (#631) of sums of addresses, whose checks that the operands they drop
+# are defined checked each part again (exponential: over 60 s at 12
+# levels).
+python3 -I -c "
+t = ['(long)&x'] + [('- (long)&x' if i % 2 == 0 else '+ (long)&x') for i in range(1000)]
+open('si-time-addr-chain.c', 'w').write('int x;\nlong q = ' + ' '.join(t) + ';\n')
+t = ['g'] + [('- h' if i % 2 == 0 else '- g') for i in range(1000)]
+open('si-time-obj-chain.c', 'w').write('int g, h;\nint q = ' + ' '.join(t) + ';\n')
+for op in ('&', '*'):
+    e = '(long)&x'
+    for _ in range(24):
+        e = '((' + e + ' ' + op + ' 0) + (long)&x + 1)'
+    open('si-time-' + ('and' if op == '&' else 'mul') + '-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')"
+for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" and-checks:0:"addr x+1" mul-checks:0:"addr x+1"; do
+  n=${t%%:*}; rest=${t#*:}; code=${rest%%:*}; want=${rest#*:}
+  timeout 10 "$BIN" --emit=summary si-time-$n.c > out.txt 2> err.txt; got=$?
+  if [ "$got" = "$code" ] && cat out.txt err.txt | grep -qF -- "$want"; then pass=$((pass+1)); else
+    fail=1; echo "FAIL static-identity-time-$n (exit $got)"; head -3 err.txt
+  fi
+done
 echo "$pass CLI checks passed"
 exit $fail
