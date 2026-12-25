@@ -418,6 +418,24 @@ compiler core*). Tests through the core are `lean-verified-c-compiler`'s.
   against 15.8 s and 11.4 GB before. `tests/cli/run.sh` links a
   prototype of 120000 such parameters on a 1 MB stack
   (`LEAN_MAIN_USE_THREAD=0`), #636's stack overflow.
+  #645 is fixed: each pair of units has, in each sense (identical or
+  compatible), one cache for the link (`Link.CrossCache`), which every
+  check of the pair (`Link.crossCompatC`) starts from and extends: the
+  memo of the walks (`crossCM`), whose context no longer holds the pairs
+  known (the worklist skips those, and fails on those known
+  incompatible), the pairs found compatible and incompatible, and the
+  shared nodes of trees all of whose pairs are known compatible
+  (`CrossCache.visited`, extended by each check that succeeds), so that a
+  wide prototype that many structures share is compared and visited once
+  in the link, not once per check. The memo of the link
+  (`Link.CompatMemo`) is one map, from which a check's cache is erased
+  before the check (`crossCompatMemo.run`; the compiler moved a `let` of
+  the erasure past the check, which then copied the pairs known at each
+  check), and each unit's set of its own names is built once (built in
+  the renaming function, it was built again at each name, quadratic in the
+  globals). The `linked-wide-structs` shape (n structures, each with a
+  member of one prototype of n structure-pointer parameters, and an
+  object of each) links 8000 in 0.19 s, against 8.3 s before.
 - 8 (the C17 defect resolutions documented and tested, and the C23 subset
   apart from `#embed`, each feature tested in its dialect and rejected in
   earlier ones, `docs/DIALECTS.md`)
