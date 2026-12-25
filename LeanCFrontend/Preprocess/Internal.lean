@@ -95,10 +95,12 @@ structure Provenance where
   `2 * (1 + index) + sys` (`Provenance.site?`). -/
   sites : Array Nat := #[]
   /-- The output tokens written on another line of the text than their own
-  presumed line, in order: the index of the output token and that line. A
-  source token after a spliced one (a string literal) with no white space
-  between is written on the line where that one starts, as GCC writes it,
-  so that its column (`cols`) is on another line (#625). -/
+  presumed line, in order: the index of the output token and that line, so
+  that its column (`cols`) is on that line (#625). The writer starts a new
+  line for a source token on a later line than the one written, also one
+  right after a spliced token, which GCC writes on that token's line
+  (`Writer.token`, #628), so this is empty unless a token's presumed line
+  is earlier than the line written. -/
   lines : Array (Nat × Nat) := #[]
   /-- The sources of bytes read: the main file's buffer first (index 0),
   then each file read through the host, once per path; each with its name

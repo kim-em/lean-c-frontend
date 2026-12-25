@@ -48,14 +48,20 @@ structure IfCfg where
   macro's), as GCC 14 reads it (#626). -/
   sys : Bool := false
 
-/-- The state of the evaluator: the tokens, the position, and the warnings
-(token index, identifier, message). -/
+/-- A diagnostic of the evaluator: the index of its token, whether it is
+about the token's value as a character constant (its escapes, its length:
+GCC 14 reports one at the token's expansion site, the outermost macro name
+for a token from a macro, #628, where it reports the others at the token's
+spelling), its identifier and its message. -/
+abbrev IfDiag := Nat × Bool × String × String
+
+/-- The state of the evaluator: the tokens, the position, and the warnings. -/
 structure IfSt where
   toks : Array Tok
   i : Nat := 0
-  warnings : Array (Nat × String × String) := #[]
+  warnings : Array IfDiag := #[]
 
-abbrev IfM := StateT IfSt (Except (Nat × String × String))
+abbrev IfM := StateT IfSt (Except IfDiag)
 
 namespace IfEval
 
@@ -71,11 +77,13 @@ def norm (u : Bool) (v : Int) : IfVal :=
   let r := if r < 0 then r + m else r
   if u then ⟨r, true⟩ else ⟨if r > smax cfg then r - m else r, false⟩
 
-def fail (msg : String) (id := "cpp.if-syntax") : IfM α := do
-  throw ((← get).i, id, msg)
+/-- Fail at the current token; with `value`, about its value as a
+character constant (`IfDiag`). -/
+def fail (msg : String) (id := "cpp.if-syntax") (value := false) : IfM α := do
+  throw ((← get).i, value, id, msg)
 
-def warn (msg : String) (id := "cpp.if-overflow") : IfM Unit :=
-  modify fun s => { s with warnings := s.warnings.push (s.i, id, msg) }
+def warn (msg : String) (id := "cpp.if-overflow") (value := false) : IfM Unit :=
+  modify fun s => { s with warnings := s.warnings.push (s.i, value, id, msg) }
 
 def peek? : IfM (Option Tok) := do
   let s ← get
@@ -127,12 +135,12 @@ def charConst (t : Tok) : IfM IfVal := do
   -- In a directive in a system header, lexed with a system header's rules
   -- (an unknown escape is its character, #626).
   let (ts, ds) := Syntax.lex cfg.dialect "" t.text (sysHeader := cfg.sys)
-  if let some d := ds[0]? then fail d.message d.id
+  if let some d := ds[0]? then fail d.message d.id (value := true)
   -- A GNU escape (`'\e'`, `'\x{41}'`) in an ISO dialect, outside system
   -- headers: an error, as in a literal outside `#if` (`Token.gnuOnly`) and
   -- as GCC 14's -pedantic-errors (#626, #603).
   if let some (id, msg) := ts[0]?.bind (·.gnuOnly) then
-    if !cfg.sys then fail msg id
+    if !cfg.sys then fail msg id (value := true)
   match ts[0]?.map (·.kind) with
   | some (Syntax.TokKind.char lit) =>
     let tg := cfg.target
@@ -144,17 +152,17 @@ def charConst (t : Tok) : IfM IfVal := do
     -- low bits, as in the elaborator with `-fpermissive`.
     let limit := 2 ^ tg.intWidth (match lit.pfx with | .none | .utf8 => .char | _ => ek)
     let units ← if units.any (· ≥ limit) then do
-        warn "escape sequence out of range for the character constant's type" "cpp.if-escape"
+        warn "escape sequence out of range for the character constant's type" "cpp.if-escape" (value := true)
         pure (units.map (· % limit))
       else pure units
     match lit.pfx with
     | .none =>
       if units.size == 1 then return ⟨Elab.wrapTo tg .char units[0]!, false⟩
-      warn "multi-character character constant" "cpp.multichar"
+      warn "multi-character character constant" "cpp.multichar" (value := true)
       let v := units.foldl (fun acc u => acc * 256 + (u % 256 : Nat)) (0 : Nat)
       return ⟨Elab.wrapTo tg .int v, false⟩
     | .utf8 =>
-      if units.size != 1 then fail "character constant too long for its type" "cpp.if-char"
+      if units.size != 1 then fail "character constant too long for its type" "cpp.if-char" (value := true)
       return ⟨Elab.wrapTo tg ek units[0]!, !tg.isSigned ek⟩
     | pfx =>
       -- C23 6.4.4.5p2: a UTF-16 or UTF-32 character constant is one code
@@ -162,11 +170,11 @@ def charConst (t : Tok) : IfM IfVal := do
       -- last code unit, with a warning.
       if units.size != 1 then
         if cfg.dialect.std == .c23 && (pfx == .utf16 || pfx == .utf32) then
-          fail "character constant must be a single code unit" "cpp.if-char"
-        warn "character constant too long for its type" "cpp.if-char"
+          fail "character constant must be a single code unit" "cpp.if-char" (value := true)
+        warn "character constant too long for its type" "cpp.if-char" (value := true)
       let v := Elab.wrapTo tg ek (units.back?.getD 0)
       return ⟨v, !tg.isSigned ek⟩
-  | _ => fail s!"invalid character constant {t.text}" "cpp.if-char"
+  | _ => fail s!"invalid character constant {t.text}" "cpp.if-char" (value := true)
 
 def prec (t : Tok) : Nat :=
   if t.kind != .punct then 0 else
@@ -295,14 +303,13 @@ end
 
 end IfEval
 
-/-- Evaluate a controlling expression. Returns the value or an error (token
-index, identifier, message), and the warnings. -/
-def evalIf (cfg : IfCfg) (toks : Array Tok) :
-    Except (Nat × String × String) (IfVal × Array (Nat × String × String)) := do
-  if toks.isEmpty then throw (0, "cpp.if-syntax", "#if with no expression")
+/-- Evaluate a controlling expression. Returns the value or an error, and
+the warnings. -/
+def evalIf (cfg : IfCfg) (toks : Array Tok) : Except IfDiag (IfVal × Array IfDiag) := do
+  if toks.isEmpty then throw (0, false, "cpp.if-syntax", "#if with no expression")
   let (v, s) ← (IfEval.comma cfg true 0).run { toks }
   if let some t := toks[s.i]? then
-    throw (s.i, "cpp.if-syntax", s!"missing binary operator before token '{t.text}'")
+    throw (s.i, false, "cpp.if-syntax", s!"missing binary operator before token '{t.text}'")
   return (v, s.warnings)
 
 end LeanCFrontend.InternalCpp

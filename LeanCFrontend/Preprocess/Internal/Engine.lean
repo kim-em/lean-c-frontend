@@ -374,9 +374,8 @@ the presumed file `file`; `embedAt` is `St.embedAt`. -/
   if !track then tr else
   let len := t.text.utf8ByteSize
   let k := tr.trackOuts.size
-  -- A source token after a spliced one with no white space between is
-  -- written on the line where that one starts, as GCC writes it
-  -- (`Writer.token`).
+  -- A token written on another line than its presumed one
+  -- (`Provenance.lines`).
   let tr := if t.pfile == file && t.pline != line then { tr with trackLines := tr.trackLines.push (k, t.pline) } else tr
   { tr with trackCols := tr.trackCols.push t.pcol, trackExps := tr.trackExps.push t.exp,
             trackSpellFiles := tr.trackSpellFiles.push (packSpell t.ofile t.origin),
@@ -891,7 +890,7 @@ partial def readLine : PPM ω Bool := do
     | none => false
   let cfg := lexCfgOf st.cfg f
   if skipping then
-    let (lp', dir, unterminated) := skipLine f.src f.lp
+    let (lp', dir, unterminated, check) := skipLine f.src f.lp
     if dir then
       let o := lexLine f.src cfg f.lp
       setLp o.next
@@ -907,6 +906,23 @@ partial def readLine : PPM ω Bool := do
       directive o.toks true
     else
       setLp lp'
+      -- An identifier or pp-number that GCC 14 rejects wherever it is
+      -- lexed (`refusedIdent`: a universal character name not valid in an
+      -- identifier, a combining mark first), on a line that may have one
+      -- (`skipLine`): universal character names are formed in translation
+      -- phase 3, before conditional inclusion (#628). The line is lexed
+      -- for them only; the other diagnostics of a skipped line (an
+      -- unterminated literal) are not given, as in GCC, and nor is a named
+      -- universal character name, which GCC 14 accepts there when the
+      -- name is valid (the frontend cannot tell: it refuses one where the
+      -- identifier is read, a directive's included).
+      if check then
+        let o := lexLine f.src cfg f.lp
+        for d in o.diags do
+          if refusedIdent d.id && d.id != "unsupported.named-escape" && d.line < lp'.line then
+            let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
+                             sline := (Int.ofNat d.line + f.delta).toNat, col := d.col }
+            err d.id d.msg (some t)
       if let some (line, col) := unterminated then
         let t : Tok := { kind := .other, text := "", sfile := f.fid, sys := f.sys,
                          sline := (Int.ofNat line + f.delta).toNat, col }
@@ -1798,7 +1814,7 @@ partial def embedParams (ts : Array Tok) (at_ : Tok) (check := false) : PPM ω (
           if !check then err "cpp.embed" "negative #embed limit" (some t)
           return none
         ps := { ps with limit := some v.v.toNat }
-      | .error (_, id, msg) =>
+      | .error (_, _, id, msg) =>
         if !check then err id msg (some t)
         return none
     | "prefix", some c => ps := { ps with pfx := c }
@@ -1962,14 +1978,23 @@ partial def evalCond (rest : Array Tok) (d : Tok) : PPM ω Bool := do
     refuseNonUtf8 b
     return false
   let st ← get
+  -- A diagnostic about a character constant's value (`IfDiag`) from a
+  -- macro's replacement is at the outermost macro name, in the directive's
+  -- file, with the macros' notes, as GCC 14 places it and as the lexer
+  -- reports one outside `#if` (`Frontend.lexPreprocessed`); one spelled in
+  -- the directive is at the constant, the place GCC 14 gives (#628).
+  let at_ (i : Nat) (value : Bool) (dflt : Tok) : Tok :=
+    let t := r[i]?.getD dflt
+    if !value || t.exp == 0 then t else
+    { t with sfile := t.pfile, sline := t.pline, col := t.pcol, sys := d.sys, text := "" }
   match evalIf { dialect := st.cfg.dialect, target := st.cfg.target, sys := d.sys } r with
   | .ok (v, ws) =>
-    for (i, id, msg) in ws do
-      warn id msg (some (r[i]?.getD d))
+    for (i, value, id, msg) in ws do
+      warn id msg (some (at_ i value d))
     return v.v != 0
-  | .error (i, id, msg) =>
+  | .error (i, value, id, msg) =>
     let msg := if rest.isEmpty then s!"#{d.text} with no expression" else msg
-    err id msg (some (r[i]?.getD (r.back?.getD d)))
+    err id msg (some (at_ i value (r.back?.getD d)))
     return false
 
 /-- `#line` (C11 6.10.4) and the line markers `# N "file" flags` that GCC

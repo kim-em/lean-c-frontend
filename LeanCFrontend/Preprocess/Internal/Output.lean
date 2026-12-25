@@ -44,9 +44,6 @@ structure Writer where
   prevSfile : Nat := 0
   prevSline : Nat := 0
   prevEnd : Nat := 0
-  /-- Whether the previous token came from the source rather than from a
-  macro expansion. -/
-  prevSrc : Bool := false
   started : Bool := false
   /-- Padding beyond this column is not written. -/
   maxPad : Nat := 4096
@@ -111,9 +108,10 @@ def token (w : Writer) (t : Tok) : Writer :=
     if !w.started || t.pfile != w.curFile || t.sys != w.curSys then
       marker names w t.pfile t.pline t.sys
     else if w.atBol && t.pline != w.curLine then startLine names w t.pfile t.pline t.sys
-    -- A source token that follows another without white space stays on
-    -- the line (as after a spliced string literal), as GCC does.
-    else if !w.atBol && t.pline > w.curLine && !(t.exp == 0 && !t.ws && w.prevSrc) then
+    -- Also a source token that follows another without white space (after
+    -- a spliced string literal), which GCC writes on that one's line: so
+    -- that the text alone gives it its line (#628).
+    else if !w.atBol && t.pline > w.curLine then
       startLine names w t.pfile t.pline t.sys
     else w
   -- A `#` at the start of a line would be read as a line marker.
@@ -135,7 +133,7 @@ def token (w : Writer) (t : Tok) : Writer :=
   let len := t.text.utf8ByteSize
   { w with buf := w.buf ++ t.text, col := w.col + len, atBol := false,
            prevKind := t.kind, prevText := t.text, prevSfile := t.sfile, prevSline := t.sline,
-           prevEnd := t.col + len, prevSrc := t.exp == 0 }
+           prevEnd := t.col + len }
 
 /-- A line of its own, such as `#pragma ...` or `#ident ...`, at the given
 presumed position. The following line is `line + 1`. -/

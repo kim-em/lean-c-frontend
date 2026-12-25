@@ -121,18 +121,17 @@ partial def initializerLength (H : Hooks) (elem : QualType) (init : Initializer)
   match init with
   | .expr e =>
     let some (l, lit) := e.initString? | return none
-    if elem.ty.isInteger then
-      let (units, _) ← stringUnits l.pos lit
-      return some units.size
+    -- Its code units and the terminating null, without the diagnostics
+    -- of `stringUnits`, which `stringInitFor?` gives when it initialises
+    -- the array: once, as GCC 14 (#628).
+    if elem.ty.isInteger then return some (stringLength lit)
     return some 1
   | .list _ items =>
     -- A braced string literal initialises a character array.
     if h : items.size = 1 then
       if let .mk #[] (.expr e) := items[0] then
         if let some (l, lit) := e.initString? then
-          if elem.ty.isInteger then
-            let (units, _) ← stringUnits l.pos lit
-            return some units.size
+          if elem.ty.isInteger then return some (stringLength lit)
     if let some n ← H.arrayLength elem init then return some n
     let mut next : Nat := 0
     let mut len : Nat := 0
