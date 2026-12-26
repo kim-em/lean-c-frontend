@@ -1259,7 +1259,9 @@ requirement `hardwarefloat`).
   one's). The decoder gives it that operand, the same value in memory, as
   typing shares it, and refuses one anywhere else (outside a `value`, in
   a statement or an initialiser inside one, or `rhs` for `++` and `--`,
-  which have none). It appears only there: a reader that resolves it
+  which have none), and so does the schema, whose expressions of a
+  lowering are the new definitions `exprL` and `exprLR` (with `atomicL`,
+  `atomicLR`, `stmtExprValueL` and `stmtExprValueLR`). It appears only there: a reader that resolves it
   where it reads an expression of an `atomicCompound`'s `value` sees the
   trees it saw before. The operands written in full there doubled the
   document at each nested assignment: `a += (a += (... 1))` 18 deep was
