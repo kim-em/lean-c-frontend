@@ -558,13 +558,219 @@ GNU extensions required for glibc and common code:
     and feature-query fixtures have their own expected results. The
     generated helpers have reserved names (`__lean_cfront_` prefix), and
     the normalization omits their definitions, as well as equating their
-    calls with the builtins. The generic rule that a signalling-NaN
+    calls with the builtins. A helper is `static`, except that an
+    external-linkage inline-only definition may not refer to an
+    internal identifier. There the printer writes the operation in place,
+    as a GNU statement expression, which the normalization also equates
+    with the builtin. A reserved name cannot tell printer output from
+    handwritten C, so the form is not accepted because of a marker.
+    Instead its complete template (the statement expression, its
+    reserved `__lean_cfront_` locals, the operation and nothing else) is
+    documented in `docs/INTERFACE.md` as alternate syntax for the builtin
+    call, accepted wherever the builtin option is enabled, whoever wrote
+    it, and under `--reject=stmt-expr` too, where the profile table
+    names it as an exception. Anything that deviates from the template
+    is an ordinary statement expression and is rejected there. So is
+    the `__lcf_fenv_r` wrapper that the printer writes around a flagged
+    operation whose result is discarded or might be folded away
+    (`docs/AST.md`), when the node's sequencing tag allows it (a `bare`
+    node in an ordinary function uses the flagged direct helper instead,
+    such as `return 1 + (__builtin_elementwise_minimumnum(x, y) && 0);`
+    under `FENV_ACCESS ON`, since the wrapper would read back as
+    `wrapped`; the tag decides, Outputs): its exact template with an elementwise call, an in-place template, or a call
+    of a generated helper inside is the same alternate syntax, for the
+    flagged call. The wrapper's `volatile` store and read are observable
+    accesses in the compiler's semantics, so under the compiler's
+    verified profile the wrapper is not reconstructed: it elaborates as
+    the written statement expression, keeping both accesses, so the
+    wrapper's `--reject=stmt-expr` exemption and its round-trip fixtures
+    apply only to profiles that reconstruct it, and under the verified
+    profile with `--reject=stmt-expr` the wrapper is rejected as a
+    statement expression (a fixture checks that rejection). Which policy
+    applies is a serialized setting of the elaboration options and of
+    `Env` (the reconstruction policy, separate from `Profile`'s list of
+    rejected classes, since `--reject=stmt-expr` is used both with and
+    without reconstruction), part of `include_c`'s manifest and record,
+    so direct elaboration, saved-`Env` replay and `include_c` decide
+    alike. The same
+    restriction applies to a direct call of the flagged helper, whose
+    body also stores and reads a `volatile` local: under the verified
+    profile it stays an ordinary call. A helper call qualifies only if the helper is defined
+    in the same unit by the exact documented helper template for that
+    builtin (reserved name, signature and body); the elaborator checks
+    that, and recognises the call, before the profile check, so the
+    ordinary-function case passes `--reject=stmt-expr` too. Only these
+    templates are exceptions: an operand that the printer wraps in its
+    own `__lcf_fenv_r` wrapper (a discarded division `(a / b, x)` under
+    `FENV_ACCESS ON`, `docs/AST.md`) still yields a statement expression
+    the profile rejects, so the `--reject=stmt-expr` round trip is not
+    promised for such operands, and a fixture asserts that rejection.
+    A value-producing flagged call keeps the builtin's value, and its
+    parent decides whether the value is used, as in
+    `return __builtin_elementwise_minimum(a, b) && f();` under
+    `FENV_ACCESS ON`, where the result decides whether `f()` runs; in an
+    ordinary function a `bare` one is printed as the flagged helper,
+    keeping `bare`, while a node already tagged `wrapped` (a
+    recognised wrapper, as in `WRAPPED_MIN(x, 1.0f) + (x = 2.0f)`) keeps
+    the wrapper, since the direct helper would weaken its sequencing. The templates are GNU syntax, so the printer writes
+    `__extension__` before each, and strict ISO modes (`-std=c17`)
+    accept them through that, as for any GNU syntax (`docs/DIALECTS.md`);
+    without `__extension__` a strict mode rejects them, except in a
+    system header, where GNU syntax is accepted anyway, as for any GNU
+    syntax (`docs/DIALECTS.md`). In an ordinary function's variably
+    modified parameter bound, which is printed in the declarator, the
+    `__lcf_fenv_r` wrapper is not allowed either. There the flagged
+    helper itself keeps the evaluation: the flagged variant stores its
+    result through a `volatile` local before returning it, so a use GCC
+    could fold (`1 + (__builtin_elementwise_minimumnum(x, y) && 0)`)
+    still evaluates the operation; a round-trip fixture checks that a
+    signalling NaN there still raises `FE_INVALID`.
+    A template matches only if no operand refers to the template's own
+    locals (an argument assigning to `__lcf_fenv_rN`, say), since the
+    reconstructed builtin call would lose that binding, and no operand
+    creates an object whose lifetime is the template's block (a compound
+    literal, as in `*(p = &(float){1})`, dies when the template's
+    statement-expression block exits, `docs/AST.md`), since the
+    reconstructed call would move that object to the enclosing block
+    and make a later use through `p` look valid; nor does it match when
+    reconstruction would move the boundary that ends a temporary's
+    lifetime: an operand's temporary with full-expression lifetime whose
+    full expression is the template's own inner one (an in-place
+    template's initialiser, the `volatile`-result wrapper) dies there,
+    while the reconstructed call would keep it alive to the end of the
+    enclosing expression (a temporary that dies inside the operand
+    anyway, as in `({ float t = make().a[0]; t; })`, does not block the
+    match; `make().a` saved in such an initialiser and dereferenced
+    later in the template or after it in the same expression dies early,
+    `docs/INTERP.md`), and the dead-object access would look valid; fixtures cover a use inside
+    the template and one after it. A
+    statement-expression boundary sequences the operands' reads and
+    writes against the enclosing expression indeterminately
+    (`docs/INTERP.md`), while a bare builtin call's operands are
+    unsequenced with siblings (`TEMPLATE(x, y) + (x = 2.0f)` is defined,
+    the bare call is not). The templates also differ in how the two
+    operands relate to each other: a generated helper's call leaves them
+    unsequenced with each other (`x++` and `x` is undefined), while the
+    in-place template initialises its locals in separate declarations,
+    first operand then second, so it sequences them. So the
+    reconstructed builtin node carries a sequencing tag, `bare`
+    (below), `wrapped` (operands unsequenced with each other, the whole
+    indeterminately sequenced with the enclosing expression) or
+    `inPlace` (as `wrapped`, with the first operand sequenced before the
+    second), which the interpreter and the compiler honour; the
+    elaborator gives each template its own tag, and the printer prints
+    each tag as a template with that sequencing. Inside the
+    `__lcf_fenv_r` wrapper, the inner template decides the tag: a
+    wrapped in-place template stays `inPlace` (its separate
+    declarations still order the operands), and a wrapped elementwise
+    call or helper call is `wrapped`. A native builtin call and a
+    reconstructed direct helper call both get `bare`, which has a
+    call's sequencing (the pinned Clang treats the builtin as a call):
+    its operands are unsequenced with each other and with sibling
+    expressions, as a call's arguments are (`helper(x, 1.0f) + (x =
+    2.0f)` and `minimum(x++, x)` stay undefined), and a sequence point
+    follows them, before the operation (in
+    `i = (int)__builtin_elementwise_minimum((float)i++, 100.0f)`, which
+    the pinned Clang accepts under `-Werror=unsequenced`, and in its
+    helper form, it orders the increment before the store); a fixture
+    distinguishes that case from `minimum(x++, x)`. The printer prints
+    `bare` as the helper call, whose IEEE semantics is the AST's; it
+    prints the native call only for a profile whose target compiler is
+    known to agree with the AST's semantics, which the pinned Clang is
+    not (it can return an unquieted signaling NaN, or raise invalid for a
+    quiet NaN), so no current profile prints it, and `verified_extern`'s
+    Clang profile refuses elementwise builtin nodes (a printer refusal). An operand that creates
+    an object of the enclosing block (a compound literal, as in an
+    inline-only body passing `*(p = &(const float){1})` and later
+    reading `*p`) would have its lifetime shortened when the selected
+    lowering moves the literal itself into a shorter-lived block (a
+    statement-expression template printing it inline, as the `const`
+    case is, `docs/AST.md`), so `--emit=c` refuses exactly that case with
+    a diagnostic, as it does the parameter-bound case. A literal the
+    printer hoists to a local of its original block (the ordinary
+    block-scope case, `docs/AST.md`), or a lowering that adds no block
+    (an unflagged helper call), keeps its lifetime and is not refused; a
+    fixture checks that the hoisted case still emits C. The same refusal
+    covers a temporary with full-expression lifetime (a non-lvalue
+    structure with an array member, as in `return (MIN(save(&p,
+    make().a), 0.0f), *p);` in an inline-only body) when the selected
+    template ends it before the full expression does (the in-place
+    template's separate initialiser); a fixture checks it. Any other operand, with or without side
+    effects, round-trips, conditional evaluation included
+    (`c && __builtin_elementwise_minimum(x++, y)`). Printing a node as a
+    template with more sequencing than its tag (`bare` as `wrapped`,
+    `wrapped` as `inPlace`) narrows the permitted behaviours: it removes
+    undefined behaviour and can fix the order of two defined
+    observations (two operand calls that each print). That is a
+    refinement, but the normalization does not equate the tags: it
+    compares them directionally, accepting a read-back tag equal to the
+    original, or stronger only on a node where the printer contract
+    permits strengthening (any such node in an external-linkage
+    inline-only definition, a moved bound or a body builtin, which must
+    use the in-place template), and rejecting any weakening (`wrapped`
+    read back as `bare`, which can make a defined sibling read and write
+    undefined). The printer does not strengthen a node it can print with
+    its own tag. Fixtures whose operands have order-dependent observations list
+    the permitted outputs (Testing 2) rather than require GCC, the
+    bundled Clang and the round trip to agree, since each compiler can
+    pick a different permitted order. Near-miss fixtures cover a
+    reference to a template local and an operand-local compound
+    literal, the emitter's refusal of an enclosing-block compound
+    literal, and the sibling-write case and an operand-order case
+    (`x++` and `x` as the two operands) with their returned tags. The flag a template's marker or helper name
+    encodes must agree with the `FENV_ACCESS` scope it appears in, since
+    the printer restores `FENV_ACCESS` at scope level and a disagreeing
+    flag would change the surrounding arithmetic on read-back; a
+    disagreeing template is rejected.
+    The elaborator recognises these templates and
+    reconstructs the builtin call before returning the AST, so the
+    profile's guarantee (`docs/INTERFACE.md`: no `stmtExpr` node except
+    the one that sets a variably modified type's bounds) still holds for
+    the AST a consumer receives; the round-trip tests check the returned
+    AST as well as the normalized comparison. A statement expression is
+    only allowed inside a function body, and a variably modified
+    parameter's bounds are printed in the declarator (`docs/AST.md`),
+    except in a K&R definition, whose bounds the printer evaluates in the
+    body, where the in-place template applies. So
+    an elementwise builtin in a parameter bound that must be printed in
+    the declarator (not one the printer moves into the body, such as an
+    adjusted array parameter's outermost bound; the exit fixtures cover
+    both cases) of an external-linkage
+    inline-only definition has no valid lowering (no helper, no
+    statement expression), and `--emit=c` refuses it with a diagnostic
+    naming the bound; a fixture checks that refusal, separately from the
+    builtin in the body. That case and the enclosing-block compound
+    literal (above) are two of the emitted-C refusals of *Outputs* (which
+    lists all three), the
+    exceptions to its promise of C for every elaborated AST, to Testing 2's round trip and
+    to the emitted-C checks of Testing 6 and of the milestone's exit (it
+    keeps the JSON round trip):
+    both state it, and the fixture expects the emission error instead of
+    entering the GCC round-trip suite. The call's `fenvAccess` flag is encoded in
+    the helper's name, or in the marker's name for the in-place form. So
+    reading the emitted C back recovers it on both paths, and re-emission
+    keeps the `FENV_ACCESS` pragma, even when the flagged call's result is
+    discarded. The round-trip fixtures cover an inline-only caller under
+    `--reject=stmt-expr`, a discarded flagged call in an ordinary
+    function (a wrapped helper call) under `--reject=stmt-expr`, a
+    value-producing flagged call (the `&&` example, printed as the
+    flagged helper and read back as `bare`) under `--reject=stmt-expr`, the templates under `-std=c17`,
+    and a discarded flagged call both in an
+    ordinary function and in an inline-only definition, the latter also
+    under `--reject=stmt-expr` (the wrapper and the in-place template
+    together), a near-miss of each statement-expression template, which
+    is rejected under `--reject=stmt-expr`, and a near-miss of the direct
+    helper call, which stays an ordinary call, not reconstructed. The generic rule that a signalling-NaN
     operand frees the result (docs/INTERP.md) does not apply to these four
     operations: their results are IEEE 754-2019's, for example
     `minimumNumber` of a signalling NaN and a number returns the number.
-    Their exception flags follow the existing scope rule: observable only
-    where the interpreter makes flags observable (`FENV_ACCESS ON`), and
-    then IEEE's (`minimumNumber` there raises invalid). `--emit=c` keeps
+    Their exception flags follow the existing scope rule: in
+    `FENV_ACCESS ON` scopes they raise IEEE's flags (`minimumNumber` of a
+    signalling NaN raises invalid), and in `OFF` scopes the existing rule
+    of `docs/INTERP.md` holds unchanged: a would-be exception makes a
+    flag that is not already raised unknown, not clear, so a later
+    `fetestexcept(FE_INVALID)` has no determined answer; a flag already
+    raised stays raised. `--emit=c` keeps
     the call even when its result is discarded;
 - from milestone 13, GNU extended `asm` statements (see *Statements*);
 - GNU-style `case lo ... hi:` ranges;
@@ -640,13 +846,26 @@ the Lean code. The meaning of every node is defined by the interpreter (see
   written with, for diagnostics and for consumers' lints. This name is a
   stable, documented field of the AST and its JSON (`docs/AST.md`): the
   outermost typedef name as written, kept on parameters, results, members
-  and declared objects. It is never part of a type's identity.
+  and declared objects. It is never part of a type's identity. Stable
+  means: from the producer commit that fixed #193 (#225, which already
+  documents the field and the adjusted-parameter spelling in
+  `docs/AST.md`), the Lean field and the JSON member keep this meaning
+  within JSON v1, and a later change to either is a format version
+  change, not an in-place one. Records from earlier producers (which,
+  for example, drop an adjusted array parameter's typedef spelling)
+  carry no such promise. The versioning policy in `docs/AST.md`, which
+  today lets v1 field meanings change by commit, gains this exception
+  for the frozen members. This milestone updates
+  `docs/AST.md`, which today calls the field diagnostic-only, and the
+  JSON schema documentation to say so.
   - A parameter keeps the name written before adjustment
     (`typedef int A[4]; void f(A a);` records `A` on `a`).
   - When compatible declarations within a translation unit are merged,
     each declaration's `DeclLoc` keeps the names it was written with, and
-    the merged declaration's are those of its definition, or of its first
-    declaration if there is no definition. Linking is unchanged, and
+    the merged declaration's follow the published merge rule
+    (`docs/AST.md`, #225, which owns it, including its exceptions such
+    as a promoted K&R parameter; for example, `void f(int x); typedef
+    int I; void f(I x) {}` keeps `I`). Linking is unchanged, and
     keeps the declaration positions of the selected unit, so lints that
     compare declarations across units read the unlinked units.
 - Every integer type records its *standard kind*: `char`, `signed char`,
@@ -697,12 +916,24 @@ the Lean code. The meaning of every node is defined by the interpreter (see
       of the expansion site: a file found through a system root, a file
       after `#pragma GCC system_header`, or a quoted sibling include of a
       system header, which inherits its context; a header found through
-      `-I` is not one otherwise. On the external route it is the line
-      marker's flag, and the AST records that it came from a marker;
-    - the SHA-256 of the physical file's bytes, that is the file the
+      `-I` is not one otherwise. On the external route the line
+      marker's flag follows the token's spelling, not the expansion site
+      (GCC gives flag 3 to a declaration produced by a system-header
+      macro expanded in user code), so it cannot give this bit. The
+      external route records the value as unknown, marker-derived, and
+      never as an expansion-site bit; consumers that need the bit use the
+      built-in route, and the provenance fixture runs on it;
+    - the SHA-256 of the bytes actually elaborated for the file that the
       identifier's expansion position was read from, whatever `#line`
-      says. The hash is absent when the preprocessing route has no bytes
-      for that file (the external preprocessor, or `<stdin>`). SHA-256 is
+      says. For a header, those are the bytes read. For a primary source
+      supplied as text (`elaborateIO`'s `source`, which may differ from
+      the file on disk), they are the supplied bytes, so pure replay
+      gives the same hash. `<stdin>` is buffered as bytes by the built-in
+      preprocessor, and that buffer is hashed the same way. The hash is
+      absent, and the expansion-site context unknown, whenever the
+      evidence is unavailable: on the external preprocessor's route, and
+      when a caller of `elaboratePreprocessed` supplies preprocessed text
+      without the original bytes or the expansion-site context. SHA-256 is
       a pure Lean implementation in `LeanCFrontend`, with no new dependency,
       so `elaborate` and `include_c` compute the same values;
   - for thread-local objects, the requested TLS model;
@@ -798,7 +1029,12 @@ at its own step, in step order (decision 56).
 The store of an assignment, or of a compound assignment, `++` or `--`, is
 sequenced after the value computations of both operands, and that is
 represented too. This is defined once per node kind, not as a per-node tag
-that could contradict its operator. The backend may choose any order the
+that could contradict its operator, with one exception: the elementwise
+builtin node's sequencing tag (`bare`, `wrapped`, `inPlace`,
+milestone 16) gives its operands' order, so `x++` and `x` as its two
+operands conflict under `bare` and `wrapped` and not under
+`inPlace`; `docs/AST.md` states
+the same exception. The backend may choose any order the
 AST permits, and the interpreter can detect unsequenced conflicts (see
 *Semantics*).
 
@@ -1066,7 +1302,45 @@ bug.
   unknown versions. Decoding gives back the identical AST, and the decoded
   program passes the checker.
 - `--emit=c`: prints the elaborated AST as C that GCC accepts with
-  `-std=gnu17` (`-std=gnu2x` for C23 input).
+  `-std=gnu17` (`-std=gnu2x` for C23 input). One exception: an
+  elementwise builtin in a variably modified parameter bound that is
+  printed in the declarator of an external-linkage inline-only
+  definition has no valid lowering, and `--emit=c` refuses it
+  (milestone 16); so does an elementwise builtin operand whose object a
+  template would end early: a compound literal of the enclosing block,
+  or a temporary with full-expression lifetime (milestone 16); and so
+  does a definition whose moved parameter bound cannot keep its entry
+  order with a later declarator bound (below). These three are the
+  emitted-C refusals, defined here once, and every check that requires emitted C
+  (Testing 2 and 6, the milestone exit, and the layout and static-data
+  checks of `docs/AST.md`) expects the refusal for their fixtures. The lowering follows the bound's actual printing
+  location, the call's sequencing tag and the definition's linkage:
+  bounds the printer moves into the body (a K&R definition's, or an
+  adjusted array parameter's outermost bound, `docs/AST.md`) keep their
+  tag's template in every function kind: an `inPlace` bound (from
+  readback, for example) keeps the in-place template even where a
+  static helper could be referenced, since a helper would leave its
+  operands unsequenced. Moving a bound must not reorder it with a later
+  parameter's bound that stays in the declarator: when the moved bound
+  has side effects a later declarator bound depends on (a `FENV_ACCESS
+  ON` outer bound that sets `g`, before `int (*b)[g]`), or reads state a
+  later declarator bound writes (`(int)__builtin_elementwise_minimum((float)g,
+  100.0f)` before `int (*b)[(g = 0, 2)]`), or writes state a later
+  declarator bound also writes (`g = 1` before `int (*b)[(g = 2, 2)]`,
+  which would change the value the body sees),
+  the printer moves the later bounds into the body too, in parameter
+  order, where it can, and otherwise refuses the definition (an
+  emitted-C refusal). The linkage only decides when the printer may
+  strengthen a tag: in an ordinary function a `bare` bound uses the
+  direct helper and a `wrapped` bound keeps the wrapper (a direct helper
+  would read back as `bare`), and the in-place template is used for
+  either only where no helper may be referenced (an external-linkage
+  inline-only definition, its body's own builtins included), the one
+  place the printer strengthens sequencing. An
+  unflagged `bare` builtin has no GCC spelling, so in an ordinary
+  function's body (a moved bound included, or
+  `return __builtin_elementwise_minimum(x, y);`) it is printed as the
+  helper call, which has the same sequencing and reads back as `bare`.
   - Conversions become explicit casts, and layouts are enforced with
     static asserts on `sizeof` and `offsetof` (and bit probes for
     bit-fields, see Testing).
@@ -1115,6 +1389,9 @@ output, whatever the scheduling of parallel elaboration.
   - fixed values for `__DATE__`, `__TIME__` and every `__TIMESTAMP__`.
 
   The manifest names the roots and their roles, not their disk paths.
+  A root's role (user or system) and whether it is on the search list
+  are separate attributes, independent of search order, so a root off
+  the search list still has a role.
   Each build binds the names to directories locally: the toolchain's
   roots from the toolchain in use, and the others from a machine-local
   binding that is never checked in or compared. So another user's
@@ -1138,7 +1415,20 @@ output, whatever the scheduling of parallel elaboration.
   only the paths the preprocessor forms itself are logical. Headers outside the toolchain, such as the
   host's glibc `<math.h>` that `lean.h` reaches, are not vendored: the
   record hashes them like any other file, so on a host whose headers
-  differ, re-elaboration fails with an error naming the file.
+  differ, re-elaboration fails with an error naming the file. Profiles
+  that put the Lean toolchain's bundled `include/clang` on the pinned
+  search list need the built-in preprocessor to accept those headers
+  (#213 reports `cpp.if-syntax` failures there), a prerequisite of
+  those consumer profiles. For the
+  profile with the elementwise builtins off, a minimal virtual `math.h`
+  wrapper variant, selected by its own manifest-pinned setting (turning
+  the builtins off alone keeps the full wrapper, so ordinary programs
+  keep macros such as `isgreater`), defines only `isnan` and `signbit`, as helpers that
+  test the bits directly with no floating-point pragmas (the current
+  wrapper's helper bodies carry `FENV_ROUND` and `FENV_ACCESS`, which the
+  compiler's intake rejects), and takes the rest from glibc's
+  `<math.h>`: a milestone 16 deliverable requested by `lean-ffi-proofs`
+  (its milestone 2), whose `lean.h` test stays downstream.
 - **The record.** Every file read, as its root and relative path with the
   SHA-256 of its contents, and every lookup with its result, including the
   candidates found absent. Lookups are recorded at the preprocessor's
@@ -1147,20 +1437,81 @@ output, whatever the scheduling of parallel elaboration.
   `__has_include_next` and `__has_embed`, including queries that only
   test existence. What is recorded is each query's effective answer,
   not just the path it resolved, together with the query's inputs, so
-  replay recomputes the answer. For example, `__has_embed` can find a
-  path whose resource it cannot read, and its answer also depends on its
-  parameters (`limit(0)` gives `EMPTY`, `limit(1)` gives `FOUND`). So the
-  record keeps the parameters, and whether the resource was readable, as
-  well as the answer. Each file's canonical identity, which `#pragma once`
+  replay recomputes the answer. For example, `__has_embed`'s answer
+  depends on whether the resource it found is readable and nonempty, and
+  on its parameters. For a readable, nonempty resource, `limit(0)` gives
+  `EMPTY` and `limit(1)` gives `FOUND`. A readable empty resource gives
+  `EMPTY`, and an unreadable one gives `NOT_FOUND`. So the record keeps
+  the parameters, the resource's readability and emptiness, and the
+  answer. Forced includes (`Env.preIncludes`) are listed in the
+  manifest in order, each by root and relative path. In pinned mode
+    they are direct reads of those files: there is no working-directory
+  search before the search list, so no working-directory copy can
+  shadow them. A forced file whose root is on the search list keeps
+  that root's search-list slot and its system-header role, so its
+  `#include_next` continues after that root (forcing
+  `frontend/stddef.h` reaches the toolchain's `<stddef.h>`, not the
+  wrapper again). A forced file whose root is not on the search list
+  has no slot: its `#include_next` searches the whole list, as for any
+  file not found through it (`docs/PREPROCESSING.md`), and its
+  system-header role is its root's. The `Env` that pinned elaboration
+  returns for replay keeps each forced include's resolved context (its
+  root, its slot or none, and its role), not just the bare path that
+  `Env.preIncludes` holds today, so pure replay recovers it. The Env
+  JSON encoding changes with it, under a new Env format version (the
+  current decoder rejects unknown fields): a `preIncludes` entry has two
+  forms, an unresolved one (the name, searched in the working directory
+  and then the search list, as an ordinary `Env.ofOptions` saved before
+  preprocessing has it) and a pinned-direct one with those fields, so
+  saving and loading an ordinary `Env` does not change which header
+  wins, and the forced-include fixtures also
+  run through a save and load of the `Env` before replay. A fixture
+  forces `frontend/stddef.h` and checks the `#include_next` target, and
+  another forces a file from a system root off the search list. Each file's canonical identity, which `#pragma once`
   and `#import` compare, is recorded as the root and relative path of its
   real path, and replay compares those too. Roots may overlap, so the
-  identity uses the first root, in manifest order, that contains the
-  real path. Two lookups through different roots that reach the same
+  identity uses the first root that contains the real path, in the
+  manifest's canonical root order. That order lists every root, the
+  source root included, and is separate from the include search list:
+  naming a root as `source` neither adds it to nor removes it from
+  `#include` or `#include_next` search; its own `search` setting
+  (`docs/INTERFACE.md`) decides membership. Two lookups through different roots that reach the same
   file then get the same identity. So retargeting a symbolic
   link to a byte-identical copy is reported.
+- **Which record.** This follows the API published on `main` (#225,
+  `docs/INTERFACE.md`): in `include_c "f.c" using "M.json"`, the
+  manifest path is relative to the directory of the Lean module that
+  contains it, never to the process's working directory, so a package
+  built on its own and as a dependency selects the same file; `f.c` is
+  relative to the manifest's source root; and the expected record is
+  `M.records/f.c.json`. The elaborator, the update command and
+  Lake's check all use that one mapping (the published `update M.json
+  f.c` takes the manifest path resolved from the module's directory, as
+  the lakefile pattern passes it, not the literal operand from the
+  package root), and the published
+  manifest-local binding file (`M.local.json`, `docs/INTERFACE.md`), so
+  two manifests in one package can bind the same root name to different
+  trees, and two embedded files in one module are each checked against
+  their own record.
 - **The expected record** is checked in next to the manifest. It is
   written only by an explicit update command, never as a side effect of
-  a build. `include_c` without an expected record is an error. Otherwise
+  a build. Generated C (Lake's `c` facet output, the bootstrap's
+  generated sources) has no checked-in source to record, so for a
+  generated unit the consuming build runs the update command as an
+  explicit step right after generation, writing the record as a build
+  output that is not checked in, and compiles against it; the unit
+  record hashes it, so a change between generation and compilation is
+  still reported. Header drift before the update is not caught by that
+  record, so the update runs only against an independently verified
+  header tree (the pinned, hashed tree #236 provisions) or checks the
+  header observations against a checked-in header expectation, and
+  only the generated primary source's observations are new. That update step, after source generation and the
+  verified-header selection, is an explicit prerequisite of
+  kim-em/lean-verified-c-compiler#236's emitted-C and bootstrap exits,
+  which #236 owns. The update command uses `elaboratePinned`'s observation path
+  without the comparison, so it can create a first record or replace a
+  stale one; `include_c` and the compiler always require a matching
+  expected record. `include_c` without an expected record is an error. Otherwise
   it elaborates against the disk and compares: a file whose bytes differ,
   a lookup whose result differs (a file added earlier in the search list,
   or a missing resource that has appeared) or a manifest that differs is
@@ -1176,18 +1527,228 @@ output, whatever the scheduling of parallel elaboration.
   `elaborateBytes` on the environment it returned. So a source with a
   non-UTF-8 byte in a comment hashes and elaborates the same way on both
   paths.
-- **The freeze.** The literal is a `ToExpr` image of `Elaborated`, and
-  decoding it gives back the identical value. Elaborating the same input
-  with the same record gives a byte-identical literal.
+- **Pinned elaboration as a public operation.** `elaboratePinned` takes
+  a manifest with its root-binding context (the manifest's directory,
+  against which `package` roots resolve, and the selected Lean sysroot,
+  against which `toolchain` roots resolve, both explicit inputs so a
+  standalone compiler or replay checker binds exactly as `include_c`
+  does), its expected record, the machine-local bindings, the
+  primary source's identity (its root and root-relative path, which
+  give `__FILE__` and the start of quoted-include search; two files with
+  identical bytes differ in it) and the source bytes. It resolves the
+  bindings, assigns logical paths, builds the `Env`, elaborates with
+  `elaborateBytesIO` and checks the record, with the errors above. The
+  record includes the primary identity and the SHA-256 of the supplied
+  buffer, so a caller that passes different bytes for the same path is
+  caught even when no file on disk changed (tested). It returns, with
+  the AST, the exact set of files the preprocessor classed as system
+  headers (`systemFiles`), since the compiler's intake prunes by
+  system-header origin (`lean-verified-c-compiler` milestone 14) and
+  per-declaration expansion-site bits are not a substitute. Pruning
+  needs an occurrence-aware key, separate from the canonical identity
+  that `#pragma once` and `#import` compare: one physical header reached
+  once through a user root and once through a system root (two symlinked
+  paths, say) has one canonical identity but two occurrences, and only
+  the system occurrence's definitions may be pruned. So every global
+  definition in the frozen AST, synthetic ones included (file-scope
+  compound literals, which have no `DeclLoc`), carries a pruning origin:
+  the occurrences of the files it was read from (root, root-relative
+  path, inclusion index), each with its role. A definition merged from
+  several contributions, such as a tentative `static int x;` in both a
+  system header and the primary source, which elaboration merges into
+  one, keeps every contributing occurrence, so the compiler sees the
+  mixed origin and does not prune a user definition. It also returns
+  every occurrence with its role, user ones included, since a set of
+  system occurrences cannot show that a header also had a user
+  occurrence that left no AST node; while per-definition origins are
+  unavailable, the compiler's first-exit intake rejects a header with
+  both roles from that list (a `[from lean-verified-c-compiler]`
+  request on #236), and once it reads this milestone's frozen origins
+  it prunes by origin instead. Pinned elaboration's own
+  system-header checks use the same occurrence-aware classification,
+  not the presumed-name set (today `elaboratePreprocessed` passes
+  `Syntax.systemFiles` to elaboration, so a system header that takes a
+  user file's presumed name with `#line` could exempt a user declaration
+  from `--reject=asm-label`); the same-name fixture exercises such an
+  exemption. The pure path shares that classifier: `elaborateBytes` on
+  the returned `Env` classifies by occurrence too, and the same-name
+  fixture runs through a saved and reloaded `Env` as well, so the
+  equivalence check cannot pass with a replay that uses the
+  presumed-name set. The presumed name, which
+  `#line` can change and two files can share, is not used. `systemFiles`
+  is the set of system occurrences. The classification is by token
+  include context, at the expansion site (a declaration that a
+  system-header macro emits in the primary source has a user origin,
+  `docs/PREPROCESSING.md`, so its asm label is not exempt and it is not
+  prunable): an occurrence's role, used for pruning and for
+  profile exemptions, is system when the occurrence was reached
+  through a system root (`-isystem`, the built-in system directories),
+  except the primary source's own occurrence, which is user whatever
+  the role of the root `source` names (`docs/INTERFACE.md` allows a
+  system root there), so its declarations are never exempt or prunable,
+  and `#pragma GCC system_header` does not change that role, as
+  `docs/INTERFACE.md` says the pragma alone does not make a header
+  eligible for exemptions. The pragma changes only the per-token
+  provenance bit of the declarations after it (lenient diagnostics), so
+  a header reached through `-I` with declarations on both sides of the
+  pragma keeps a user role; a fixture checks declarations on both sides.
+  The role is not taken from `Syntax.systemFiles`' marker-derived set,
+  which can class a whole file as system after a flagged return from a
+  nested include. Fixtures cover `#line` in a system
+  header with a user file of the same presumed name, and one header
+  reached through both a user and a system root. Some compiler intake
+  checks need preprocessed text rather than the AST (today, from the
+  compiler's driver: GNU case ranges, which elaboration can erase when
+  empty; the C17 6.8.5p3 check on function declarators; the
+  constant-expression overflow check made again without system-header
+  leniency; remainders folded in constant expressions; pointers
+  converted to `_Bool` in static initialisers; designators in
+  initialisers of automatic objects with a volatile part; and members'
+  written alignment specifiers, which the AST's effective alignment
+  does not keep; braces inside attribute arguments, as in
+  `aligned(_Alignof(struct { int x; }))`, whose hit and location are
+  kept). The checks and the pruning policy stay with the
+  compiler, which runs each at the same stage as its source path does
+  (today GNU case ranges, constant-expression overflow, for-loop
+  declarators, folded remainders and static initialisers before
+  pruning, reaching unused system-header definitions too, and the
+  volatile-designator check after it, with their system-header
+  exceptions; any change of stage is a coordinated compiler policy
+  change, the #192 round 21 item below). So the facts are kept for every definition
+  of the unit, not only the kept ones. This frontend only
+  records, in the frozen AST, the source facts each check needs: that a
+  case range was written, a member's written alignment specifier, a
+  designator list's written order, a folded or discarded remainder and
+  so on. Facts that belong to no definition are translation-unit facts
+  (a remainder in a file-scope `_Static_assert`, which leaves no AST
+  node), and the outcome of the strict pass, re-elaboration without
+  system-header leniency, is a fact too: clean, completed with a
+  reported constant-expression overflow (with its diagnostic; a strict
+  pass can fold a signed overflow the first pass did not report, and
+  the source driver rejects that warning), or incomplete with its
+  diagnostic. Elaboration can recover from an error and report an
+  overflow later, so the fact keeps every overflow diagnostic and the
+  first error, and the compiler applies its source path's precedence
+  (overflow first), since the source path refuses a unit whose strict pass
+  fails even with no overflow (`sizeof(void)` in a system header under
+  `-std=c17`). A written alignment specifier on a declaration that
+  produces no definition (GCC's `max_align_t` typedef) is a
+  translation-unit fact too, with the declaration's printed shape and
+  whether it occurs in a system header, since the compiler's exception
+  for it matches the whole declaration and its occurrence. Checks the
+  source path runs before parsing (the GNU case range, run first so
+  that a later diagnostic such as a duplicate case cannot take
+  precedence) need their facts even when elaboration fails, so
+  `elaboratePinned`'s failure result carries the pre-elaboration facts
+  as well as elaboration's diagnostic. Fact collection, the strict pass
+  included, is part of the shared replay path, so `elaborateBytes` on
+  the returned `Env` regenerates the same facts, and the save-and-load
+  fixture compares a nonempty fact. Milestone 16 records the
+  strict-pass outcome in the current, combined pipeline; when milestone
+  18 splits typing from lowering (its design is on `main`), typing must
+  carry that outcome and these facts in `TypedSource.Program`, so the
+  pure `lower` reproduces the same AST (a lenient typing result alone
+  does not supply a strict run's diagnostics, such as `sizeof(void)`
+  rejected in a system header). That is a milestone 18 obligation, not
+  a milestone 16 prerequisite. The
+  exact list of facts and their encoding are agreed with the compiler
+  before they are published, as the producer-first rule requires. `include_c` is built on it, and so is
+  `lean-verified-c-compiler`'s pinned-environment `lean-cc -c` mode
+  (its milestone 14), so the driver does not duplicate these rules,
+  which its equivalence test checks. That test needs the compiler's
+  source path to prune by the same occurrence roles, from this
+  milestone's occurrence list (the compiler's first exit ships the
+  occurrence-aware intake API, tested with supplied occurrence lists,
+  and wiring its source path to this list comes after, through the
+  compiler driver's built-in preprocessing path
+  (kim-em/lean-verified-c-compiler#215, which #236 owns), since ordinary
+  `lean-cc -c` consumes flattened text whose markers cannot recover
+  expansion-site context, and passes the marker-derived `systemFiles`
+  set to `Slice.prune`). The parity exit is scoped to the compiler's
+  pinned-environment mode with the same manifest; ordinary unpinned
+  `lean-cc -c` stays outside the comparison, since agreement on roles
+  alone does not give parity (unpinned and pinned runs can differ in
+  `__FILE__` or in the headers they resolve). That object parity is the
+  compiler's downstream exit (#236), not a gate on this milestone; the
+  milestone 16 deliverable is `elaboratePinned` itself, with a
+  frontend-only test that `include_c` and a direct call agree on the AST and
+  record, and that two files with identical bytes at different
+  root-relative paths give different `__FILE__` values.
+- **The freeze.** The literal is a `ToExpr` image of `Elaborated`
+  together with what pinned elaboration returned besides: the
+  `systemFiles` set, every include occurrence with its role and
+  canonical file identity (so the compiler's occurrence-aware intake
+  also works on an imported `.olean`: its first-exit fallback, which
+  rejects a mixed-role header while origins are unavailable, and its
+  origin-aware pruning, which uses the frozen origins; this repository's fixture checks that
+  both roles, their shared canonical identity and an occurrence with
+  no AST node survive import, and the rejection itself is tested in
+  the compiler's suite), the freshly observed
+  record (which
+  `elaboratePinned` returns as well as checking it against the expected
+  one, so the fixture compares what each path observed), and the
+  sidecar locator (the owning module and both of `include_c`'s
+  original operands, the module-relative manifest path and the
+  source-root-relative primary path, so two embeddings of one `f.c`
+  with different manifests get different locators), readable from an imported `.olean`; the
+  sidecar resolver that maps a locator to its manifest and expected
+  record is a public operation, taking the workspace's module source
+  mapping (each package's source directory, custom `srcDir` included)
+  as an explicit input, since a checker importing an `.olean` through
+  `LEAN_PATH` may know only the artifact directory, and failing with a
+  diagnostic when that mapping is unavailable, so that an independent checker such as
+  `verified_extern`'s can reopen them (a `[from verified_extern]`
+  request). The record revalidation that the Lake hook uses is public
+  too. Lake runs it before cache selection, when the `.olean` may be
+  absent: it replays the lookups against the checked-in expected
+  record, which is among the module's inputs. A checker that already
+  has an imported literal first checks the manifest's identity and
+  compares the frozen observed record with the current expected record (a manifest-only change, such
+  as a `-D` value, changes the AST without changing any file or lookup;
+  Lake tracks the manifest as an input, but a checker reopening an
+  imported `.olean` does not), then the full replay of every recorded lookup, misses included, with
+  canonical identities and effective query answers compared as well as
+  bytes, without elaborating (a bytes-only check would approve a record
+  after an earlier search directory gained a shadowing header). It is
+  one operation for Lake and that checker, so that checker can verify a
+  frozen record without re-elaborating and without duplicating the
+  rules. Decoding the literal gives back the identical value.
+  Elaborating the same input with the same record and the same sidecar
+  locator gives a byte-identical literal; two embeddings of the same
+  input with different locators (two modules in one directory
+  embedding `f.c` with the same manifest) agree on everything but the
+  locator.
 - **Rebuilds.** A documented lakefile pattern makes the manifest, the
   expected record and every recorded file inputs of the module that uses
-  `include_c`. It also makes a check that replays every recorded lookup,
+  `include_c`. Lake must know every embedding of a module before an
+  artifact-cache hit skips elaboration, so the pattern declares the
+  module's complete list of `include_c` inputs, the declared operand
+  pairs themselves being inputs of the module's trace (so removing a
+  call from the list changes the trace even when two calls share one
+  manifest), and elaboration checks that list against the module's
+  actual `include_c` calls, failing on any one missing from it; the cache-hit fixture changes only the second
+  of two embeddings' inputs, by making a newly present earlier lookup
+  candidate for it (as in the shadowing case), so that only the replay
+  catches it. It also makes a check that replays every recorded lookup,
   misses included, part of Lake's up-to-date decision. That check also
   hashes the raw bytes of every recorded file, with no newline
   normalization, before a module is reused, including on a hit in Lake's
   artifact cache. So a header that
   shadows another, added after a build, is reported by the next
   incremental `lake build`, even though no previously read file changed.
+  The check also resolves the primary C file again with the same
+  mapping as fresh elaboration (the manifest operand module-relative,
+  the primary operand relative to the manifest's source root) under the
+  current source-root binding, with the same containment checks as
+  fresh `include_c` (the operand lexically inside the source root, its
+  real path inside some declared root, `docs/INTERFACE.md`), and
+  compares its recorded logical identity (root and root-relative path)
+  and bytes with the recorded primary source: it rejects a containment
+  failure or a change to that identity or those bytes, and accepts a
+  physical relocation by itself (a rebind to a byte-identical checkout
+  passes, as the two-checkout exit requires), so that a root rebound
+  cannot pass while the operand resolves elsewhere (a `[from verified_extern]`
+  request). This check is the public revalidation (*The freeze*).
 - **`inline_c`** (#220) is `include_c` with the C source in the Lean file,
   between `⸨c|` and `⸩` or in a string literal (`r#"…"#`), elaborated by
   the same entries and checks, and frozen to the same kind of value, with
@@ -1262,11 +1823,47 @@ for this repository go under `tests/` (Apache-2.0).
      compiler core, run by `lean-verified-c-compiler`'s tests for the
      features it supports (not a gate on this repository's milestones);
    - the interpreter: the elaborated AST run by `Interp`;
-   - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`.
+   - the round trip: `lean-cfront --emit=c` followed by `gcc -O0`
+     (except for the cases that `--emit=c` refuses, the list in *Outputs*,
+     whose fixtures expect that refusal), and, for the profile that
+     `verified_extern`'s `clang` level uses, also followed by the
+     Clang bundled with the pinned Lean toolchain at that level's pinned
+     flags, since that level compiles the printed frozen AST with it (a
+     `[from verified_extern]` request). That level prints the
+     post-intake AST, which pruning changes, so the shared test profile
+     is pinned and this suite includes post-intake fixtures (an AST
+     with unused system-header definitions pruned); the end-to-end check
+     through the facet stays downstream in `verified_extern`, so this
+     repository gains no reverse dependency. For that profile the printer's output
+     must be Clang-compatible: today it emits GNU `__atomic_fetch_sub` on
+     an `_Atomic(int) *` for `lean_inc`'s relaxed subtract, which the
+     pinned Clang rejects, so the atomic emission changes for that profile,
+     with a standalone round-trip fixture of a relaxed atomic subtract
+     here (tests of `lean.h` itself stay with its consumers, so the
+     retained `lean.h` regression is `verified_extern`'s) (a `[from
+     verified_extern]` request). The emission profile is an explicit
+     input of the library printer, not only a CLI choice: a checked
+     AST-to-C operation, which takes an AST (never source), returns the
+     printer's emitted-C refusals (*Outputs*), and the Clang profile's refusal of
+     elementwise builtin nodes, as errors rather than a plain `String`
+     (that profile's fixture expects the error, not compilation or
+     readback), and
+     is shared by `--emit=c` and the facet that calls it on a frozen AST;
+     the fixture uses that entry point. It also reads back that same
+     Clang-profile text and checks the normalized AST (Testing 6), since
+     a single-threaded run would pass even if the new atomic spelling
+     changed `relaxed` to `seq_cst`. This repository's prerequisite
+     for these fixtures is only the agreed flag profile; `verified_extern`
+     switching its facet to the printed post-intake AST
+     (kim-em/verified_extern#5) is downstream parity, which this
+     milestone's sign-off does not wait for (the producer-first rule).
 
    The observations (stdout and exit code) must be permitted by the
    interpreter's set, and must agree among GCC, the core (where it runs)
-   and the round trip. For programs using milestone 16's elementwise
+   and the round trip, except where valid C permits several evaluation
+   orders with different observations (two operand calls that each
+   print): there each run must produce a permitted observation, and
+   runs that make different valid choices need not match. For programs using milestone 16's elementwise
    builtins, the original-source reference is the bundled Clang. In the
    cases where that Clang departs from IEEE, the reference is instead
    the IEEE expectation, which the interpreter and the GCC-compiled
@@ -1280,14 +1877,18 @@ for this repository go under `tests/` (Apache-2.0).
      The interpreter must report no undefined behaviour on each generated
      program before a mismatch is investigated.
 3. **Layout cross-check.** For every composite type in every test program,
-   GCC's computed `sizeof` and `_Alignof` must match the composite table,
+   GCC's computed `sizeof` and `_Alignof` must match the composite table
+   (the bundled Clang's, for programs using milestone 16's elementwise
+   builtins),
    as must `offsetof` for every ordinary member. Bit-fields can't be
    probed with `offsetof`. For them, the generated probe zeroes an object,
    assigns chosen values to selected fields, and reads the object through
    `unsigned char`. It compares only the bits whose values C specifies,
    masking padding.
 4. **Static data cross-check.** For every global in the corpus, compile the
-   original with GCC and compare per symbol:
+   original with GCC (the bundled Clang, for programs using milestone
+   16's elementwise builtins; GCC still compiles the emitted C) and
+   compare per symbol:
    - the symbol's extent;
    - its defined bytes, ignoring padding where C leaves it unspecified;
    - its relocations, with the target and addend normalised.
@@ -1319,7 +1920,9 @@ for this repository go under `tests/` (Apache-2.0).
      (file hashes and system-header context) and per-declaration typedef
      spellings, which the printer expands. JSON and frozen literals keep
      exact equality of all of them. The printer has
-     no special mode for this test.
+     no special mode for this test. The cases that `--emit=c`
+     refuses (the list in *Outputs*) are exempt from the emitted-C checks here; their
+     fixtures assert the diagnostic, and JSON still round-trips.
    - The output is linear in the size of the program's types in memory,
      except for variably modified types. A type whose tree has more than
      256 nodes and no variable length array (but for `[*]` bounds in
@@ -1334,7 +1937,21 @@ for this repository go under `tests/` (Apache-2.0).
      a fixed point and the round trip compares the same listing. Smaller
      types print as before (`docs/AST.md`, *Generated type names*).
    - `decode (encode p) = p` on every corpus program.
-   - The `--emit=c` output always re-parses without diagnostics.
+   - The `--emit=c` output always re-parses without diagnostics under
+     the options the AST was elaborated with, except under a rejecting
+     profile: the operand that the printer wraps in its own
+     `__lcf_fenv_r` wrapper (the discarded-division fixture) emits C,
+     and reading it back under `--reject=stmt-expr` expects the profile
+     diagnostic; its ordinary AST round trip uses the options without
+     that rejection. The AST and textual fixed-point checks for the
+     elementwise `__lcf_fenv_r` wrapper apply only to profiles that
+     reconstruct it; under the compiler's verified profile the wrapper
+     stays a statement expression, and the expected outcome there is the
+     profile diagnostic (with `--reject=stmt-expr`) or the unreconstructed
+     AST (without). The same scoping covers a direct call of the flagged
+     helper (an ordinary function's variably modified parameter bound):
+     under the verified profile it stays an ordinary call, and the
+     fixture asserts the retained helper call, not the builtin AST.
 7. **Robustness.**
    - Grammar-based generation of random, mostly ill-formed programs.
    - Token-level mutation (delete, duplicate, swap) of the corpus.
@@ -1617,7 +2234,11 @@ requests.
 | `lean-verified-c-compiler` complex slice | the complex AST, layout and interpreter of `lean-c-frontend` 14, published on its `main`; the agreed complex entry in `docs/PROFILE.md`; the floats and varargs slices; `lean-verified-asm` 5 (the shared SysV classifier) and 8 (the proofs of its varargs prologue), unless the core proves those itself |
 | `lean-verified-c-compiler` 6 (PIE, PIC) | `lean-verified-asm` 4 and 6 |
 | `lean-verified-c-compiler` 9 (VLAs, TLS, atomics, inline asm) | `lean-c-frontend` 9, 10 and 13, and `lean-verified-asm` 10 and 11 |
-| `lean-verified-c-compiler` 14 | `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, first exit (the C-level part) | nothing from another repository (it tests the mixed-role rejection with supplied occurrence lists); obtaining occurrence roles from real preprocessing, and testing origin-aware pruning, wait on `lean-c-frontend` 16 |
+| `lean-verified-c-compiler` 14, slices that do not consume the frozen-AST API (memory-aware contracts, contract libraries, foreign storage announcements, the source FOLLOWUP-7 step) | nothing from another repository |
+| `lean-verified-c-compiler` 14's image-check part, initial exits (`toImage`, the frozen-AST compile API, the AST-only image check, the loaded-call fixture; kim-em/lean-verified-c-compiler#293, which owns this row) | this repository's published freeze (#225) through the first CFrontend repin; not #200's outstanding deliverables |
+| #293's origins follow-up (origin-aware frozen compile and replay, which `verified_extern` milestone 8 needs) | this milestone's per-definition origins (#200), through the later repin to the commit that completes milestone 16 |
+| `lean-verified-c-compiler` 14, the exits that consume the frozen-AST or pinned-elaboration API (as kim-em/lean-verified-c-compiler#236's Coordination row scopes them; not the inih or ordinary Lake PIE exits) | `lean-c-frontend` 16; for the emitted-C exit (and milestone 12's bootstrap), also elaboration of GNU static flexible-array initialisers (`.m_data = "hello"` in a `lean_string_object`, which this frontend rejects today as `unsupported.flexible-init`), a separate deliverable not part of milestone 16, requested in #214, which those gates need in the compiler's pinned revision (with a follow-up repin if it lands after the CFrontend repin); and the compiler-side prerequisites that kim-em/lean-verified-c-compiler#236 owns (milestone 14, *Prerequisites*): its driver's built-in preprocessing (kim-em/lean-verified-c-compiler#215) and pinned-environment modes, for the frozen-AST versus source parity exit and for the builtins-off emitted-C fixtures and bootstrap, and the lvcc CFrontend repin PR (to be opened, targeting published `main`), then a later repin to the frontend commit that completes milestone 16 (not a gate on this repository's publication or the compiler's first exit) |
 
 `lean-verified-c-compiler` milestone 1 unblocks `lean-verified-asm`'s
 integration gate, so it goes first. End-to-end tests of
@@ -1710,7 +2331,32 @@ work in other repositories, so they take priority within its plan.
 16. **Embedding C in Lean** (see *Outputs*): `include_c`, the pinned
     environment and its record, and the freeze; typedef names as a stable
     AST field; declaration provenance with file hashes; optionally the
-    elementwise builtins. Exit criteria:
+    elementwise builtins. Adoption prerequisite (not a release gate:
+    the milestone publishes on `main`'s toolchain, and the shared-toolchain
+    rule above applies when the packages are built together): `main` is
+    on `v4.38.0-rc1`, and the compiler followed
+    (kim-em/lean-verified-c-compiler#253, merged, which also aligned its
+    `hardwarefloat` with this repository's, so that step is done), while
+    `asm_extern` stays on `v4.37.0`; two toolchains ship different
+    `lean.h` bytes, so a record generated against one fails against the
+    other, and Lake resolves one revision per package. Adoption is per
+    package loaded: a build that loads the compiler with this milestone
+    still needs the lvcc CFrontend repin PR (to be opened), then a later
+    repin to the frontend commit that completes this milestone, whose scope
+    kim-em/lean-verified-c-compiler#236 owns (milestone 14,
+    *Prerequisites*). A build that loads `asm_extern` with
+    this milestone, with or without the compiler, needs `asm_extern`'s
+    move (kim-em/asm_extern#121) and a `hardwarefloat` with
+    `X87.arithReg`: #121 leaves `asm_extern` on a `hardwarefloat`
+    without it, so such a workspace also needs `asm_extern`'s
+    `FloatBridge` ported to the frontend-compatible `hardwarefloat` and
+    its replay pin aligned, and, since `asm_extern` gets `hardwarefloat`
+    through Kraken, a Kraken pin that carries the shared `hardwarefloat`
+    revision (#121's still requires `4fb1f870`); one that loads the
+    compiler too also needs that to be one Kraken commit shared with
+    the compiler, which #121 does not give (verified_extern#5's
+    milestone 5 request). These are adoption prerequisites, not
+    publication gates. Exit criteria:
     - a file including headers from two roots, and using `__FILE__`,
       freezes to byte-identical literals in two runs and in two checkouts
       at different paths;
@@ -1719,12 +2365,23 @@ work in other repositories, so they take priority within its plan.
       build and on a second incremental `lake build`;
     - a missing expected record is an error, and only the update command
       writes one;
-    - the decoded literal equals `elaborateBytes` on the same input;
+    - the decoded literal's AST equals `elaborateBytes` on the same
+      input, its `systemFiles` set equals the classifier's result on
+      that input, and its role-tagged occurrence list, with canonical
+      identities, equals the saved-environment replay's (a user
+      occurrence that leaves no AST node still matters to the
+      mixed-role rejection);
     - for each drift case (a header's line endings changed, an earlier
       lookup candidate added), start from a clean tree with no local
-      module output and a populated Lake artifact cache, observe that the
-      module is restored from the cache when nothing has drifted, and
-      check that the restore is refused after the drift;
+      module output and a populated Lake artifact cache, and observe
+      that the module is restored from the cache when nothing has
+      drifted. Then make the drift and build again in a fresh build
+      directory with no local output and the same cache, and check that
+      the restore is refused;
+    - a provenance fixture asserts the actual system-header bit and
+      digest of each `DeclLoc`: a declaration produced by a macro defined
+      in a system header and expanded in user code, and a `#line` name
+      that differs from the file that supplied the bytes;
     - JSON round-trips typedef names and provenance, and a parameter
       written with a typedef is distinguishable from one written as its
       expansion, including an array typedef adjusted to a pointer and a
@@ -1732,14 +2389,109 @@ work in other repositories, so they take priority within its plan.
     - with the elementwise builtins, each is differentially tested
       against the Clang bundled with the pinned Lean toolchain (the
       reference for programs that use them), and the `--emit=c` round
-      trip runs under GCC, with the AST round trip of Testing 6 and the
-      textual fixed point (emitting the emitted C again gives identical
-      text, helpers included, with either preprocessor). Signed
+      trip runs under GCC (except the refused cases, *Outputs*,
+      which assert their diagnostic and round-trip through JSON), with
+      the AST round trip of Testing 6 and the textual fixed point (emitting the emitted C again gives identical
+      text, helpers included, with either preprocessor), both under
+      Testing 6's profile scope: under the verified profile with
+      `--reject=stmt-expr` the wrapper's rejection on readback is the
+      expected outcome, and there is no second emission to compare. Signed
       zeros and NaNs are asserted against `lean-hardware-float`'s IEEE
       results and flags directly. Where that Clang departs from IEEE
       (it can return a signaling NaN unquieted, and raise invalid for a
       quiet NaN), the test follows IEEE and `docs/` records the
       discrepancy (Testing 2).
+    - **Open for the implementing PRs** (implementation decisions, not
+      design; each is settled in the PR of the issue named):
+      - #195 (builtins): a parameter bound the printer moves into a
+        function body, inline-only or ordinary (`docs/AST.md`), keeps
+        the file-scope `FENV_ACCESS` state, which the body can override;
+        how the emitted entry evaluation keeps its state apart from the
+        user body, with fixtures of both kinds where they differ;
+      - #195 (Testing 2, 3 and 4): the bundled Clang oracle for units using
+        the builtins also covers their unrelated GNU constructs, where
+        the compilers disagree (`sizeof((0, s.f))` for an
+        `unsigned f : 3` bit-field: GCC 1, as `docs/AST.md` specifies,
+        Clang 4); either those constructs keep the GCC expectation or the
+        Clang-backed fixtures are limited to constructs both agree on;
+      - #195: elaboration reconstructs a bare generated-helper call in a
+        declarator bound (not only inside the wrapper), and the bound
+        fixture asserts the returned AST's flag and the textual fixed
+        point;
+      - #192 (round 21): the sidecar resolver's input is a module-to-source
+        mapping, since a package's targets can have several roots;
+      - #192 (round 21): which intake checks run before pruning (today
+        `Driver.frontendSlice` also runs the for-loop declarator,
+        folded-remainder and static-initialiser checks before
+        `Slice.prune`), agreed with the compiler;
+      - #192 (round 21): the static-initialiser check is a token
+        allowlist (it rejects `int x = E;`), so the facts keep the
+        initialiser's tokens or the policy changes with the compiler;
+      - #192 (round 21): a quoted include resolved beside its includer
+        inherits the includer's role, apart from the pragma's bit;
+      - #192 (round 21): `__has_embed` checks unsupported parameters
+        (`NOT_FOUND`) before the resource's bytes, and replay keeps that
+        order;
+      - #195 (round 21, scoped in round 22): in a definition that may
+        reference a static helper, a moved flagged bound tagged `bare`
+        whose result could be folded uses the `volatile`-result helper,
+        not the wrapper, and reads back as `bare`, keeping the call's
+        sequencing; a bound already tagged `wrapped` or `inPlace` keeps
+        its own template (Outputs); the inline-only case keeps the
+        in-place lowering, and its fixture checks the flag survives;
+      - #195 (round 22): the Testing 6 readback keeps dialect, target and
+        feature settings but not forced includes and other preprocessing
+        inputs already applied (`-include pre.h` defining a static would
+        be redefined);
+      - #192 (round 22): which context controls dialect leniency (the
+        pragma's per-token bit) and which controls pruning and profile
+        exemptions (the occurrence role), with the pragma fixture
+        checking `sizeof(void)` after the pragma under `-std=c17`;
+      - #192 (round 22): the update command writes a record for any unit
+        that preprocesses, even if elaboration fails, so the case-range
+        precedence can be exercised;
+      - #195 (round 24): template helpers are dropped by the normalization
+        only when every reference to them was reconstructed; a helper also
+        called through a function pointer stays;
+      - #195 (round 23): an ordinary body's discarded bare flagged call
+        uses the `volatile`-result helper, reading back as `bare`, or the
+        plan states why it takes the wrapper;
+      - #195 (round 21): the Testing 6 round-trip options where emission
+        loses a profile exemption (a system-header asm label under
+        `--reject=asm-label`), keeping same-profile checks for the
+        builtin templates;
+      - #195 (round 25): a moved bound that already carries an `inPlace`
+        tag keeps the in-place lowering in every function kind; the
+        helper-call form applies only where the printer may strengthen a
+        tag, never where it must preserve one; and the tag also constrains
+        placement, so a reconstructed `inPlace` outer bound (from a
+        `__vla_bound_paramK` assignment) stays in the body rather than
+        returning to the declarator (round 34);
+      - #195 (round 25): same-option readback of a GNU case range in a
+        system header under `-std=c17` either keeps the dialect allowance
+        in the output (`__extension__`) or reads back under a GNU dialect,
+        keeping the strict checks for the builtin templates;
+      - #195 (round 26): the Testing 6 printed-C normalization drops the
+        pruning origins (synthetic globals included), which JSON and the
+        frozen literal keep;
+      - #192 (round 28): whether an include suppressed after lookup by
+        `#pragma once` or an include guard counts as an occurrence (so a
+        header reached through a system root and then a user alias is
+        mixed-role), with a freeze fixture for that case;
+      - #195 (round 29): the fallback fixture's NaN case reads payload
+        bits, which the interpreter reports as `unsupported nan-payload`;
+        either the interpreter gains that read or the case has a separate
+        oracle (GCC and the core's agreement);
+      - #192 (round 35): the volatile-initializer check scans tokens
+        conservatively (a C23 attribute inside a `sizeof` struct can
+        trigger it), so the facts keep enough token evidence to replay it,
+        or the check changes on both paths with the compiler;
+      - #192 (`include_c` and the freeze): the C normalization of
+        Testing 6 drops the source-only intake facts, which JSON and the
+        frozen literal keep exactly;
+      - #192: a fixture with an independent expected result for a
+        construct elaboration erases (an empty GNU case range), checking
+        that its fact survives freezing.
 
 17. **Source fidelity** (see *Pipeline*): tokens with spelling ranges
     and expansion chains from the built-in preprocessor, preprocessed-text
