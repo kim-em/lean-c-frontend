@@ -2029,7 +2029,12 @@ expect static-identity-free-drop-cond 1 "[init.not-constant]" - -- si-free-drop-
 # (0.03 s on a198b949, 0.25 s for 8 such); and, with a call, an assignment
 # or a bit-field in an unselected arm (#650), 16 chains of 1000 `^` of an
 # address (15 s on ae4c4a9d, which kept no evaluation of an expression
-# with one in it) and 200 levels of `& 0` (90 s).
+# with one in it) and 200 levels of `& 0` (90 s); and (#653), with a
+# statement expression, a compound literal, `va_arg`, an atomic read (as an
+# lvalue conversion and as a builtin) or an operation of a variably
+# modified type in an unselected arm, 16 such chains (11 s each on
+# 8a972cc2), and 200 levels of `& 0` above a pointer difference or a cast
+# of a variably modified type (90 s).
 python3 -I -c "
 t = ['(long)&x'] + [('- (long)&x' if i % 2 == 0 else '+ (long)&x') for i in range(1000)]
 open('si-time-addr-chain.c', 'w').write('int x;\nlong q = ' + ' '.join(t) + ';\n')
@@ -2055,11 +2060,27 @@ for name, decl, arm in (('call', 'int f(void);', 'f()'), ('assign', 'int y;', '(
 e = '(0 ? s.b : (long)&x)'
 for _ in range(200):
     e = '((' + e + ' & 0) + (long)&x + 1)'
-open('si-time-bitfield-checks.c', 'w').write('int x;\nstruct S { int b : 3; } s;\nlong q = ' + e + ';\n')"
+open('si-time-bitfield-checks.c', 'w').write('int x;\nstruct S { int b : 3; } s;\nlong q = ' + e + ';\n')
+fn = 'void fn(int n, ...) {\n  __builtin_va_list ap;\n  int (*p)[n] = 0;\n'
+for name, decl, arm in (('stmtexpr', '', '({ int y = 2; y + 1; })'), ('compoundlit', '', '(int){1}'),
+                        ('vaarg', '', '__builtin_va_arg(ap, int)'), ('atomic', '_Atomic int a;', 'a'),
+                        ('atomicbuiltin', '_Atomic int a;', '__atomic_load_n(&a, 0)'),
+                        ('vmadd', '', '(long)(p + 1)'), ('vmcast', '', '(long)(int (*)[n])0')):
+    t = '(0 ? ' + arm + ' : 0) ^ ' + ' ^ '.join(['(long)&x'] * 1001)
+    open('si-time-' + name + '-chain.c', 'w').write(
+        'int x;\n' + decl + '\n' + fn + ''.join('  static long q%d = %s;\n' % (k, t) for k in range(16)) + '}\n')
+for name, arm in (('vmdiff', '(p - p)'), ('vmcast', '(long)(int (*)[n])0')):
+    e = '(0 ? ' + arm + ' : (long)&x)'
+    for _ in range(200):
+        e = '((' + e + ' & 0) + (long)&x + 1)'
+    open('si-time-' + name + '-checks.c', 'w').write('int x;\n' + fn + '  static long q = ' + e + ';\n}\n')"
 for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" xor-chain:0:"addr x+0" and-checks:0:"addr x+1" \
     mul-checks:0:"addr x+1" rem-checks:0:"addr x+1" or-checks:0:"addr x+0" paren-checks:0:"addr x+1" \
     sizeof-chain:0:"addr x+1004" call-chain:0:"addr x+0" assign-chain:0:"addr x+0" \
-    bitfield-chain:0:"addr x+0" bitfield-checks:0:"addr x+1"; do
+    bitfield-chain:0:"addr x+0" bitfield-checks:0:"addr x+1" stmtexpr-chain:0:"addr x+0" \
+    compoundlit-chain:0:"addr x+0" vaarg-chain:0:"addr x+0" atomic-chain:0:"addr x+0" \
+    atomicbuiltin-chain:0:"addr x+0" vmadd-chain:0:"addr x+0" vmcast-chain:0:"addr x+0" \
+    vmdiff-checks:0:"addr x+1" vmcast-checks:0:"addr x+1"; do
   n=${t%%:*}; rest=${t#*:}; code=${rest%%:*}; want=${rest#*:}
   timeout 10 "$BIN" --emit=summary si-time-$n.c > out.txt 2> err.txt; got=$?
   if [ "$got" = "$code" ] && cat out.txt err.txt | grep -qF -- "$want"; then pass=$((pass+1)); else

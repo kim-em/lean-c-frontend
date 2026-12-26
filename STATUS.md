@@ -2139,7 +2139,24 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   counting the integers converted to pointers in it, which are
   evaluated once each (`Elab.partUpTo`): the `int-pointer-conditions`
   shape, conditionals and conversions in parts of a few nodes each,
-  took 17% longer to elaborate with them.
+  took 17% longer to elaborate with them. Since #653 every constructor
+  is compared exactly (statement expressions, compound literals,
+  `va_arg`, atomic operations as written and as builtins, the operations
+  of variably modified types, generic selections and the other nodes
+  `Expr.node` looks through; an atomic compound assignment by its
+  lowering, which holds its operands as written, so that each nested
+  one is walked once), but for a folded scalar in an initialiser as
+  written, so that one of them in an unselected arm no longer makes
+  an initialiser as slow as before #648 (16 chains of 1000 `^` after `(0
+  ? ({ 1; }) : 0)` and the like, 11 s to 0.3 s; 200 levels of `& 0` above
+  `(0 ? (p - p) : (long)&x)`, `p` a pointer to a variable length array,
+  90 s to 0.06 s; CLI time bounds of each). The walk that keeps the
+  integers converted to pointers makes no closure and no `Option` at
+  each node, and the evaluators look no node up where no node is kept:
+  the int-pointer-conditions shape takes 0.3% more instructions than on
+  a198b949 (1% on 8a972cc2), the check of whether to keep the
+  evaluations of each node (`Elab.partUpTo`, a walk of the
+  initialiser).
 - **`--empty-params-as-void` only refuses (#460; a change of the option's
   meaning, and of what the capability `empty-ident-list-as-void`
   announces, which keeps its name; no change to the AST or its JSON
