@@ -1454,12 +1454,106 @@ theorem sameFunType_refl (t : Ast.FunType) : sameFunType t t = true := by
       | cons a l ih => simp [sameQualType_refl, ih]
     simp [sameFunType, sameQualType_refl, h]
 
+/-- Whether two declarations of automatic objects are the same: every
+field, the type by `sameQualType` (#653: the temporaries and literals of
+statement expressions, compound literals and atomic operations). -/
+def sameLocalDecl : (a b : TypedSource.LocalDecl) → SameR a b
+  | .mk (.mk n so t al ea l ar nr) i b v, .mk (.mk n' so' t' al' ea' l' ar' nr') i' b' v' =>
+    if h : n = n' ∧ so = so' ∧ sameQualType t t' = true ∧ al = al' ∧ ea = ea' ∧ l = l' ∧ ar = ar' ∧
+        nr = nr' ∧ i = i' ∧ b = b' ∧ v = v' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by
+      cases e; exact absurd ⟨rfl, rfl, sameQualType_refl t, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ h⟩
+
+/-- `sameLocalDecl` of two optional declarations. -/
+def sameOptDecl : (a b : Option TypedSource.LocalDecl) → SameR a b
+  | none, none => ⟨true, fun _ => rfl⟩
+  | some x, some y => ⟨(sameLocalDecl x y).1, fun e => by cases e; exact (sameLocalDecl x x).2 rfl⟩
+  | none, some _ => ⟨false, fun e => by cases e⟩
+  | some _, none => ⟨false, fun e => by cases e⟩
+
+/-- Whether two `libatomic` functions are the same (`TypedSource.LibFn`),
+their types by `sameFunType`. -/
+def sameLibFn : (a b : TypedSource.LibFn) → SameR a b
+  | .mk f d c g, .mk f' d' c' g' =>
+    if h : f = f' ∧ sameFunType d d' = true ∧ sameFunType c c' = true ∧ g = g' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameFunType_refl d, sameFunType_refl c, rfl⟩ h⟩
+
+/-- `sameLibFn` of the optional function, size and literal of a
+`__sync` compare-and-swap through `libatomic` (`AtomicLowering.syncCas`). -/
+def sameSyncLib : (a b : Option (TypedSource.LibFn × Nat × TypedSource.LocalDecl)) → SameR a b
+  | none, none => ⟨true, fun _ => rfl⟩
+  | some (f, z, d), some (f', z', d') =>
+    if h : z = z' then
+      ⟨(sameLibFn f f').1 && (sameLocalDecl d d').1, fun e => by
+        cases e; simp [(sameLibFn f f).2 rfl, (sameLocalDecl d d).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | none, some _ => ⟨false, fun e => by cases e⟩
+  | some _, none => ⟨false, fun e => by cases e⟩
+
+/-- Whether two atomic read-modify-write operations are the same, their
+types by `sameQualType`. -/
+def sameRMWOp : (a b : Ast.AtomicRMWOp) → SameR a b
+  | .arith o k t tc fc f, .arith o' k' t' tc' fc' f' =>
+    if h : o = o' ∧ k = k' ∧ sameQualType t t' = true ∧ tc = tc' ∧ fc = fc' ∧ f = f' then
+      ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, sameQualType_refl t, rfl, rfl, rfl⟩ h⟩
+  | .nand k t tc fc, .nand k' t' tc' fc' =>
+    if h : k = k' ∧ sameQualType t t' = true ∧ tc = tc' ∧ fc = fc' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameQualType_refl t, rfl, rfl⟩ h⟩
+  | .ptrAdd z b a, .ptrAdd z' b' a' =>
+    if h : z = z' ∧ b = b' ∧ a = a' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+  | .intPtrAdd z fc, .intPtrAdd z' fc' =>
+    if h : z = z' ∧ fc = fc' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  -- (Of different constructors: `false`.)
+  | n, n' =>
+    if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => absurd (congrArg Ast.AtomicRMWOp.ctorIdx e) h⟩
+
+/-- Whether two lists of designators of `__builtin_offsetof` are the same. -/
+def sameOffsetofDesigs : (a b : List TypedSource.OffsetofDesignator) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | x :: xs, y :: ys =>
+    let hd : SameR x y := match x, y with
+      | .member n p s, .member n' p' s' =>
+        if h : n = n' ∧ p = p' ∧ s = s' then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+      | .index v s, .index v' s' =>
+        if h : v = v' ∧ s = s' then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+      | .member .., .index .. => ⟨false, fun e => by cases e⟩
+      | .index .., .member .. => ⟨false, fun e => by cases e⟩
+    ⟨hd.1 && (sameOffsetofDesigs xs ys).1, fun e => by cases e; simp [hd.2 rfl, (sameOffsetofDesigs xs xs).2 rfl]⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- Whether two lists of the types of a generic selection's associations
+are the same (`none` for `default`), by `sameQualType`. -/
+def sameAssocTypes : (a b : List (Option QualType)) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | x :: xs, y :: ys =>
+    let hd : SameR x y := match x, y with
+      | some t, some t' =>
+        if h : sameQualType t t' = true then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd (sameQualType_refl t) h⟩
+      | none, none => ⟨true, fun _ => rfl⟩
+      | some _, none => ⟨false, fun e => by cases e⟩
+      | none, some _ => ⟨false, fun e => by cases e⟩
+    ⟨hd.1 && (sameAssocTypes xs ys).1, fun e => by cases e; simp [hd.2 rfl, (sameAssocTypes xs xs).2 rfl]⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
 mutual
 /-- Whether the expression `a` is `b`, for a `b` of the constructors
 `IntPtrMemo` keeps (`intPtrMemoS`): their fields, the types compared
 with the shortcut where they are the same value in memory
 (`sameQualType`), and then their operands. Exact for such a `b`, and
-`true` when `a = b` (`SameR`). -/
+`true` when `a = b` (`SameR`). Since #653 every constructor is compared
+exactly, statement expressions, compound literals, `va_arg`, atomic
+operations and those of variably modified types included, but for a
+folded scalar in an initialiser as written (`Init.scalar`, `sameInitC`),
+so that `IntPtrMemo` keeps every expression without one. -/
 partial def sameExprC : (a b : AExpr) → SameR a b
   | .mk n t c l s, .mk n' t' c' l' s' =>
     if h : s = s' ∧ l = l' ∧ c = c' ∧ sameQualType t t' = true then
@@ -1475,8 +1569,310 @@ partial def sameListC : (a b : List AExpr) → SameR a b
   | [], _ :: _ => ⟨false, fun e => by cases e⟩
   | _ :: _, [] => ⟨false, fun e => by cases e⟩
 
-/-- `sameExprC` of two nodes. Of two nodes of the same constructor that
-`IntPtrMemo` does not keep, `true` (`sameExprX` compares those). -/
+/-- `sameExprC` of two lists of named expressions (the bounds of a
+variably modified type). -/
+partial def sameBoundsC : (a b : List (String × AExpr)) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | (n, x) :: xs, (n', y) :: ys =>
+    if h : n = n' then
+      ⟨(sameExprC x y).1 && (sameBoundsC xs ys).1, fun e => by
+        cases e; simp [(sameExprC x x).2 rfl, (sameBoundsC xs xs).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two optional expressions. -/
+partial def sameOptC : (a b : Option AExpr) → SameR a b
+  | none, none => ⟨true, fun _ => rfl⟩
+  | some x, some y => ⟨(sameExprC x y).1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | none, some _ => ⟨false, fun e => by cases e⟩
+  | some _, none => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two memory order operands (`TypedSource.AtomicOrder`). -/
+partial def sameOrderC : (a b : TypedSource.AtomicOrder) → SameR a b
+  | .const o, .const o' => if h : o = o' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .runtime x, .runtime x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .const _, .runtime _ => ⟨false, fun e => by cases e⟩
+  | .runtime _, .const _ => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of the operands of an atomic builtin evaluated before it
+(`AtomicLowering.unseq`), each with its temporary. -/
+partial def sameOpsC : (a b : List (AExpr × Option TypedSource.LocalDecl)) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | (x, d) :: xs, (y, d') :: ys =>
+    ⟨(sameExprC x y).1 && (sameOptDecl d d').1 && (sameOpsC xs ys).1, fun e => by
+      cases e; simp [(sameExprC x x).2 rfl, (sameOptDecl d d).2 rfl, (sameOpsC xs xs).2 rfl]⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two atomic operations as typing resolved them
+(`TypedSource.AtomicLowering`): every constructor compared exactly, its
+operands by `sameExprC` (#653). -/
+partial def sameAtomicC : (a b : TypedSource.AtomicLowering) → SameR a b
+  | .native x, .native x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .libCall f as, .libCall f' as' =>
+    ⟨(sameLibFn f f').1 && (sameListC as.toList as'.toList).1, fun e => by
+      cases e; simp [(sameLibFn f f).2 rfl, (sameListC as.toList as.toList).2 rfl]⟩
+  | .load f p z o t, .load f' p' z' o' t' =>
+    if h : z = z' then
+      ⟨(sameLibFn f f').1 && (sameExprC p p').1 && (sameOrderC o o').1 && (sameLocalDecl t t').1,
+        fun e => by
+          cases e; simp [(sameLibFn f f).2 rfl, (sameExprC p p).2 rfl, (sameOrderC o o).2 rfl,
+            (sameLocalDecl t t).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .store f p v z o d b, .store f' p' v' z' o' d' b' =>
+    if h : z = z' ∧ b = b' then
+      ⟨(sameLibFn f f').1 && (sameExprC p p').1 && (sameExprC v v').1 && (sameOrderC o o').1 &&
+          (sameLocalDecl d d').1, fun e => by
+        cases e; simp [(sameLibFn f f).2 rfl, (sameExprC p p).2 rfl, (sameExprC v v).2 rfl,
+          (sameOrderC o o).2 rfl, (sameLocalDecl d d).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .exchange f p v z o d t, .exchange f' p' v' z' o' d' t' =>
+    if h : z = z' then
+      ⟨(sameLibFn f f').1 && (sameExprC p p').1 && (sameExprC v v').1 && (sameOrderC o o').1 &&
+          (sameLocalDecl d d').1 && (sameLocalDecl t t').1, fun e => by
+        cases e; simp [(sameLibFn f f).2 rfl, (sameExprC p p).2 rfl, (sameExprC v v).2 rfl,
+          (sameOrderC o o).2 rfl, (sameLocalDecl d d).2 rfl, (sameLocalDecl t t).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .compareExchange f p x d z o o2 v, .compareExchange f' p' x' d' z' o' o2' v' =>
+    if h : z = z' then
+      ⟨(sameLibFn f f').1 && (sameExprC p p').1 && (sameExprC x x').1 && (sameExprC d d').1 &&
+          (sameOrderC o o').1 && (sameOrderC o2 o2').1 && (sameLocalDecl v v').1, fun e => by
+        cases e; simp [(sameLibFn f f).2 rfl, (sameExprC p p).2 rfl, (sameExprC x x).2 rfl,
+          (sameExprC d d).2 rfl, (sameOrderC o o).2 rfl, (sameOrderC o2 o2).2 rfl,
+          (sameLocalDecl v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .rmwLoop l c op x v fo o z be ot pt vt od nw, .rmwLoop l' c' op' x' v' fo' o' z' be' ot' pt' vt' od' nw' =>
+    if h : fo = fo' ∧ z = z' ∧ be = be' then
+      ⟨(sameLibFn l l').1 && (sameLibFn c c').1 && (sameRMWOp op op').1 && (sameExprC x x').1 &&
+          (sameExprC v v').1 && (sameOrderC o o').1 && (sameOptDecl ot ot').1 && (sameOptDecl pt pt').1 &&
+          (sameOptDecl vt vt').1 && (sameLocalDecl od od').1 && (sameLocalDecl nw nw').1, fun e => by
+        cases e; simp [(sameLibFn l l).2 rfl, (sameLibFn c c).2 rfl, (sameRMWOp op op).2 rfl,
+          (sameExprC x x).2 rfl, (sameExprC v v).2 rfl, (sameOrderC o o).2 rfl, (sameOptDecl ot ot).2 rfl,
+          (sameOptDecl pt pt).2 rfl, (sameOptDecl vt vt).2 rfl, (sameLocalDecl od od).2 rfl,
+          (sameLocalDecl nw nw).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+  | .syncCas x o n w d lib, .syncCas x' o' n' w' d' lib' =>
+    if h : w = w' then
+      ⟨(sameExprC x x').1 && (sameExprC o o').1 && (sameExprC n n').1 && (sameLocalDecl d d').1 &&
+          (sameSyncLib lib lib').1, fun e => by
+        cases e; simp [(sameExprC x x).2 rfl, (sameExprC o o).2 rfl, (sameExprC n n).2 rfl,
+          (sameLocalDecl d d).2 rfl, (sameSyncLib lib lib).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .syncValLoop l c p d z dt v q, .syncValLoop l' c' p' d' z' dt' v' q' =>
+    if h : z = z' then
+      ⟨(sameLibFn l l').1 && (sameLibFn c c').1 && (sameExprC p p').1 && (sameExprC d d').1 &&
+          (sameOptDecl dt dt').1 && (sameLocalDecl v v').1 && (sameExprC q q').1, fun e => by
+        cases e; simp [(sameLibFn l l).2 rfl, (sameLibFn c c).2 rfl, (sameExprC p p).2 rfl,
+          (sameExprC d d).2 rfl, (sameOptDecl dt dt).2 rfl, (sameLocalDecl v v).2 rfl,
+          (sameExprC q q).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .unseq ops i, .unseq ops' i' =>
+    ⟨(sameOpsC ops.toList ops'.toList).1 && (sameAtomicC i i').1, fun e => by
+      cases e; simp [(sameOpsC ops.toList ops.toList).2 rfl, (sameAtomicC i i).2 rfl]⟩
+  | .withPre p i, .withPre p' i' =>
+    ⟨(sameExprC p p').1 && (sameAtomicC i i').1, fun e => by
+      cases e; simp [(sameExprC p p).2 rfl, (sameAtomicC i i).2 rfl]⟩
+  -- (Of different constructors: `false`.)
+  | n, n' =>
+    if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => absurd (congrArg TypedSource.AtomicLowering.ctorIdx e) h⟩
+
+/-- `sameExprC` of what two builtin calls lower to
+(`TypedSource.BuiltinLowering`): every constructor compared exactly. -/
+partial def sameLoweringC : (a b : TypedSource.BuiltinLowering) → SameR a b
+  | .arg c, .arg c' => if h : c = c' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .sequencedArg c t, .sequencedArg c' t' =>
+    if h : c = c' then ⟨(sameOptDecl t t').1, fun e => by cases e; exact (sameOptDecl t t).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .intConst v, .intConst v' =>
+    if h : v = v' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .floatConst v, .floatConst v' =>
+    if h : v = v' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .libCall f d c, .libCall f' d' c' =>
+    if h : f = f' ∧ sameFunType d d' = true ∧ sameFunType c c' = true then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameFunType_refl d, sameFunType_refl c⟩ h⟩
+  | .atomic x, .atomic x' => ⟨(sameAtomicC x x').1, fun e => by cases e; exact (sameAtomicC x x).2 rfl⟩
+  -- (Of different constructors: `false`.)
+  | n, n' =>
+    if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => absurd (congrArg TypedSource.BuiltinLowering.ctorIdx e) h⟩
+
+/-- `sameExprC` of two lists of initialisation steps. -/
+partial def sameStepsC : (a b : List InitStep) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | x :: xs, y :: ys =>
+    let hd : SameR x y := match x, y with
+      | .store p v, .store p' v' =>
+        if h : p = p' then ⟨(sameExprC v v').1, fun e => by cases e; exact (sameExprC v v).2 rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+      | .zero p, .zero p' => if h : p = p' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+      | .string p u c, .string p' u' c' =>
+        if h : p = p' ∧ u = u' ∧ c = c' then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+      | n, n' =>
+        if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => absurd (congrArg InitStep.ctorIdx e) h⟩
+    ⟨hd.1 && (sameStepsC xs ys).1, fun e => by cases e; simp [hd.2 rfl, (sameStepsC xs xs).2 rfl]⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two initialisers as written (`TypedSource.Init`): exact
+but for a folded scalar (`Init.scalar`, of an object with static storage,
+whose AST value is not compared; `IntPtrMemo` keeps no expression with one
+in it, `intPtrMemoInit`). -/
+partial def sameInitC : (a b : TypedSource.Init) → SameR a b
+  | .none, .none => ⟨true, fun _ => rfl⟩
+  | .empty k l s, .empty k' l' s' =>
+    if h : k = k' ∧ l = l' ∧ s = s' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+  | .expr x k, .expr x' k' =>
+    if h : k = k' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .rangeValue d x k, .rangeValue d' x' k' =>
+    if h : k = k' then
+      ⟨(sameLocalDecl d d').1 && (sameExprC x x').1, fun e => by
+        cases e; simp [(sameLocalDecl d d).2 rfl, (sameExprC x x).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .string x u k, .string x' u' k' =>
+    if h : u = u' ∧ k = k' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .list is l s, .list is' l' s' =>
+    if h : l = l' ∧ s = s' then
+      ⟨(sameItemsC is.toList is'.toList).1, fun e => by cases e; exact (sameItemsC is.toList is.toList).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .compound t l s i, .compound t' l' s' i' =>
+    if h : sameQualType t t' = true ∧ l = l' ∧ s = s' then
+      ⟨(sameInitC i i').1, fun e => by cases e; exact (sameInitC i i).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨sameQualType_refl t, rfl, rfl⟩ h⟩
+  | .steps ss, .steps ss' =>
+    ⟨(sameStepsC ss.toList ss'.toList).1, fun e => by cases e; exact (sameStepsC ss.toList ss.toList).2 rfl⟩
+  -- (Of different constructors `false`; of two scalars `true`, not compared.)
+  | n, n' =>
+    if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => absurd (congrArg TypedSource.Init.ctorIdx e) h⟩
+
+/-- `sameExprC` of two lists of items of braced lists (`InitItem`). -/
+partial def sameItemsC : (a b : List TypedSource.InitItem) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | .mk ds p i u s dl :: xs, .mk ds' p' i' u' s' dl' :: ys =>
+    if h : p = p' ∧ u = u' ∧ s = s' ∧ dl = dl' then
+      ⟨(sameDesigsC ds.toList ds'.toList).1 && (sameInitC i i').1 && (sameItemsC xs ys).1, fun e => by
+        cases e; simp [(sameDesigsC ds.toList ds.toList).2 rfl, (sameInitC i i).2 rfl, (sameItemsC xs xs).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl, rfl⟩ h⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two lists of designators as written. -/
+partial def sameDesigsC : (a b : List TypedSource.Designator) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | x :: xs, y :: ys =>
+    let hd : SameR x y := match x, y with
+      | .member n l s, .member n' l' s' =>
+        if h : n = n' ∧ l = l' ∧ s = s' then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+      | .index x v s, .index x' v' s' =>
+        if h : v = v' ∧ s = s' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+        else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+      | .range a b v w s, .range a' b' v' w' s' =>
+        if h : v = v' ∧ w = w' ∧ s = s' then
+          ⟨(sameExprC a a').1 && (sameExprC b b').1, fun e => by
+            cases e; simp [(sameExprC a a).2 rfl, (sameExprC b b).2 rfl]⟩
+        else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+      | n, n' =>
+        if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+        else ⟨false, fun e => absurd (congrArg TypedSource.Designator.ctorIdx e) h⟩
+    ⟨hd.1 && (sameDesigsC xs ys).1, fun e => by cases e; simp [hd.2 rfl, (sameDesigsC xs xs).2 rfl]⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two statements (of a statement expression, #653): every
+constructor compared exactly, their expressions by `sameExprC` and
+initialisers by `sameInitC`. -/
+partial def sameStmtC : (a b : TypedSource.Stmt) → SameR a b
+  | .expr x, .expr x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .init n ss, .init n' ss' =>
+    if h : n = n' then
+      ⟨(sameStepsC ss.toList ss'.toList).1, fun e => by cases e; exact (sameStepsC ss.toList ss.toList).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .initObject n t i, .initObject n' t' i' =>
+    if h : n = n' ∧ sameQualType t t' = true then ⟨(sameInitC i i').1, fun e => by cases e; exact (sameInitC i i).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameQualType_refl t⟩ h⟩
+  | .block k b, .block k' b' =>
+    if h : k = k' then ⟨(sameStmtsC b.toList b'.toList).1, fun e => by cases e; exact (sameStmtsC b.toList b.toList).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .seq b, .seq b' => ⟨(sameStmtsC b.toList b'.toList).1, fun e => by cases e; exact (sameStmtsC b.toList b.toList).2 rfl⟩
+  | .declare d, .declare d' => ⟨(sameLocalDecl d d').1, fun e => by cases e; exact (sameLocalDecl d d).2 rfl⟩
+  | .ite c t o, .ite c' t' o' =>
+    ⟨(sameExprC c c').1 && (sameStmtC t t').1 && (sameOptStmtC o o').1, fun e => by
+      cases e; simp [(sameExprC c c).2 rfl, (sameStmtC t t).2 rfl, (sameOptStmtC o o).2 rfl]⟩
+  | .while c b, .while c' b' =>
+    ⟨(sameExprC c c').1 && (sameStmtC b b').1, fun e => by cases e; simp [(sameExprC c c).2 rfl, (sameStmtC b b).2 rfl]⟩
+  | .doWhile b c, .doWhile b' c' =>
+    ⟨(sameExprC c c').1 && (sameStmtC b b').1, fun e => by cases e; simp [(sameExprC c c).2 rfl, (sameStmtC b b).2 rfl]⟩
+  | .for c st b i, .for c' st' b' i' =>
+    if h : i = i' then
+      ⟨(sameOptC c c').1 && (sameOptC st st').1 && (sameStmtC b b').1, fun e => by
+        cases e; simp [(sameOptC c c).2 rfl, (sameOptC st st).2 rfl, (sameStmtC b b).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .switch x b, .switch x' b' =>
+    ⟨(sameExprC x x').1 && (sameStmtC b b').1, fun e => by cases e; simp [(sameExprC x x).2 rfl, (sameStmtC b b).2 rfl]⟩
+  | .case lo hi b, .case lo' hi' b' =>
+    if h : lo = lo' ∧ hi = hi' then ⟨(sameStmtC b b').1, fun e => by cases e; exact (sameStmtC b b).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .default b, .default b' => ⟨(sameStmtC b b').1, fun e => by cases e; exact (sameStmtC b b).2 rfl⟩
+  | .label n b, .label n' b' =>
+    if h : n = n' then ⟨(sameStmtC b b').1, fun e => by cases e; exact (sameStmtC b b).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .goto n, .goto n' => if h : n = n' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .computedGoto x, .computedGoto x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .ret x, .ret x' => ⟨(sameOptC x x').1, fun e => by cases e; exact (sameOptC x x).2 rfl⟩
+  | .vlaBound n z d, .vlaBound n' z' d' =>
+    if h : n = n' then
+      ⟨(sameExprC z z').1 && (sameOptDecl d d').1, fun e => by
+        cases e; simp [(sameExprC z z).2 rfl, (sameOptDecl d d).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .typeofOperand x v, .typeofOperand x' v' =>
+    ⟨(sameExprC x x').1 && (sameExprC v v').1, fun e => by cases e; simp [(sameExprC x x).2 rfl, (sameExprC v v).2 rfl]⟩
+  | .vlaAlloc n z a, .vlaAlloc n' z' a' =>
+    if h : n = n' ∧ a = a' then ⟨(sameExprC z z').1, fun e => by cases e; exact (sameExprC z z).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .vlaObject n t z a l, .vlaObject n' t' z' a' l' =>
+    if h : n = n' ∧ sameQualType t t' = true ∧ z = z' ∧ a = a' ∧ l = l' then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameQualType_refl t, rfl, rfl, rfl⟩ h⟩
+  | .vmStatic n t, .vmStatic n' t' | .typedef n t, .typedef n' t' =>
+    if h : n = n' ∧ sameQualType t t' = true then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameQualType_refl t⟩ h⟩
+  | .asm i os is, .asm i' os' is' =>
+    if h : i = i' then
+      ⟨(sameListC os.toList os'.toList).1 && (sameListC is.toList is'.toList).1, fun e => by
+        cases e; simp [(sameListC os.toList os.toList).2 rfl, (sameListC is.toList is.toList).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .pragma p, .pragma p' => if h : p = p' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  -- (Of different constructors, `false`; of the same without fields,
+  -- `break`, `continue` and `null`, `true`.)
+  | n, n' =>
+    if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
+    else ⟨false, fun e => absurd (congrArg TypedSource.Stmt.ctorIdx e) h⟩
+
+/-- `sameStmtC` of two lists of statements. -/
+partial def sameStmtsC : (a b : List TypedSource.Stmt) → SameR a b
+  | [], [] => ⟨true, fun _ => rfl⟩
+  | x :: xs, y :: ys =>
+    ⟨(sameStmtC x y).1 && (sameStmtsC xs ys).1, fun e => by
+      cases e; simp [(sameStmtC x x).2 rfl, (sameStmtsC xs xs).2 rfl]⟩
+  | [], _ :: _ => ⟨false, fun e => by cases e⟩
+  | _ :: _, [] => ⟨false, fun e => by cases e⟩
+
+/-- `sameStmtC` of two optional statements. -/
+partial def sameOptStmtC : (a b : Option TypedSource.Stmt) → SameR a b
+  | none, none => ⟨true, fun _ => rfl⟩
+  | some x, some y => ⟨(sameStmtC x y).1, fun e => by cases e; exact (sameStmtC x x).2 rfl⟩
+  | none, some _ => ⟨false, fun e => by cases e⟩
+  | some _, none => ⟨false, fun e => by cases e⟩
+
+/-- `sameExprC` of two nodes: every constructor compared exactly (#653),
+two of different constructors not the same. -/
 partial def sameNodeC : (n n' : ExprNode) → SameR n n'
   | .paren x i, .paren x' i' =>
     if h : i = i' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
@@ -1589,6 +1985,128 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     if h : p = p' ∧ i = i' ∧ z = z' then
       ⟨(sameExprC l l').1, fun e => by cases e; exact (sameExprC l l).2 rfl⟩
     else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+  -- (Statement expressions, compound literals, `va_arg`, atomic
+  -- operations, builtin calls as written and the operations of variably
+  -- modified types, compared exactly too, #653.)
+  | .vaArg x, .vaArg x' => ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+  | .unevaluatedBounds bs x, .unevaluatedBounds bs' x' =>
+    ⟨(sameBoundsC bs.toList bs'.toList).1 && (sameExprC x x').1, fun e => by
+      cases e; simp [(sameBoundsC bs.toList bs.toList).2 rfl, (sameExprC x x).2 rfl]⟩
+  | .typesCompatible a b ab bb v, .typesCompatible a' b' ab' bb' v' =>
+    if h : sameQualType a a' = true ∧ sameQualType b b' = true then
+      ⟨(sameBoundsC ab.toList ab'.toList).1 && (sameBoundsC bb.toList bb'.toList).1 && (sameExprC v v').1,
+        fun e => by
+          cases e; simp [(sameBoundsC ab.toList ab.toList).2 rfl, (sameBoundsC bb.toList bb.toList).2 rfl,
+            (sameExprC v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨sameQualType_refl a, sameQualType_refl b⟩ h⟩
+  | .offsetof t ds is v, .offsetof t' ds' is' v' =>
+    if h : sameQualType t t' = true then
+      ⟨(sameOffsetofDesigs ds.toList ds'.toList).1 && (sameListC is.toList is'.toList).1 && (sameExprC v v').1,
+        fun e => by
+          cases e; simp [(sameOffsetofDesigs ds.toList ds.toList).2 rfl, (sameListC is.toList is.toList).2 rfl,
+            (sameExprC v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd (sameQualType_refl t) h⟩
+  | .generic c x ts os i, .generic c' x' ts' os' i' =>
+    if h : i = i' then
+      ⟨(sameExprC c c').1 && (sameExprC x x').1 && (sameAssocTypes ts.toList ts'.toList).1 &&
+          (sameListC os.toList os'.toList).1, fun e => by
+        cases e; simp [(sameExprC c c).2 rfl, (sameExprC x x).2 rfl, (sameAssocTypes ts.toList ts.toList).2 rfl,
+          (sameListC os.toList os.toList).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .calleeWrappers ws x, .calleeWrappers ws' x' =>
+    if h : ws = ws' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .vaListCopy x d, .vaListCopy x' d' =>
+    ⟨(sameExprC x x').1 && (sameLocalDecl d d').1, fun e => by
+      cases e; simp [(sameExprC x x).2 rfl, (sameLocalDecl d d).2 rfl]⟩
+  | .foldedArgs as x, .foldedArgs as' x' =>
+    ⟨(sameListC as.toList as'.toList).1 && (sameExprC x x').1, fun e => by
+      cases e; simp [(sameListC as.toList as.toList).2 rfl, (sameExprC x x).2 rfl]⟩
+  | .builtinCall n as us l, .builtinCall n' as' us' l' =>
+    if h : n = n' then
+      ⟨(sameListC as.toList as'.toList).1 && (sameListC us.toList us'.toList).1 && (sameLoweringC l l').1,
+        fun e => by
+          cases e; simp [(sameListC as.toList as.toList).2 rfl, (sameListC us.toList us.toList).2 rfl,
+            (sameLoweringC l l).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .atomicLoad x o b, .atomicLoad x' o' b' =>
+    if h : o = o' ∧ b = b' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .atomicStore x v o b, .atomicStore x' v' o' b' =>
+    if h : o = o' ∧ b = b' then
+      ⟨(sameExprC x x').1 && (sameExprC v v').1, fun e => by
+        cases e; simp [(sameExprC x x).2 rfl, (sameExprC v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .atomicExchange x v o b, .atomicExchange x' v' o' b' =>
+    if h : o = o' ∧ b = b' then
+      ⟨(sameExprC x x').1 && (sameExprC v v').1, fun e => by
+        cases e; simp [(sameExprC x x).2 rfl, (sameExprC v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .atomicRMW op x v f o, .atomicRMW op' x' v' f' o' =>
+    if h : f = f' ∧ o = o' then
+      ⟨(sameRMWOp op op').1 && (sameExprC x x').1 && (sameExprC v v').1, fun e => by
+        cases e; simp [(sameRMWOp op op).2 rfl, (sameExprC x x).2 rfl, (sameExprC v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .atomicCompareExchange x p d w o o2 b wb, .atomicCompareExchange x' p' d' w' o' o2' b' wb' =>
+    if h : w = w' ∧ o = o' ∧ o2 = o2' ∧ b = b' ∧ wb = wb' then
+      ⟨(sameExprC x x').1 && (sameExprC p p').1 && (sameExprC d d').1, fun e => by
+        cases e; simp [(sameExprC x x).2 rfl, (sameExprC p p).2 rfl, (sameExprC d d).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl, rfl, rfl⟩ h⟩
+  | .atomicFence o, .atomicFence o' | .atomicSignalFence o, .atomicSignalFence o' =>
+    if h : o = o' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .atomicCompound op l r a, .atomicCompound op' l' r' a' =>
+    if h : op = op' then
+      ⟨(sameExprC l l').1 && (sameOptC r r').1 && (sameAtomicC a a').1, fun e => by
+        cases e; simp [(sameExprC l l).2 rfl, (sameOptC r r).2 rfl, (sameAtomicC a a).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .atomicOp a, .atomicOp a' => ⟨(sameAtomicC a a').1, fun e => by cases e; exact (sameAtomicC a a).2 rfl⟩
+  | .vmPtrAdd p i z b, .vmPtrAdd p' i' z' b' =>
+    if h : b = b' then
+      ⟨(sameExprC p p').1 && (sameExprC i i').1 && (sameExprC z z').1, fun e => by
+        cases e; simp [(sameExprC p p).2 rfl, (sameExprC i i).2 rfl, (sameExprC z z).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .vmPtrCompoundAssign p i z b, .vmPtrCompoundAssign p' i' z' b' =>
+    if h : b = b' then
+      ⟨(sameExprC p p').1 && (sameExprC i i').1 && (sameExprC z z').1, fun e => by
+        cases e; simp [(sameExprC p p).2 rfl, (sameExprC i i).2 rfl, (sameExprC z z).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .vmPtrDiff l r z, .vmPtrDiff l' r' z' =>
+    ⟨(sameExprC l l').1 && (sameExprC r r').1 && (sameExprC z z').1, fun e => by
+      cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl, (sameExprC z z).2 rfl]⟩
+  | .vmPtrIncDec p i l z, .vmPtrIncDec p' i' l' z' =>
+    if h : p = p' ∧ i = i' then
+      ⟨(sameExprC l l').1 && (sameExprC z z').1, fun e => by
+        cases e; simp [(sameExprC l l).2 rfl, (sameExprC z z).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .vlaSizeof t z, .vlaSizeof t' z' =>
+    if h : sameQualType t t' = true then ⟨(sameExprC z z').1, fun e => by cases e; exact (sameExprC z z).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd (sameQualType_refl t) h⟩
+  | .vlaSizeofExpr x z v, .vlaSizeofExpr x' z' v' =>
+    if h : v = v' then
+      ⟨(sameExprC x x').1 && (sameExprC z z').1, fun e => by
+        cases e; simp [(sameExprC x x).2 rfl, (sameExprC z z).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .vlaBoundExpr b z x, .vlaBoundExpr b' z' x' =>
+    if h : b = b' then
+      ⟨(sameExprC z z').1 && (sameExprC x x').1, fun e => by
+        cases e; simp [(sameExprC z z).2 rfl, (sameExprC x x).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .vmTypeName bs x, .vmTypeName bs' x' =>
+    ⟨(sameStmtsC bs.toList bs'.toList).1 && (sameExprC x x').1, fun e => by
+      cases e; simp [(sameStmtsC bs.toList bs.toList).2 rfl, (sameExprC x x).2 rfl]⟩
+  | .stmtExpr k b v, .stmtExpr k' b' v' =>
+    if h : k = k' then
+      ⟨(sameStmtsC b.toList b'.toList).1 && (sameOptC v v').1, fun e => by
+        cases e; simp [(sameStmtsC b.toList b.toList).2 rfl, (sameOptC v v).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+  | .stmtExprValue x d b, .stmtExprValue x' d' b' =>
+    ⟨(sameExprC x x').1 && (sameLocalDecl d d').1 && (sameStmtsC b.toList b'.toList).1, fun e => by
+      cases e; simp [(sameExprC x x).2 rfl, (sameLocalDecl d d).2 rfl, (sameStmtsC b.toList b.toList).2 rfl]⟩
+  | .compoundLit n i d, .compoundLit n' i' d' =>
+    if h : n = n' then
+      ⟨(sameInitC i i').1 && (sameOptDecl d d').1, fun e => by
+        cases e; simp [(sameInitC i i).2 rfl, (sameOptDecl d d).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd rfl h⟩
   | .intConst v, .intConst v' => if h : v = v' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
   | .enumConst m v, .enumConst m' v' =>
     if h : m = m' ∧ v = v' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
@@ -1712,6 +2230,7 @@ partial def sizeUpTo (x : AExpr) (k : Nat) : Nat :=
   | .builtin _ args _ _ => args.foldl step 1
   | _ => 1
 
+mutual
 /-- The number of nodes of the part of `x` that the evaluators evaluate
 together (through the operands `sizeUpTo` counts, but not into an integer
 converted to a pointer, which is a part of its own that `IntPtrMemo.map`
@@ -1730,18 +2249,34 @@ drop through the conversions to pointers, again at each fold, so that
 one with small parts needs them too (1.3 s against 0.46 s for 128
 initialisers of 50 conversions with 4 levels of `& 0` between each,
 #650's review). -/
-partial def partUpTo (x : AExpr) (b k : Nat) : Nat :=
-  let step (n : Nat) (y : AExpr) : Nat := if n > b then n else n + partUpTo y (b - n) k
+partial def partUpTo (x : @& AExpr) (b k : Nat) : Nat :=
   if b == 0 then 1 else
-  match x.node with
+  -- (Through the nodes `Expr.node` looks through, one at a time, to the
+  -- same node, without a call of `Expr.node` at each node, #653.)
+  match x.ownNode with
+  | .paren y _ | .extension y | .plus y | .realImag _ y | .staticCompoundLit y | .folded _ y
+  | .alignofExpr _ y | .unevaluatedBounds _ y | .foldedArgs _ y | .calleeWrappers _ y | .sizeofExpr _ y
+  | .offsetof _ _ _ y | .typesCompatible _ _ _ _ y | .generic _ y _ _ _ => partUpTo y b k
+  | .enumConst .. | .builtinCall .. | .atomicCompound .. | .stmtExpr .. => partNode x.node b k
+  | n => partNode n b k
+
+/-- `partUpTo` of an expression whose node, as `Expr.node` sees it, is
+`n`. -/
+partial def partNode (n : @& ExprNode) (b k : Nat) : Nat :=
+  match n with
   | .conv .intToPointer y _ _ _ => if partUpTo y k k > k then b + 1 else 1
   | .arith .. | .cmp .. | .unary .. | .logNot _ | .logAnd .. | .logOr .. => b + 1
-  | .cond c a d => step (step (step 1 c) a) d
+  | .cond c a d => partStep (partStep (partStep 1 c b k) a b k) d b k
   | .paren y _ | .conv _ y _ _ _ | .deref y _ | .addrOf y | .member y _ _
-  | .bitField y _ _ | .complexPart _ y => step 1 y
-  | .ptrAdd a d _ _ | .ptrDiff a d _ => step (step 1 a) d
-  | .builtin _ args _ _ => args.foldl step 1
+  | .bitField y _ _ | .complexPart _ y => partStep 1 y b k
+  | .ptrAdd a d _ _ | .ptrDiff a d _ => partStep (partStep 1 a b k) d b k
+  | .builtin _ args _ _ => args.foldl (partStep · · b k) 1
   | _ => 1
+
+/-- `n` nodes counted, then those of `y` (`partUpTo`), as `sizeStep`. -/
+partial def partStep (n : Nat) (y : @& AExpr) (b k : Nat) : Nat :=
+  if n > b then n else n + partUpTo y (b - n) k
+end
 
 /-- A value for each of the evaluators' settings that change what they
 fold in a static initialiser (`IntPtrMemo.same`, `IntPtrMemo.trusted`). -/
@@ -1840,7 +2375,8 @@ review). -/
   /-- Whether `intPtrMemo` also keeps the evaluations of each node it walks
   (`nodes`, `NodeMemo`): in a static initialiser with a part evaluated
   together large enough to need it (`staticScalar`, #648, `partUpTo`,
-  #650). -/
+  #650). Without it `nodes` is empty, so that the evaluators look no node
+  up (#653). -/
   memoNodes : Bool := false
   /-- The evaluations of the nodes (`NodeMemo`), each keyed by the node, as
   `map`, of the nodes made of the constructors `sameExprC` compares
@@ -1967,21 +2503,21 @@ def gccEffectsStep (r : AExpr → Bool) (x : AExpr) : Bool :=
 
 /-- `hasPtrCond x`, of the nodes `m` keeps (`IntPtrMemo.nodes`) as kept. -/
 partial def ptrCondIn (m : IntPtrMemo) (x : AExpr) : Bool :=
-  if m.nodes.isEmpty then hasPtrCond x else
+  if !m.memoNodes || m.nodes.isEmpty then hasPtrCond x else
   match m.node? x with
   | some nm => nm.ptrCond.get
   | none => hasPtrCondStep (ptrCondIn m) x
 
 /-- `hasFloating x`, of the nodes `m` keeps as kept (`ptrCondIn`). -/
 partial def floatingIn (m : IntPtrMemo) (x : AExpr) : Bool :=
-  if m.nodes.isEmpty then hasFloating x else
+  if !m.memoNodes || m.nodes.isEmpty then hasFloating x else
   match m.node? x with
   | some nm => nm.floating.get
   | none => hasFloatingStep (floatingIn m) x
 
 /-- `hasSideEffects x true`, of the nodes `m` keeps as kept (`ptrCondIn`). -/
 partial def effectsIn (m : IntPtrMemo) (x : AExpr) : Bool :=
-  if m.nodes.isEmpty then hasSideEffects x true else
+  if !m.memoNodes || m.nodes.isEmpty then hasSideEffects x true else
   match m.node? x with
   | some nm => nm.effects.get
   | none => gccEffectsStep (effectsIn m) x
@@ -2044,10 +2580,12 @@ call and comma. The state records the first free floating operation
 evaluated (`AEval`): operands first, and of `&&`, `||` and `?:` only the
 operands evaluated. A node whose evaluations `memo` keeps
 (`IntPtrMemo.nodes`) is evaluated once (`replayArith`). -/
-partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval CVal :=
+partial def evalArith (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval CVal := fun f o =>
+  -- (No lookup where `memo` keeps no evaluation of a node, #653.)
+  if !memo.memoNodes then evalArithCore s e memo f o else
   match memo.node? e with
-  | some nm => replayArith (nm.arith.get.pick memo.same memo.trusted).get
-  | none => evalArithCore s e memo
+  | some nm => replayArith (nm.arith.get.pick memo.same memo.trusted).get f o
+  | none => evalArithCore s e memo f o
 
 /-- `evalArith` of a node, evaluated. -/
 partial def evalArithCore (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : AEval CVal := do
@@ -2522,10 +3060,12 @@ partial def ptrEval (s : State) (e : AExpr) (bounds : Bool := true) (memo : IntP
 /-- The value of an integer constant expression computed from address
 constants (`AddrSum`, `addrSumWith`), with the first free floating
 operation of the constants it evaluates (`PEval`). -/
-partial def addrSum (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : PEval AddrSum :=
+partial def addrSum (s : State) (e : AExpr) (memo : IntPtrMemo := {}) : PEval AddrSum := fun f =>
+  -- (As `evalArith`.)
+  if !memo.memoNodes then addrSumCore s e memo f else
   match memo.node? e with
-  | some nm => replaySum (nm.sum.get.pick memo.same memo.trusted).get
-  | none => addrSumCore s e memo
+  | some nm => replaySum (nm.sum.get.pick memo.same memo.trusted).get f
+  | none => addrSumCore s e memo f
 
 /-- `addrSum` of a node, evaluated, its operands by `addrSum` where `memo`
 keeps evaluations of nodes (so each once, `IntPtrMemo.nodes`). -/
@@ -2722,6 +3262,8 @@ partial def anyValueWhy (s : State) (memo : IntPtrMemo) (x : AExpr) : Option Str
 `none` when it depends on the value of an object or an address. A node
 whose evaluations `memo` keeps (`IntPtrMemo.nodes`) is checked once. -/
 partial def anyVal (s : State) (memo : IntPtrMemo) (x : AExpr) : Except String (Option CVal) :=
+  -- (As `evalArith`.)
+  if !memo.memoNodes then anyValCore s memo x else
   match memo.node? x with
   | some nm => (nm.any.get.pick memo.same memo.trusted).get
   | none => anyValCore s memo x
@@ -2951,10 +3493,9 @@ partial def intPtrMemoS (s : State) (memo : IntPtrMemo) (e : AExpr) (self : Bool
     let r := intPtrMemoS s memo x false
     if self && memo.memoNodes then intPtrMemoKeep s e r else r
   | n =>
-    match intPtrMemoN s memo n with
-    | some r => if self && memo.memoNodes then intPtrMemoKeep s e r else r
-    -- (A constructor `intPtrMemoN` does not walk: nothing to add.)
-    | none => (memo, false, true)
+    let r := intPtrMemoN s memo n
+    -- (Not kept if not made of such constructors, `intPtrMemoKeep`.)
+    if self && memo.memoNodes then intPtrMemoKeep s e r else r
 
 /-- `r` (`intPtrMemoS` after the operands of `e`), its memo with the
 evaluations of `e` (`IntPtrMemo.nodes`) if it keeps them. -/
@@ -2977,46 +3518,203 @@ partial def intPtrMemoKeep (s : State) (e : AExpr) (r : IntPtrMemo × Bool × Bo
       effects := Thunk.mk fun _ => gccEffectsStep (effectsIn m) e }
   ({ m with nodes := m.nodes.alter e.span.packed fun l => some ((e, nm) :: l.getD []) }, simple, vary)
 
-/-- `intPtrMemoS` of an expression of the node `n`: `none` for a
-constructor `sameExprC` does not compare exactly. -/
-partial def intPtrMemoN (s : State) (memo : IntPtrMemo) (n : ExprNode) : Option (IntPtrMemo × Bool × Bool) :=
-  let r := intPtrMemoS s
-  let two (a b : AExpr) :=
-    let (m, x, v) := r memo a; let (m, y, w) := r m b; (m, x && y, v || w)
+/-- `intPtrMemoS` of an expression of the node `n`: not made of the
+constructors `sameExprC` compares exactly, and maybe not a constant, for
+another constructor. (Its operands by `intPtrMemoS` and `intPtrMemoTwo`
+called directly, and no `Option` made: a closure and an object at each
+node, which cost time, #653.) -/
+partial def intPtrMemoN (s : State) (memo : IntPtrMemo) (n : ExprNode) : IntPtrMemo × Bool × Bool :=
   match n with
-  | .paren x _ => some (r memo x)
+  | .paren x _ => intPtrMemoS s memo x
   -- (A value as typing folded it, which the evaluators read, `Expr.node`,
   -- and its operand as written, not evaluated: a constant if its value
   -- is.)
   | .sizeofExpr o v | .alignofExpr o v | .folded o v =>
-    let (m, x, _) := r memo o; let (m, y, w) := r m v; some (m, x && y, w)
+    let (m, x, _) := intPtrMemoS s memo o; let (m, y, w) := intPtrMemoS s m v; (m, x && y, w)
   | .conv .intToPointer x _ _ _ =>
     match memo.entry? x with
     -- (Of an integer already kept, may not be a constant.)
-    | some (sx, _) => some (memo, sx, true)
+    | some (sx, _) => (memo, sx, true)
     | none =>
-      let (memo, sx, vx) := r memo x
-      some (memo.insert x sx (Thunk.mk fun _ => intPtrPart s memo x), sx, vx)
+      let (memo, sx, vx) := intPtrMemoS s memo x
+      (memo.insert x sx (Thunk.mk fun _ => intPtrPart s memo x), sx, vx)
   | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .bitField x _ _ | .complexPart _ x => some (r memo x)
+  | .bitField x _ _ | .complexPart _ x => intPtrMemoS s memo x
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
-  | .logOr a b => some (two a b)
+  | .logOr a b => intPtrMemoTwo s memo a b
   -- (Calls and assignments, compared exactly, `sameNodeC`, #650: not
   -- constants.)
   | .assign a b | .comma a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
-  | .intPtrAddAssign a b _ _ => let (m, x, _) := two a b; some (m, x, true)
-  | .incDec _ _ l .. | .ptrIncDec _ _ l _ => let (m, x, _) := r memo l; some (m, x, true)
+  | .intPtrAddAssign a b _ _ => let (m, x, _) := intPtrMemoTwo s memo a b; (m, x, true)
+  | .incDec _ _ l .. | .ptrIncDec _ _ l _ => let (m, x, _) := intPtrMemoS s memo l; (m, x, true)
   | .call f args _ _ =>
-    let (m, x, _) := r memo f
-    let (m, x) := args.foldl (fun (m, x) a => let (m, y, _) := r m a; (m, x && y)) (m, x)
-    some (m, x, true)
-  | .cond c a b => let (m, x, v) := two c a; let (m, y, w) := r m b; some (m, x && y, v || w)
+    let (m, x, _) := intPtrMemoS s memo f
+    let (m, x) := args.foldl (fun (m, x) a => let (m, y, _) := intPtrMemoS s m a; (m, x && y)) (m, x)
+    (m, x, true)
+  | .cond c a b => let (m, x, v) := intPtrMemoTwo s memo c a; let (m, y, w) := intPtrMemoS s m b; (m, x && y, v || w)
   | .builtin _ args _ _ =>
-    some (args.foldl (fun (m, x, v) a => let (m, y, w) := r m a; (m, x && y, v || w)) (memo, true, false))
-  | .stringLit _ | .var _ | .labelAddr .. => some (memo, true, true)
+    (args.foldl (fun (m, x, v) a => let (m, y, w) := intPtrMemoS s m a; (m, x && y, v || w)) (memo, true, false))
+  | .stringLit _ | .var _ | .labelAddr .. => (memo, true, true)
   | .intConst _ | .enumConst .. | .floatConst _ | .complexConst .. | .sizeofType .. | .alignofType .. =>
-    some (memo, true, false)
-  | _ => none
+    (memo, true, false)
+  -- (Statement expressions, compound literals, `va_arg`, atomic
+  -- operations and the operations of variably modified types, compared
+  -- exactly, `sameNodeC`, #653: not constants. Their statements,
+  -- initialisers and atomic operations are walked for whether they are
+  -- made of such constructors, `intPtrMemoStmt`.)
+  | .vaArg x | .vaListCopy x _ | .atomicLoad x .. | .vlaSizeof _ x => let (m, y, _) := intPtrMemoS s memo x; (m, y, true)
+  | .atomicStore a b .. | .atomicExchange a b .. | .atomicRMW _ a b .. | .vmPtrIncDec _ _ a b
+  | .vlaSizeofExpr a b _ | .vlaBoundExpr _ a b => let (m, x, _) := intPtrMemoTwo s memo a b; (m, x, true)
+  | .atomicCompareExchange a b c .. | .vmPtrAdd a b c _ | .vmPtrDiff a b c | .vmPtrCompoundAssign a b c _ =>
+    let (m, x, _) := intPtrMemoTwo s memo a b; let (m, y, _) := intPtrMemoS s m c; (m, x && y, true)
+  | .atomicFence _ | .atomicSignalFence _ => (memo, true, true)
+  | .atomicOp a => let (m, x) := intPtrMemoAtomic s memo a; (m, x, true)
+  | .atomicCompound _ l o a =>
+    let (m, x, _) := intPtrMemoS s memo l
+    let (m, y) := match o with
+      | some v => let (m, y, _) := intPtrMemoS s m v; (m, y)
+      | none => (m, true)
+    let (m, z) := intPtrMemoAtomic s m a
+    (m, x && y && z, true)
+  -- (The arguments as written, not evaluated, and the call, `folded`.)
+  | .foldedArgs as v =>
+    let (m, x) := intPtrMemoAll s memo as
+    let (m, y, w) := intPtrMemoS s m v
+    (m, x && y, w)
+  -- (Of the other nodes `Expr.node` looks through, the value read, and
+  -- the operands as written, not evaluated, as `folded`.)
+  | .unevaluatedBounds bs v =>
+    let (m, x) := intPtrMemoAll s memo (bs.map (·.2))
+    let (m, y, w) := intPtrMemoS s m v
+    (m, x && y, w)
+  | .typesCompatible _ _ ab bb v =>
+    let (m, x) := intPtrMemoAll s memo (ab.map (·.2) ++ bb.map (·.2))
+    let (m, y, w) := intPtrMemoS s m v
+    (m, x && y, w)
+  | .offsetof _ _ is v =>
+    let (m, x) := intPtrMemoAll s memo is
+    let (m, y, w) := intPtrMemoS s m v
+    (m, x && y, w)
+  | .generic c v _ os _ =>
+    let (m, x) := intPtrMemoAll s memo (#[c] ++ os)
+    let (m, y, w) := intPtrMemoS s m v
+    (m, x && y, w)
+  | .calleeWrappers _ v => intPtrMemoS s memo v
+  -- (What the evaluators read, `Expr.node`, is made of the arguments, as
+  -- the lowering gives it, `Expr.builtinValue`: a constant if they are,
+  -- for the lowering to one of them, `arg`.)
+  | .builtinCall _ as us l =>
+    let (m, x, v) := as.foldl (fun (m, x, v) a => let (m, y, w) := intPtrMemoS s m a; (m, x && y, v || w)) (memo, true, false)
+    let (m, y) := intPtrMemoAll s m us
+    match l with
+    | .arg _ => (m, x && y, v)
+    | .intConst _ | .floatConst _ => (m, x && y, false)
+    | .atomic a => let (m, z) := intPtrMemoAtomic s m a; (m, x && y && z, true)
+    | .sequencedArg .. | .libCall .. => (m, x && y, true)
+  | .vmTypeName bs x =>
+    let (m, y) := intPtrMemoStmts s memo bs
+    let (m, z, _) := intPtrMemoS s m x
+    (m, y && z, true)
+  | .stmtExpr _ b v =>
+    let (m, x) := intPtrMemoStmts s memo b
+    let (m, y) := match v with
+      | some v => let (m, y, _) := intPtrMemoS s m v; (m, y)
+      | none => (m, true)
+    (m, x && y, true)
+  | .stmtExprValue x _ b =>
+    let (m, y, _) := intPtrMemoS s memo x
+    let (m, z) := intPtrMemoStmts s m b
+    (m, y && z, true)
+  | .compoundLit _ i _ => let (m, x) := intPtrMemoInit s memo i; (m, x, true)
+  | _ => (memo, false, true)
+
+/-- `intPtrMemoS` of `a`, then of `b`. -/
+partial def intPtrMemoTwo (s : State) (memo : IntPtrMemo) (a b : AExpr) : IntPtrMemo × Bool × Bool :=
+  let (m, x, v) := intPtrMemoS s memo a; let (m, y, w) := intPtrMemoS s m b; (m, x && y, v || w)
+
+/-- `intPtrMemoS` of each expression of `as`, with whether all are made of
+the constructors `sameExprC` compares exactly. -/
+partial def intPtrMemoAll (s : State) (memo : IntPtrMemo) (as : Array AExpr) : IntPtrMemo × Bool :=
+  as.foldl (fun (m, x) a => let (m, y, _) := intPtrMemoS s m a; (m, x && y)) (memo, true)
+
+/-- `intPtrMemoS` of each expression of the atomic operation `a`, with
+whether all are made of the constructors `sameExprC` compares exactly
+(`sameAtomicC` compares every constructor of `a` exactly, #653). -/
+partial def intPtrMemoAtomic (s : State) (memo : IntPtrMemo) (a : TypedSource.AtomicLowering) :
+    IntPtrMemo × Bool :=
+  let all := intPtrMemoAll s
+  let ord (m : IntPtrMemo) : TypedSource.AtomicOrder → IntPtrMemo × Bool
+    | .const _ => (m, true)
+    | .runtime x => all m #[x]
+  let and (p : IntPtrMemo × Bool) (f : IntPtrMemo → IntPtrMemo × Bool) : IntPtrMemo × Bool :=
+    let (m, x) := p; let (m, y) := f m; (m, x && y)
+  match a with
+  | .native x => all memo #[x]
+  | .libCall _ as => all memo as
+  | .load _ p _ o _ => and (all memo #[p]) (ord · o)
+  | .store _ p v _ o .. | .exchange _ p v _ o .. | .rmwLoop _ _ _ p v _ o .. => and (all memo #[p, v]) (ord · o)
+  | .compareExchange _ p x d _ o o2 _ => and (and (all memo #[p, x, d]) (ord · o)) (ord · o2)
+  | .syncCas x o n .. => all memo #[x, o, n]
+  | .syncValLoop _ _ p d _ _ _ q => all memo #[p, d, q]
+  | .unseq ops i => and (all memo (ops.map (·.1))) (intPtrMemoAtomic s · i)
+  | .withPre p i => and (all memo #[p]) (intPtrMemoAtomic s · i)
+
+/-- `intPtrMemoS` of each expression of the statements `bs` (of a
+statement expression, which the evaluators do not take apart), with
+whether they are made of the constructors `sameStmtC` and `sameExprC`
+compare exactly (#653). -/
+partial def intPtrMemoStmts (s : State) (memo : IntPtrMemo) (bs : Array TypedSource.Stmt) :
+    IntPtrMemo × Bool :=
+  bs.foldl (fun (m, x) b => let (m, y) := intPtrMemoStmt s m b; (m, x && y)) (memo, true)
+
+/-- `intPtrMemoStmts` of one statement. -/
+partial def intPtrMemoStmt (s : State) (memo : IntPtrMemo) (b : TypedSource.Stmt) : IntPtrMemo × Bool :=
+  let all := intPtrMemoAll s
+  let opt (m : IntPtrMemo) : Option AExpr → IntPtrMemo × Bool
+    | some x => all m #[x]
+    | none => (m, true)
+  let and (p : IntPtrMemo × Bool) (f : IntPtrMemo → IntPtrMemo × Bool) : IntPtrMemo × Bool :=
+    let (m, x) := p; let (m, y) := f m; (m, x && y)
+  match b with
+  | .expr x | .computedGoto x | .vlaAlloc _ x _ | .vlaBound _ x _ => all memo #[x]
+  | .typeofOperand x v => all memo #[x, v]
+  | .ret x => opt memo x
+  | .init _ ss => intPtrMemoSteps s memo ss
+  | .initObject _ _ i => intPtrMemoInit s memo i
+  | .block _ bs | .seq bs => intPtrMemoStmts s memo bs
+  | .ite c t e =>
+    and (and (all memo #[c]) (intPtrMemoStmt s · t)) fun m => match e with
+      | some e => intPtrMemoStmt s m e
+      | none => (m, true)
+  | .while c t | .doWhile t c | .switch c t => and (all memo #[c]) (intPtrMemoStmt s · t)
+  | .for c st t _ => and (and (opt memo c) (opt · st)) (intPtrMemoStmt s · t)
+  | .case _ _ t | .default t | .label _ t => intPtrMemoStmt s memo t
+  | .asm _ os is => and (all memo os) (all · is)
+  | .declare _ | .goto _ | .break | .continue | .null | .vlaObject .. | .vmStatic .. | .typedef ..
+  | .pragma _ => (memo, true)
+
+/-- `intPtrMemoStmts` of the steps of an initialisation. -/
+partial def intPtrMemoSteps (s : State) (memo : IntPtrMemo) (ss : Array InitStep) : IntPtrMemo × Bool :=
+  intPtrMemoAll s memo (ss.filterMap fun | .store _ v => some v | _ => none)
+
+/-- `intPtrMemoStmts` of an initialiser as written (`sameInitC`): not
+made of such constructors if it has a folded scalar (`Init.scalar`). -/
+partial def intPtrMemoInit (s : State) (memo : IntPtrMemo) (i : TypedSource.Init) : IntPtrMemo × Bool :=
+  let all := intPtrMemoAll s
+  match i with
+  | .none | .empty .. => (memo, true)
+  | .expr x _ | .rangeValue _ x _ | .string x _ _ => all memo #[x]
+  | .scalar .. => (memo, false)
+  | .compound _ _ _ i => intPtrMemoInit s memo i
+  | .steps ss => intPtrMemoSteps s memo ss
+  | .list is _ _ =>
+    is.foldl (fun (m, x) (.mk ds _ i _ _ _) =>
+      let (m, y) := ds.foldl (fun (m, y) d => match d with
+        | .member .. => (m, y)
+        | .index x _ _ => let (m, z) := all m #[x]; (m, y && z)
+        | .range a b .. => let (m, z) := all m #[a, b]; (m, y && z)) (m, x)
+      let (m, z) := intPtrMemoInit s m i
+      (m, y && z)) (memo, true)
 end
 
 /-- `evalArith` without the free-operation record. -/
