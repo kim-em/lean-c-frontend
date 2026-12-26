@@ -1244,6 +1244,28 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **Typed source tree: an atomic compound assignment's lowering names
+  its operands** (#660; the typed-JSON format changes in place, decision
+  36; the AST and its JSON do not; docs/AST.md, *The typed source tree*).
+  For lvcc and lean-c-ffi-proofs, and anyone else who reads
+  `--emit=typed-json`: in the `value` of an `atomicCompound` (its atomic
+  operation, which holds the assignment's operands as written again), an
+  expression that is the assignment's `lhs` or `rhs` is no longer
+  written out in full but as `{"kind":"compoundOperand","operand":"lhs"}`
+  (or `"rhs"`), an object with only those two members (no `type`, `cat`,
+  `loc` or `span`). Read it as that `atomicCompound`'s `lhs` or `rhs`: the
+  innermost `atomicCompound` whose `value` it is in (a nested one's
+  `value` names its own operands; its `lhs` and `rhs` may name the outer
+  one's). The decoder gives it that operand, the same value in memory, as
+  typing shares it, and refuses one anywhere else (outside a `value`, in
+  a statement or an initialiser inside one, or `rhs` for `++` and `--`,
+  which have none), and so does the schema, whose expressions of a
+  lowering are the new definitions `exprL` and `exprLR` (with `atomicL`,
+  `atomicLR`, `stmtExprValueL` and `stmtExprValueLR`). It appears only there: a reader that resolves it
+  where it reads an expression of an `atomicCompound`'s `value` sees the
+  trees it saw before. The operands written in full there doubled the
+  document at each nested assignment: `a += (a += (... 1))` 18 deep was
+  227 MB, and its round trip took 12 s (15 kB and 0.05 s now).
 - **WellTyped loosening: compatible definitions of separate units**
   (#580, decision 95a; the AST and its JSON gain a field, `WellTyped`
   accepts more linked programs; docs/AST.md, *The composite table*). A

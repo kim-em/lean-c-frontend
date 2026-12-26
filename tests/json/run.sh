@@ -297,6 +297,39 @@ assert wrap(d["functions"])
 json.dump(d, open(sys.argv[2], "w"))' "$WORK/json-temps-gnu17.typed.json" "$WORK/bad.typed.json"
 if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/bad.typed.json" > /dev/null 2>&1; then
   bad "the typed schema accepted a stmtExprValue in parentheses"; else ok; fi
+# A compoundOperand only in the lowering of an atomic compound assignment,
+# and rhs only in that of one with rhs (#660): as a call's argument, and as
+# rhs in an increment's lowering, it is rejected, as the decoder rejects it.
+printf '_Atomic int a; int g(int);\nvoid f(void) { a++; a += 2; g(5); }\n' > "$WORK/operands.c"
+if "$BIN" --emit=typed-json -o "$WORK/operands.typed.json" "$WORK/operands.c" \
+    && $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/operands.typed.json" > /dev/null; then ok
+else bad "the typed JSON of atomic compound assignments does not validate"; fi
+for how in argument rhs; do
+  python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+how = sys.argv[3]
+def change(x):
+    if isinstance(x, dict):
+        if how == "argument" and x.get("kind") == "call":
+            x["args"][0] = {"kind": "compoundOperand", "operand": "lhs"}
+            return True
+        if how == "rhs" and x.get("kind") == "atomicCompound" and x.get("rhs") is None:
+            def mark(y):
+                if isinstance(y, dict):
+                    if y.get("kind") == "compoundOperand": y["operand"] = "rhs"; return True
+                    return any(mark(z) for z in y.values())
+                if isinstance(y, list): return any(mark(z) for z in y)
+                return False
+            return mark(x["value"])
+        return any(change(y) for y in x.values())
+    if isinstance(x, list): return any(change(y) for y in x)
+    return False
+assert change(d["functions"])
+json.dump(d, open(sys.argv[2], "w"))' "$WORK/operands.typed.json" "$WORK/bad.typed.json" "$how"
+  if $SCHEMA "$ROOT/docs/typed-source.schema.json" "$WORK/bad.typed.json" > /dev/null 2>&1; then
+    bad "the typed schema accepted a compoundOperand ($how)"; else ok; fi
+done
 
 # The temporaries lowering makes and names (tests/json/temps.c, docs/AST.md,
 # What typing makes): the typed tree has each by its id (`%`, the kind's

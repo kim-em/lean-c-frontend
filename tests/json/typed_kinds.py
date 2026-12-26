@@ -215,6 +215,10 @@ def shared_kinds(typed_enc):
 
 
 # Where the schema has each category's kinds (schema.py --kinds places).
+# The expressions and atomic operations of an atomic compound assignment's
+# lowering are those of the scoped copies of `expr`, `atomic` and
+# `stmtExprValue` (`exprL`, `exprLR`, ..., tests/json/typed_schema.py,
+# #660), whose kinds are at those places too (added below).
 PLACES = {
     "Ast.internPointer": ["type"],
     "Ast.internArray": ["type"],
@@ -228,6 +232,9 @@ PLACES = {
     "Ast.wRMWOp": ["rmwOp"],
     "Ast.wAsmPlace": ["asmPlace"],
     "nodeKind": ["expr", "stmtExprValue"],
+    # (An operand of an atomic compound assignment named in its lowering,
+    # #660: an expression there only.)
+    "wExpr/": ["exprL", "exprLR"],
     "wNode/offsetof": ["expr/designators"],
     "wNode/builtinCall": ["expr/lowering"],
     "wNode/calleeWrappers": ["expr/wrappers"],
@@ -244,6 +251,11 @@ PLACES = {
     "wWrittenPart/attrName": ["writtenPart/wrappers"],
     "wWrittenPart/boundAssign": ["writtenPart/written"],
 }
+SCOPED = ("expr", "atomic", "stmtExprValue")
+for _cat, _places in PLACES.items():
+    if _cat != "wExpr/":
+        PLACES[_cat] = _places + [f"{p.split('/', 1)[0]}{x}" + (f"/{p.split('/', 1)[1]}" if "/" in p else "")
+                                  for x in ("L", "LR") for p in _places if p.split("/", 1)[0] in SCOPED]
 
 
 def missing(kinds, seen):

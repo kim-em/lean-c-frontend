@@ -33,6 +33,9 @@
     "atomic-compound-chains [json]": {
       "serialise": 8.933285746874379
     },
+    "atomic-compound-chains [typed-json]": {
+      "serialise": 4.896829690130972
+    },
     "block-chain-params": {
       "check": 3.061398095565433,
       "elaborate": 31.095287402441077,

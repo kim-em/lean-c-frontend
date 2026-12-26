@@ -158,10 +158,11 @@ in memory, and otherwise their fields, the types compared with the
 shortcut where they are the same value in memory (`sameQT`), and then
 their operands. `true` when `a = b` (`SameR`).
 
-With `wr`, exact (but for the folded value of a scalar in an initialiser
-as written, which typing folded from its expression, `sameInitC`): what
-reuses a walk of the operands of an atomic compound assignment for the
-same operands in its lowering needs (`Reuse`). Without it, every
+With `wr`, exact (a folded scalar's value in an initialiser as written
+by its `Repr`, `sameInitC`): what reuses a walk of the operands of an
+atomic compound assignment for the same operands in its lowering needs
+(`Reuse`), and the typed JSON's naming of them there
+(`TypedSource.JsonCodec.wExpr`, #660). Without it, every
 constructor is compared exactly (since #653) but an atomic compound
 assignment, by its operator and lowering only, which hold its operands as
 written, and a folded scalar in an initialiser as written, not compared
@@ -368,12 +369,18 @@ partial def sameInitC (wr : Bool) : (a b : TypedSource.Init) → SameR a b
     else ⟨false, fun e => by cases e; exact absurd ⟨sameQT_refl t, rfl, rfl⟩ h⟩
   | .steps ss, .steps ss' =>
     ⟨(sameStepsC wr ss.toList ss'.toList).1, fun e => by cases e; exact (sameStepsC wr ss.toList ss.toList).2 rfl⟩
-  -- (With `wr`, by their expressions and keys: the value and the pointer
-  -- constant are what typing folded the expression to.)
-  | .scalar x _ _ k, .scalar x' _ _ k' =>
+  -- (With `wr`, exactly: by their expressions, keys and pointer
+  -- constants, and the values typing folded the expressions to by their
+  -- `Repr` (`Ast.Expr` has no decidable equality), which the typed JSON's
+  -- naming of the operands of an atomic compound assignment needs to be
+  -- exact on any tree, #660's review: typing makes no such scalar in an
+  -- expression, only in the initialiser of an object with static storage.)
+  | .scalar x v p k, .scalar x' v' p' k' =>
     if wr then
-      if h : k = k' then ⟨(sameExprC wr x x').1, fun e => by cases e; exact (sameExprC wr x x).2 rfl⟩
-      else ⟨false, fun e => by cases e; exact absurd rfl h⟩
+      if h : k = k' ∧ p = p' then
+        ⟨(sameExprC wr x x').1 && reprStr v == reprStr v', fun e => by
+          cases e; simp [(sameExprC wr x x).2 rfl]⟩
+      else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
     else ⟨true, fun _ => rfl⟩
   -- (Of different constructors `false`; without `wr`, of two scalars
   -- `true`, not compared.)

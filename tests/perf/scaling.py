@@ -6,7 +6,10 @@ For each input shape, generate inputs of doubling size, run
 `lean-cfront --time-phases` on each (best of several runs) and check the
 following. Each input is run twice: with the default `--emit=summary`,
 measuring every phase, and with `--emit=json`, measuring the `serialise`
-phase only (the JSON encoder), as the shape `NAME [json]`. A shape of
+phase only (the JSON encoder), as the shape `NAME [json]`; a shape of
+TYPED_JSON is also run with `--emit=typed-json`, measuring the
+`serialise` phase only (the typed source tree's encoder), as the shape
+`NAME [typed-json]`. A shape of
 LINKED is of several translation units, linked and run (`--run` with each
 unit's file): its generator gives the source of each, and it is measured
 in its `link` phase only.
@@ -1574,7 +1577,10 @@ SHAPES = [
     # elaboration takes 58, 105, 212 and 416 ms, its check 73, 152, 344 and
     # 795 ms and its JSON encoding 142, 277, 572 and 1240 ms at 60, 120,
     # 240 and 480 (2.8 s and 0.75 GB per run with --emit=json at 480); on
-    # 14e836c4, 0.5 s to elaborate one assignment 21 deep. Only the 9R14's
+    # 14e836c4, 0.5 s to elaborate one assignment 21 deep. Its typed JSON
+    # (TYPED_JSON, #660) takes 80, 162, 328 and 658 ms to encode (14 to 113
+    # MB); on 8a22f5f9, which wrote the operands again in each lowering, 1.4 s
+    # and 227 MB for one assignment 18 deep. Only the 9R14's
     # baselines are recorded, in "default"; the CI runners' come from the
     # next perf-baselines dispatch.
     ("atomic-compound-chains", gen_atomic_compound_chains, [60, 120, 240, 480]),
@@ -1829,6 +1835,12 @@ SHAPES = [
 # Shapes measured with --emit=json only: they test the JSON encoder.
 JSON_ONLY = {"chain-ends", "wide-function-arrays", "reversed-typedef-pointers", "typeof-derefs", "array-lengths", "block-deep-chains", "block-wide-params", "block-shared-chain",
              "shared-tails", "typeof-arities", "typeof-pointer-links"}
+# Shapes measured with --emit=typed-json too, in its serialise phase only
+# (the typed source tree's encoder), as NAME [typed-json]: atomic-compound-
+# chains, whose lowerings hold their operands as written again (#660: the
+# typed JSON wrote them out in full there, 227 MB for one assignment 18
+# deep, and doubled at each level; it names them now).
+TYPED_JSON = {"atomic-compound-chains"}
 # Shapes measured only when named (--shape=NAME), not in a run of every
 # shape (run.sh, CI): reproducers of a known superlinear cost, whose
 # baseline would accept it and whose missing baseline would fail every
@@ -1891,6 +1903,7 @@ COVERED = {
     "block-wide-params [json]": {"serialise"},
     "block-shared-chain [json]": {"serialise"},
     "shared-tails [json]": {"serialise"},
+    "atomic-compound-chains [typed-json]": {"serialise"},
     "reconstruct-directives": {"reconstruct"},
     "reconstruct-declarations": {"reconstruct"},
     "reconstruct-attributes": {"reconstruct"},
@@ -1970,12 +1983,15 @@ def variants():
     output EMIT gives it (the default otherwise), and as NAME [json] with
     --emit=json, keeping phase serialise (the JSON encoder) only; the shapes
     of EMIT have no [json] variant, and those of JSON_ONLY have only that
-    one."""
+    one. Those of TYPED_JSON are also measured as NAME [typed-json], with
+    --emit=typed-json, keeping phase serialise only (is_json)."""
     for name, gen, sizes in SHAPES:
         if name not in JSON_ONLY:
             yield name, name, gen, sizes, EMIT.get(name, []), False
         if name not in EMIT:
             yield name + " [json]", name, gen, sizes, ["--emit=json"], True
+        if name in TYPED_JSON:
+            yield name + " [typed-json]", name, gen, sizes, ["--emit=typed-json"], True
 
 
 def measured_variants(only=None):
@@ -2017,8 +2033,11 @@ def measure(exe, tmp, only=None, largest_only=False, progress=None):
                     f.write(gen(n))
             paths.append(path)
         phases = LINK_PHASES if name in LINKED else PHASES
+        # (The typed source tree is written before lowering and the
+        # checker, as with --no-check.)
+        no_check = "--no-check" in extra or "--emit=typed-json" in extra
         expected = (RECONSTRUCT_PHASES if name in RECONSTRUCT
-                    else [p for p in phases if p != "check"] if "--no-check" in extra else phases)
+                    else [p for p in phases if p != "check"] if no_check else phases)
         repeated = ("elaborate", "check") if name in LINKED else ()
         times, cals[shape], samples = measure_rounds(exe, paths, extra=extra, expected=expected,
                                                      repeated=repeated)
@@ -2331,6 +2350,12 @@ def self_test():
     # another size).
     assert picked_shapes(["wide-prototypes [json]"]) == {"wide-prototypes [json]"}
     assert picked_shapes(["wide-prototypes"]) == {"wide-prototypes", "wide-prototypes [json]"}
+    # A shape of TYPED_JSON is measured with --emit=typed-json too, in its
+    # serialise phase only (#660), and taken with its shape's name.
+    acc = "atomic-compound-chains"
+    assert TYPED_JSON <= {name for name, _, _ in SHAPES}, TYPED_JSON
+    assert [v[4:] for v in variants() if v[0] == acc + " [typed-json]"] == [(["--emit=typed-json"], True)]
+    assert picked_shapes([acc]) == {acc, acc + " [json]", acc + " [typed-json]"}
     wj = "wide-prototypes [json]"
     try:
         merge_measured([mline({wj: {"serialise": 1.0}}, size=256000)],

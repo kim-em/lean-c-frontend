@@ -4,6 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Ast.Json
 import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.TypedSource.Same
 
 /-!
 # The JSON encoding of the typed source tree
@@ -18,7 +19,12 @@ tree*, and the JSON Schema `docs/typed-source.schema.json`):
   AST's, by `version` and `capabilities` (`Ast.JsonCodec.capabilities`);
 * every expression has a `span` member after `loc`, its first and last
   token (`[first, last]`), and a `paren` node has the member `e`;
-* `earlyAtomics` is written only when true.
+* `earlyAtomics` is written only when true;
+* in the lowering (`value`) of an atomic compound assignment, which holds
+  its operands as written again, an expression that is one of them is
+  written as `{"kind":"compoundOperand","operand":"lhs"}` (or `"rhs"`),
+  and decoded as that operand, the same value in memory (#660: written in
+  full, they doubled the encoding at each nested assignment).
 
 `decodeString` inverts `encodeString` (`roundTrip`; the test suite checks
 it). A typed source tree's target is written by name and read back as the
@@ -91,8 +97,23 @@ def wPtrConst : PtrConst → EncM Unit
   | .addr s off => do kindObj "addr"; key "symbol"; wStr s; key "offset"; wInt off; close
   | .label f l => do kindObj "labelAddr"; key "function"; wStr f; key "label"; wStr l; close
 
+/-- The name of the operand at `i` of an atomic compound assignment, its
+object `lhs` and its operand `rhs` (`ExprNode.atomicCompound`). -/
+def operandName (i : Nat) : String := if i == 0 then "lhs" else "rhs"
+
 mutual
-partial def wExpr : Expr → EncM Unit
+/-- An expression; in the lowering of an atomic compound assignment, whose
+operands as written are `ru` (`lhs`, then `rhs` if it has one), an
+expression that is one of them, by address first and then exactly
+(`sameExprC` with `wr`, as `Reuse.find?` finds them), is written as a
+`compoundOperand` naming it (#660): the lowering holds the operands again,
+the same values in memory (`Elab.Body.assignment`), and writing them out
+in full there doubled the encoding at each nested assignment. -/
+partial def wExpr (x : Expr) (ru : Array Expr := #[]) : EncM Unit := do
+  if let some i := ru.findIdx? (fun o => (sameExprC true x o).1) then
+    kindObj "compoundOperand"; key "operand"; wStr (operandName i); close
+  else
+  match x with
   | .mk node ty cat loc sp => do
     match node with
     | .floatConst v => noteFloat ty [v] loc
@@ -102,13 +123,14 @@ partial def wExpr : Expr → EncM Unit
     kindObj (nodeKind node); key "type"; typeRef ty; key "cat"; wEnum cat; key "loc"; wPos loc
     key "span"; wSpan sp
     match node with
-    | .paren x inner => do key "e"; wExpr (x.nestParens sp inner)
-    | _ => wNode node
+    | .paren x inner => do key "e"; wExpr (x.nestParens sp inner) ru
+    | _ => wNode node ru
     close
 
-/-- The fields of a node. -/
-partial def wNode (n : ExprNode) : EncM Unit := do
-  let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
+/-- The fields of a node, in the lowering of an atomic compound
+assignment whose operands are `ru` (`wExpr`). -/
+partial def wNode (n : ExprNode) (ru : Array Expr) : EncM Unit := do
+  let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x ru
   let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
   let bool (k : String) (v : Bool) : EncM Unit := do key k; wBool v
   -- `fenvAccess`, written only when set.
@@ -125,17 +147,17 @@ partial def wNode (n : ExprNode) : EncM Unit := do
         key "path"; wArr p fun (c, i) => do openObj "composite"; wNat c; key "index"; wNat i; close
         key "span"; wSpan sp; close
       | .index i sp => do kindObj "index"; key "value"; wInt i; key "span"; wSpan sp; close
-    key "indices"; wArr xs wExpr; e "value" v
+    key "indices"; wArr xs (wExpr · ru); e "value" v
   | .typesCompatible a b ab bb v => do
     let bounds (k : String) (bs : Array (String × Expr)) : EncM Unit := do
-      key k; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x; close
+      key k; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x ru; close
     key "a"; typeRef a; key "b"; typeRef b; bounds "aBounds" ab; bounds "bBounds" bb; e "value" v
   | .alignofExpr o v => do e "operand" o; e "value" v
   | .unevaluatedBounds bs x => do
-    key "bounds"; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x; close
+    key "bounds"; wArr bs fun (n, x) => do openObj "bound"; wStr n; key "size"; wExpr x ru; close
     e "e" x
   | .folded w v => do e "written" w; e "value" v
-  | .foldedArgs as x => do key "args"; wArr as wExpr; e "e" x
+  | .foldedArgs as x => do key "args"; wArr as (wExpr · ru); e "e" x
   | .extension x | .plus x | .staticCompoundLit x => e "e" x
   | .calleeWrappers ws x => do
     key "wrappers"; wArr ws fun (k, s) => do kindObj k; key "span"; wSpan s; close
@@ -146,10 +168,10 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     -- Each association in order, the selected one at `i`.
     let es := ((os.extract 0 i).push x) ++ os.extract i os.size
     key "associations"
-    wArr (ts.zip es) fun (t, x) => do openObj "type"; wOpt typeRef t; key "e"; wExpr x; close
+    wArr (ts.zip es) fun (t, x) => do openObj "type"; wOpt typeRef t; key "e"; wExpr x ru; close
     nat "selected" i
   | .builtinCall name args un l => do
-    key "name"; wStr name; key "args"; wArr args wExpr; key "unevaluated"; wArr un wExpr
+    key "name"; wStr name; key "args"; wArr args (wExpr · ru); key "unevaluated"; wArr un (wExpr · ru)
     key "lowering"
     match l with
     | .arg none => do kindObj "arg"; close
@@ -166,9 +188,13 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     | .floatConst b => do kindObj "floatConst"; key "bits"; wFloatBits b; close
     | .libCall v d c => do
       kindObj "libCall"; key "fn"; wVarRef v; key "declared"; funType d; key "called"; funType c; close
-    | .atomic a => do kindObj "atomic"; key "value"; wAtomic a; close
-  | .atomicCompound o l r a => do key "op"; wStr o; e "lhs" l; key "rhs"; wOpt wExpr r; key "value"; wAtomic a
-  | .atomicOp a => do key "value"; wAtomic a
+    | .atomic a => do kindObj "atomic"; key "value"; wAtomic a ru; close
+  -- (The operands, then the lowering, which holds them again: each
+  -- written once, the lowering naming them, #660.)
+  | .atomicCompound o l r a => do
+    key "op"; wStr o; e "lhs" l; key "rhs"; wOpt (wExpr · ru) r
+    key "value"; wAtomic a (#[l] ++ r.toArray)
+  | .atomicOp a => do key "value"; wAtomic a ru
   | .vlaSizeofExpr o sz ev => do e "operand" o; e "size" sz; bool "evaluate" ev
   | .var v => do key "v"; wVarRef v
   | .intConst v => do key "value"; wInt v
@@ -216,16 +242,16 @@ partial def wNode (n : ExprNode) : EncM Unit := do
   | .vlaBoundExpr b x r => do key "bound"; wStr b; e "size" x; e "rest" r
   | .vmTypeName pre x => do key "bounds"; wArr pre wStmt; e "e" x
   | .call f args ft g => do
-    e "fn" f; key "args"; wArr args wExpr; key "fnType"; funType ft
+    e "fn" f; key "args"; wArr args (wExpr · ru); key "fnType"; funType ft
     -- Optional, written only when true (#228).
     if g then bool "generated" true
-  | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args wExpr; key "name"; wStr n; fenv fe
+  | .builtin b args n fe => do key "b"; wBuiltin b; key "args"; wArr args (wExpr · ru); key "name"; wStr n; fenv fe
   | .vaArg ap => e "ap" ap
   | .compoundLit n init d => do
     key "name"; wStr n; key "init"; wInit init
     -- Optional, omitted when absent.
     if let some d := d then key "decl"; wDecl d
-  | .stmtExpr sc body v => do key "scope"; wNat sc; key "body"; wArr body wStmt; key "value"; wOpt wExpr v
+  | .stmtExpr sc body v => do key "scope"; wNat sc; key "body"; wArr body wStmt; key "value"; wOpt (wExpr · ru) v
   | .stmtExprValue x d after => do e "e" x; key "temp"; wDecl d; key "after"; wArr after wStmt
   | .vaListCopy x d => do e "e" x; key "temp"; wDecl d
   | .atomicLoad x o bf => do e "obj" x; key "order"; wEnum o; buffer bf
@@ -239,16 +265,18 @@ partial def wNode (n : ExprNode) : EncM Unit := do
     if wb then bool "writeBack" true
   | .atomicFence o | .atomicSignalFence o => do key "order"; wEnum o
 
-/-- An atomic operation as typing resolved it (`AtomicLowering`). -/
-partial def wAtomic (a : AtomicLowering) : EncM Unit := do
-  let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x
+/-- An atomic operation as typing resolved it (`AtomicLowering`), in the
+lowering of an atomic compound assignment whose operands are `ru`
+(`wExpr`). -/
+partial def wAtomic (a : AtomicLowering) (ru : Array Expr) : EncM Unit := do
+  let e (k : String) (x : Expr) : EncM Unit := do key k; wExpr x ru
   let fn (k : String) (f : LibFn) : EncM Unit := do
     key k; openObj "fn"; wVarRef f.fn; key "declared"; funType f.declared; key "called"; funType f.called; key "generated"; wBool f.generated; close
   let ord (k : String) (o : AtomicOrder) : EncM Unit := do
     key k
     match o with
     | .const o => do kindObj "const"; key "order"; wEnum o; close
-    | .runtime x => do kindObj "runtime"; key "e"; wExpr x; close
+    | .runtime x => do kindObj "runtime"; key "e"; wExpr x ru; close
   let nat (k : String) (v : Nat) : EncM Unit := do key k; wNat v
   let str (k : String) (v : LocalDecl) : EncM Unit := do key k; wDecl v
   -- Written only when there is one.
@@ -257,7 +285,7 @@ partial def wAtomic (a : AtomicLowering) : EncM Unit := do
     | none => pure ()
   match a with
   | .native x => do kindObj "native"; e "e" x
-  | .libCall f args => do kindObj "libCall"; fn "fn" f; key "args"; wArr args wExpr
+  | .libCall f args => do kindObj "libCall"; fn "fn" f; key "args"; wArr args (wExpr · ru)
   | .load f p sz o t => do kindObj "load"; fn "fn" f; e "ptr" p; nat "size" sz; ord "order" o; str "tmp" t
   | .store f p v sz o t value => do
     kindObj "store"; fn "fn" f; e "ptr" p; e "val" v; nat "size" sz; ord "order" o; str "temp" t
@@ -281,9 +309,9 @@ partial def wAtomic (a : AtomicLowering) : EncM Unit := do
     optStr "desiredTmp" dt; str "tmp" v; e "eq" eq
   | .unseq ops inner => do
     kindObj "unseq"
-    key "ops"; wArr ops fun (x, t) => do openObj "e"; wExpr x; optStr "tmp" t; close
-    key "inner"; wAtomic inner
-  | .withPre pre inner => do kindObj "withPre"; e "pre" pre; key "inner"; wAtomic inner
+    key "ops"; wArr ops fun (x, t) => do openObj "e"; wExpr x ru; optStr "tmp" t; close
+    key "inner"; wAtomic inner ru
+  | .withPre pre inner => do kindObj "withPre"; e "pre" pre; key "inner"; wAtomic inner ru
   close
 
 /-- An initialiser as written (`Init`): a list's items with their
@@ -626,8 +654,21 @@ def decPtrConst (j : Json) : DecM PtrConst := do
   | k => within ".kind" (fail s!"unknown pointer constant kind \"{k}\"")
 
 mutual
-partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
+/-- An expression (`wExpr`); in the lowering of an atomic compound
+assignment whose operands, decoded, are `ru` (`lhs`, then `rhs` if it has
+one), a `compoundOperand` is the operand it names, the same value in
+memory, as typing shares it (#660). Elsewhere one is refused. -/
+partial def decExpr (j : Json) (valueOk : Bool := false) (ru : Array Expr := #[]) : DecM Expr := do
   let k ← kindOf j "an expression"
+  if k == "compoundOperand" then
+    let fs ← fields j "an operand of an atomic compound assignment" #["kind", "operand"]
+    let w ← fld fs "operand" decStr
+    unless w == "lhs" || w == "rhs" do within ".operand" (fail s!"unknown operand \"{w}\"")
+    if ru.isEmpty then
+      within ".kind" (fail "a compoundOperand outside the lowering of an atomic compound assignment")
+    let some x := ru[if w == "lhs" then 0 else 1]?
+      | within ".operand" (fail "the operand rhs of an atomic compound assignment without one (an increment or decrement)")
+    return x
   let ks (extra : Array String) := #["kind", "type", "cat", "loc", "span"] ++ extra
   let fs ← match k with
     | "paren" => fields j "an expression" (ks #["e"])
@@ -698,14 +739,15 @@ partial def decExpr (j : Json) (valueOk : Bool := false) : DecM Expr := do
   let cat ← fld fs "cat" (decEnum "value category")
   let loc ← fld fs "loc" decPos
   let span ← fld fs "span" decSpan
-  let node ← decNode k fs ty valueOk
+  let node ← decNode k fs ty valueOk ru
   return .mk node ty cat loc span
 
 /-- The node of an expression of kind `k` and type `ty`, from its members
-`fs`. -/
-partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (valueOk : Bool := false) :
-    DecM ExprNode := do
-  let e (key : String) : DecM Expr := fld fs key decExpr
+`fs`, in the lowering of an atomic compound assignment whose operands are
+`ru` (`decExpr`). -/
+partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (valueOk : Bool := false)
+    (ru : Array Expr := #[]) : DecM ExprNode := do
+  let e (key : String) : DecM Expr := fld fs key (decExpr (ru := ru))
   let nat (key : String) : DecM Nat := fld fs key decNat
   let bool (key : String) : DecM Bool := fld fs key decBool
   let ak : DecM ArithKind := fld fs "arithKind" decArithKind
@@ -741,25 +783,25 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
         return .index (← fld fs "value" decInt) (← fld fs "span" decSpan)
       | k => fail s!"unknown offsetof designator kind \"{k}\""
     let ds ← fld fs "designators" (decArrayOf desig)
-    let xs ← fld fs "indices" (decArrayOf decExpr)
+    let xs ← fld fs "indices" (decArrayOf (decExpr (ru := ru)))
     if xs.size != (ds.filter (· matches .index ..)).size then
       within ".indices" (fail s!"{xs.size} index expressions for {(ds.filter (· matches .index ..)).size} index designators")
     return .offsetof (← fld fs "operand" decTypeRef) ds xs (← e "value")
   | "typesCompatible" =>
     let bound (j : Json) : DecM (String × Expr) := do
       let fs ← fields j "a hidden bound" #["bound", "size"]
-      return (← fld fs "bound" decStr, ← fld fs "size" decExpr)
+      return (← fld fs "bound" decStr, ← fld fs "size" (decExpr (ru := ru)))
     return .typesCompatible (← fld fs "a" decTypeRef) (← fld fs "b" decTypeRef)
       (← fld fs "aBounds" (decArrayOf bound)) (← fld fs "bBounds" (decArrayOf bound)) (← e "value")
   | "alignofExpr" => return .alignofExpr (← e "operand") (← e "value")
   | "unevaluatedBounds" =>
     let bound (j : Json) : DecM (String × Expr) := do
       let fs ← fields j "a hidden bound" #["bound", "size"]
-      return (← fld fs "bound" decStr, ← fld fs "size" decExpr)
+      return (← fld fs "bound" decStr, ← fld fs "size" (decExpr (ru := ru)))
     return .unevaluatedBounds (← fld fs "bounds" (decArrayOf bound)) (← e "e")
   | "folded" => return .folded (← e "written") (← e "value")
   | "foldedArgs" =>
-    let as ← fld fs "args" (decArrayOf decExpr)
+    let as ← fld fs "args" (decArrayOf (decExpr (ru := ru)))
     -- (Typing makes none without an argument, `Elab.withFoldedArgs`.)
     if as.isEmpty then within ".args" (fail "a foldedArgs node without arguments")
     return .foldedArgs as (← e "e")
@@ -861,13 +903,14 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
   | "atomicCompound" =>
     let o ← fld fs "op" decStr
     let l ← e "lhs"
-    let r ← fld fs "rhs" (decOpt decExpr)
-    return .atomicCompound o l r (← fld fs "value" decAtomic)
-  | "atomicOp" => return .atomicOp (← fld fs "value" decAtomic)
+    let r ← fld fs "rhs" (decOpt (decExpr (ru := ru)))
+    -- (Its lowering names these operands, `wNode`, #660.)
+    return .atomicCompound o l r (← fld fs "value" (decAtomic (ru := #[l] ++ r.toArray)))
+  | "atomicOp" => return .atomicOp (← fld fs "value" (decAtomic (ru := ru)))
   | "builtinCall" =>
     let name ← fld fs "name" decStr
-    let args ← fld fs "args" (decArrayOf decExpr)
-    let un ← fld fs "unevaluated" (decArrayOf decExpr)
+    let args ← fld fs "args" (decArrayOf (decExpr (ru := ru)))
+    let un ← fld fs "unevaluated" (decArrayOf (decExpr (ru := ru)))
     let lowering (j : Json) : DecM BuiltinLowering := do
       let what := "a builtin call's lowering"
       match ← kindOf j what with
@@ -893,14 +936,14 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
       | "libCall" =>
         let fs ← fields j what #["kind", "fn", "declared", "called"]
         return .libCall (← fld fs "fn" decVarRef) (← fld fs "declared" decFunType) (← fld fs "called" decFunType)
-      | "atomic" => let fs ← fields j what #["kind", "value"]; return .atomic (← fld fs "value" decAtomic)
+      | "atomic" => let fs ← fields j what #["kind", "value"]; return .atomic (← fld fs "value" (decAtomic (ru := ru)))
       | k => fail s!"unknown builtin lowering kind \"{k}\""
     return .builtinCall name args un (← fld fs "lowering" lowering)
   | "generic" =>
     let c ← e "control"
     let assoc (j : Json) : DecM (Option QualType × Expr) := do
       let fs ← fields j "a generic association" #["type", "e"]
-      return (← fld fs "type" (decOpt decTypeRef), ← fld fs "e" decExpr)
+      return (← fld fs "type" (decOpt decTypeRef), ← fld fs "e" (decExpr (ru := ru)))
     let as ← fld fs "associations" (decArrayOf assoc)
     let i ← fld fs "selected" decNat
     let some (_, x) := as[i]? | within ".selected" (fail "no such association")
@@ -910,13 +953,13 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
     return .vmTypeName pre (← e "e")
   | "call" =>
     let f ← e "fn"
-    let args ← fld fs "args" (decArrayOf decExpr)
+    let args ← fld fs "args" (decArrayOf (decExpr (ru := ru)))
     let ft ← fld fs "fnType" decFunType
     return .call f args ft (← fldD fs "generated" false decBool)
   | "builtin" =>
     let b ← fld fs "b" decBuiltin
     -- Absent in the documents written before the spelling was kept.
-    return .builtin b (← fld fs "args" (decArrayOf decExpr)) (← fldD fs "name" b.defaultName decStr) (← fenv)
+    return .builtin b (← fld fs "args" (decArrayOf (decExpr (ru := ru)))) (← fldD fs "name" b.defaultName decStr) (← fenv)
   | "vaArg" => return .vaArg (← e "ap")
   | "compoundLit" =>
     return .compoundLit (← fld fs "name" decStr) (← fld fs "init" decInit)
@@ -949,10 +992,11 @@ partial def decNode (k : String) (fs : Array (String × Json)) (ty : QualType) (
   | _ =>
     let sc ← fld fs "scope" decNat
     let body ← fld fs "body" (decArrayOf decStmt)
-    return .stmtExpr sc body (← fld fs "value" (decOpt (decExpr (valueOk := true))))
+    return .stmtExpr sc body (← fld fs "value" (decOpt (decExpr (valueOk := true) (ru := ru))))
 
-/-- An atomic operation as typing resolved it (`wAtomic`). -/
-partial def decAtomic (j : Json) : DecM AtomicLowering := do
+/-- An atomic operation as typing resolved it (`wAtomic`), in the lowering
+of an atomic compound assignment whose operands are `ru` (`decExpr`). -/
+partial def decAtomic (j : Json) (ru : Array Expr := #[]) : DecM AtomicLowering := do
   let w := "an atomic operation"
   let k ← kindOf j w
   let fs ← match k with
@@ -972,7 +1016,7 @@ partial def decAtomic (j : Json) : DecM AtomicLowering := do
     | "unseq" => fields j w #["kind", "ops", "inner"]
     | "withPre" => fields j w #["kind", "pre", "inner"]
     | k => within ".kind" (fail s!"unknown atomic operation kind \"{k}\"")
-  let e (key : String) : DecM Expr := fld fs key decExpr
+  let e (key : String) : DecM Expr := fld fs key (decExpr (ru := ru))
   let nat (key : String) : DecM Nat := fld fs key decNat
   let str (key : String) : DecM LocalDecl := fld fs key decDecl
   let optStr (fs : Array (String × Json)) (key : String) : DecM (Option LocalDecl) :=
@@ -989,11 +1033,11 @@ partial def decAtomic (j : Json) : DecM AtomicLowering := do
       return .const (← fld fs "order" (decEnum "memory order"))
     | "runtime" =>
       let fs ← fields j "a memory order operand" #["kind", "e"]
-      return .runtime (← fld fs "e" decExpr)
+      return .runtime (← fld fs "e" (decExpr (ru := ru)))
     | k => fail s!"unknown memory order operand kind \"{k}\""
   match k with
   | "native" => return .native (← e "e")
-  | "libCall" => return .libCall (← fn "fn") (← fld fs "args" (decArrayOf decExpr))
+  | "libCall" => return .libCall (← fn "fn") (← fld fs "args" (decArrayOf (decExpr (ru := ru))))
   | "load" => return .load (← fn "fn") (← e "ptr") (← nat "size") (← ord "order") (← str "tmp")
   | "store" =>
     return .store (← fn "fn") (← e "ptr") (← e "val") (← nat "size") (← ord "order") (← str "temp")
@@ -1027,9 +1071,9 @@ partial def decAtomic (j : Json) : DecM AtomicLowering := do
   | "unseq" =>
     let op (j : Json) : DecM (Expr × Option LocalDecl) := do
       let os ← fieldsOpt j "an unsequenced operand" #["e"] #["tmp"]
-      return (← fld os "e" decExpr, ← optStr os "tmp")
-    return .unseq (← fld fs "ops" (decArrayOf op)) (← fld fs "inner" decAtomic)
-  | _ => return .withPre (← e "pre") (← fld fs "inner" decAtomic)
+      return (← fld os "e" (decExpr (ru := ru)), ← optStr os "tmp")
+    return .unseq (← fld fs "ops" (decArrayOf op)) (← fld fs "inner" (decAtomic (ru := ru)))
+  | _ => return .withPre (← e "pre") (← fld fs "inner" (decAtomic (ru := ru)))
 
 partial def decInit (j : Json) : DecM Init := do
   let w := "an initialiser"

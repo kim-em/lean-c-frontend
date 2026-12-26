@@ -415,6 +415,97 @@ def atomicSourceOperands : TestCase :=
         -- `g()` is written three times.
         if calls != 3 then some s!"the source traversal visits {calls} calls" else none }
 
+/-- An atomic compound assignment `d` deep in the operand of another, of
+`v`: `v += (v += (... 1))`. -/
+def nestedCompound (v : String) : Nat → String
+  | 0 => "1"
+  | d + 1 => s!"{v} += ({nestedCompound v d})"
+
+def compoundSrc (d : Nat) : String :=
+  "_Atomic int a; _Atomic long double ld; int g(int);\n" ++
+  s!"void f(void) \{ {nestedCompound "a" d}; {nestedCompound "ld" d}; a++; --ld; }\n"
+
+/-- The lowering of an atomic compound assignment names its operands as
+written (`compoundOperand`, #660) rather than writing them again, so the
+typed JSON of nested ones grows linearly with their depth (it doubled at
+each level); it round-trips, and decoding it, which shares each operand
+with its place in the lowering again, lowers to the elaborated program. -/
+def atomicCompoundOperands : TestCase :=
+  { name := "the lowering of an atomic compound assignment names its operands",
+    run := pure <| Id.run do
+      let size (d : Nat) : Except String Nat := match typeSource env (compoundSrc d) with
+        | .error ds => .error s!"diagnostics: {ds.toList.map (·.render)}"
+        | .ok t => match TypedSource.JsonCodec.roundTrip t.program with
+          | .ok s => .ok s.utf8ByteSize
+          | .error e => .error e
+      match size 10, size 20 with
+      | .ok s10, .ok s20 =>
+        -- (Linear: ten more levels of each kind add about the same again.)
+        if s20 > 3 * s10 then return some s!"{s10} bytes at depth 10, {s20} at depth 20"
+      | .error e, _ | _, .error e => return some e
+      match typeSource env (compoundSrc 3), elaborate env (compoundSrc 3) with
+      | .ok t, .ok e =>
+        let s := TypedSource.JsonCodec.encodeString t.program
+        -- Eight assignments, each written once: none is a copy inside a
+        -- lowering, which names it.
+        let count (k : String) := (s.splitOn k).length - 1
+        if count "\"kind\":\"atomicCompound\"" != 8 then
+          return some s!"{count "\"kind\":\"atomicCompound\""} atomicCompound nodes"
+        if count "{\"kind\":\"compoundOperand\",\"operand\":\"rhs\"}" == 0 then return some "no rhs named"
+        if count "{\"kind\":\"compoundOperand\",\"operand\":\"lhs\"}" == 0 then return some "no lhs named"
+        match TypedSource.JsonCodec.decodeString s with
+        | .error err => return some s!"does not decode: {err.msg}"
+        | .ok q => match TypedSource.lower q with
+          | .ok p =>
+            if Ast.JsonCodec.encodeString p != Ast.JsonCodec.encodeString e.program then
+              return some "the decoded tree lowers to another program"
+            return none
+          | .error err => return some s!"lowering failed: {err.msg}"
+      | _, _ => return some "does not elaborate" }
+
+/-- A `compoundOperand` is refused outside the lowering of an atomic
+compound assignment, and `rhs` in that of an increment or decrement,
+which has none (#660). -/
+def compoundOperandRefused : TestCase :=
+  { name := "the typed decoder refuses an operand named outside its lowering",
+    run := pure <| match typeSource env "_Atomic int a; int g(int);\nvoid f(void) { a++; g(5); }\n" with
+      | .error _ => some "does not type"
+      | .ok t =>
+        let s := TypedSource.JsonCodec.encodeString t.program
+        let lhs := "{\"kind\":\"compoundOperand\",\"operand\":\"lhs\"}"
+        let rhs := "{\"kind\":\"compoundOperand\",\"operand\":\"rhs\"}"
+        -- `g (5)`'s argument replaced by a name of an operand.
+        let outside := match s.splitOn "\"args\":[{\"kind\":\"intConst\"" with
+          | [pre, post] => match post.splitOn "\"value\":5}" with
+            | _ :: rest => some (pre ++ "\"args\":[" ++ lhs ++ "\"value\":5}".intercalate rest)
+            | [] => none
+          | _ => none
+        if (s.splitOn lhs).length != 2 then some "the increment's lowering does not name its object once"
+        else if (TypedSource.JsonCodec.decodeString s).toOption.isNone then some "the encoding does not decode"
+        else if (TypedSource.JsonCodec.decodeString (s.replace lhs rhs)).toOption.isSome then
+          some "an increment's lowering naming its rhs decodes"
+        else match outside with
+          | none => some "no argument 5 found"
+          | some o => if (TypedSource.JsonCodec.decodeString o).toOption.isSome then
+              some "an operand named outside a lowering decodes" else none }
+
+/-- `sameExprC` with `wr`, which the typed JSON's naming of the operands of
+an atomic compound assignment relies on, is exact: two compound literals
+whose initialisers differ only in a folded scalar's value (which typing
+makes only in a static object's initialiser) differ (#660's review). -/
+def sameExprExact : TestCase :=
+  { name := "sameExprC with wr tells folded scalar values apart",
+    run := pure <| Id.run do
+      let int : Ast.QualType := .ofType (.int .int)
+      let one : TypedSource.Expr := .mk (.intConst 1) int .rvalue default {}
+      let lit (n : Int) : TypedSource.Expr :=
+        .mk (.compoundLit "x" (.scalar one (.mk (.intConst n) int .rvalue default) none 0) none) int .lvalue
+          default {}
+      if (TypedSource.sameExprC true (lit 1) (lit 2)).1 then return some "different folded values are the same"
+      if !(TypedSource.sameExprC true (lit 1) (lit 1)).1 then return some "equal literals differ"
+      if !(TypedSource.sameExprC false (lit 1) (lit 2)).1 then return some "without wr, scalars are compared"
+      return none }
+
 /-! The programs these fixtures lower to, as the elaborator before the
 split gave them (`lean-cfront --emit=decls` built at a7f1831, before
 #268): the declarations, tables and normalised bodies (`Emit.Normal.decls`),
@@ -3735,6 +3826,7 @@ def suites : List (String × List TestCase) :=
       prototypeBounds, callbackBoundParams, prototypeRefsRefused, alignasTypes, foldedBuiltinArgs, foldedValues, constexprRead, plusExtension, attrArgs,
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
-      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview] ++ bitsBuiltins)]
+      typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview,
+      atomicCompoundOperands, compoundOperandRefused, sameExprExact] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests
