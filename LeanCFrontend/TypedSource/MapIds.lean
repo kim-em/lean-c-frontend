@@ -2,7 +2,7 @@
 Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
 Released under the Apache License 2.0, see the file LICENSE.
 -/
-import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.TypedSource.Same
 
 /-!
 # Renumbering the composites and enumerations of the typed source tree
@@ -71,35 +71,45 @@ def rmwOp (m : IdMap) : AtomicRMWOp → AtomicRMWOp
   | .intPtrAdd sz fc => .intPtrAdd sz fc
 
 mutual
-partial def expr (m : IdMap) : Expr → Expr
-  | .mk n t c l s => .mk (m.node n) (m.qt t) c l s
+/-- `expr`, in the lowering of an atomic compound assignment whose
+operands as written give the images made of them (`ru`, `Reuse`, #658). -/
+partial def exprR (m : IdMap) (ru : Reuse) (e : Expr) : Expr :=
+  match ru.find? e with
+  | some e' => e'
+  | none =>
+  match e with
+  | .mk n t c l s => .mk (m.node ru n) (m.qt t) c l s
 
-partial def node (m : IdMap) : ExprNode → ExprNode
-  | .paren e i => .paren (m.expr e) i
-  | .sizeofExpr o v => .sizeofExpr (m.expr o) (m.expr v)
+partial def node (m : IdMap) (ru : Reuse) : ExprNode → ExprNode
+  | .paren e i => .paren (m.exprR ru e) i
+  | .sizeofExpr o v => .sizeofExpr (m.exprR ru o) (m.exprR ru v)
   | .offsetof t ds xs v =>
     .offsetof (m.qt t) (ds.map fun d => match d with
       | .member n p sp => .member n (p.map fun (c, i) => (m.comp c, i)) sp
-      | .index i sp => .index i sp) (xs.map m.expr) (m.expr v)
+      | .index i sp => .index i sp) (xs.map (m.exprR ru)) (m.exprR ru v)
   | .typesCompatible a b ab bb v =>
-    .typesCompatible (m.qt a) (m.qt b) (ab.map fun (n, x) => (n, m.expr x)) (bb.map fun (n, x) => (n, m.expr x)) (m.expr v)
-  | .alignofExpr o v => .alignofExpr (m.expr o) (m.expr v)
-  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, m.expr y)) (m.expr x)
-  | .folded w v => .folded (m.expr w) (m.expr v)
-  | .foldedArgs as x => .foldedArgs (as.map m.expr) (m.expr x)
-  | .extension x => .extension (m.expr x)
-  | .plus x => .plus (m.expr x)
-  | .calleeWrappers ws x => .calleeWrappers ws (m.expr x)
-  | .staticCompoundLit x => .staticCompoundLit (m.expr x)
-  | .realImag i x => .realImag i (m.expr x)
-  | .generic c x ts os i => .generic (m.expr c) (m.expr x) (ts.map (·.map m.qt)) (os.map m.expr) i
-  | .builtinCall n as un l => .builtinCall n (as.map m.expr) (un.map m.expr) (match l with
+    .typesCompatible (m.qt a) (m.qt b) (ab.map fun (n, x) => (n, m.exprR ru x)) (bb.map fun (n, x) => (n, m.exprR ru x)) (m.exprR ru v)
+  | .alignofExpr o v => .alignofExpr (m.exprR ru o) (m.exprR ru v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds (bs.map fun (n, y) => (n, m.exprR ru y)) (m.exprR ru x)
+  | .folded w v => .folded (m.exprR ru w) (m.exprR ru v)
+  | .foldedArgs as x => .foldedArgs (as.map (m.exprR ru)) (m.exprR ru x)
+  | .extension x => .extension (m.exprR ru x)
+  | .plus x => .plus (m.exprR ru x)
+  | .calleeWrappers ws x => .calleeWrappers ws (m.exprR ru x)
+  | .staticCompoundLit x => .staticCompoundLit (m.exprR ru x)
+  | .realImag i x => .realImag i (m.exprR ru x)
+  | .generic c x ts os i => .generic (m.exprR ru c) (m.exprR ru x) (ts.map (·.map m.qt)) (os.map (m.exprR ru)) i
+  | .builtinCall n as un l => .builtinCall n (as.map (m.exprR ru)) (un.map (m.exprR ru)) (match l with
     | .libCall s d c => .libCall s (m.fun d) (m.fun c)
-    | .atomic a => .atomic (m.atomic a)
+    | .atomic a => .atomic (m.atomic ru a)
     | l => l)
-  | .atomicCompound o l r a => .atomicCompound o (m.expr l) (r.map m.expr) (m.atomic a)
-  | .atomicOp a => .atomicOp (m.atomic a)
-  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (m.expr o) (m.expr sz) ev
+  -- (The operands, then the lowering, which holds them again: each once.)
+  | .atomicCompound o l r a =>
+    let l' := m.exprR ru l
+    let r' := r.map (m.exprR ru)
+    .atomicCompound o l' r' (m.atomic (.ofCompound l l' r r') a)
+  | .atomicOp a => .atomicOp (m.atomic ru a)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (m.exprR ru o) (m.exprR ru sz) ev
   | .var (.global sym n) => .var (.global (m.glob sym) n)
   | .var v => .var v
   | .intConst v => .intConst v
@@ -109,94 +119,97 @@ partial def node (m : IdMap) : ExprNode → ExprNode
   | .stringLit s => .stringLit s
   | .sizeofType t v e => .sizeofType (m.qt t) v e
   | .alignofType t v e => .alignofType (m.qt t) v e
-  | .vlaSizeof t e => .vlaSizeof (m.qt t) (m.expr e)
-  | .vlaBoundExpr b sz r => .vlaBoundExpr b (m.expr sz) (m.expr r)
-  | .vmTypeName pre x => .vmTypeName (pre.map m.stmt) (m.expr x)
-  | .conv k e fc fa rp => .conv k (m.expr e) fc fa rp
-  | .unary op k e => .unary op k (m.expr e)
-  | .logNot e => .logNot (m.expr e)
-  | .arith op k a b fa => .arith op k (m.expr a) (m.expr b) fa
-  | .cmp op k a b fa => .cmp op k (m.expr a) (m.expr b) fa
-  | .ptrAdd p i sz sub => .ptrAdd (m.expr p) (m.expr i) sz sub
-  | .ptrDiff a b sz => .ptrDiff (m.expr a) (m.expr b) sz
-  | .vmPtrAdd p i sz sub => .vmPtrAdd (m.expr p) (m.expr i) (m.expr sz) sub
-  | .vmPtrDiff a b sz => .vmPtrDiff (m.expr a) (m.expr b) (m.expr sz)
-  | .logAnd a b => .logAnd (m.expr a) (m.expr b)
-  | .logOr a b => .logOr (m.expr a) (m.expr b)
-  | .cond c a b => .cond (m.expr c) (m.expr a) (m.expr b)
-  | .comma a b => .comma (m.expr a) (m.expr b)
-  | .deref e sub => .deref (m.expr e) sub
-  | .addrOf e => .addrOf (m.expr e)
+  | .vlaSizeof t e => .vlaSizeof (m.qt t) (m.exprR ru e)
+  | .vlaBoundExpr b sz r => .vlaBoundExpr b (m.exprR ru sz) (m.exprR ru r)
+  | .vmTypeName pre x => .vmTypeName (pre.map m.stmt) (m.exprR ru x)
+  | .conv k e fc fa rp => .conv k (m.exprR ru e) fc fa rp
+  | .unary op k e => .unary op k (m.exprR ru e)
+  | .logNot e => .logNot (m.exprR ru e)
+  | .arith op k a b fa => .arith op k (m.exprR ru a) (m.exprR ru b) fa
+  | .cmp op k a b fa => .cmp op k (m.exprR ru a) (m.exprR ru b) fa
+  | .ptrAdd p i sz sub => .ptrAdd (m.exprR ru p) (m.exprR ru i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (m.exprR ru a) (m.exprR ru b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (m.exprR ru p) (m.exprR ru i) (m.exprR ru sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (m.exprR ru a) (m.exprR ru b) (m.exprR ru sz)
+  | .logAnd a b => .logAnd (m.exprR ru a) (m.exprR ru b)
+  | .logOr a b => .logOr (m.exprR ru a) (m.exprR ru b)
+  | .cond c a b => .cond (m.exprR ru c) (m.exprR ru a) (m.exprR ru b)
+  | .comma a b => .comma (m.exprR ru a) (m.exprR ru b)
+  | .deref e sub => .deref (m.exprR ru e) sub
+  | .addrOf e => .addrOf (m.exprR ru e)
   | .labelAddr f l => .labelAddr f l
-  | .member e c i => .member (m.expr e) (m.comp c) i
-  | .bitField e c i => .bitField (m.expr e) (m.comp c) i
-  | .complexPart im e => .complexPart im (m.expr e)
-  | .assign a b => .assign (m.expr a) (m.expr b)
-  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (m.expr a) (m.expr b) (m.qt ct) tc fc fa
-  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (m.expr a) (m.expr i) sz sub
-  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (m.expr a) (m.expr p) sz fc
-  | .incDec pre inc a k ct fa => .incDec pre inc (m.expr a) k (m.qt ct) fa
-  | .ptrIncDec pre inc a sz => .ptrIncDec pre inc (m.expr a) sz
-  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (m.expr a) (m.expr i) (m.expr sz) sub
-  | .vmPtrIncDec pre inc a sz => .vmPtrIncDec pre inc (m.expr a) (m.expr sz)
-  | .call f as ft g => .call (m.expr f) (as.map m.expr) (m.fun ft) g
-  | .builtin b as n fa => .builtin b (as.map m.expr) n fa
-  | .vaArg e => .vaArg (m.expr e)
+  | .member e c i => .member (m.exprR ru e) (m.comp c) i
+  | .bitField e c i => .bitField (m.exprR ru e) (m.comp c) i
+  | .complexPart im e => .complexPart im (m.exprR ru e)
+  | .assign a b => .assign (m.exprR ru a) (m.exprR ru b)
+  | .compoundAssign op k a b ct tc fc fa => .compoundAssign op k (m.exprR ru a) (m.exprR ru b) (m.qt ct) tc fc fa
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (m.exprR ru a) (m.exprR ru i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (m.exprR ru a) (m.exprR ru p) sz fc
+  | .incDec pre inc a k ct fa => .incDec pre inc (m.exprR ru a) k (m.qt ct) fa
+  | .ptrIncDec pre inc a sz => .ptrIncDec pre inc (m.exprR ru a) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (m.exprR ru a) (m.exprR ru i) (m.exprR ru sz) sub
+  | .vmPtrIncDec pre inc a sz => .vmPtrIncDec pre inc (m.exprR ru a) (m.exprR ru sz)
+  | .call f as ft g => .call (m.exprR ru f) (as.map (m.exprR ru)) (m.fun ft) g
+  | .builtin b as n fa => .builtin b (as.map (m.exprR ru)) n fa
+  | .vaArg e => .vaArg (m.exprR ru e)
   | .compoundLit n i d => .compoundLit n (m.init i) (d.map m.localDecl)
-  | .stmtExpr sc body v => .stmtExpr sc (body.map m.stmt) (v.map m.expr)
-  | .stmtExprValue e d after => .stmtExprValue (m.expr e) (m.localDecl d) (after.map m.stmt)
-  | .vaListCopy e d => .vaListCopy (m.expr e) (m.localDecl d)
-  | .atomicLoad o ord buf => .atomicLoad (m.expr o) ord buf
-  | .atomicStore o v ord buf => .atomicStore (m.expr o) (m.expr v) ord buf
-  | .atomicExchange o v ord buf => .atomicExchange (m.expr o) (m.expr v) ord buf
-  | .atomicRMW op o v fo ord => .atomicRMW (m.rmwOp op) (m.expr o) (m.expr v) fo ord
+  | .stmtExpr sc body v => .stmtExpr sc (body.map m.stmt) (v.map (m.exprR ru))
+  | .stmtExprValue e d after => .stmtExprValue (m.exprR ru e) (m.localDecl d) (after.map m.stmt)
+  | .vaListCopy e d => .vaListCopy (m.exprR ru e) (m.localDecl d)
+  | .atomicLoad o ord buf => .atomicLoad (m.exprR ru o) ord buf
+  | .atomicStore o v ord buf => .atomicStore (m.exprR ru o) (m.exprR ru v) ord buf
+  | .atomicExchange o v ord buf => .atomicExchange (m.exprR ru o) (m.exprR ru v) ord buf
+  | .atomicRMW op o v fo ord => .atomicRMW (m.rmwOp op) (m.exprR ru o) (m.exprR ru v) fo ord
   | .atomicCompareExchange o e d w s f buf wb =>
-    .atomicCompareExchange (m.expr o) (m.expr e) (m.expr d) w s f buf wb
+    .atomicCompareExchange (m.exprR ru o) (m.exprR ru e) (m.exprR ru d) w s f buf wb
   | .atomicFence o => .atomicFence o
   | .atomicSignalFence o => .atomicSignalFence o
 
-partial def atomic (m : IdMap) (a : AtomicLowering) : AtomicLowering :=
-  a.map m.expr (fun f => { f with declared := m.fun f.declared, called := m.fun f.called }) m.rmwOp m.localDecl
+partial def atomic (m : IdMap) (ru : Reuse) (a : AtomicLowering) : AtomicLowering :=
+  a.map (m.exprR ru) (fun f => { f with declared := m.fun f.declared, called := m.fun f.called }) m.rmwOp m.localDecl
 
 -- (A folded value, an AST expression, is kept as typing folded it, as the
 -- objects' `Ast.GlobalVar`s are.)
-partial def init (m : IdMap) (i : Init) : Init := i.map m.expr m.step (d := m.localDecl) (q := m.qt)
+partial def init (m : IdMap) (i : Init) : Init := i.map (m.exprR []) m.step (d := m.localDecl) (q := m.qt)
 
 partial def step (m : IdMap) : InitStep → InitStep
-  | .store p v => .store (m.path p) (m.expr v)
+  | .store p v => .store (m.path p) (m.exprR [] v)
   | .zero p => .zero (m.path p)
   | .string p us n => .string (m.path p) us n
 
 partial def stmt (m : IdMap) : Stmt → Stmt
-  | .expr e => .expr (m.expr e)
+  | .expr e => .expr (m.exprR [] e)
   | .init n steps => .init n (steps.map m.step)
   | .initObject n t i => .initObject n (m.qt t) (m.init i)
   | .block sc body => .block sc (body.map m.stmt)
   | .seq body => .seq (body.map m.stmt)
   | .declare d => .declare (m.localDecl d)
-  | .ite c t e => .ite (m.expr c) (m.stmt t) (e.map m.stmt)
-  | .while c b => .while (m.expr c) (m.stmt b)
-  | .doWhile b c => .doWhile (m.stmt b) (m.expr c)
-  | .for c s b i => .for (c.map m.expr) (s.map m.expr) (m.stmt b) i
-  | .switch e b => .switch (m.expr e) (m.stmt b)
+  | .ite c t e => .ite (m.exprR [] c) (m.stmt t) (e.map m.stmt)
+  | .while c b => .while (m.exprR [] c) (m.stmt b)
+  | .doWhile b c => .doWhile (m.stmt b) (m.exprR [] c)
+  | .for c s b i => .for (c.map (m.exprR [])) (s.map (m.exprR [])) (m.stmt b) i
+  | .switch e b => .switch (m.exprR [] e) (m.stmt b)
   | .case lo hi s => .case lo hi (m.stmt s)
   | .default s => .default (m.stmt s)
   | .label n s => .label n (m.stmt s)
   | .goto n => .goto n
-  | .computedGoto e => .computedGoto (m.expr e)
+  | .computedGoto e => .computedGoto (m.exprR [] e)
   | .break => .break
   | .continue => .continue
-  | .ret e => .ret (e.map m.expr)
+  | .ret e => .ret (e.map (m.exprR []))
   | .null => .null
-  | .vlaBound b e d => .vlaBound b (m.expr e) (d.map m.localDecl)
-  | .typeofOperand o v => .typeofOperand (m.expr o) (m.expr v)
-  | .vlaAlloc n e al => .vlaAlloc n (m.expr e) al
+  | .vlaBound b e d => .vlaBound b (m.exprR [] e) (d.map m.localDecl)
+  | .typeofOperand o v => .typeofOperand (m.exprR [] o) (m.exprR [] v)
+  | .vlaAlloc n e al => .vlaAlloc n (m.exprR [] e) al
   | .vlaObject n t sz al loc => .vlaObject n (m.qt t) sz al loc
   | .vmStatic s t => .vmStatic s (m.qt t)
   | .typedef n t => .typedef n (m.qt t)
-  | .asm a outs ins => .asm a (outs.map m.expr) (ins.map m.expr)
+  | .asm a outs ins => .asm a (outs.map (m.exprR [])) (ins.map (m.exprR []))
   | .pragma d => .pragma d
 end
+
+/-- The map of an expression. -/
+def expr (m : IdMap) (e : Expr) : Expr := m.exprR [] e
 
 def staticObjInit (m : IdMap) (oi : StaticObjInit) : StaticObjInit := { oi with init := m.init oi.init }
 

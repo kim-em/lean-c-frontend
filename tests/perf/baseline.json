@@ -22,6 +22,17 @@
       "preprocess": 11.969191928900509,
       "serialise": 5.529000635381682
     },
+    "atomic-compound-chains": {
+      "check": 5.673021743756834,
+      "elaborate": 3.0871951801216713,
+      "lex": 0.5450175755307517,
+      "parse": 1.0134733505052504,
+      "preprocess": 1.1420866081060255,
+      "serialise": 0.2965751564919387
+    },
+    "atomic-compound-chains [json]": {
+      "serialise": 8.933285746874379
+    },
     "block-chain-params": {
       "check": 3.061398095565433,
       "elaborate": 31.095287402441077,

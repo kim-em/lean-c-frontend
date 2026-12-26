@@ -2539,10 +2539,12 @@ partial def atomicRMW (e : Expr) (op : AtomicRMWOp) (obj v : Expr) (fetchOld : B
   | .nand .., none => wrap ((← pe obj).1 ++ " &= " ++ (← pe v).1)
   | .intPtrAdd .., none => wrap ((← pe obj).1 ++ " += " ++ (← pe v).1)
 
-/-- An expression with its outermost parentheses removed. -/
+/-- An expression with its outermost parentheses removed (by slicing:
+through a list of its characters, each of nested statement expressions
+took time in all those inside it, #658). -/
 partial def top (e : Expr) : M String := do
   let (s, w) ← pe e
-  if w then return String.ofList ((s.toList.drop 1).dropLast) else return s
+  if w then return ((s.drop 1).dropEnd 1).toString else return s
 
 /-- The `va_list` operand: a pointer to the structure on x86-64 (where
 `va_list` is an array, so the pointer is what an array operand decays to),

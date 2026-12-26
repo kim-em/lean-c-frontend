@@ -1161,6 +1161,29 @@ def gen_typeof_pointer_chain(n):
     return "\n".join(out) + "\n"
 
 
+def gen_atomic_compound_chains(n):
+    """256 functions, each an atomic compound assignment n deep in the
+    operand of another (`a += (a += (... 1))`), a quarter of each kind: a
+    lock-free `_Atomic int` (a native read-modify-write), an `_Atomic long
+    double`, which is not (a compare-exchange loop through `libatomic`),
+    a static local one (which `resolveSymbols` renames) and an `_Atomic
+    double` in the scope of `#pragma STDC FENV_ACCESS ON` (which `TFenv.mark`
+    flags). The node holds its operands as written, and its lowering holds
+    them again (`TypedSource.Reuse`): each pass that walked both, renaming
+    the symbols, marking, renumbering, unfolding and the queries of names,
+    took time and built trees doubling at each level (#658: 3.8 s for one
+    assignment 24 deep). The parser's nesting limit keeps n under 512."""
+    out = ["_Atomic int a;", "_Atomic long double ld;", "_Atomic double d;"]
+    for k in range(256):
+        v, pre = [("a", ""), ("ld", ""), ("s", "static _Atomic int s; "),
+                  ("d", "\n#pragma STDC FENV_ACCESS ON\n")][k % 4]
+        e = "1"
+        for _ in range(n):
+            e = f"{v} += ({e})"
+        out.append(f"void f{k}(void) {{ {pre}{e}; }}")
+    return "\n".join(out) + "\n"
+
+
 def gen_linked_chains(n):
     """Two translation units, linked (`--run`): each with the chain of n
     typedefs of `pointer-function-chain` (the k-th about 2^k nodes as a
@@ -1547,6 +1570,14 @@ SHAPES = [
     # come from the next perf-baselines dispatch.
     ("nested-folds", gen_nested_folds, [50, 100, 200]),
     ("fold-chains", gen_fold_chains, [250, 500, 1000]),
+    # atomic-compound-chains (#658): on an AMD EPYC 9R14 host its
+    # elaboration takes 58, 105, 212 and 416 ms, its check 73, 152, 344 and
+    # 795 ms and its JSON encoding 142, 277, 572 and 1240 ms at 60, 120,
+    # 240 and 480 (2.8 s and 0.75 GB per run with --emit=json at 480); on
+    # 14e836c4, 0.5 s to elaborate one assignment 21 deep. Only the 9R14's
+    # baselines are recorded, in "default"; the CI runners' come from the
+    # next perf-baselines dispatch.
+    ("atomic-compound-chains", gen_atomic_compound_chains, [60, 120, 240, 480]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
     # and 215, 470 and 1250 ms (typeof-derefs) at 32000, 64000 and 128000

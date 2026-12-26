@@ -2087,5 +2087,32 @@ for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" xor-chain:0:"
     fail=1; echo "FAIL static-identity-time-$n (exit $got)"; head -3 err.txt
   fi
 done
+# Nested atomic compound assignments (#658): the operands of one are also
+# inside its lowering, so a pass that walked both doubled at every level
+# (3.8 s at 24 levels on 14e836c4). 400 levels each of an atomic int, an
+# atomic long double (a libcall loop, not lock-free), a static local, one
+# under FENV_ACCESS ON, an asm operand, one in an unevaluated `_Generic`
+# arm and one in a statement expression, through the summary, JSON and C.
+python3 -I -c "
+e = '1'
+for _ in range(400):
+    e = 'a += (' + e + ')'
+for name, decl, body in (
+        ('int', '_Atomic int a;', 'void f(void) { %s; }'),
+        ('ldouble', '_Atomic long double a;', 'void f(void) { %s; }'),
+        ('static', '', 'int f(void) { static _Atomic int a; %s; return a; }'),
+        ('fenv', '_Atomic double a;', 'void f(void) {\\n#pragma STDC FENV_ACCESS ON\\n%s; }'),
+        ('asm', '_Atomic int a;', 'void f(void) { __asm__(\\\"\\\" : : \\\"r\\\"(%s)); }'),
+        ('generic', '_Atomic int a;', 'int g = sizeof(_Generic(0, int: 0, default: (int){1} + (%s)));'),
+        ('stmtexpr', '_Atomic int a;', 'int f(void) { return ({ (0, (%s)); }); }')):
+    open('ac-time-' + name + '.c', 'w').write(decl + '\\n' + (body % e) + '\\n')"
+for n in int ldouble static fenv asm generic stmtexpr; do
+  for em in summary json c; do
+    timeout 10 "$BIN" --emit=$em ac-time-$n.c > out.txt 2> err.txt; got=$?
+    if [ "$got" = 0 ] && [ -s out.txt ]; then pass=$((pass+1)); else
+      fail=1; echo "FAIL atomic-compound-time-$n-$em (exit $got)"; head -3 err.txt
+    fi
+  done
+done
 echo "$pass CLI checks passed"
 exit $fail
