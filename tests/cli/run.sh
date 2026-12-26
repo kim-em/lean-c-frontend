@@ -2023,7 +2023,10 @@ expect static-identity-free-drop-cond 1 "[init.not-constant]" - -- si-free-drop-
 # `| -1` of sums of addresses, whose checks that the operands they drop
 # are defined checked each part again (exponential: over 60 s at 12
 # levels; then about n^3 to n^4 until #648: 1.5 s at 64 levels of `& 0`,
-# 80 s at 200).
+# 80 s at 200), and 100 such levels of `& 0` in parentheses, `+` and
+# `__extension__`, which the evaluators look through (#648's review); and
+# a chain of 1000 additions to an address and a `sizeof` of an object
+# (0.03 s on a198b949, 0.25 s for 8 such).
 python3 -I -c "
 t = ['(long)&x'] + [('- (long)&x' if i % 2 == 0 else '+ (long)&x') for i in range(1000)]
 open('si-time-addr-chain.c', 'w').write('int x;\nlong q = ' + ' '.join(t) + ';\n')
@@ -2034,9 +2037,16 @@ for name, op in (('and', '& 0'), ('mul', '* 0'), ('rem', '% 1'), ('or', '| -1'))
     e = '(long)&x'
     for _ in range(200):
         e = '((' + e + ' ' + op + ') + (long)&x + 1)'
-    open('si-time-' + name + '-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')"
+    open('si-time-' + name + '-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')
+e = '(long)&x'
+for _ in range(100):
+    e = '__extension__ ((+((' + e + ') & 0) + (long)&x) + 1)'
+open('si-time-paren-checks.c', 'w').write('int x;\nlong q = ' + e + ';\n')
+t = ' + '.join(['sizeof x', '(long)&x'] + ['1'] * 1000)
+open('si-time-sizeof-chain.c', 'w').write('int x;\nlong q = ' + t + ';\n')"
 for t in addr-chain:0:"addr x+0" obj-chain:1:"[init.not-constant]" xor-chain:0:"addr x+0" and-checks:0:"addr x+1" \
-    mul-checks:0:"addr x+1" rem-checks:0:"addr x+1" or-checks:0:"addr x+0"; do
+    mul-checks:0:"addr x+1" rem-checks:0:"addr x+1" or-checks:0:"addr x+0" paren-checks:0:"addr x+1" \
+    sizeof-chain:0:"addr x+1004"; do
   n=${t%%:*}; rest=${t#*:}; code=${rest%%:*}; want=${rest#*:}
   timeout 10 "$BIN" --emit=summary si-time-$n.c > out.txt 2> err.txt; got=$?
   if [ "$got" = "$code" ] && cat out.txt err.txt | grep -qF -- "$want"; then pass=$((pass+1)); else

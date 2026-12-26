@@ -1538,8 +1538,8 @@ SHAPES = [
     ("function-array-inits", gen_function_array_inits, [4000, 8000, 16000, 32000]),
     ("discarded-operands", gen_discarded_operands, [8000, 16000, 32000, 64000]),
     # nested-folds and fold-chains: summary only (#648). Their elaboration
-    # takes 103, 215 and 470 ms at 50, 100 and 200 (nested-folds) and 84,
-    # 170 and 345 ms at 250, 500 and 1000 (fold-chains) on an AMD EPYC 9R14
+    # takes 102, 207 and 421 ms at 50, 100 and 200 (nested-folds) and 72,
+    # 151 and 312 ms at 250, 500 and 1000 (fold-chains) on an AMD EPYC 9R14
     # host; on a198b949, 20 s for the 16 `& 0` initialisers 50 deep alone.
     # Only the 9R14's baselines are recorded, in "default"; the CI runners'
     # come from the next perf-baselines dispatch.
