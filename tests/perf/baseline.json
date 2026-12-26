@@ -347,12 +347,12 @@
       "serialise": 0.0061840950093099084
     },
     "fold-chains": {
-      "check": 0.0013014863565776824,
-      "elaborate": 2.3046439399541523,
-      "lex": 0.2116764031649782,
-      "parse": 0.31990682540856324,
-      "preprocess": 0.4124602529024625,
-      "serialise": 0.00036234563336537753
+      "check": 0.0014498496989145458,
+      "elaborate": 2.5196088684375657,
+      "lex": 0.23131928466847942,
+      "parse": 0.3821637732691906,
+      "preprocess": 0.5107231846226863,
+      "serialise": 0.0004252892450149334
     },
     "function-array-inits": {
       "elaborate": 6.587335095818701,
@@ -423,16 +423,16 @@
       "serialise": 0.9687622520191328
     },
     "linked-chains": {
-      "link": 23.239354626571213
+      "link": 32.50637029829416
     },
     "linked-struct-chains": {
-      "link": 11.627809624377733
+      "link": 15.043331926675382
     },
     "linked-wide-members": {
-      "link": 7.8835264220046355
+      "link": 9.909602543084489
     },
     "linked-wide-structs": {
-      "link": 17.27436361229982
+      "link": 20.853534451981435
     },
     "macro-argument": {
       "check": 0.08392533597507723,
@@ -490,12 +490,12 @@
       "serialise": 4.386386135512087
     },
     "nested-folds": {
-      "check": 0.001985405785828055,
-      "elaborate": 3.1204356039559946,
-      "lex": 0.24277512316183278,
-      "parse": 0.35899544393821536,
-      "preprocess": 0.4282179501426084,
-      "serialise": 0.0004444938326480719
+      "check": 0.002323320696024108,
+      "elaborate": 3.5896157934306383,
+      "lex": 0.26932050916444145,
+      "parse": 0.4378092975561911,
+      "preprocess": 0.5189905796201153,
+      "serialise": 0.0005832604257801108
     },
     "nested-subscripts": {
       "check": 2.1206010280743373,
@@ -1089,6 +1089,14 @@
       "float-chains [json]": {
         "serialise": 0.005249197781611114
       },
+      "fold-chains": {
+        "check": 0.0010850240535452836,
+        "elaborate": 2.5196088684375657,
+        "lex": 0.23131928466847942,
+        "parse": 0.3821637732691906,
+        "preprocess": 0.5058434427943945,
+        "serialise": 0.000287596737084292
+      },
       "function-array-inits": {
         "elaborate": 6.587335095818701,
         "lex": 1.2374817503847217,
@@ -1157,6 +1165,18 @@
         "preprocess": 6.373396473347791,
         "serialise": 0.86280956204518
       },
+      "linked-chains": {
+        "link": 21.213367107070997
+      },
+      "linked-struct-chains": {
+        "link": 9.889165973954004
+      },
+      "linked-wide-members": {
+        "link": 6.983775606598096
+      },
+      "linked-wide-structs": {
+        "link": 14.876883698398775
+      },
       "macro-argument": {
         "check": 0.08066738852249236,
         "elaborate": 0.13931612363421594,
@@ -1211,6 +1231,14 @@
       },
       "nested-builtins [json]": {
         "serialise": 4.386386135512087
+      },
+      "nested-folds": {
+        "check": 0.0019443652295647214,
+        "elaborate": 3.5896157934306383,
+        "lex": 0.26932050916444145,
+        "parse": 0.4378092975561911,
+        "preprocess": 0.5181020402872475,
+        "serialise": 0.00041479791564047393
       },
       "nested-subscripts": {
         "check": 2.1206010280743373,
@@ -1756,6 +1784,14 @@
       "float-chains [json]": {
         "serialise": 0.0061840950093099084
       },
+      "fold-chains": {
+        "check": 0.0014498496989145458,
+        "elaborate": 2.17780956707488,
+        "lex": 0.18068026947873073,
+        "parse": 0.27005867058448274,
+        "preprocess": 0.3913144337370359,
+        "serialise": 0.0004252892450149334
+      },
       "function-typedefs": {
         "check": 7.495077141697117,
         "elaborate": 50.87533639713493,
@@ -1808,6 +1844,18 @@
         "parse": 6.558682270838235,
         "preprocess": 5.104063749705952,
         "serialise": 0.9687622520191328
+      },
+      "linked-chains": {
+        "link": 32.50637029829416
+      },
+      "linked-struct-chains": {
+        "link": 15.043331926675382
+      },
+      "linked-wide-members": {
+        "link": 9.909602543084489
+      },
+      "linked-wide-structs": {
+        "link": 20.853534451981435
       },
       "macro-argument": {
         "check": 0.07143649808823381,
@@ -1863,6 +1911,14 @@
       },
       "nested-builtins [json]": {
         "serialise": 3.7265531923710467
+      },
+      "nested-folds": {
+        "check": 0.002323320696024108,
+        "elaborate": 2.9542821036259355,
+        "lex": 0.20593953533586076,
+        "parse": 0.33629824049771556,
+        "preprocess": 0.39689899873626905,
+        "serialise": 0.0005832604257801108
       },
       "nested-subscripts": {
         "check": 1.454752229028932,
@@ -2434,6 +2490,14 @@
       "float-chains [json]": {
         "serialise": 0.0056022187630869885
       },
+      "fold-chains": {
+        "check": 0.0011910771754906292,
+        "elaborate": 2.344765570770493,
+        "lex": 0.2153246671294251,
+        "parse": 0.31392377106076863,
+        "preprocess": 0.43123304095412385,
+        "serialise": 0.00033918091752382153
+      },
       "function-array-inits": {
         "elaborate": 5.509927819192995,
         "lex": 1.1289939886141964,
@@ -2502,6 +2566,18 @@
         "preprocess": 5.8336719030667235,
         "serialise": 0.9499364061268599
       },
+      "linked-chains": {
+        "link": 27.77396755162242
+      },
+      "linked-struct-chains": {
+        "link": 12.985259518893743
+      },
+      "linked-wide-members": {
+        "link": 8.650072805966067
+      },
+      "linked-wide-structs": {
+        "link": 19.43073082454071
+      },
       "macro-argument": {
         "check": 0.08392533597507723,
         "elaborate": 0.15090527523234745,
@@ -2556,6 +2632,14 @@
       },
       "nested-builtins [json]": {
         "serialise": 4.274867062871443
+      },
+      "nested-folds": {
+        "check": 0.002014479068303431,
+        "elaborate": 3.290895498898332,
+        "lex": 0.2452077431539188,
+        "parse": 0.3767075857727416,
+        "preprocess": 0.45349386213408877,
+        "serialise": 0.0004642744727730563
       },
       "nested-subscripts": {
         "check": 1.7156618702294921,
@@ -3101,6 +3185,14 @@
       "float-chains [json]": {
         "serialise": 0.00512193304857455
       },
+      "fold-chains": {
+        "check": 0.0009862956810631229,
+        "elaborate": 2.1907481015662076,
+        "lex": 0.21855719031798765,
+        "parse": 0.2956662316089226,
+        "preprocess": 0.5107231846226863,
+        "serialise": 0.00026696725201708586
+      },
       "function-typedefs": {
         "check": 4.4822416161223275,
         "elaborate": 36.15364466215313,
@@ -3153,6 +3245,18 @@
         "parse": 5.482652940701094,
         "preprocess": 5.344616226229773,
         "serialise": 0.6671515513200673
+      },
+      "linked-chains": {
+        "link": 17.35735963044447
+      },
+      "linked-struct-chains": {
+        "link": 7.625800509134688
+      },
+      "linked-wide-members": {
+        "link": 5.478253319344451
+      },
+      "linked-wide-structs": {
+        "link": 12.175583398923612
       },
       "macro-argument": {
         "check": 0.08034288543665284,
@@ -3208,6 +3312,14 @@
       },
       "nested-builtins [json]": {
         "serialise": 3.8763914912377384
+      },
+      "nested-folds": {
+        "check": 0.0016370559303081906,
+        "elaborate": 3.05006906329706,
+        "lex": 0.25136116815633885,
+        "parse": 0.32135261746241717,
+        "preprocess": 0.5189905796201153,
+        "serialise": 0.0003069479869327857
       },
       "nested-subscripts": {
         "check": 1.8153605899067704,
@@ -4410,6 +4522,14 @@
       "float-chains [json]": {
         "serialise": 0.0055908513341804324
       },
+      "fold-chains": {
+        "check": 0.000995656049011972,
+        "elaborate": 2.07367051814262,
+        "lex": 0.20259191752113764,
+        "parse": 0.2767040572983997,
+        "preprocess": 0.4730169181233489,
+        "serialise": 0.000248914012252993
+      },
       "function-array-inits": {
         "elaborate": 3.6005261811086586,
         "lex": 1.1618606659629593,
@@ -4478,6 +4598,18 @@
         "preprocess": 5.027487900178482,
         "serialise": 0.6071216092360631
       },
+      "linked-chains": {
+        "link": 16.74119813148733
+      },
+      "linked-struct-chains": {
+        "link": 7.608939984724846
+      },
+      "linked-wide-members": {
+        "link": 5.670916693673968
+      },
+      "linked-wide-structs": {
+        "link": 12.076858635433213
+      },
       "macro-argument": {
         "check": 0.07561431936254448,
         "elaborate": 0.11205586088234804,
@@ -4532,6 +4664,14 @@
       },
       "nested-builtins [json]": {
         "serialise": 3.7866537686154644
+      },
+      "nested-folds": {
+        "check": 0.0016432075411202667,
+        "elaborate": 2.9273862579755683,
+        "lex": 0.23722305941197216,
+        "parse": 0.31245791785565424,
+        "preprocess": 0.48432139536375,
+        "serialise": 0.00030780887436662404
       },
       "nested-subscripts": {
         "check": 1.7111430120417526,
