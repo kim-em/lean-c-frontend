@@ -2128,9 +2128,16 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   and 16 ms at 1000; new shapes `nested-folds` and `fold-chains`). The
   values accepted and refused are unchanged. Only nodes made of the
   constructors `Elab.sameExprC` compares exactly are kept (a `sizeof`
-  of an expression, `__extension__`, unary `+` and parentheses are), so
-  an initialiser with a call, an assignment or a bit-field in it (in an
-  unselected arm, say) is evaluated as before.
+  of an expression, `__extension__`, unary `+` and parentheses are, and
+  since #650 calls, assignments, `++`, `--`, commas and bit-fields, so
+  that one in an unselected arm no longer makes an initialiser as slow
+  as before #648: 16 chains of 1000 `^` after `(0 ? f() : 0)`, 15 s to
+  0.35 s, and 200 levels of `& 0` above `(0 ? s.b : (long)&x)`, 90 s to
+  0.06 s). And since #650 only in an initialiser with a part of more
+  than 32 nodes that the evaluators evaluate together, not counting the
+  integers converted to pointers in it, which are evaluated once each
+  (`Elab.partUpTo`): the `int-pointer-conditions` shape, whose parts
+  are a few nodes each, took 17% longer to elaborate with them.
 - **`--empty-params-as-void` only refuses (#460; a change of the option's
   meaning, and of what the capability `empty-ident-list-as-void`
   announces, which keeps its name; no change to the AST or its JSON

@@ -1514,7 +1514,9 @@ SHAPES = [
     # 93, 195 and 409 ms at 256, 512 and 1024 on an AMD EPYC 9R14 host
     # (from 256: at 128, 46 ms there and 34.5 and 39.4 ms on AMD EPYC 9V45
     # and Intel Xeon 6975P-C runners, perf-baselines run 51537177482, so
-    # only two sizes were long enough to measure).
+    # only two sizes were long enough to measure). 17% longer after #648,
+    # which kept the evaluations of each of its nodes, which each part
+    # (between the conversions to pointers) is too small to need (#650).
     # typeof-pointer-chain: summary only, with --no-check (EMIT; #526). Its
     # summary's phase takes 97, 211 and 464 ms at 8000, 16000 and 32000
     # there, its elaboration 135, 290 and 615 ms. Only the 9R14's baselines

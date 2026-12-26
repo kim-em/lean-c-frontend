@@ -1436,6 +1436,24 @@ instance {α : Type} (a b : α) : Inhabited (SameR a b) := ⟨⟨true, fun _ => 
 theorem sameQualType_refl (t : QualType) : sameQualType t t = true := by
   rw [sameQualType_eq]; exact (QualType.beqS_iff t t).2 rfl
 
+/-- Whether two function types are the same, their components by
+`sameQualType` (by address first, then `TypeMemo.typeEqDag`): `FunType`'s
+`==` walks the types as trees, exponentially larger than in memory for a
+chain of `__typeof__` function pointers (#611). -/
+def sameFunType : Ast.FunType → Ast.FunType → Bool
+  | .mk r ps v p, .mk r' ps' v' p' =>
+    v == v' && p == p' && sameQualType r r' && ps.length == ps'.length &&
+      (ps.zip ps').all fun (x, y) => sameQualType x y
+
+theorem sameFunType_refl (t : Ast.FunType) : sameFunType t t = true := by
+  cases t with
+  | mk r ps v p =>
+    have h : ∀ l : List QualType, (l.zip l).all (fun (x, y) => sameQualType x y) = true := by
+      intro l; induction l with
+      | nil => rfl
+      | cons a l ih => simp [sameQualType_refl, ih]
+    simp [sameFunType, sameQualType_refl, h]
+
 mutual
 /-- Whether the expression `a` is `b`, for a `b` of the constructors
 `IntPtrMemo` keeps (`intPtrMemoS`): their fields, the types compared
@@ -1531,6 +1549,46 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
       ⟨(sameListC as.toList as'.toList).1, fun e => by
         cases e; exact (sameListC as.toList as.toList).2 rfl⟩
     else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
+  -- (Calls, assignments and bit-fields, which the evaluators do not take
+  -- apart, compared exactly too, so that `IntPtrMemo` keeps an expression
+  -- with one in it, in an unselected arm say, #650.)
+  | .call f as t g, .call f' as' t' g' =>
+    if h : g = g' ∧ sameFunType t t' = true then
+      ⟨(sameExprC f f').1 && (sameListC as.toList as'.toList).1, fun e => by
+        cases e; simp [(sameExprC f f).2 rfl, (sameListC as.toList as.toList).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, sameFunType_refl t⟩ h⟩
+  | .bitField x c i, .bitField x' c' i' =>
+    if h : c = c' ∧ i = i' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .assign l r, .assign l' r' =>
+    ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
+      cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
+  | .comma l r, .comma l' r' =>
+    ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
+      cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
+  | .compoundAssign o k l r t tc fc f, .compoundAssign o' k' l' r' t' tc' fc' f' =>
+    if h : o = o' ∧ k = k' ∧ sameQualType t t' = true ∧ tc = tc' ∧ fc = fc' ∧ f = f' then
+      ⟨(sameExprC l l').1 && (sameExprC r r').1, fun e => by
+        cases e; simp [(sameExprC l l).2 rfl, (sameExprC r r).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, sameQualType_refl t, rfl, rfl, rfl⟩ h⟩
+  | .ptrCompoundAssign p i z b, .ptrCompoundAssign p' i' z' b' =>
+    if h : z = z' ∧ b = b' then
+      ⟨(sameExprC p p').1 && (sameExprC i i').1, fun e => by
+        cases e; simp [(sameExprC p p).2 rfl, (sameExprC i i).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .intPtrAddAssign l p z k, .intPtrAddAssign l' p' z' k' =>
+    if h : z = z' ∧ k = k' then
+      ⟨(sameExprC l l').1 && (sameExprC p p').1, fun e => by
+        cases e; simp [(sameExprC l l).2 rfl, (sameExprC p p).2 rfl]⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
+  | .incDec p i l k t f, .incDec p' i' l' k' t' f' =>
+    if h : p = p' ∧ i = i' ∧ k = k' ∧ sameQualType t t' = true ∧ f = f' then
+      ⟨(sameExprC l l').1, fun e => by cases e; exact (sameExprC l l).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl, sameQualType_refl t, rfl⟩ h⟩
+  | .ptrIncDec p i l z, .ptrIncDec p' i' l' z' =>
+    if h : p = p' ∧ i = i' ∧ z = z' then
+      ⟨(sameExprC l l').1, fun e => by cases e; exact (sameExprC l l).2 rfl⟩
+    else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl⟩ h⟩
   | .intConst v, .intConst v' => if h : v = v' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
   | .enumConst m v, .enumConst m' v' =>
     if h : m = m' ∧ v = v' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl⟩ h⟩
@@ -1551,15 +1609,6 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     if h : n.ctorIdx = n'.ctorIdx then ⟨true, fun _ => rfl⟩
     else ⟨false, fun e => absurd (congrArg ExprNode.ctorIdx e) h⟩
 end
-
-/-- Whether two function types are the same, their components by
-`sameQualType` (by address first, then `TypeMemo.typeEqDag`): `FunType`'s
-`==` walks the types as trees, exponentially larger than in memory for a
-chain of `__typeof__` function pointers (#611). -/
-def sameFunType : Ast.FunType → Ast.FunType → Bool
-  | .mk r ps v p, .mk r' ps' v' p' =>
-    v == v' && p == p' && sameQualType r r' && ps.length == ps'.length &&
-      (ps.zip ps').all fun (x, y) => sameQualType x y
 
 mutual
 /-- Whether the expression `a` is `b`, for any `b`: as `sameExprC`, but
@@ -1651,16 +1700,41 @@ end
 /-- The number of nodes of `x` (through the operands `hasPtrCond` walks),
 or `k + 1` if it has more than `k`: in time at most `k`. -/
 partial def sizeUpTo (x : AExpr) (k : Nat) : Nat :=
-  let many (ys : List AExpr) : Nat :=
-    ys.foldl (fun n y => if n > k then n else n + sizeUpTo y (k - n)) 1
+  -- (`n` nodes counted, then those of `y`; no list made, #650.)
+  let step (n : Nat) (y : AExpr) : Nat := if n > k then n else n + sizeUpTo y (k - n)
   if k == 0 then 1 else
   match x.node with
-  | .cond c a b => many [c, a, b]
+  | .cond c a b => step (step (step 1 c) a) b
   | .paren y _ | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .addrOf y | .member y _ _
-  | .bitField y _ _ | .complexPart _ y => many [y]
+  | .bitField y _ _ | .complexPart _ y => step 1 y
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b =>
-    many [a, b]
-  | .builtin _ args _ _ => many args.toList
+    step (step 1 a) b
+  | .builtin _ args _ _ => args.foldl step 1
+  | _ => 1
+
+/-- The number of nodes of the part of `x` that the evaluators evaluate
+together (through the operands `sizeUpTo` counts, but not into an integer
+converted to a pointer, which is a part of its own that `IntPtrMemo.map`
+evaluates once, `intPtrPart`), or more than `b` if it has more than `b`
+or a part in it has more than `k`: in time at most linear in `x`'s
+nodes. `staticScalar` keeps the evaluations of each node of an
+initialiser (`IntPtrMemo.memoNodes`) only if a part of it has more than
+32 nodes: a conditional 24 deep in the conditions of conditionals, each
+the one before converted to a pointer (`((int *)E ? (long)&g : 0)`), has
+parts of a few nodes, evaluated once each, so that keeping the evaluations of
+each of its nodes only cost time (17% more to elaborate the
+int-pointer-conditions shape, #650). -/
+partial def partUpTo (x : AExpr) (b k : Nat) : Nat :=
+  let step (n : Nat) (y : AExpr) : Nat := if n > b then n else n + partUpTo y (b - n) k
+  if b == 0 then 1 else
+  match x.node with
+  | .conv .intToPointer y _ _ _ => if partUpTo y k k > k then b + 1 else 1
+  | .cond c a d => step (step (step 1 c) a) d
+  | .paren y _ | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .addrOf y | .member y _ _
+  | .bitField y _ _ | .complexPart _ y => step 1 y
+  | .arith _ _ a d _ | .cmp _ _ a d _ | .ptrAdd a d _ _ | .ptrDiff a d _ | .logAnd a d | .logOr a d =>
+    step (step 1 a) d
+  | .builtin _ args _ _ => args.foldl step 1
   | _ => 1
 
 /-- A value for each of the evaluators' settings that change what they
@@ -1758,12 +1832,14 @@ depth (`((((long)&x & 0) + (long)&x + 1) & 0) + ...`, #631, #638's
 review). -/
   trusted : Bool := false
   /-- Whether `intPtrMemo` also keeps the evaluations of each node it walks
-  (`nodes`, `NodeMemo`): in a static initialiser large enough to need it
-  (`staticScalar`, #648). -/
+  (`nodes`, `NodeMemo`): in a static initialiser with a part evaluated
+  together large enough to need it (`staticScalar`, #648, `partUpTo`,
+  #650). -/
   memoNodes : Bool := false
   /-- The evaluations of the nodes (`NodeMemo`), each keyed by the node, as
   `map`, of the nodes made of the constructors `sameExprC` compares
-  exactly only (whose lookups compare no node in full, #648's review).
+  exactly only (whose lookups compare no node in full, #648's review;
+  calls, assignments and bit-fields among them, #650).
   The evaluators read them, so that each node is evaluated once for
   each setting, not once for each evaluation of an expression it is in:
   `addrSum` tries `evalArith` at every node before it takes it apart, and
@@ -1772,11 +1848,11 @@ review). -/
   (long)&x + 1) & 0 ...`, chains of `-`, #648). -/
   nodes : Std.TreeMap Nat (List (AExpr × Thunk NodeMemo)) := {}
 
-/-- Whether `IntPtrMemo.nodes` keeps no evaluation of `x`, so that it
-costs no lookup: a pointer, which `evalArith`, `addrSum` and `anyVal` do
-not take apart (`ptrEval` does, each of its integers once through
-`IntPtrMemo.map`); or an expression of 4 nodes or fewer (`g`, `(long)g`,
-`(long)&g`, `g + 1`), which they evaluate at once. -/
+/-- Whether `IntPtrMemo.nodes` keeps no evaluation of `x`: a pointer,
+which `evalArith`, `addrSum` and `anyVal` do not take apart (`ptrEval`
+does, each of its integers once through `IntPtrMemo.map`), and which
+costs no lookup (`IntPtrMemo.node?`); or an expression of 4 nodes or fewer
+(`g`, `(long)g`, `(long)&g`, `g + 1`), which they evaluate at once. -/
 def leafish (x : AExpr) : Bool :=
   x.ty.ty.isPointer || x.ty.ty matches .nullptr || sizeUpTo x 4 ≤ 4
 
@@ -1784,9 +1860,11 @@ def leafish (x : AExpr) : Bool :=
 by its span and then by its address, as `IntPtrMemo.entry?` finds an
 integer's part made of such constructors. Only in a static
 initialiser (`IntPtrMemo.gnu`), whose evaluations they are, and not of a
-leaf (`leafish`). -/
+pointer (`leafish`). An expression of 4 nodes or fewer is looked up, not
+counted (`sizeUpTo` at each lookup, which cost time, #650): none is kept,
+and none is the same as one kept. -/
 def IntPtrMemo.node? (m : IntPtrMemo) (x : AExpr) : Option NodeMemo :=
-  if !m.gnu || m.nodes.isEmpty || leafish x then none else
+  if !m.gnu || m.nodes.isEmpty || x.ty.ty.isPointer || x.ty.ty matches .nullptr then none else
   (m.nodes[x.span.packed]?).bind fun l =>
     (l.find? fun (k, _) => withPtrEq x k (fun _ => (sameExprC x k).1) (sameExprC x k).2).map (·.2.get)
 
@@ -1874,9 +1952,10 @@ def gccEffectsStep (r : AExpr → Bool) (x : AExpr) : Bool :=
   x.ty.quals.volatile || staticLit x ||
   match x.node with
   | .addrOf y | .conv .arrayDecay y _ _ _ | .conv .functionDecay y _ _ _ => desig y
-  | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .member y _ _ | .complexPart _ y => r y
-  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b =>
-    r a || r b
+  | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .member y _ _ | .bitField y _ _
+  | .complexPart _ y => r y
+  | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b | .logOr a b
+  | .comma a b => r a || r b
   | .cond c a b => r c || r a || r b
   | _ => hasSideEffects x true
 
@@ -2913,9 +2992,18 @@ partial def intPtrMemoN (s : State) (memo : IntPtrMemo) (n : ExprNode) : Option 
       let (memo, sx, vx) := r memo x
       some (memo.insert x sx (Thunk.mk fun _ => intPtrPart s memo x), sx, vx)
   | .conv _ x _ _ _ | .unary _ _ x | .logNot x | .deref x _ | .addrOf x | .member x _ _
-  | .complexPart _ x => some (r memo x)
+  | .bitField x _ _ | .complexPart _ x => some (r memo x)
   | .arith _ _ a b _ | .cmp _ _ a b _ | .ptrAdd a b _ _ | .ptrDiff a b _ | .logAnd a b
   | .logOr a b => some (two a b)
+  -- (Calls and assignments, compared exactly, `sameNodeC`, #650: not
+  -- constants.)
+  | .assign a b | .comma a b | .compoundAssign _ _ a b .. | .ptrCompoundAssign a b _ _
+  | .intPtrAddAssign a b _ _ => let (m, x, _) := two a b; some (m, x, true)
+  | .incDec _ _ l .. | .ptrIncDec _ _ l _ => let (m, x, _) := r memo l; some (m, x, true)
+  | .call f args _ _ =>
+    let (m, x, _) := r memo f
+    let (m, x) := args.foldl (fun (m, x) a => let (m, y, _) := r m a; (m, x && y)) (m, x)
+    some (m, x, true)
   | .cond c a b => let (m, x, v) := two c a; let (m, y, w) := r m b; some (m, x && y, v || w)
   | .builtin _ args _ _ =>
     some (args.foldl (fun (m, x, v) a => let (m, y, w) := r m a; (m, x && y, v || w)) (memo, true, false))
@@ -3199,9 +3287,9 @@ where
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc e.span
   -- (The integers converted to pointers in `e`, evaluated once for the
   -- evaluations below, `IntPtrMemo`.)
-  -- (And, in one large enough to need them, the evaluations of each node,
-  -- `IntPtrMemo.nodes`, #648.)
-  let memo := intPtrMemo s { gnu := true, memoNodes := sizeUpTo e 32 > 32 } e
+  -- (And, in one with a part large enough to need them, the evaluations
+  -- of each node, `IntPtrMemo.nodes`, #648, `partUpTo`, #650.)
+  let memo := intPtrMemo s { gnu := true, memoNodes := partUpTo e 32 32 > 32 } e
   -- A pointer constant converted to `_Bool` keeps its operand (as one
   -- converted to an integer does), with the conditions on its path folded
   -- (`foldPtrConds`); its value is 0 or 1 (`ptrTruth`).
