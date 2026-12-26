@@ -4345,6 +4345,13 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
     -- `constexpr int a[3] = { [0 ... 2] = 1 ? 7 : f() };`, not an integer
     -- constant expression, which `constexprProblem` does not see, though
     -- it accepts `constexpr double` so.)
+    -- A compound literal of a parameter's size expression outside a
+    -- function (`compoundLiteral`, #510) has no function to hold the
+    -- temporary in: not supported (GCC 14 evaluates the value once).
+    if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isNone &&
+        !(← get).inStaticInit then
+      fail pos "unsupported.init-range"
+        "a GNU range designator whose value is not constant, in a compound literal in a parameter's size expression outside a function, is not supported"
     if placed.any (fun (lo, hi) => lo < hi) && v.anyNotConstant && (← getFn).isSome &&
         !(← get).inStaticInit then
       let (shared, temps) ← (shareRangeValue v).run {}

@@ -179,6 +179,8 @@
 # re-recorded with the #654 branch binary: static-identities.c's k36 is a pointer to __WCHAR_TYPE__ (each output differs only by the offsets after it)
 # #510: tests/elab/ok/compound-literal-param-bounds.c and tests/emitc/progs/vla_param_compound_literals.c, new in #510, added with the branch's binary (on ba82f90b; main rejects both, init.not-constant for a compound literal in a parameter's size expression outside a function, which is #510)
 # #510: the --reject=vla configurations of tests/elab/ok/compound-literal-param-bounds.c and tests/emitc/progs/vla_param_compound_literals.c (tests/staged/profile-classes.txt), new in #510, added with the branch's binary (on ba82f90b)
+# #510 (Codex review): tests/emitc/progs/vla_param_compound_literals.c re-recorded with the branch's binary (on ba82f90b): the test itself changed (an outermost bound with a literal before a later parameter's bound, a typeof operand with a literal, a literal of variably modified type initialised from a void *)
+# #510 (Codex review): tests/elab/fail/compound-literal-param-range.c, new in #510, added with the branch's binary (on ba82f90b; unsupported.init-range, a GNU range with a value that is not constant in a compound literal of a parameter's size expression outside a function)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -712,6 +714,7 @@ tests/elab/fail/compound-literal-array-short-unqualified.c 4fb30305723ac9c7ac5c7
 tests/elab/fail/compound-literal-array-short.c 7cd19444b59dc3a9ed75e0b679cc8b61951146a4035de131aaf5f794a2421642
 tests/elab/fail/compound-literal-array-string-length.c 388a71b2300e152eb1a2c472f0b58a8dc6eb97792762c7d8fcfb7436f54e4ddf
 tests/elab/fail/compound-literal-array-vla.c 51fd2cbc050ec4eed765f22162ae207b28dd3f1a116b4219e80fdcd54b6f5f22
+tests/elab/fail/compound-literal-param-range.c 6297ca3f0deb7371c785ddd269386b171d8ce5d8fe7f74015ae2a654f4d235fe
 tests/elab/fail/compound-literal-void.c a1857e0f5cbb67f4eafd4abe1249883117f1fa1e0c91ae3ff134f9a4157b6ec8
 tests/elab/fail/compound-pointer-to-int-vla.c 2ad17ba9ed6dbb1c122ee5ef60cbe529cbed3645b515536ed436a75e7ade4e70
 tests/elab/fail/compound-pointer-to-int-vla.c@-std=gnu17 44ec3ce9d1b33a2f94520cfb41544fe4058b3619f9d1b6890cc4de57a9566f5c
@@ -2481,9 +2484,9 @@ tests/emitc/progs/vla_param_bounds.c@-std=gnu17,--reject=vla 6931da5ec28cf4f62c4
 tests/emitc/progs/vla_param_bounds_entry.c 50da223491e534e9a62442fbbf4986b597f7d2199ca0320bf444d2e8e15b0163 host
 tests/emitc/progs/vla_param_bounds_entry.c@-std=gnu17,--erase-enums 50da223491e534e9a62442fbbf4986b597f7d2199ca0320bf444d2e8e15b0163 host
 tests/emitc/progs/vla_param_bounds_entry.c@-std=gnu17,--reject=vla 20a1f69f26fe225cce233b88e35800cf8387c40aae67381d4519a9ee20f1105f host
-tests/emitc/progs/vla_param_compound_literals.c 719b576123ccd92e81765b837b47467d965c7d2e6a2e99d1e13476fa2f06da64 host
-tests/emitc/progs/vla_param_compound_literals.c@-std=gnu17,--erase-enums 719b576123ccd92e81765b837b47467d965c7d2e6a2e99d1e13476fa2f06da64 host
-tests/emitc/progs/vla_param_compound_literals.c@-std=gnu17,--reject=vla 187f3e0da179dc7b702b4b1ecff89bcc7d1af8d6aa59db12b8e52bb97e052ef1 host
+tests/emitc/progs/vla_param_compound_literals.c 7f26b51cb16748a3e9714be834514895bedf122cd8b698653b25e9ede9032bcf host
+tests/emitc/progs/vla_param_compound_literals.c@-std=gnu17,--erase-enums 7f26b51cb16748a3e9714be834514895bedf122cd8b698653b25e9ede9032bcf host
+tests/emitc/progs/vla_param_compound_literals.c@-std=gnu17,--reject=vla 1ae7fc0b2ba4f5fa95d2ec3bec60a9cde1f9f2afeb3c5106e2028b881adf0587 host
 tests/emitc/progs/vla_param_deep.c d68a8a61e3eae082d82472ceaf05b096312e6a686653a99e4e91cdcd9c3a5e86 host
 tests/emitc/progs/vla_param_deep.c@-std=gnu17,--erase-enums d68a8a61e3eae082d82472ceaf05b096312e6a686653a99e4e91cdcd9c3a5e86 host
 tests/emitc/progs/vla_param_deep.c@-std=gnu17,--reject=vla 6d793535d1100931c74eeb9947505b7ebea1f979d120894a879f46fa41e33c40 host

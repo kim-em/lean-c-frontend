@@ -1264,8 +1264,16 @@ requirement `hardwarefloat`).
   `__compound_literal_0` in its declarator before the body declared it,
   which GCC rejects, and that of an outermost bound (`int a[(int){n}]`)
   did not elaborate again (`internal.check`: its entry set the bound
-  with an object it did not make). Programs without such literals are
-  unchanged.
+  with an object it did not make). Such a literal no longer keeps an
+  outermost bound or a `typeof` operand out of its declarator, so that the
+  output keeps the order of the entry's evaluations. A GNU range
+  designator with a value that is not constant in such a literal outside
+  a function is `unsupported.init-range` (GCC 14 evaluates the value
+  once, into an object the function would hold). Two shapes of literal
+  cannot be printed in a declarator (docs/AST.md, *Printing C*: a split
+  read of a literal with a volatile part, an evaluated `typeof` in its
+  type name), whose output does not compile. Programs without such
+  literals are unchanged.
 - **Typed source tree: an atomic compound assignment's lowering names
   its operands** (#660; the typed-JSON format changes in place, decision
   36; the AST and its JSON do not; docs/AST.md, *The typed source tree*).

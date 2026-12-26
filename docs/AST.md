@@ -6027,7 +6027,16 @@ with at most 256 nodes is unchanged.
   type with its type name's bounds as their expressions, `((int
   (*)[(n)]){ 0 })`), and not declared in the body: the declarator comes
   before the body, and the elaborated output's entry sets a bound only
-  with the objects it makes itself (#510). Outside a function, typing
+  with the objects it makes itself (#510). Such a literal does not keep
+  an outermost bound or a `typeof` operand out of its declarator
+  (`declaratorSafe`). Two kinds cannot be printed there, and the output
+  of a variably modified parameter with one does not compile (a limit of
+  the output; no corpus program has one): a literal whose object the
+  lowering names elsewhere (an initialiser's split read of a literal with
+  a volatile part, `(struct T){ (struct S){...}, .s.c = 4 }`, reads the
+  rest of the inner literal by its name), and one whose type name has an
+  evaluated `typeof` operand (`(__typeof__ ((n++, (int (*)[n])0))){0}`).
+  Outside a function, typing
   makes such a literal an automatic object of the definition (not a
   file-scope literal), declared at the start of its body when the entry
   evaluates it, and nothing in a prototype that is not a definition's,

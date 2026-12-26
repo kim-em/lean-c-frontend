@@ -29,6 +29,15 @@ int g_sizeof(int n, int (*a)[n + sizeof ((int){n})]) { return sizeof *a; }
 /* Outermost bounds, which the parameter's adjustment drops: set by the body. */
 int g_outer(int n, int a[(int){count(n)}]) { return a[0]; }
 int g_outer_vm(int n, int a[(int (*)[n]){0} == 0 ? n : 1]) { return a[0]; }
+/* An outermost bound before a later parameter's bound that reads what it
+   changes: printed in the declarator, so that the order is kept. */
+int g_order(int n, int a[(int){1} + ++n], int (*b)[n]) { return sizeof *b; }
+/* A `typeof` operand with a literal, evaluated in its declarator. */
+int g_typeof(int n, __typeof__(((int){1}, (int (*)[n])0)) p, int (*a)[n]) { return sizeof *p + sizeof *a; }
+/* A literal of variably modified type initialised from a `void *`: its
+   bound is evaluated once. */
+void *vp;
+int g_vm_init(int n, int (*a)[(int (*)[count(1)]){vp} == 0 ? n : 1]) { return sizeof *a; }
 /* K&R definitions (without side effects in their sizes: GCC 14 evaluates
    a K&R parameter's size expressions only where its type is used, and an
    outermost one never, where the frontend evaluates them on entry). */
@@ -67,5 +76,8 @@ int main(void) {
   r = k_outer(x, 1);
   printf("%d %d %d\n", k_vm(3, (int (*)[3])0), r, calls);
   printf("%d %d %d\n", vm_dropped(3, 0), vm_dropped(3, 1), vm_dropped(3, 2));
+  printf("%d %d\n", g_order(2, x, 0), g_typeof(2, 0, 0));
+  r = g_vm_init(2, 0);
+  printf("%d %d\n", r, calls);
   return 0;
 }
