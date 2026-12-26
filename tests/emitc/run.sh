@@ -118,11 +118,20 @@ symbols() {  # symbols <object> <out>
 # reject by design, as GCC 14 rejects its own preprocessed output, where
 # the built-in preprocessor's tokens tell more (tests/cpp/agree.sh,
 # ELAB_BY_DESIGN, gives the reasons): (g) checks that --cpp=external still
-# rejects the original, and compares only the output's (#654).
-EXTERNAL_BY_DESIGN=(tests/elab/ok/escape-to-system-header.c)
-external_by_design() {  # external_by_design <file>
-  local e
-  for e in "${EXTERNAL_BY_DESIGN[@]}"; do [[ $1 == "$ROOT/$e" || $1 == "$e" ]] && return 0; done
+# rejects the original, with exit status 1 and exactly the diagnostics
+# given (FILE|DIAGNOSTIC|..., each a line of its standard error, after
+# the fixture's directory), and compares only the output's (#654).
+EXTERNAL_BY_DESIGN=(
+  "tests/elab/ok/escape-to-system-header.c|escape-to-system-header.h:6:15: error: the escape sequence '\\e' requires a GNU dialect or '__extension__' [lex.bad-escape]"
+)
+# external_by_design <file>: the file (by identity, however it is spelt)
+# is in EXTERNAL_BY_DESIGN; sets ebd_diags, its diagnostics, one a line.
+external_by_design() {
+  local e ebd_file
+  for e in "${EXTERNAL_BY_DESIGN[@]}"; do
+    ebd_file=${e%%|*}
+    if [ "$1" -ef "$ROOT/$ebd_file" ]; then ebd_diags=$(printf '%s\n' "${e#*|}" | tr '|' '\n'); return 0; fi
+  done
   return 1
 }
 
@@ -260,8 +269,9 @@ check() {  # check <file> <program|object>
   # it rejects by design (`external_by_design`), which it must still
   # reject, its output only.
   if external_by_design "$f"; then
-    if fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; then
-      report "$name" "--emit=c with --cpp=external succeeds, which EXTERNAL_BY_DESIGN says it does not"; return
+    fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; local xc=$?
+    if [ $xc != 1 ] || [ "$(sed "s|^$(dirname "$f")/||" "$w/err")" != "$ebd_diags" ]; then
+      report "$name" "--emit=c with --cpp=external does not reject it as EXTERNAL_BY_DESIGN says (exit $xc)" "$w/err"; return
     fi
   elif ! fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; then
     report "$name" "--emit=c with --cpp=external failed" "$w/err"; return

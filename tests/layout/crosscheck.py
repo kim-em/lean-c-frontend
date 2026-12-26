@@ -47,9 +47,10 @@ def readelf(args, check=False):
     locale, as binutils 2.46's readelf cuts a name at its first multibyte
     character in a UTF-8 one (`a\\u00a8` became `a` and the byte 0xc2), and
     Python gives its children C.UTF-8 for the C locale (PEP 538); decoded
-    with surrogates for bytes that are not UTF-8, so that no name stops the
-    check (#654)."""
-    return subprocess.run(["readelf"] + args, capture_output=True, text=True,
+    as UTF-8 whatever the locale, with surrogates for bytes that are not,
+    so that no name stops the check and the TLS stubs (written so) spell
+    the names as the object does (#654)."""
+    return subprocess.run(["readelf"] + args, capture_output=True, encoding="utf-8",
                           errors="surrogateescape", check=check,
                           env=dict(os.environ, LC_ALL="C")).stdout
 

@@ -69,9 +69,10 @@ def readelf(args):
     locale, as binutils 2.46's readelf cuts a name at its first multibyte
     character in a UTF-8 one (`a\\u00a8` became `a` and the byte 0xc2), and
     Python gives its children C.UTF-8 for the C locale (PEP 538); decoded
-    with surrogates for bytes that are not UTF-8, which give the bytes back
-    as arguments (objcopy's section names, #654)."""
-    return run([READELF] + args, errors="surrogateescape", env=dict(os.environ, LC_ALL="C"))
+    as UTF-8 whatever the locale, as the frontend's names are, with
+    surrogates for bytes that are not (#654)."""
+    return run([READELF] + args, encoding="utf-8", errors="surrogateescape",
+               env=dict(os.environ, LC_ALL="C"))
 
 
 def fcommon(path):
