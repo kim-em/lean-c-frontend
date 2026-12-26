@@ -2143,8 +2143,10 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   is compared exactly (statement expressions, compound literals,
   `va_arg`, atomic operations as written and as builtins, the operations
   of variably modified types, generic selections and the other nodes
-  `Expr.node` looks through), but for a folded scalar in an initialiser
-  as written, so that one of them in an unselected arm no longer makes
+  `Expr.node` looks through; an atomic compound assignment by its
+  lowering, which holds its operands as written, so that each nested
+  one is walked once), but for a folded scalar in an initialiser as
+  written, so that one of them in an unselected arm no longer makes
   an initialiser as slow as before #648 (16 chains of 1000 `^` after `(0
   ? ({ 1; }) : 0)` and the like, 11 s to 0.3 s; 200 levels of `& 0` above
   `(0 ? (p - p) : (long)&x)`, `p` a pointer to a variable length array,

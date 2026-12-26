@@ -1551,8 +1551,10 @@ with the shortcut where they are the same value in memory
 (`sameQualType`), and then their operands. Exact for such a `b`, and
 `true` when `a = b` (`SameR`). Since #653 every constructor is compared
 exactly, statement expressions, compound literals, `va_arg`, atomic
-operations and those of variably modified types included, but for a
-folded scalar in an initialiser as written (`Init.scalar`, `sameInitC`),
+operations and those of variably modified types included (an atomic
+compound assignment by its lowering, which holds its operands as
+written), but for a folded scalar in an initialiser as written
+(`Init.scalar`, `sameInitC`),
 so that `IntPtrMemo` keeps every expression without one. -/
 partial def sameExprC : (a b : AExpr) → SameR a b
   | .mk n t c l s, .mk n' t' c' l' s' =>
@@ -1872,7 +1874,8 @@ partial def sameOptStmtC : (a b : Option TypedSource.Stmt) → SameR a b
   | some _, none => ⟨false, fun e => by cases e⟩
 
 /-- `sameExprC` of two nodes: every constructor compared exactly (#653),
-two of different constructors not the same. -/
+an atomic compound assignment by its lowering, which holds its operands
+as written, two of different constructors not the same. -/
 partial def sameNodeC : (n n' : ExprNode) → SameR n n'
   | .paren x i, .paren x' i' =>
     if h : i = i' then ⟨(sameExprC x x').1, fun e => by cases e; exact (sameExprC x x).2 rfl⟩
@@ -2054,10 +2057,13 @@ partial def sameNodeC : (n n' : ExprNode) → SameR n n'
     else ⟨false, fun e => by cases e; exact absurd ⟨rfl, rfl, rfl, rfl, rfl⟩ h⟩
   | .atomicFence o, .atomicFence o' | .atomicSignalFence o, .atomicSignalFence o' =>
     if h : o = o' then ⟨true, fun _ => rfl⟩ else ⟨false, fun e => by cases e; exact absurd rfl h⟩
-  | .atomicCompound op l r a, .atomicCompound op' l' r' a' =>
+  -- (The operation and its lowering, which holds the operands as written,
+  -- shared (`Elab.Body.assignment`), and is all the evaluators read
+  -- (`Expr.node`): comparing those operands too would compare each twice,
+  -- at each nested assignment, as walking them would, #653's review.)
+  | .atomicCompound op _ _ a, .atomicCompound op' _ _ a' =>
     if h : op = op' then
-      ⟨(sameExprC l l').1 && (sameOptC r r').1 && (sameAtomicC a a').1, fun e => by
-        cases e; simp [(sameExprC l l).2 rfl, (sameOptC r r).2 rfl, (sameAtomicC a a).2 rfl]⟩
+      ⟨(sameAtomicC a a').1, fun e => by cases e; exact (sameAtomicC a a).2 rfl⟩
     else ⟨false, fun e => by cases e; exact absurd rfl h⟩
   | .atomicOp a, .atomicOp a' => ⟨(sameAtomicC a a').1, fun e => by cases e; exact (sameAtomicC a a).2 rfl⟩
   | .vmPtrAdd p i z b, .vmPtrAdd p' i' z' b' =>
@@ -3569,13 +3575,10 @@ partial def intPtrMemoN (s : State) (memo : IntPtrMemo) (n : ExprNode) : IntPtrM
     let (m, x, _) := intPtrMemoTwo s memo a b; let (m, y, _) := intPtrMemoS s m c; (m, x && y, true)
   | .atomicFence _ | .atomicSignalFence _ => (memo, true, true)
   | .atomicOp a => let (m, x) := intPtrMemoAtomic s memo a; (m, x, true)
-  | .atomicCompound _ l o a =>
-    let (m, x, _) := intPtrMemoS s memo l
-    let (m, y) := match o with
-      | some v => let (m, y, _) := intPtrMemoS s m v; (m, y)
-      | none => (m, true)
-    let (m, z) := intPtrMemoAtomic s m a
-    (m, x && y && z, true)
+  -- (Its lowering, which holds the operands as written and is all
+  -- `sameNodeC` compares: walking them as well would walk each twice, at
+  -- each nested assignment, #653's review.)
+  | .atomicCompound _ _ _ a => let (m, z) := intPtrMemoAtomic s memo a; (m, z, true)
   -- (The arguments as written, not evaluated, and the call, `folded`.)
   | .foldedArgs as v =>
     let (m, x) := intPtrMemoAll s memo as
