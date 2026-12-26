@@ -30,7 +30,10 @@ preprocessor's `InternalCpp.History`), is lexed, and parsed from the same
 grammar entry point (`Syntax.reparse`) with the names bound as at the node
 (`Syntax.parseLogged`), the same open scopes and the same `__extension__`
 state (or a system header's); the result must equal the node, locations
-erased.
+erased. The text is lexed in its context, a system header's or the
+program's, as the node's first token was read, and the string literals at
+its end as the token after the node is, where GCC 14 reports their
+diagnostics (`endSys`, #654).
 -/
 
 namespace LeanCFrontend.Reconstruct
