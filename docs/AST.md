@@ -8147,7 +8147,24 @@ which `tests/json/run.sh` checks is up to date):
   `realImag`, with members `imag` and `e`;
 - the kind `atomicCompound`, with members `op`, `lhs`, `rhs` (`null` for
   `++` and `--`) and `value`, an atomic operation, and the kind
-  `atomicOp`, with the member `value`, an atomic operation;
+  `atomicOp`, with the member `value`, an atomic operation. The
+  operation in `value` holds the operands as written again (typing
+  shares them, the same values in memory), and names them instead of
+  writing them out again (#660): an expression in it that is `lhs` or
+  `rhs` (by address first and then exactly, as the typed passes' `Reuse`
+  finds them) is the object `{"kind":"compoundOperand","operand":"lhs"}`
+  (or `"rhs"`), which has no other member (no `type`, `cat`, `loc` or
+  `span`: those are the operand's), and the decoder gives it the operand
+  it names, the same value in memory, as typing shares it. Only the
+  expressions of `value` reached through expressions and the atomic
+  operations around them are named so (not those in a statement or an
+  initialiser, such as a statement expression's body or a compound
+  literal's initialiser, which are written in full); in a nested
+  `atomicCompound` of `value`, its own `lhs` and `rhs` may name the outer
+  operands, and its `value` names its own only. The decoder refuses a
+  `compoundOperand` anywhere else, and `rhs` in the `value` of `++` and
+  `--`. Written in full, the operands doubled the document at each
+  nested assignment (`a += (a += (... 1))`: 227 MB at 18 levels);
 - the kind `generic`, with members `control`, `associations` (each with
   `type`, a type reference or `null` for `default`, and `e`, in order) and
   `selected` (the index of the selected association);

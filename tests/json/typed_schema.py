@@ -15,7 +15,8 @@ evaluated `typeof` operands (`typeofOperand`), the generic selections
 folds as written (`folded`, `foldedArgs`), GNU `__extension__` and unary `+` (`extension`, `plus`), the
 operators around a builtin's name, compound literals outside a function and `__real__` and `__imag__`
 of a real operand (`calleeWrappers`, `staticCompoundLit`, `realImag`), the compound assignments of atomic
-objects (`atomicCompound`), the atomic operations typing resolved, which
+objects (`atomicCompound`, whose lowering names its operands as written,
+`compoundOperand`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (static initialisers as written),
@@ -546,6 +547,19 @@ def derive(ast):
     se = next(a for a in alts if a["properties"]["kind"]["const"] == "stmtExpr")
     se["properties"]["value"] = {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/expr"},
                                            {"$ref": "#/$defs/stmtExprValue"}]}
+    # In the lowering of an atomic compound assignment, an expression that
+    # is one of its operands as written, named (#660): it has no type,
+    # category, position or span of its own (no `span`, so after the loop
+    # above that adds one to every expression).
+    alts.append({"type": "object",
+                 "properties": {"kind": {"const": "compoundOperand"}, "operand": {"enum": ["lhs", "rhs"]}},
+                 "required": ["kind", "operand"], "additionalProperties": False,
+                 "description": ("In the value of an atomicCompound (its atomic operation, through its "
+                                 "expressions), and only there, the expression that is the "
+                                 "assignment's lhs or rhs as written (the same value in memory): the "
+                                 "lowering names the operands rather than holding them again. In a "
+                                 "nested atomicCompound's value, its own operands; rhs only when the "
+                                 "assignment has one.")})
     # The integer constant expressions as written (`TypedSource.ConstExpr`).
     const_props = {"e": ex, "value": {"$ref": "#/$defs/int"}}
     str_or_null = {"oneOf": [{"type": "string"}, {"type": "null"}]}

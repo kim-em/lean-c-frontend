@@ -5051,6 +5051,26 @@
             "order"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "compoundOperand"
+            },
+            "operand": {
+              "enum": [
+                "lhs",
+                "rhs"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "operand"
+          ],
+          "additionalProperties": false,
+          "description": "In the value of an atomicCompound (its atomic operation, through its expressions), and only there, the expression that is the assignment's lhs or rhs as written (the same value in memory): the lowering names the operands rather than holding them again. In a nested atomicCompound's value, its own operands; rhs only when the assignment has one."
         }
       ]
     },

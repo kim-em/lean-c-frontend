@@ -228,6 +228,9 @@ PLACES = {
     "Ast.wRMWOp": ["rmwOp"],
     "Ast.wAsmPlace": ["asmPlace"],
     "nodeKind": ["expr", "stmtExprValue"],
+    # (An operand of an atomic compound assignment named in its lowering,
+    # #660: an expression.)
+    "wExpr/": ["expr"],
     "wNode/offsetof": ["expr/designators"],
     "wNode/builtinCall": ["expr/lowering"],
     "wNode/calleeWrappers": ["expr/wrappers"],

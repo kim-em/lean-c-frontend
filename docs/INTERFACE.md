@@ -417,7 +417,11 @@ the pure forms on the returned environment, and the programs of
 pinned environment, the elaboration with that of `elaborateBytes` on the
 recorded environment (`sameElaborated`, by their encodings).
 `lean-cfront --emit=typed-json` prints the tree (`TypedSource.JsonCodec`,
-`docs/typed-source.schema.json`).
+`docs/typed-source.schema.json`). In it the lowering of an atomic compound
+assignment names the operands it shares with the assignment as written
+(`{"kind":"compoundOperand","operand":"lhs"}` or `"rhs"`, `docs/AST.md`,
+*The typed source tree*), which a consumer resolves to the `lhs` or `rhs`
+of the innermost `atomicCompound` whose `value` it is in (#660).
 
 **The pinned environments** (*Embedding C in Lean* below). A pinned run's
 result is what `elaborateBytesWith` gave through the run's host, in the
