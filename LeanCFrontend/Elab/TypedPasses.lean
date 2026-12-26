@@ -4,7 +4,7 @@ Released under the Apache License 2.0, see the file LICENSE.
 -/
 import LeanCFrontend.Elab.Fenv
 import LeanCFrontend.Elab.VLA
-import LeanCFrontend.TypedSource.Basic
+import LeanCFrontend.TypedSource.Same
 
 /-!
 # The passes over function bodies, on the typed source tree
@@ -77,97 +77,110 @@ def floatingOp (ty : QualType) : ExprNode → Bool
 mutual
 /-- Set the flag on the floating-point operations of an expression, but
 for those of the statement expressions in it whose state is off. -/
-partial def markE : Expr → Expr
+partial def markE (e : Expr) : Expr := markER [] e
+
+/-- `markE`, in the lowering of an atomic compound assignment whose
+operands as written give the images made of them (`ru`, `Reuse`, #658). -/
+partial def markER (ru : Reuse) (e : Expr) : Expr :=
+  match ru.find? e with
+  | some e' => e'
+  | none =>
+  match e with
   -- A conversion of `__builtin_expect`'s argument, flagged as the
   -- conversion node it lowers to, of an operand that is the call's
   -- argument, not a constant: a floating constant argument is not
   -- exempt (as before the split, when the operand was a placeholder).
   | .mk (.builtinCall n as un (.arg (some (k, c, fe)))) ty cat loc sp =>
-    let as := as.map markE
+    let as := as.map (markER ru)
     .mk (.builtinCall n as un (.arg (some (k, c, fe || as[0]?.any fun x => floatingConvOf k x.ty.ty ty.ty))))
       ty cat loc sp
   | .mk (.builtinCall n as un (.sequencedArg (some (k, c, fe)) t)) ty cat loc sp =>
-    let as := as.map markE
+    let as := as.map (markER ru)
     .mk (.builtinCall n as un
         (.sequencedArg (some (k, c, fe || as[0]?.any fun x => floatingConvOf k x.ty.ty ty.ty)) t))
       ty cat loc sp
-  | .mk n ty cat loc sp => .mk (flagNode ty (markN n)) ty cat loc sp
+  | .mk n ty cat loc sp => .mk (flagNode ty (markN ru n)) ty cat loc sp
 
-partial def markN : ExprNode → ExprNode
-  | .paren e ls => .paren (markE e) ls
-  | .sizeofExpr o v => .sizeofExpr o (markE v)
-  | .offsetof t ds xs v => .offsetof t ds xs (markE v)
-  | .typesCompatible a b ab bb v => .typesCompatible a b ab bb (markE v)
-  | .alignofExpr o v => .alignofExpr o (markE v)
-  | .unevaluatedBounds bs x => .unevaluatedBounds bs (markE x)
-  | .folded w v => .folded w (markE v)
-  | .foldedArgs as x => .foldedArgs as (markE x)
-  | .extension x => .extension (markE x)
-  | .plus x => .plus (markE x)
-  | .calleeWrappers ws x => .calleeWrappers ws (markE x)
-  | .staticCompoundLit x => .staticCompoundLit (markE x)
-  | .realImag i x => .realImag i (markE x)
-  | .generic c x ts os i => .generic c (markE x) ts os i
-  | .builtinCall n as un l => .builtinCall n (as.map markE) un
+partial def markN (ru : Reuse) : ExprNode → ExprNode
+  | .paren e ls => .paren (markER ru e) ls
+  | .sizeofExpr o v => .sizeofExpr o (markER ru v)
+  | .offsetof t ds xs v => .offsetof t ds xs (markER ru v)
+  | .typesCompatible a b ab bb v => .typesCompatible a b ab bb (markER ru v)
+  | .alignofExpr o v => .alignofExpr o (markER ru v)
+  | .unevaluatedBounds bs x => .unevaluatedBounds bs (markER ru x)
+  | .folded w v => .folded w (markER ru v)
+  | .foldedArgs as x => .foldedArgs as (markER ru x)
+  | .extension x => .extension (markER ru x)
+  | .plus x => .plus (markER ru x)
+  | .calleeWrappers ws x => .calleeWrappers ws (markER ru x)
+  | .staticCompoundLit x => .staticCompoundLit (markER ru x)
+  | .realImag i x => .realImag i (markER ru x)
+  | .generic c x ts os i => .generic c (markER ru x) ts os i
+  | .builtinCall n as un l => .builtinCall n (as.map (markER ru)) un
     (match l with
-      | .atomic a => .atomic (markA a)
+      | .atomic a => .atomic (markA ru a)
       | l => l)
-  | .atomicCompound o l r a => .atomicCompound o l r (markA a)
-  | .atomicOp a => .atomicOp (markA a)
-  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markE o else o) (markE sz) ev
+  -- (The operands, then the lowering, which holds them again: each once,
+  -- and the operands as written marked as their places in it are, #658.)
+  | .atomicCompound o l r a =>
+    let l' := markER ru l
+    let r' := r.map (markER ru)
+    .atomicCompound o l' r' (markA (.ofCompound l l' r r') a)
+  | .atomicOp a => .atomicOp (markA ru a)
+  | .vlaSizeofExpr o sz ev => .vlaSizeofExpr (if ev then markER ru o else o) (markER ru sz) ev
   | n@(.var _) | n@(.intConst _) | n@(.enumConst ..) | n@(.floatConst _) | n@(.complexConst _ _) | n@(.stringLit _)
   | n@(.atomicFence _) | n@(.atomicSignalFence _) | n@(.sizeofType ..) | n@(.alignofType ..)
   | n@(.labelAddr ..) => n
-  | .conv k e c fe rp => .conv k (markE e) c fe rp
-  | .vlaSizeof t e => .vlaSizeof t (markE e)
-  | .unary op k e => .unary op k (markE e)
-  | .logNot e => .logNot (markE e)
-  | .arith op k a b fe => .arith op k (markE a) (markE b) fe
-  | .cmp op k a b fe => .cmp op k (markE a) (markE b) fe
-  | .ptrAdd p i sz sub => .ptrAdd (markE p) (markE i) sz sub
-  | .ptrDiff a b sz => .ptrDiff (markE a) (markE b) sz
-  | .vmPtrAdd p i sz sub => .vmPtrAdd (markE p) (markE i) (markE sz) sub
-  | .vmPtrDiff a b sz => .vmPtrDiff (markE a) (markE b) (markE sz)
-  | .logAnd a b => .logAnd (markE a) (markE b)
-  | .logOr a b => .logOr (markE a) (markE b)
-  | .cond c a b => .cond (markE c) (markE a) (markE b)
-  | .comma a b => .comma (markE a) (markE b)
-  | .deref e s => .deref (markE e) s
-  | .addrOf e => .addrOf (markE e)
-  | .member e c i => .member (markE e) c i
-  | .bitField e c i => .bitField (markE e) c i
-  | .complexPart im e => .complexPart im (markE e)
-  | .assign a b => .assign (markE a) (markE b)
-  | .compoundAssign op k a b ct tc fc fe => .compoundAssign op k (markE a) (markE b) ct tc fc fe
-  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (markE a) (markE i) sz sub
-  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (markE a) (markE p) sz fc
-  | .incDec pre inc e k ct fe => .incDec pre inc (markE e) k ct fe
-  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (markE e) sz
-  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (markE a) (markE i) (markE sz) sub
-  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (markE e) (markE sz)
-  | .vlaBoundExpr b x r => .vlaBoundExpr b (markE x) (markE r)
-  | .vmTypeName pre x => .vmTypeName (pre.map markS) (markE x)
-  | .call fn args ft g => .call (markE fn) (args.map markE) ft g
-  | .builtin b args n fe => .builtin b (args.map markE) n fe
-  | .vaArg e => .vaArg (markE e)
+  | .conv k e c fe rp => .conv k (markER ru e) c fe rp
+  | .vlaSizeof t e => .vlaSizeof t (markER ru e)
+  | .unary op k e => .unary op k (markER ru e)
+  | .logNot e => .logNot (markER ru e)
+  | .arith op k a b fe => .arith op k (markER ru a) (markER ru b) fe
+  | .cmp op k a b fe => .cmp op k (markER ru a) (markER ru b) fe
+  | .ptrAdd p i sz sub => .ptrAdd (markER ru p) (markER ru i) sz sub
+  | .ptrDiff a b sz => .ptrDiff (markER ru a) (markER ru b) sz
+  | .vmPtrAdd p i sz sub => .vmPtrAdd (markER ru p) (markER ru i) (markER ru sz) sub
+  | .vmPtrDiff a b sz => .vmPtrDiff (markER ru a) (markER ru b) (markER ru sz)
+  | .logAnd a b => .logAnd (markER ru a) (markER ru b)
+  | .logOr a b => .logOr (markER ru a) (markER ru b)
+  | .cond c a b => .cond (markER ru c) (markER ru a) (markER ru b)
+  | .comma a b => .comma (markER ru a) (markER ru b)
+  | .deref e s => .deref (markER ru e) s
+  | .addrOf e => .addrOf (markER ru e)
+  | .member e c i => .member (markER ru e) c i
+  | .bitField e c i => .bitField (markER ru e) c i
+  | .complexPart im e => .complexPart im (markER ru e)
+  | .assign a b => .assign (markER ru a) (markER ru b)
+  | .compoundAssign op k a b ct tc fc fe => .compoundAssign op k (markER ru a) (markER ru b) ct tc fc fe
+  | .ptrCompoundAssign a i sz sub => .ptrCompoundAssign (markER ru a) (markER ru i) sz sub
+  | .intPtrAddAssign a p sz fc => .intPtrAddAssign (markER ru a) (markER ru p) sz fc
+  | .incDec pre inc e k ct fe => .incDec pre inc (markER ru e) k ct fe
+  | .ptrIncDec pre inc e sz => .ptrIncDec pre inc (markER ru e) sz
+  | .vmPtrCompoundAssign a i sz sub => .vmPtrCompoundAssign (markER ru a) (markER ru i) (markER ru sz) sub
+  | .vmPtrIncDec pre inc e sz => .vmPtrIncDec pre inc (markER ru e) (markER ru sz)
+  | .vlaBoundExpr b x r => .vlaBoundExpr b (markER ru x) (markER ru r)
+  | .vmTypeName pre x => .vmTypeName (pre.map markS) (markER ru x)
+  | .call fn args ft g => .call (markER ru fn) (args.map (markER ru)) ft g
+  | .builtin b args n fe => .builtin b (args.map (markER ru)) n fe
+  | .vaArg e => .vaArg (markER ru e)
   | .compoundLit n init d => .compoundLit n (markInit init) d
   | .stmtExpr sc body v =>
     if body[0]?.any isOffSentinel then .stmtExpr sc (body.extract 1 body.size) v
-    else .stmtExpr sc (body.map markS) (v.map markE)
-  | .stmtExprValue e d after => .stmtExprValue (markE e) d (after.map markS)
-  | .vaListCopy e d => .vaListCopy (markE e) d
-  | .atomicLoad o mo bf => .atomicLoad (markE o) mo bf
-  | .atomicStore o v mo bf => .atomicStore (markE o) (markE v) mo bf
-  | .atomicExchange o v mo bf => .atomicExchange (markE o) (markE v) mo bf
-  | .atomicRMW op o v old mo => .atomicRMW op (markE o) (markE v) old mo
-  | .atomicCompareExchange o e d w s f bf wb => .atomicCompareExchange (markE o) (markE e) (markE d) w s f bf wb
+    else .stmtExpr sc (body.map markS) (v.map (markER ru))
+  | .stmtExprValue e d after => .stmtExprValue (markER ru e) d (after.map markS)
+  | .vaListCopy e d => .vaListCopy (markER ru e) d
+  | .atomicLoad o mo bf => .atomicLoad (markER ru o) mo bf
+  | .atomicStore o v mo bf => .atomicStore (markER ru o) (markER ru v) mo bf
+  | .atomicExchange o v mo bf => .atomicExchange (markER ru o) (markER ru v) mo bf
+  | .atomicRMW op o v old mo => .atomicRMW op (markER ru o) (markER ru v) old mo
+  | .atomicCompareExchange o e d w s f bf wb => .atomicCompareExchange (markER ru o) (markER ru e) (markER ru d) w s f bf wb
 
 /-- `markE` on the operands of an atomic operation, and the flag on the
 floating-point operation of a read-modify-write that lowering makes a
 compare-exchange loop of (its update is the `compoundAssign` the flag
 goes to, as `flagNode` sets it). -/
-partial def markA (a : AtomicLowering) : AtomicLowering :=
-  a.map markE (h := fun
+partial def markA (ru : Reuse) (a : AtomicLowering) : AtomicLowering :=
+  a.map (markER ru) (h := fun
     | .arith op k ct tc fc fe => .arith op k ct tc fc (fe || floatingArith k)
     | op => op)
 
