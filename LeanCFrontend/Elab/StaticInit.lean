@@ -1715,25 +1715,31 @@ partial def sizeUpTo (x : AExpr) (k : Nat) : Nat :=
 /-- The number of nodes of the part of `x` that the evaluators evaluate
 together (through the operands `sizeUpTo` counts, but not into an integer
 converted to a pointer, which is a part of its own that `IntPtrMemo.map`
-evaluates once, `intPtrPart`), or more than `b` if it has more than `b`
-or a part in it has more than `k`: in time at most linear in `x`'s
-nodes. `staticScalar` keeps the evaluations of each node of an
-initialiser (`IntPtrMemo.memoNodes`) only if a part of it has more than
-32 nodes: a conditional 24 deep in the conditions of conditionals, each
-the one before converted to a pointer (`((int *)E ? (long)&g : 0)`), has
-parts of a few nodes, evaluated once each, so that keeping the evaluations of
-each of its nodes only cost time (17% more to elaborate the
-int-pointer-conditions shape, #650). -/
+evaluates once, `intPtrPart`), or more than `b` if it has more than `b`,
+a part in it has more than `k`, or it has an operation a fold of GCC's
+identities may take apart (an arithmetic, comparison, unary or logical
+operator): in time at most linear in `x`'s nodes. `staticScalar` keeps
+the evaluations of each node of an initialiser (`IntPtrMemo.memoNodes`)
+only then (#650). A conditional 24 deep in the conditions of
+conditionals, each the one before converted to a pointer (`((int *)E ?
+(long)&g : 0)`), has parts of a few nodes, evaluated once each, and no
+fold, so that keeping the evaluations of each of its nodes only cost time
+(17% more to elaborate the int-pointer-conditions shape). A fold's checks
+(`ptrCondIn`, `floatingIn`, `effectsIn`, `anyVal`) walk the operand they
+drop through the conversions to pointers, again at each fold, so that
+one with small parts needs them too (1.3 s against 0.46 s for 128
+initialisers of 50 conversions with 4 levels of `& 0` between each,
+#650's review). -/
 partial def partUpTo (x : AExpr) (b k : Nat) : Nat :=
   let step (n : Nat) (y : AExpr) : Nat := if n > b then n else n + partUpTo y (b - n) k
   if b == 0 then 1 else
   match x.node with
   | .conv .intToPointer y _ _ _ => if partUpTo y k k > k then b + 1 else 1
+  | .arith .. | .cmp .. | .unary .. | .logNot _ | .logAnd .. | .logOr .. => b + 1
   | .cond c a d => step (step (step 1 c) a) d
-  | .paren y _ | .conv _ y _ _ _ | .unary _ _ y | .logNot y | .deref y _ | .addrOf y | .member y _ _
+  | .paren y _ | .conv _ y _ _ _ | .deref y _ | .addrOf y | .member y _ _
   | .bitField y _ _ | .complexPart _ y => step 1 y
-  | .arith _ _ a d _ | .cmp _ _ a d _ | .ptrAdd a d _ _ | .ptrDiff a d _ | .logAnd a d | .logOr a d =>
-    step (step 1 a) d
+  | .ptrAdd a d _ _ | .ptrDiff a d _ => step (step 1 a) d
   | .builtin _ args _ _ => args.foldl step 1
   | _ => 1
 
@@ -3287,9 +3293,11 @@ where
   let mk (n : ExprNode) : AExpr := .mk n ty .rvalue e.loc e.span
   -- (The integers converted to pointers in `e`, evaluated once for the
   -- evaluations below, `IntPtrMemo`.)
-  -- (And, in one with a part large enough to need them, the evaluations
-  -- of each node, `IntPtrMemo.nodes`, #648, `partUpTo`, #650.)
-  let memo := intPtrMemo s { gnu := true, memoNodes := partUpTo e 32 32 > 32 } e
+  -- (And, in one large enough to need them, the evaluations of each node,
+  -- `IntPtrMemo.nodes`, #648: with a part of more than 32 nodes, or a fold
+  -- whose checks walk the parts, `partUpTo`, #650.)
+  let memoNodes := sizeUpTo e 32 > 32 && partUpTo e 32 32 > 32
+  let memo := intPtrMemo s { gnu := true, memoNodes } e
   -- A pointer constant converted to `_Bool` keeps its operand (as one
   -- converted to an integer does), with the conditions on its path folded
   -- (`foldPtrConds`); its value is 0 or 1 (`ptrTruth`).
