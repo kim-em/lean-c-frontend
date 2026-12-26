@@ -1,0 +1,20 @@
+composite #1 struct S: size 8, align 4
+  m: char [4] at byte 0
+  k: int at byte 4
+object a: char [3], external linkage, definition, align 1
+  data: int1 97 int1 98 zeros 1
+object b: char [2][3], external linkage, definition, align 1
+  data: int1 120 zeros 2 int1 99 int1 100 zeros 1
+object s: struct S, external linkage, definition, align 4
+  data: int1 109 int1 109 zeros 2 int4 2
+object w: wchar_t [3], external linkage, definition, align 4
+  data: int4 119 int4 118 zeros 4
+object p: char *, external linkage, definition, align 8
+  data: addr __compound_literal.p.0+0
+object __compound_literal.p.0: char [3], none linkage, definition, align 1
+  data: int1 112 int1 113 zeros 1
+object c: char [3], external linkage, definition, align 1
+  data: int1 101 int1 102 zeros 1
+object t: char [3], none linkage, definition, align 1, symbol t.f.0
+  data: int1 115 int1 116 zeros 1
+function f: int (void), external linkage, external definition

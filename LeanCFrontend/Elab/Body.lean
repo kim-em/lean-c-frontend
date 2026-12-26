@@ -3973,11 +3973,22 @@ partial def stmtExprBody (pos : SrcPos) (bl : Syntax.Loc) (items : Array BlockIt
 array type `t` (C11 6.7.9p14–15), or `none` if `e` is not such a string.
 A literal longer than the array (its terminating null character aside) is
 an error, or with `-fpermissive` a warning and the literal's first code
-units, as many as the array has elements, as GCC does. -/
-partial def stringInitFor? (t : QualType) (e : Syntax.Expr) : ElabM (Option (Array Nat)) := do
+units, as many as the array has elements, as GCC does. A literal in
+parentheses is an extension (6.7.9p14 names the literal, "optionally
+enclosed in braces"), an error in the ISO dialects (`gnuOk`), as with GCC's
+`-pedantic-errors`, which reports it at `atPos` (the start of the
+initialiser, or the brace around it, #349). -/
+partial def stringInitFor? (t : QualType) (e : Syntax.Expr) (atPos : Option SrcPos := none) :
+    ElabM (Option (Array Nat)) := do
   let some (l, lit) := e.initString? | return none
   let .array elem len := t.ty | return none
   let some ek := intKindOf? (← get) elem.ty | return none
+  if e.initStringParen then
+    let pos := atPos.getD e.loc.pos
+    -- (`gnuOk` at the initialiser's start: an `__extension__` of its own
+    -- does not cover it, one before the declaration does, as in GCC.)
+    if !(← gnuOk pos) then
+      error pos "init.string-paren" "array initialized from parenthesized string constant"
   let (units, sk) ← stringUnits (← litDiagPos l) lit
   let isChar (k : IntKind) := k == .char || k == .schar || k == .uchar
   -- A wide literal needs an element type compatible with its own
@@ -4040,9 +4051,19 @@ partial def flexibleInitError {α} (pos : SrcPos) : ElabM α := do
 it were the braced list (an extension, which makes such initialisers
 constant). Returns the list when `e` is such a literal, unless the literal
 has a volatile part and the initialiser is neither static nor `constexpr`. -/
-partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
+partial def compoundAsList? (t : QualType) (e : Syntax.Expr) (outer : Option SrcPos := none) :
     ElabM (Option (QualType × Syntax.Loc × Syntax.Loc × Initializer × Option Nat)) := do
-  let .compoundLit l tn items b := e.unparen | return none
+  let .compoundLit l tn items b := e.unparen | do
+    -- GCC sees through `__extension__` too, so that an automatic array is
+    -- not initialised from such a literal either (`init.array`, below),
+    -- which `-fpermissive` would otherwise take as the start of brace
+    -- elision (#349). Elsewhere the literal is elaborated as itself, a
+    -- stricter choice than GCC's, which takes it as the list.
+    if let .extension _ x := e.unparen then
+      let s ← get
+      if t.ty matches .array .. && !s.inStaticInit && !s.inConstexprInit then
+        let _ ← compoundAsList? t x (outer.getD e.loc.pos)
+    return none
   if !(← isGnu) then return none
   -- Elaborate the type name without keeping its effects; the literal is
   -- elaborated again, as an initialiser list or as itself. As a list, its
@@ -4098,8 +4119,28 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   -- An array with automatic storage is not initialised from a compound
   -- literal: GCC 14 refuses it, whatever the literal (black-box tests,
   -- #444); a static or `constexpr` one is.
+  -- (Reported at the start of the initialiser, its parentheses included,
+  -- as GCC does.)
+  let arrayPos := outer.getD e.loc.pos
   if same && !s0.inStaticInit && !s0.inConstexprInit && t.ty matches .array .. then
-    fail l.pos "init.array" "array initialized from non-constant array expression"
+    -- A literal of unknown bound is of the array's type only when its list
+    -- completes it to the array's length (`compoundListInit?`): `(void
+    -- *[]){0}` is a `void *[1]`, which initialises the first element of a
+    -- `void *[2]` by brace elision, as in GCC 14 (the Codex review of
+    -- #349). Its list is elaborated with every effect then undone.
+    let exact ← match need with
+      | none => pure true
+      | some k => do
+        let s ← get
+        let r ← tryCatch (some <$> elabInitializer t (.list l items)) fun _ => pure none
+        let ok := match r with
+          | some (tree, _) => tree.arrayLength == k
+          | none => false
+        let ok := ok && (← get).errors == s.errors
+        set (s.withDigestsOf (← get))
+        pure ok
+    if !exact then return none
+    fail arrayPos "init.array" "array initialized from non-constant array expression"
   -- Not a literal with a volatile part (through `_Atomic` too) in an
   -- initialiser run at run time: its accesses are observable (C11
   -- 5.1.2.3p6), so it is elaborated as itself (#342). A static or
@@ -4109,7 +4150,7 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) :
   if same && !s0.inStaticInit && !s0.inConstexprInit &&
       (hasVolatilePart s0 ct || hasVolatilePart s0 (.ofType ct.ty.nonAtomic)) then
     if t.ty matches .array .. then
-      fail l.pos "init.array" "array initialized from non-constant array expression"
+      fail arrayPos "init.array" "array initialized from non-constant array expression"
     return none
   if same then
     let labels := fun (s : State) => (s.fn.map (·.labels.size)).getD 0
@@ -4219,7 +4260,7 @@ partial def elabInitializer (t : QualType) (init : Initializer) (pre : Option AE
     -- A character array from a string literal in braces (6.7.9p14).
     if h : items.size = 1 then
       if let .mk #[] (.expr e) := items[0] then
-        if let some units ← stringInitFor? t e then
+        if let some units ← stringInitFor? t e l.pos then
           let k ← nextInitKey
           return (.string units k, .list #[.mk #[] #[] (.string (← stringWritten e) units k) .live (spanOf e.loc) none] l.pos (spanOf l))
     match aggKind (← get) t with
@@ -4323,6 +4364,24 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
       else resolveDesignators t ds
     let (tree', placed, v, w) ← placeItem t tree target init
     tree := tree'
+    -- A GNU range in an automatic initialiser, as in GCC 14 (black-box
+    -- tests, #349), which evaluates its value once and copies it to each
+    -- element: an expression that is a compound literal of array type (in
+    -- parentheses, after `__extension__`), converted to a pointer, is not
+    -- allowed ("invalid use of non-lvalue array"), and a braced list for a
+    -- subobject of array type must be constant, as in a static
+    -- initialiser (`ITree.staticConstant`).
+    if placed.any (fun (lo, hi) => lo < hi) && (← getFn).isSome && !(← get).inStaticInit &&
+        !(← get).inConstexprInit then
+      match init with
+      | .expr e =>
+        if let some lp := litPos e then
+          if v.decaysLiteral lp then
+            fail e.loc.pos "init.range-array" "invalid use of non-lvalue array"
+      | .list bl _ =>
+        let s ← get
+        if (typeAt s t placed).any (·.ty matches .array ..) && !v.staticConstant s then
+          fail bl.pos "init.array" "array initialized from non-constant array expression"
     let mut w := w
     -- The earlier reads of compound literals that the item split
     -- (`splitAlong`), as split.
@@ -4435,6 +4494,45 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
 what it computes from constants and addresses. -/
 partial def readsObject (e : AExpr) : Bool :=
   TypedSource.foldE (fun b x => b || x.node matches .conv .lvalue ..) (fun b _ => b) false e
+
+/-- Whether the initialiser has an expression that is the compound literal
+at `pos` (inside parentheses and `__extension__`), of array type,
+converted to a pointer, which GCC does not allow as a GNU range's value in
+an automatic initialiser (#349); not one inside another literal taken as
+its list (`compoundAsList?`). -/
+partial def ITree.decaysLiteral (pos : SrcPos) : ITree → Bool
+  | .expr _ v _ => match v.node with
+    | .conv .arrayDecay x _ _ _ => isLit x
+    | _ => false
+  | .arr es => es.any (·.2.2.decaysLiteral pos)
+  | .struct es => es.any (·.decaysLiteral pos)
+  | .uni _ t => t.decaysLiteral pos
+  | _ => false
+where
+  isLit (x : AExpr) : Bool := match x.node with
+    | .paren y _ | .extension y => isLit y
+    | .compoundLit .. => x.loc == pos
+    | _ => false
+
+/-- The position of the compound literal that `e` is, inside parentheses
+and `__extension__`. -/
+partial def litPos : Syntax.Expr → Option SrcPos
+  | .paren _ x | .extension _ x => litPos x
+  | .compoundLit l .. => some l.pos
+  | _ => none
+
+/-- Whether every expression of the initialiser is constant as the
+initialiser of an object with static storage is (`staticScalar`): GCC
+14's condition for a GNU range's braced list for an array in an
+automatic initialiser (#349). -/
+partial def ITree.staticConstant (s : State) : ITree → Bool
+  | .expr c _ _ => match (staticScalar s c.ty c).run (#[], none) with
+    | .ok _ => true
+    | .error _ => false
+  | .arr es => es.all (·.2.2.staticConstant s)
+  | .struct es => es.all (·.staticConstant s)
+  | .uni _ t => t.staticConstant s
+  | _ => true
 
 /-- Whether the initialiser has an expression that has side effects or
 reads an object (`readsObject`): one a GNU range evaluates once. -/

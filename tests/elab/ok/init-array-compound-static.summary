@@ -1,0 +1,16 @@
+composite #1 struct S: size 16, align 4
+  x: int at byte 0
+  m: int [3] at byte 4
+object a: int [3], external linkage, definition, align 4
+  data: int4 1 int4 2 int4 3
+object b: int [2][3], external linkage, definition, align 16
+  data: int4 1 int4 2 int4 3 int4 4 int4 5 int4 6
+object c: int [3][3], external linkage, definition, align 16
+  data: int4 7 int4 8 int4 9 int4 7 int4 8 int4 9 zeros 12
+object s: struct S, external linkage, definition, align 4
+  data: int4 1 int4 2 int4 3 int4 4
+object t: struct S, external linkage, definition, align 4
+  data: zeros 4 int4 5 int4 6 int4 7
+object d: int [2][3], none linkage, definition, align 16, symbol d.f.0
+  data: int4 1 int4 1 int4 1 int4 1 int4 1 int4 1
+function f: int *(void), external linkage, external definition

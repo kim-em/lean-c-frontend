@@ -427,6 +427,16 @@ def Expr.initString? : Expr → Option (Loc × StrLit)
   | .extension _ e => e.initString?
   | _ => none
 
+/-- Whether the string literal that `e` is (`Expr.initString?`) is inside
+parentheses, at any depth, `__extension__` between them or not: GCC 14's
+`-pedantic` diagnoses such a string initialising a character array ("array
+initialized from parenthesized string constant"), `__extension__`
+notwithstanding (black-box tests, #349). -/
+def Expr.initStringParen : Expr → Bool
+  | .paren _ e => e.initString?.isSome
+  | .extension _ e => e.initStringParen
+  | _ => false
+
 def GenericAssoc.loc : GenericAssoc → Loc
   | .mk l _ _ => l
 

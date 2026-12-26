@@ -4564,6 +4564,79 @@ position, with the span of the read as written, #527: lowering keeps the
 first.) GCC (11 and 14) zeroes `s.b` instead,
 with or without `volatile`.
 
+#### Arrays initialised from an expression
+
+An array (an object, a member or an element) that has its own
+initialiser, and not a braced list (C11 6.7.9p16), is initialised from
+one of two forms, as in GCC 14 (black-box tests with `-std=gnu17`, and
+`-std=c17 -pedantic-errors`: at file scope and in automatic and `static`
+block-scope initialisers, alone, in braces, as a member, after a
+designator, in a GNU range and in a compound literal's list, #349):
+
+- a string literal, for an array of a character type or of the wide
+  literal's type (6.7.9p14–15), inside `__extension__` and parentheses
+  too, which are an extension (`init.string-paren` in the ISO dialects,
+  docs/DIALECTS.md);
+- in GNU C, a compound literal (inside parentheses) whose type is the
+  array's but for qualifiers (above), in a static, thread or `constexpr`
+  initialiser: `static int a[2] = (const int[]){ 1, 2 };`. In an
+  automatic initialiser it is an error (`init.array`, "array initialized
+  from non-constant array expression"), as in GCC.
+
+Anything else is an error (`init.array`), in every dialect: an array
+object (`int a[3] = b;`), a statement expression, a conditional, comma or
+cast expression, `__func__`, a member, an element or a dereference of
+array type. An array without braces of its own in a list is the start of
+brace elision instead, as in GCC, so such an expression initialises its
+first scalar: `int b[3]; int a[2][3] = { [0 ... 1] = b };` converts `b`,
+a pointer, to `int` (`conv.pointer-to-int`), as in GCC 14, which reports
+"array initialized from non-constant array expression" there only for a
+compound literal of the element's type (and for the GNU ranges below).
+
+A compound literal of unknown bound is of the array's type only when its
+list completes it to the array's length: `void *a[1][2] = { (void *[]){ 0
+} };` initialises `a[0][0]` from the address of the literal, a `void
+*[1]`, by brace elision, as in GCC.
+
+GCC also sees through `__extension__` to such a compound literal, and
+through a `_Generic` selection or `__builtin_choose_expr` to a string
+literal or a compound literal. The frontend sees through `__extension__`
+only to reject an automatic array's (`int a[2][3] = { __extension__
+(int[3]){ 1, 2, 3 } };`, `init.array`, as in GCC, which `-fpermissive`
+would otherwise take as brace elision), and otherwise rejects these forms
+(`init.array`, or the first scalar's conversion), a stricter choice: a
+static `int a[3] = __extension__ (int[3]){ 1, 2, 3 };` and `char s[3] =
+_Generic(0, int: "ab");`, which GCC accepts. With `-fpermissive`, which
+makes the conversion of a pointer to an integer a warning, the frontend
+still accepts the brace elision of a `_Generic` selection of a compound
+literal of the element's type in an automatic initialiser, which GCC
+rejects as an array initialised from a non-constant array expression.
+
+A GNU range (`[lo ... hi]` with `lo < hi`, alone or in a designator list)
+in an automatic initialiser, a compound literal's at block scope included,
+has two more rules, as in GCC 14, which evaluates the range's value once
+and copies it to each element (black-box tests, #349):
+
+- its value may not be a compound literal of array type (inside
+  parentheses and `__extension__`) converted to a pointer, as the start of
+  brace elision too (`int *p[2] = { [0 ... 1] = (int[2]){ 1, 2 } };`,
+  `init.range-array`, GCC's "invalid use of non-lvalue array"); an
+  expression that converts it inside (`(int[2]){ 1, 2 } + 0`, a cast) and
+  an array object (`b`) are allowed;
+- a braced list for a subobject of array type (`int a[2][2] = { [0 ... 1]
+  = { x, 0 } };`, `[0 ... 1].m = { x }`) must be constant (`init.array`,
+  "array initialized from non-constant array expression", at its brace):
+  each of its expressions must be a constant of a static initialiser
+  (`staticScalar`), which reads no object (`x`, a `const` one included,
+  `s.m`, `"ab"[0]`) and takes the address of none with automatic storage
+  (`&x`, a compound literal, an automatic array `b`). A list for a
+  structure or union (`struct P a[2] = { [0 ... 1] = { x, { x } } };`)
+  need not be. GCC's condition is that the list is constant once its
+  folder has simplified it, which is not that of a static initialiser: it
+  also accepts `x * 0`, `x - x` and `x ? 1 : 1`, folded to constants, and
+  `(int)(long)&s`, an address constant that a static `int` cannot hold;
+  the frontend rejects them, a stricter choice.
+
 ### Static and thread storage
 
 A defined object's `GlobalInit` has two forms, which the checker verifies

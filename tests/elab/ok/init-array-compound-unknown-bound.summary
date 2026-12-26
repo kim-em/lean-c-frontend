@@ -1,0 +1,3 @@
+composite #1 struct S: size 16, align 8
+  m: void *[2] at byte 0
+function f: int (void), external linkage, external definition
