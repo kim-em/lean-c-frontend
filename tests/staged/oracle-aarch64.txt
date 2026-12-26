@@ -166,6 +166,8 @@
 # lean-cfront built from the issue-638 branch (#638): new static-identities fixtures
 # lean-cfront built from the issue-638 branch (#638), inside lcf-aarch64: the Opus review's fixtures
 # re-recorded with the #654 branch binary, inside lcf-aarch64: static-identities.c's k36 is a pointer to __WCHAR_TYPE__, unsigned int on AArch64, so it is accepted (#654)
+# #510: tests/elab/ok/compound-literal-param-bounds.c and tests/emitc/progs/vla_param_compound_literals.c, new in #510, added with the branch's binary (on ba82f90b; main rejects both, init.not-constant for a compound literal in a parameter's size expression outside a function, which is #510), in the lcf-aarch64 container
+# #510: the --reject=vla configurations of tests/elab/ok/compound-literal-param-bounds.c and tests/emitc/progs/vla_param_compound_literals.c (tests/staged/profile-classes.txt), new in #510, added with the branch's binary (on ba82f90b), in the lcf-aarch64 container
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1438,6 +1440,9 @@ tests/elab/ok/composite.c@-std=gnu17,--erase-enums d4fd70e1cdf7566ebdcfde9822054
 tests/elab/ok/compound-literal-array-qualified.c c130e406cce97016a7fc29f0d4946aca835384e97fc7d8eb69af79146b7fbdfd
 tests/elab/ok/compound-literal-array-qualified.c@-std=gnu17,--erase-enums c130e406cce97016a7fc29f0d4946aca835384e97fc7d8eb69af79146b7fbdfd
 tests/elab/ok/compound-literal-array-qualified.c@-std=gnu17,--reject=atomics 3375503dc467e26de7938988e86205cfb4c69ae37c5733ed5d85e493ab727137
+tests/elab/ok/compound-literal-param-bounds.c e3a1a62b454ae467e3d3698ea20d28dc5c7876db21ccbd2925144db5f32ab071
+tests/elab/ok/compound-literal-param-bounds.c@-std=gnu17,--erase-enums e3a1a62b454ae467e3d3698ea20d28dc5c7876db21ccbd2925144db5f32ab071
+tests/elab/ok/compound-literal-param-bounds.c@-std=gnu17,--reject=vla b5c5da49d34d89364776da759bea2efed93398a1987c69176473a439813cad42
 tests/elab/ok/constant-p-addresses.c 17148d8d863e27d07d031d516ab744fad4b98d793964050831d4abc14dddee39
 tests/elab/ok/constant-p-addresses.c@-std=gnu17,--erase-enums 17148d8d863e27d07d031d516ab744fad4b98d793964050831d4abc14dddee39
 tests/elab/ok/constant-p-addresses.c@-std=gnu17,--reject=asm-label 398c4e64b99eb7715f854936f9188f73d8c7429b6e4d311bdeb5857f1696fb18
@@ -2303,6 +2308,9 @@ tests/emitc/progs/vla_param_bounds.c@-std=gnu17,--reject=vla 6931da5ec28cf4f62c4
 tests/emitc/progs/vla_param_bounds_entry.c ceeb8e1a94b9ed52ec86e123a87cef603ee03998e57c912a99efc0f694178b4a host
 tests/emitc/progs/vla_param_bounds_entry.c@-std=gnu17,--erase-enums ceeb8e1a94b9ed52ec86e123a87cef603ee03998e57c912a99efc0f694178b4a host
 tests/emitc/progs/vla_param_bounds_entry.c@-std=gnu17,--reject=vla 20a1f69f26fe225cce233b88e35800cf8387c40aae67381d4519a9ee20f1105f host
+tests/emitc/progs/vla_param_compound_literals.c 741667ae8f03a4423d9118599952fce6c11fdc8e887d6f811ee983d1953e8c4f host
+tests/emitc/progs/vla_param_compound_literals.c@-std=gnu17,--erase-enums 741667ae8f03a4423d9118599952fce6c11fdc8e887d6f811ee983d1953e8c4f host
+tests/emitc/progs/vla_param_compound_literals.c@-std=gnu17,--reject=vla 187f3e0da179dc7b702b4b1ecff89bcc7d1af8d6aa59db12b8e52bb97e052ef1 host
 tests/emitc/progs/vla_param_deep.c f4a82351b5da879af5e3271e2c8351e19f68d9b95a732f450ff4f0833b290bda host
 tests/emitc/progs/vla_param_deep.c@-std=gnu17,--erase-enums f4a82351b5da879af5e3271e2c8351e19f68d9b95a732f450ff4f0833b290bda host
 tests/emitc/progs/vla_param_deep.c@-std=gnu17,--reject=vla 6d793535d1100931c74eeb9947505b7ebea1f979d120894a879f46fa41e33c40 host

@@ -3648,12 +3648,31 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     | _, _ => t
   let some lay ← qualLayoutOf? probe
     | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
-  match ← getFn with
-  | some _ =>
+  -- In a parameter declarator outside a function (`void h(int n, int
+  -- a[(int){n}]);`, `int g(int n, int (*a)[(int){n}]) { ... }`), before
+  -- the function's context exists: an automatic object all the same,
+  -- which only a definition's entry evaluates (6.9.1p10; in a prototype
+  -- the size is not evaluated, 6.7.6.2p5), as GCC 14 takes it (a black
+  -- box: it accepts both with `-pedantic-errors`, and evaluates a
+  -- definition's on entry). As the hidden bounds there, it is one of the
+  -- definition's objects only if its entry has it (`State.protoLocals`,
+  -- `functionBody`), declared at the start of the body (#510).
+  let proto := (← getFn).isNone && (← currentScopeKind) == .prototype
+  if (← getFn).isSome || proto then
     let name ← freshName "__compound_literal"
     modifyFn fun c => { c with usedNames := c.usedNames.insert name }
-    let d ← addLocal { name, type := t, align := lay.align, loc := pos }
+    let d? ← if proto then pure none else some <$> addLocal { name, type := t, align := lay.align, loc := pos }
     let (tree, w, m) ← elabInitializerW (unbounded.getD t) init
+    let some d := d? | do
+      let t ← if unbounded.isNone then pure t else completeArrayTo t tree.arrayLength pos
+      let some lay ← qualLayoutOf? t
+        | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
+      modify fun s => { s with protoLocals := s.protoLocals.push { name, type := t, align := lay.align, loc := pos } }
+      let w := w.atBraces braces.pos (spanOf braces)
+      let lit := mkE (.compoundLit name (← autoInit pos t tree w m) none) t .lvalue pos
+      if pre.isEmpty then return lit
+      let pt : QualType := .ofType (.pointer t)
+      return mkE (.deref (afterBounds pre (mkE (.addrOf lit) pt .rvalue pos) pos) false) t .lvalue pos
     let (t, d) ← if unbounded.isNone then pure (t, d) else do
       let t ← completeArrayTo t tree.arrayLength pos
       let some lay ← qualLayoutOf? t
@@ -3669,7 +3688,7 @@ partial def compoundLiteral (l : Syntax.Loc) (tn : TypeName) (items : Array Init
     let pt : QualType := .ofType (.pointer t)
     let addr := mkE (.addrOf lit) pt .rvalue pos
     return mkE (.deref (afterBounds pre addr pos) false) t .lvalue pos
-  | none =>
+  else
     let (t, oi) ← elabStaticInitSized t init pos
     let some lay ← qualLayoutOf? t
       | fail pos "expr.compound-literal-type" "compound literal has an incomplete type"
@@ -6839,12 +6858,16 @@ partial def functionBody (idx : Nat) (name : String) (ft : FunType) (d : Declare
       else if hasSideEffects e then
         entry := entry.push (.expr (mkE (.conv .toVoid e false false []) (.ofType .void) .rvalue bp))
   -- The bounds of type names in the parameters' size expressions that the
-  -- entry evaluates (`State.protoLocals`) are locals of the body.
+  -- entry evaluates (`State.protoLocals`) are locals of the body, and so
+  -- are the compound literals in the entry (#510).
   let nested := TVLA.boundsIn entry
+  let lits : Std.HashSet String := entry.foldl (TypedSource.foldS (fun acc x => match x.node with
+      | .compoundLit n _ none => acc.insert n
+      | _ => acc) (fun acc _ => acc)) {}
   -- They are declared at the start of the body.
   let mut protoDecls : Array TypedSource.Stmt := #[]
   for v in (← get).protoLocals do
-    if nested.contains v.name then
+    if nested.contains v.name || lits.contains v.name then
       modifyFn fun c => { c with usedNames := c.usedNames.insert v.name }
       protoDecls := protoDecls.push (.declare (← addLocal v))
   modify fun st => { st with protoLocals := #[] }

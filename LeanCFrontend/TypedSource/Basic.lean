@@ -539,9 +539,12 @@ inductive ExprNode where
   | builtin (b : Builtin) (args : Array Expr) (name : String) (fenvAccess : Bool)
   | vaArg (ap : Expr)
   /-- A compound literal (C11 6.5.2.5), the automatic object `name` with
-  its initialiser as written (`Init`), and its declaration (`none` only
-  for one typing read back from the AST, `Init.steps`, which is declared
-  where it was made); lowering gives its steps. -/
+  its initialiser as written (`Init`), and its declaration (`none` for
+  one typing read back from the AST, `Init.steps`, which is declared
+  where it was made, and for one of a parameter declarator outside a
+  function, `int (*a)[(int){n}]`, declared at the start of the body by a
+  `declare` statement when the definition's entry evaluates it, #510);
+  lowering gives its steps. -/
   | compoundLit (name : String) (init : Init) (decl : Option LocalDecl)
   /-- A statement expression (GCC manual, *Statement Exprs*): a block of
   its own, the scope `scope` of its function (`Stmt.block`), whose objects

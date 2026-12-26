@@ -2160,6 +2160,23 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- the output elaborates: printed once, so that printing is idempotent.
     if let .addrOf y@(.mk (.compoundLit n _) _ _ _) := x.node then
       if c.declAtInit.contains n && hasVolatilePartIn c.p.composites y.ty then return ← pe y
+    -- In a parameter declarator, a compound literal of variably modified
+    -- type printed as a literal (`functionDef`, #510), `*(bounds, &lit)`
+    -- as typing makes it: the literal, its type name printed with the
+    -- bounds' expressions, `(int (*)[(n)]){ 0 }`, as the output
+    -- elaborates to the same again.
+    if c.inDecl && !(chainBounds x).isEmpty then
+      if let .addrOf y@(.mk (.compoundLit n _) _ _ _) := (chainRest x).node then
+        if c.declAtInit.contains n then
+          let mut m := c.locals
+          let mut z := x
+          while true do
+            match z.node with
+            | .vlaBoundExpr bn sz r =>
+              m := m.insert bn ("(" ++ (← top sz) ++ ")")
+              z := r
+            | _ => break
+          return ← withReader (fun c => { c with locals := m }) (pe y)
     -- A subscript as written, `p[i]` (`i[p]` too).
     if sub then
       match x.node with
@@ -3974,7 +3991,30 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let inl := if f.isInline then "inline " else ""
   let cname := f.name
   let lastParam := if b.params.isEmpty then "" else printedName (b.params.size - 1)
-  let declAtInit := declaredAtInit c vars b.body
+  -- The compound literals of the parameters' bounds are printed as
+  -- literals, as written (#510): those of the bounds the declarators print
+  -- (`skip`: `int (*a)[(int){n}]`, of a K&R definition or of a
+  -- prototype's), as the declarator comes before the body that would
+  -- declare them (their statements left in the body, of a split
+  -- parameter, set the bounds from the incoming parameter's type,
+  -- `replace`, without them); and those of the outermost bounds the body
+  -- sets (`__vla_bound_param1 = (int){n};` for `int a[(int){n}]`), as
+  -- the entry of the elaborated output sets the bound only with the
+  -- objects it makes itself (`Check.entryBounds`), so that the link to
+  -- the parameter is kept.
+  let outerBs : Std.HashSet String := b.params.foldl (fun acc p => match p.outerBound with
+      | some { len := .variable bn, .. } => acc.insert bn
+      | _ => acc) {}
+  let litsOf (acc : Std.HashSet String) (st : Stmt) : Std.HashSet String :=
+    foldS (fun acc x => match x.node with
+      | .compoundLit n steps => if (initPlan c x.ty steps true).isSome then acc.insert n else acc
+      | _ => acc) (fun acc _ => acc) acc st
+  let declLits : Std.HashSet String := (List.range topBody.size).foldl (fun acc i => match topBody[i]? with
+      | some st => if skip.contains i || (match st with
+          | .vlaBound bn _ => outerBs.contains bn
+          | _ => false) then litsOf acc st else acc
+      | none => acc) {}
+  let declAtInit := declLits.fold (·.insert ·) (declaredAtInit c vars b.body)
   let inlineOnly := f.definition == .inlineOnly
   -- The lifted block-scope statics an inline definition refers to.
   let refs := foldS (fun acc e => match e.node with
