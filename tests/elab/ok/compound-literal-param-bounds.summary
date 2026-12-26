@@ -1,0 +1,24 @@
+composite #1 struct S: size 8, align 4
+  x: int at byte 0
+  y: int at byte 4
+object n0: int, external linkage, tentative definition, align 4
+object hp: int (*)(int, int *), external linkage, tentative definition, align 8
+object tp: T *, external linkage, tentative definition, align 8
+object x: int, external linkage, definition, align 4
+  data: int4 8
+function h: void (int, int *), external linkage, no definition
+function h2: void (int, int (*)[*][*]), external linkage, no definition
+function h3: void (int *), external linkage, no definition
+function g: int (int, int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*]
+function g2: int (int, int (*)[*], int, int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*], b: int (*)[*]
+function g3: int (int, int *), external linkage, external definition
+function g4: int (int, int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*]
+function g5: int (int, int (*)[*]), external linkage, external definition
+  variably modified parameters: a: int (*)[*]
+function g6: int (int, void (*)(int, int *)), external linkage, external definition
+function k: int (), external linkage, external definition
+  variably modified parameters: a: int (*)[*]
+function k2: int (), external linkage, external definition

@@ -685,6 +685,7 @@ structure StateDecls where
   nocommonSeen : Std.HashSet Nat := {}
   /-- The hidden bounds of variable length array type names inside the
   size expressions of a parameter declarator (`int (*a)[sizeof (int[n])]`),
+  and the compound literals there (`int (*a)[(int){n}]`, #510),
   elaborated before the function's context exists: the definition's body
   declares those its parameters' bounds evaluate (`Elab/Body.lean`,
   `functionBody`). -/

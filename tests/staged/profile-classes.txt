@@ -30,6 +30,7 @@ tests/elab/ok/complex-long-double-part.c complex
 tests/elab/ok/complex-parts.c complex
 tests/elab/ok/complex.c complex
 tests/elab/ok/compound-literal-array-qualified.c atomics
+tests/elab/ok/compound-literal-param-bounds.c vla
 tests/elab/ok/constant-p-addresses.c thread-local,asm-label
 tests/elab/ok/int128-declarations.c int128
 tests/elab/ok/int128.c int128
@@ -110,6 +111,7 @@ tests/emitc/progs/vla_gaps.c vla,atomics,thread-local
 tests/emitc/progs/vla_param_atomic_ptr_ptr.c vla,atomics
 tests/emitc/progs/vla_param_bounds.c vla
 tests/emitc/progs/vla_param_bounds_entry.c vla
+tests/emitc/progs/vla_param_compound_literals.c vla
 tests/emitc/progs/vla_param_deep.c vla
 tests/emitc/progs/vla_param_dims_2d.c vla
 tests/emitc/progs/vla_param_fenv_asm.c vla

@@ -2066,10 +2066,12 @@ partial def peNode (e : Expr) : M (String × Bool) := do
       -- In a parameter declarator, a null pointer constant's implicit
       -- conversion to a variably modified type (`a != 0`) stays implicit:
       -- a cast would print the type's bounds as size expressions, which
-      -- set bounds of their own.
+      -- set bounds of their own; and so does a pointer's (the value of a
+      -- compound literal's initialiser, `(int (*)[(n)]){ p }` for a `void
+      -- *p`, #510).
       if (k == .intPromotion && e.ty.ty matches .int (.bits ..)) ||
           (k == .defaultArgPromotion && x.ty.ty matches .int (.bits ..)) ||
-          (c.inDecl && k == .nullToPointer && !fromCast && e.ty.ty.isVM) then
+          (c.inDecl && (k == .nullToPointer || k == .pointerToPointer) && !fromCast && e.ty.ty.isVM) then
         pe x
       else if Elab.hasUnspecifiedBound e.ty.ty then
         if c.inStaticInit && x.ty.ty.isPointer && !Elab.hasUnspecifiedBound x.ty.ty && !isVoidPtr x.ty.ty then
@@ -2160,6 +2162,23 @@ partial def peNode (e : Expr) : M (String × Bool) := do
     -- the output elaborates: printed once, so that printing is idempotent.
     if let .addrOf y@(.mk (.compoundLit n _) _ _ _) := x.node then
       if c.declAtInit.contains n && hasVolatilePartIn c.p.composites y.ty then return ← pe y
+    -- In a parameter declarator, a compound literal of variably modified
+    -- type printed as a literal (`functionDef`, #510), `*(bounds, &lit)`
+    -- as typing makes it: the literal, its type name printed with the
+    -- bounds' expressions, `(int (*)[(n)]){ 0 }`, as the output
+    -- elaborates to the same again.
+    if c.inDecl && !(chainBounds x).isEmpty then
+      if let .addrOf y@(.mk (.compoundLit n _) _ _ _) := (chainRest x).node then
+        if c.declAtInit.contains n then
+          let mut m := c.locals
+          let mut z := x
+          while true do
+            match z.node with
+            | .vlaBoundExpr bn sz r =>
+              m := m.insert bn ("(" ++ (← top sz) ++ ")")
+              z := r
+            | _ => break
+          return ← withReader (fun c => { c with locals := m }) (pe y)
     -- A subscript as written, `p[i]` (`i[p]` too).
     if sub then
       match x.node with
@@ -3513,11 +3532,14 @@ from `volatile` objects and, where its value is discarded, stored to one
 (`fenvDeclSink`, #227); but not in the scope of a file-scope `FENV_ROUND
 FE_TONEAREST` (`roundNearest`), where `FENV_ACCESS ON` cannot be printed
 before the definition, for its declarators. -/
-def declaratorSafe (roundNearest : Bool) (s : Stmt) (e : Expr) : Bool :=
+def declaratorSafe (c : Ctx) (lits : Std.HashSet String) (s : Stmt) (e : Expr) : Bool :=
   let own := Elab.VLA.boundsIn #[.expr e]
-  !(roundNearest && Elab.Fenv.anyFlagged #[s]) &&
+  !(c.fileRoundNearest && Elab.Fenv.anyFlagged #[s]) &&
   !foldE (fun acc x => acc || match x.node with
-      | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
+      -- (A compound literal that the declarator prints as a literal,
+      -- `printableLits`, #510.)
+      | .compoundLit n _ => !lits.contains n
+      | .stmtExpr .. | .vaArg _ => true
       -- (The bounds of a type name, printed as that type name by
       -- `declTypeName`: every bound must be in the printed type, a cast's
       -- or the dimensions of a size, `sizeof (char[(n)][4])`, which has
@@ -3573,6 +3595,17 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   -- parameters again: an incoming pointer to an incomplete array cannot
   -- keep the outermost bound (#216).
   let knrForm := Elab.knrForm b
+  -- The compound literals that a declarator can print as literals, as
+  -- written (#510): those `initPlan` prints, whose object nothing else
+  -- names (a split read of a literal with a volatile part reads the rest
+  -- of it by its name, which the body would then not declare).
+  let named : Std.HashSet String := foldS (fun acc x => match x.node with
+      | .var (.local n) => acc.insert n
+      | _ => acc) (fun acc _ => acc) {} b.body
+  let litsOK : Std.HashSet String := foldS (fun acc x => match x.node with
+      | .compoundLit n steps =>
+        if !named.contains n && (initPlan c x.ty steps true).isSome then acc.insert n else acc
+      | _ => acc) (fun acc _ => acc) {} b.body
   let vmParam (p : Param) : Bool := p.var.type.ty.isVM && (!b.knr || knrForm)
   let topBody := match b.body with
     | .block _ ss => ss
@@ -3612,7 +3645,7 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         match topBody[i] with
         | .vlaBound bn e =>
           if inner.contains bn then continue
-          if outers.contains bn && !refs.contains bn && declaratorSafe c.fileRoundNearest topBody[i] e then
+          if outers.contains bn && !refs.contains bn && declaratorSafe c litsOK topBody[i] e then
             out := out.insert bn
             continue
         | _ => pure ()
@@ -3768,7 +3801,8 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
         -- would be printed by its size expression, would set a new one.)
         let ownBounds := Elab.VLA.boundsIn #[.expr x]
         let bad := foldE (fun acc y => acc || match y.node with
-            | .stmtExpr .. | .compoundLit .. | .vaArg _ => true
+            | .compoundLit n _ => !litsOK.contains n
+            | .stmtExpr .. | .vaArg _ => true
             | .conv .lvalue _ _ _ _ | .conv .arrayDecay _ _ _ _ | .conv .functionDecay _ _ _ _ => false
             | .conv _ _ _ _ _ => y.ty.ty.isVM && !(Elab.vmBounds y.ty.ty).all ownBounds.contains
             | .vlaBoundExpr .. => !(declTypeNameKeeps y)
@@ -3974,7 +4008,31 @@ def functionDef (fi : Nat) (f : FunctionDecl) (b : FunctionBody) : M (Array Stri
   let inl := if f.isInline then "inline " else ""
   let cname := f.name
   let lastParam := if b.params.isEmpty then "" else printedName (b.params.size - 1)
-  let declAtInit := declaredAtInit c vars b.body
+  -- The compound literals of the parameters' bounds are printed as
+  -- literals, as written (#510; those `litsOK` has): those of the bounds
+  -- and `typeof` operands the declarators print (`skip`, `evalAt`: `int
+  -- (*a)[(int){n}]`, of a K&R definition or of a prototype's, `int
+  -- a[(int){n}]`, `declaratorSafe`), as the declarator comes before the body that would
+  -- declare them (their statements left in the body, of a split
+  -- parameter, set the bounds from the incoming parameter's type,
+  -- `replace`, without them); and those of the outermost bounds the body
+  -- sets (`__vla_bound_param1 = (int){n};` for `int a[(int){n}]`), as
+  -- the entry of the elaborated output sets the bound only with the
+  -- objects it makes itself (`Check.entryBounds`), so that the link to
+  -- the parameter is kept.
+  let outerBs : Std.HashSet String := b.params.foldl (fun acc p => match p.outerBound with
+      | some { len := .variable bn, .. } => acc.insert bn
+      | _ => acc) {}
+  let litsOf (acc : Std.HashSet String) (st : Stmt) : Std.HashSet String :=
+    foldS (fun acc x => match x.node with
+      | .compoundLit n _ => if litsOK.contains n then acc.insert n else acc
+      | _ => acc) (fun acc _ => acc) acc st
+  let declLits : Std.HashSet String := (List.range topBody.size).foldl (fun acc i => match topBody[i]? with
+      | some st => if skip.contains i || evalAt.contains i || (match st with
+          | .vlaBound bn _ => outerBs.contains bn
+          | _ => false) then litsOf acc st else acc
+      | none => acc) {}
+  let declAtInit := declLits.fold (·.insert ·) (declaredAtInit c vars b.body)
   let inlineOnly := f.definition == .inlineOnly
   -- The lifted block-scope statics an inline definition refers to.
   let refs := foldS (fun acc e => match e.node with
