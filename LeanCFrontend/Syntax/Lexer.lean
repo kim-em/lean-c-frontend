@@ -609,6 +609,11 @@ a literal, and a token after a string literal, that is an output token
 produced by an invocation that ends at a `)` in the file gets that place
 (`Token.invEnd`), where GCC 14 reports a diagnostic about the literal
 (`Token.litAt`, #634; `Frontend.lexPreprocessed` places the lexer's).
+With `endSys`, the end of the text is in a system header (`some true`) or
+not (`some false`) for the string literals at its end, whose diagnostics
+are there, as if the text went on with a token in that context; without,
+it is where the text ends. The reconstruction test (`Reconstruct`) lexes a
+node's text so, with the context of the token after the node (#654).
 
 Each token's `SrcPos.offset` is its offset in its presumed file's text
 (#402): the lines of `src` that the line markers assign to that file, one
@@ -622,7 +627,8 @@ changes only at the end of a blank line or of a line marker, after the
 tokens and diagnostics before it, so each gets its offset as it is made. -/
 def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #[])
     (sysHeader : Bool := false) (sites : Array Nat := #[])
-    (ends : Array (Nat × Nat × Nat × Nat) := #[]) : Array Token × Array LexDiag := Id.run do
+    (ends : Array (Nat × Nat × Nat × Nat) := #[]) (endSys : Option Bool := none) :
+    Array Token × Array LexDiag := Id.run do
   let bs := src.toUTF8
   let n := bs.size
   let kws := keywordTable d
@@ -1070,7 +1076,7 @@ def lex (d : Dialect) (file : String) (src : String) (cols outs : Array Nat := #
   -- A last line of white space alone, without a newline, is blank too.
   let base := if !st.content && st.lineStart < i then st.base + (i - st.lineStart) else st.base
   let eofPos : SrcPos := { file := st.file, line := max st.line 1, col := i - st.lineStart + 1, offset := i - base }
-  if !st.sysDep.isEmpty then st := bySiteOfNext d bs outs sites st
+  if !st.sysDep.isEmpty then st := bySiteOfNext d bs outs sites (endSys.getD st.sysHeader) st
   if !st.strDiags.isEmpty then
     st := { st with diags := atNextToken st.tokens eofPos i st.diags st.strDiags }
   if !outs.isEmpty then
@@ -1144,9 +1150,10 @@ where
   GCC 14 suppresses them as in a system header exactly when that place is
   in one (by its expansion site with the built-in preprocessor, by the
   line markers' flag without, as GCC 14 reads its own preprocessed output,
-  #634). Its diagnostics are replaced, and stay in text order. -/
-  bySiteOfNext (d : Dialect) (bs : ByteArray) (outs sites : Array Nat) (st : LexState) :
-      LexState := Id.run do
+  #634); at the end of the text, `atEnd` (`lex`'s `endSys`). Its
+  diagnostics are replaced, and stay in text order. -/
+  bySiteOfNext (d : Dialect) (bs : ByteArray) (outs sites : Array Nat) (atEnd : Bool)
+      (st : LexState) : LexState := Id.run do
     let toks := st.tokens
     let mut st := st
     let mut redo : Array (Nat × Bool) := #[]
@@ -1161,7 +1168,7 @@ where
         while u < toks.size && concatenated toks[u]!.kind do u := u + 1
         here := match toks[u]? with
           | some t => siteSys outs sites t.start t.sysHeader
-          | none => st.sysHeader
+          | none => atEnd
       if here != sys then redo := redo.push (ti, here)
     if redo.isEmpty then return st
     -- The diagnostics, each with whether it is about a string literal

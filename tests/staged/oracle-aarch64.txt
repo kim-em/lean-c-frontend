@@ -165,6 +165,7 @@
 # added with the #642 branch binary after the Codex review: a diagnostic in a macro's argument after #line 0 on line 1
 # lean-cfront built from the issue-638 branch (#638): new static-identities fixtures
 # lean-cfront built from the issue-638 branch (#638), inside lcf-aarch64: the Opus review's fixtures
+# re-recorded with the #654 branch binary, inside lcf-aarch64: static-identities.c's k36 is a pointer to __WCHAR_TYPE__, unsigned int on AArch64, so it is accepted (#654)
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -1558,9 +1559,9 @@ tests/elab/ok/static-algebraic.c@-std=gnu17,--erase-enums aee794603f8681e0b8e7b2
 tests/elab/ok/static-algebraic.c@-std=gnu17,--reject=complex 2099ead96be1b4c8170facd03f01b10df2e4fd96f157decf85d23d63df0e5edb
 tests/elab/ok/static-algebraic.c@-std=gnu17,--reject=int128 073d89cce66532cd8393c66acb910c508b97325f4b504b08cfb3bad36fc3fac4
 tests/elab/ok/static-algebraic.c@-std=gnu17,--reject=thread-local 9bc55e7ebe52018a27f7f4538bf7941c43e41a82c245872eb1fc3e1ff5e2c454
-tests/elab/ok/static-identities.c c43abedfc9490f5eee7c0e8d7009862e18d98535a9bb38b9f39846b55359d854
-tests/elab/ok/static-identities.c@-std=gnu17,--erase-enums c43abedfc9490f5eee7c0e8d7009862e18d98535a9bb38b9f39846b55359d854
-tests/elab/ok/static-identities.c@-std=gnu17,--reject=thread-local e57efaefe2fb56a3f9cc85e85bb17440e5eed35ff4bdd60cc0e4ad4a70b3f60a
+tests/elab/ok/static-identities.c 491e950827e049f3f5490e51741978313f67bc02bb5c41577dca4259fa1d06df
+tests/elab/ok/static-identities.c@-std=gnu17,--erase-enums 491e950827e049f3f5490e51741978313f67bc02bb5c41577dca4259fa1d06df
+tests/elab/ok/static-identities.c@-std=gnu17,--reject=thread-local 2c39e4803d80fe2bd783dfc9623cddc829b07b0704e2ad926271d4e980991e69
 tests/elab/ok/static-int-pointer-conditions.c 7a5c6d6b591af671dc4762d7baa881a35cb5a0bf91df2ca830672de999f1e407
 tests/elab/ok/static-int-pointer-conditions.c@-std=gnu17,--erase-enums 7a5c6d6b591af671dc4762d7baa881a35cb5a0bf91df2ca830672de999f1e407
 tests/elab/ok/static-int-pointer-zero.c 9972bdac459d639709e1242bde2a03f09def8a21fe7da50cc026599db8037b23

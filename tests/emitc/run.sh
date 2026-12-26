@@ -114,6 +114,18 @@ symbols() {  # symbols <object> <out>
   printf '%s\n' "$raw" | awk 'NF { print $(NF-1), $NF }' > "$2"
 }
 
+# The fixtures that the external preprocessor's text makes the frontend
+# reject by design, as GCC 14 rejects its own preprocessed output, where
+# the built-in preprocessor's tokens tell more (tests/cpp/agree.sh,
+# ELAB_BY_DESIGN, gives the reasons): (g) checks that --cpp=external still
+# rejects the original, and compares only the output's (#654).
+EXTERNAL_BY_DESIGN=(tests/elab/ok/escape-to-system-header.c)
+external_by_design() {  # external_by_design <file>
+  local e
+  for e in "${EXTERNAL_BY_DESIGN[@]}"; do [[ $1 == "$ROOT/$e" || $1 == "$e" ]] && return 0; done
+  return 1
+}
+
 check() {  # check <file> <program|object>
   local f=$1 kind=$2 name std gstd ostd
   name=$(basename "$f" .c)
@@ -244,11 +256,16 @@ check() {  # check <file> <program|object>
   if ! diff -u "$w/e1.c" "$w/e2.c" > "$w/diff"; then
     report "$name" "--emit=c is not idempotent (the output of the output differs)" "$w/diff"; return
   fi
-  # (g) the external preprocessor gives the same output
-  if ! fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; then
+  # (g) the external preprocessor gives the same output; but for a fixture
+  # it rejects by design (`external_by_design`), which it must still
+  # reject, its output only.
+  if external_by_design "$f"; then
+    if fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; then
+      report "$name" "--emit=c with --cpp=external succeeds, which EXTERNAL_BY_DESIGN says it does not"; return
+    fi
+  elif ! fe --cpp=external -std="$std" -w --emit=c "$f" > "$w/x1.c" 2> "$w/err"; then
     report "$name" "--emit=c with --cpp=external failed" "$w/err"; return
-  fi
-  if ! diff -u "$w/e1.c" "$w/x1.c" > "$w/diff"; then
+  elif ! diff -u "$w/e1.c" "$w/x1.c" > "$w/diff"; then
     report "$name" "--emit=c differs with --cpp=external" "$w/diff"; return
   fi
   if ! fe --cpp=external -std="$std" --emit=c "$w/e1.c" > "$w/x2.c" 2> "$w/err" || [ -s "$w/err" ]; then
