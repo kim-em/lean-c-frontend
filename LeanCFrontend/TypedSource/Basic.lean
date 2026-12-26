@@ -212,7 +212,7 @@ inductive PtrConst where
   /-- The address of label `label` of the function whose symbol (or key,
   `linkKey`) is `fn` (`ExprNode.labelAddr`). -/
   | label (fn label : String)
-  deriving Repr, Inhabited, BEq
+  deriving Repr, Inhabited, BEq, DecidableEq
 
 /-- What lowering makes of an item of a braced list (`InitItem.use`): it
 lowers it (`live`), or leaves it out, as later items override every part

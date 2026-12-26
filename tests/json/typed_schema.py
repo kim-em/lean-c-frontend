@@ -16,7 +16,7 @@ folds as written (`folded`, `foldedArgs`), GNU `__extension__` and unary `+` (`e
 operators around a builtin's name, compound literals outside a function and `__real__` and `__imag__`
 of a real operand (`calleeWrappers`, `staticCompoundLit`, `realImag`), the compound assignments of atomic
 objects (`atomicCompound`, whose lowering names its operands as written,
-`compoundOperand`), the atomic operations typing resolved, which
+`compoundOperand`, only there: `scope_operands`), the atomic operations typing resolved, which
 lowering expands (`atomic`, in `builtinCall`, `atomicCompound` and
 `atomicOp`), block-scope typedef declarations (`typedef`), the
 optional `globalInits` and `sharedGlobalInits` (static initialisers as written),
@@ -547,19 +547,6 @@ def derive(ast):
     se = next(a for a in alts if a["properties"]["kind"]["const"] == "stmtExpr")
     se["properties"]["value"] = {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/expr"},
                                            {"$ref": "#/$defs/stmtExprValue"}]}
-    # In the lowering of an atomic compound assignment, an expression that
-    # is one of its operands as written, named (#660): it has no type,
-    # category, position or span of its own (no `span`, so after the loop
-    # above that adds one to every expression).
-    alts.append({"type": "object",
-                 "properties": {"kind": {"const": "compoundOperand"}, "operand": {"enum": ["lhs", "rhs"]}},
-                 "required": ["kind", "operand"], "additionalProperties": False,
-                 "description": ("In the value of an atomicCompound (its atomic operation, through its "
-                                 "expressions), and only there, the expression that is the "
-                                 "assignment's lhs or rhs as written (the same value in memory): the "
-                                 "lowering names the operands rather than holding them again. In a "
-                                 "nested atomicCompound's value, its own operands; rhs only when the "
-                                 "assignment has one.")})
     # The integer constant expressions as written (`TypedSource.ConstExpr`).
     const_props = {"e": ex, "value": {"$ref": "#/$defs/int"}}
     str_or_null = {"oneOf": [{"type": "string"}, {"type": "null"}]}
@@ -681,7 +668,70 @@ def derive(ast):
         "node's fields. A paren node is parentheses as written; a sizeofExpr node is sizeof of an expression, with the operand as written and the value it lowers to; "
         "a vlaSizeofExpr node is sizeof of an expression of variable length array type, with the operand as "
         "written, the size expression and whether the operand is evaluated.")
+    scope_operands(defs)
     return s
+
+
+# The definitions an atomic compound assignment's lowering scopes (#660),
+# with the suffix of each scope: `L` in the lowering of one without rhs
+# (an increment or decrement), which may name its lhs, `LR` in that of
+# one with rhs, which may name either.
+SCOPED = ["expr", "atomic", "stmtExprValue"]
+SCOPES = {"L": ["lhs"], "LR": ["lhs", "rhs"]}
+
+
+def scope_operands(defs):
+    """In the lowering (`value`) of an atomic compound assignment, an
+    expression may be a `compoundOperand`, which names the assignment's
+    lhs or rhs as written (the decoder gives it the operand, #660), and
+    only there: the expressions reached from the lowering through
+    expressions and atomic operations (not through a statement or an
+    initialiser, whose expressions are `expr`'s) are those of the scoped
+    copies of `expr`, `atomic` and `stmtExprValue` (`exprL`, ...), which
+    also have the marker, naming `rhs` only in the lowering of an
+    assignment that has one. An `atomicCompound` in any of them has its
+    `lhs` and `rhs` in the scope it is in, and its `value` in its own."""
+    def renamed(x, suffix):
+        if isinstance(x, dict):
+            return {k: (f"#/$defs/{v[len('#/$defs/'):]}{suffix}"
+                        if k == "$ref" and v[len("#/$defs/"):] in SCOPED else renamed(v, suffix))
+                    for k, v in x.items()}
+        if isinstance(x, list):
+            return [renamed(v, suffix) for v in x]
+        return x
+    base = {n: copy.deepcopy(defs[n]) for n in SCOPED}
+    for suffix, names in [("", None), *SCOPES.items()]:
+        for n in SCOPED:
+            defs[n + suffix] = renamed(base[n], suffix) if suffix else defs[n]
+        alts = defs["expr" + suffix]["oneOf"]
+        # The atomic compound assignment: its lowering in the scope its rhs
+        # gives, without one (`L`) or with one (`LR`).
+        i = next(i for i, a in enumerate(alts) if a["properties"]["kind"]["const"] == "atomicCompound")
+        ac = alts[i]
+        rhs = next(r for r in ac["properties"]["rhs"]["oneOf"] if "$ref" in r)
+        without, with_rhs = copy.deepcopy(ac), copy.deepcopy(ac)
+        without["properties"]["rhs"] = {"type": "null"}
+        without["properties"]["value"] = {"$ref": "#/$defs/atomicL"}
+        with_rhs["properties"]["rhs"] = rhs
+        with_rhs["properties"]["value"] = {"$ref": "#/$defs/atomicLR"}
+        alts[i:i + 1] = [without, with_rhs]
+        if names:
+            alts.append({"type": "object",
+                         "properties": {"kind": {"const": "compoundOperand"}, "operand": {"enum": names}},
+                         "required": ["kind", "operand"], "additionalProperties": False,
+                         "description": (
+                             "The assignment's " + " or ".join(names) + " as written, which the lowering "
+                             "holds again (the same value in memory): named, not written again. It has no "
+                             "type, category, position or span of its own.")})
+            what = ("an increment or decrement (without rhs), which may name its lhs" if names == ["lhs"]
+                    else "a compound assignment with rhs, which may name its lhs or rhs")
+            defs["expr" + suffix]["description"] = (
+                f"An expression (as expr) in the lowering of an atomic compound assignment, {what} "
+                "(compoundOperand).")
+            for n in ("atomic", "stmtExprValue"):
+                defs[n + suffix]["description"] = (
+                    f"As {n}, in the lowering of an atomic compound assignment, {what} (its expressions "
+                    f"are expr{suffix}'s).")
 
 
 def main():

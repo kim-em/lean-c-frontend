@@ -8163,7 +8163,11 @@ which `tests/json/run.sh` checks is up to date):
   `atomicCompound` of `value`, its own `lhs` and `rhs` may name the outer
   operands, and its `value` names its own only. The decoder refuses a
   `compoundOperand` anywhere else, and `rhs` in the `value` of `++` and
-  `--`. Written in full, the operands doubled the document at each
+  `--`, and so does the schema, whose expressions, atomic operations and
+  statement expression values of a lowering are the definitions `exprL`,
+  `atomicL` and `stmtExprValueL` (without `rhs`: they may name `lhs`) and
+  `exprLR`, `atomicLR` and `stmtExprValueLR` (with it), copies of `expr`,
+  `atomic` and `stmtExprValue` with the `compoundOperand`. Written in full, the operands doubled the document at each
   nested assignment (`a += (a += (... 1))`: 227 MB at 18 levels);
 - the kind `generic`, with members `control`, `associations` (each with
   `type`, a type reference or `null` for `default`, and `e`, in order) and

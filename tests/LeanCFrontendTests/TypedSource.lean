@@ -489,6 +489,23 @@ def compoundOperandRefused : TestCase :=
           | some o => if (TypedSource.JsonCodec.decodeString o).toOption.isSome then
               some "an operand named outside a lowering decodes" else none }
 
+/-- `sameExprC` with `wr`, which the typed JSON's naming of the operands of
+an atomic compound assignment relies on, is exact: two compound literals
+whose initialisers differ only in a folded scalar's value (which typing
+makes only in a static object's initialiser) differ (#660's review). -/
+def sameExprExact : TestCase :=
+  { name := "sameExprC with wr tells folded scalar values apart",
+    run := pure <| Id.run do
+      let int : Ast.QualType := .ofType (.int .int)
+      let one : TypedSource.Expr := .mk (.intConst 1) int .rvalue default {}
+      let lit (n : Int) : TypedSource.Expr :=
+        .mk (.compoundLit "x" (.scalar one (.mk (.intConst n) int .rvalue default) none 0) none) int .lvalue
+          default {}
+      if (TypedSource.sameExprC true (lit 1) (lit 2)).1 then return some "different folded values are the same"
+      if !(TypedSource.sameExprC true (lit 1) (lit 1)).1 then return some "equal literals differ"
+      if !(TypedSource.sameExprC false (lit 1) (lit 2)).1 then return some "without wr, scalars are compared"
+      return none }
+
 /-! The programs these fixtures lower to, as the elaborator before the
 split gave them (`lean-cfront --emit=decls` built at a7f1831, before
 #268): the declarations, tables and normalised bodies (`Emit.Normal.decls`),
@@ -3810,6 +3827,6 @@ def suites : List (String × List TestCase) :=
       foldedArgsNotDecisive, foldedTraversal, prototypeParams, mallocWrappers, nestedFoldedOnce,
       compoundTypeNameStrings, foldedArgsNonEmpty, droppedWeakKept, issue514Items, textsKept, foldedKept,
       typeNameParens, atomicBases, coverageSound, coveragePositions, assumeKept, declaratorsKept, designatorsKept, namedSpansKept, namedSpansReview,
-      atomicCompoundOperands, compoundOperandRefused] ++ bitsBuiltins)]
+      atomicCompoundOperands, compoundOperandRefused, sameExprExact] ++ bitsBuiltins)]
 
 end LeanCFrontendTests.TypedSourceTests
