@@ -4564,6 +4564,48 @@ position, with the span of the read as written, #527: lowering keeps the
 first.) GCC (11 and 14) zeroes `s.b` instead,
 with or without `volatile`.
 
+#### Arrays initialised from an expression
+
+An array (an object, a member or an element) that has its own
+initialiser, and not a braced list (C11 6.7.9p16), is initialised from
+one of two forms, as in GCC 14 (black-box tests with `-std=gnu17`, and
+`-std=c17 -pedantic-errors`: at file scope and in automatic and `static`
+block-scope initialisers, alone, in braces, as a member, after a
+designator, in a GNU range and in a compound literal's list, #349):
+
+- a string literal, for an array of a character type or of the wide
+  literal's type (6.7.9p14–15), inside `__extension__` and parentheses
+  too, which are an extension (`init.string-paren` in the ISO dialects,
+  docs/DIALECTS.md);
+- in GNU C, a compound literal (inside parentheses) whose type is the
+  array's but for qualifiers (above), in a static, thread or `constexpr`
+  initialiser: `static int a[2] = (const int[]){ 1, 2 };`. In an
+  automatic initialiser it is an error (`init.array`, "array initialized
+  from non-constant array expression"), as in GCC.
+
+Anything else is an error (`init.array`), in every dialect: an array
+object (`int a[3] = b;`), a statement expression, a conditional, comma or
+cast expression, `__func__`, a member, an element or a dereference of
+array type. An array without braces of its own in a list is the start of
+brace elision instead, as in GCC, so such an expression initialises its
+first scalar: `int b[3]; int a[2][3] = { [0 ... 1] = b };` converts `b`,
+a pointer, to `int` (`conv.pointer-to-int`), as in GCC 14, which reports
+"array initialized from non-constant array expression" only for a
+compound literal of the element's type there.
+
+GCC also takes as these forms a string literal or compound literal that a
+`_Generic` selection or `__builtin_choose_expr` selects, and a compound
+literal after `__extension__` (`static int a[3] = __extension__ (int[3]){
+1, 2, 3 };`); the frontend does not, and rejects them (`init.array`, or
+the scalar's conversion), a stricter choice. With `-fpermissive`, which
+makes the conversion of a pointer to an integer a warning, the frontend
+then accepts the brace elision of such a literal in an automatic
+initialiser (`int a[2][3] = { __extension__ (int[3]){ 1, 2, 3 } };`),
+which GCC rejects as an array initialised from a non-constant array
+expression, and of a literal of another array type in a GNU range (`{ [0
+... 1] = (int[2]){ 1, 2 } }`), whose literal GCC does not convert to a
+pointer there ("incompatible types").
+
 ### Static and thread storage
 
 A defined object's `GlobalInit` has two forms, which the checker verifies

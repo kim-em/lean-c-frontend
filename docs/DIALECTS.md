@@ -27,6 +27,19 @@ a `void` expression `e` in a function returning `void` (#231; docs/AST.md,
 `-pedantic-errors`. The tests in `tests/elab`
 check every such rejection against GCC.
 
+A string literal in parentheses that initialises a character array
+(`char s[3] = ("ab");`, in braces or as a member's or an element's
+initialiser too) is an extension (C11 6.7.9p14 names the literal,
+"optionally enclosed in braces"): an error in the ISO dialects outside
+system headers (`init.string-paren`, "array initialized from
+parenthesized string constant", reported at the start of the initialiser,
+or at the brace around it), as with GCC 14's `-pedantic-errors`
+(black-box tests, #349; docs/AST.md, *Arrays initialised from an
+expression*). An `__extension__` that the initialiser begins with does not
+make it an exception (`char s[3] = __extension__ ("ab");` and `(__extension__
+"ab")` are errors, `__extension__ "ab"` is not); one before the declaration,
+or before an enclosing expression, does.
+
 The rule applies in the built-in preprocessor's directives too (#626,
 #603): a binary constant before C23 and a GNU escape in a character
 constant in an `#if` operand, and a GNU escape in a `#line` file name,

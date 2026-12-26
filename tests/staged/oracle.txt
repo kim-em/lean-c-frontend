@@ -181,6 +181,7 @@
 # #510: the --reject=vla configurations of tests/elab/ok/compound-literal-param-bounds.c and tests/emitc/progs/vla_param_compound_literals.c (tests/staged/profile-classes.txt), new in #510, added with the branch's binary (on ba82f90b)
 # #510 (Codex review): tests/emitc/progs/vla_param_compound_literals.c re-recorded with the branch's binary (on ba82f90b): the test itself changed (an outermost bound with a literal before a later parameter's bound, a typeof operand with a literal, a literal of variably modified type initialised from a void *)
 # #510 (Codex review): tests/elab/fail/compound-literal-param-range.c, new in #510, added with the branch's binary (on ba82f90b; unsupported.init-range, a GNU range with a value that is not constant in a compound literal of a parameter's size expression outside a function)
+# entries added with the #349 branch binary: the init.string-paren and init.array fixtures
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -909,7 +910,14 @@ tests/elab/fail/incomplete-member.c 492ca0e595cf9e008cf876f22925ebcbaf8dbad24f60
 tests/elab/fail/incomplete-object.c 917fda6649fc7c3bb1623f33a0a7b12491e692041fcfb653c4abc825a703ffc8
 tests/elab/fail/incomplete-param.c 8150cda3ab9970e19e4656b53c4ebd09c030f88a59ae52928e4abc729328a333
 tests/elab/fail/incomplete-return.c 69c1e9d9fe35ed3d735dd34d0ad2abbdc2b17cb8c88a57379b4bf59f4f06087d
+tests/elab/fail/init-array-conditional.c 826e861266454ad32ad092caf4b67ea28d3188800b99ac6014ae42304a141de3
+tests/elab/fail/init-array-extension-compound.c c432498505853eedf015f543e329fa61c7ec7db1aa4cfc4829c1b07e75e84cc6
+tests/elab/fail/init-array-extension-compound.c@-std=gnu17 c432498505853eedf015f543e329fa61c7ec7db1aa4cfc4829c1b07e75e84cc6
 tests/elab/fail/init-array-from-expr.c 29ba41d092de43121893148196a6e3afd7a10993f6506c9f4a1fc2bc094c684d
+tests/elab/fail/init-array-func.c 788211e8ceaeaf9b107b02ec9516e4b6905c8c2ab0aee0c973b434c1619f0488
+tests/elab/fail/init-array-range-compound.c 3d466528b19f686cc82ce38ed479e164e45ffcc6430fd9de3d42b3453e3e761b
+tests/elab/fail/init-array-range-object.c f7998fa1afbb82ad6119a48f96a9e1b0d3c640bd83a50b82c71c689fb0a61d7f
+tests/elab/fail/init-array-stmt-expr.c da233382cdf3c927639bade14d2c06090db17f5bfca5be9f50e7e7a22fd4569e
 tests/elab/fail/init-array-volatile-literal-member.c 03077685e7b14ca431c3f36eecbb996f26e97a3f8e56dcebf27cf532ae9bebac
 tests/elab/fail/init-array-volatile-literal.c f4b8fa05c240fb44ebac2857d24a738c4116d99878f66fddc6ae571f8821680f
 tests/elab/fail/init-designator-bounds.c 6d78d91034ce563d40c81e02fbc16bf015a5378ad1154f2399988db00b4fb9a7
@@ -927,6 +935,12 @@ tests/elab/fail/init-range-iso.c bd9939417fc6a6034ec50211f42fd98d1738baad717da44
 tests/elab/fail/init-range-static-block-call.c 6b30024474991cd0f76bd4e7c3f94bb710e5b1e805494775d5cb43c48c010430
 tests/elab/fail/init-range-static-block-read.c 6ad76c1bb885a04fcdb3f1c70f90055b4fb461f369e6bbd37f58218e80c66b66
 tests/elab/fail/init-scalar-excess.c 6246c6e39c73abbef6f2487d4ebd6d413b4062274027cc3b55e23870f3f1f620
+tests/elab/fail/init-string-paren-braced.c 3caca8cd420be78589a828004a1890d23306afa5d3b548ffbe8e163b996d2839
+tests/elab/fail/init-string-paren-compound.c 85a8ecc508dfe3aff832ed156235453e0b5f245e4e5ed59577cae56ce1e4d1ad
+tests/elab/fail/init-string-paren-element.c d9af3b15955d7d48fede3cd9532af9bf7a68c90d4c67397ee57c4d651b34c4f1
+tests/elab/fail/init-string-paren-extension.c b3538ea99228bdb3bd1528909b05fc094fdd55285826f32b8211c19b1fa2368f
+tests/elab/fail/init-string-paren-member.c 31761002e76c063d85e7832b58127f2054504d12bc9342540bf868620f6d6300
+tests/elab/fail/init-string-paren.c 76ac1d04455027057b651b7dd300b0294823be24d7453d0b39567e9d23ca0ed0
 tests/elab/fail/init-string-too-long.c 20af4b059e7e55fe559e458cad63fd40bf077b8bc4ad038f83c9fdb21b59aa6f
 tests/elab/fail/init-string-type.c 5b8cee9270daada88de25d6d5614149e0d7d7d00c79ed87fbb051abb8c101604
 tests/elab/fail/init-string-wide-sign.c 157b359169a93f7dbcc6767a3ab5ada7232bd9ee778fad777739d2f730afe991
@@ -1584,6 +1598,9 @@ tests/elab/ok/gnu_keywords-c17.c@-std=c17,--target=x86_64-linux-ldbl64 423b30048
 tests/elab/ok/if-system-header-escapes.c d14d42b6002d2d97f7af5ec57e3823421569227f54acf8ff56964093a532dcc0
 tests/elab/ok/if-system-header-escapes.c@-std=c17,--erase-enums d14d42b6002d2d97f7af5ec57e3823421569227f54acf8ff56964093a532dcc0
 tests/elab/ok/if-system-header-escapes.c@-std=c17,--target=x86_64-linux-ldbl64 e063bfbafb7a82bafbf0b33134e140d2bd7e102dca4974628d7af257e45ba209
+tests/elab/ok/init-array-compound-static.c 327826d3d2c9173ebab2a2d3fe4247ac22fd476b9dd85f5a08318b1fbf3ec020
+tests/elab/ok/init-array-compound-static.c@-std=gnu17,--erase-enums 327826d3d2c9173ebab2a2d3fe4247ac22fd476b9dd85f5a08318b1fbf3ec020
+tests/elab/ok/init-array-compound-static.c@-std=gnu17,--target=x86_64-linux-ldbl64 160444997f4fa56691994097d8430826931f2947280f773c9da0338f1d242697
 tests/elab/ok/init-override-literal-kept.c 61af9769b9f14bb217f30ea255af42122195dedf109766d09eda588ad4a64118
 tests/elab/ok/init-override-literal-kept.c@-std=gnu17,--erase-enums 61af9769b9f14bb217f30ea255af42122195dedf109766d09eda588ad4a64118
 tests/elab/ok/init-override-literal-kept.c@-std=gnu17,--target=x86_64-linux-ldbl64 6ace09abcf76847c7ca7509385eb7f0f6d5812116082762b5c44fc3d78dba345
@@ -1593,6 +1610,9 @@ tests/elab/ok/init-range-static-block.c@-std=gnu17,--target=x86_64-linux-ldbl64 
 tests/elab/ok/init-string-extension.c 58808c83940de846d7753ebe918ccff7bd66d909d1133381f49479c47498073b
 tests/elab/ok/init-string-extension.c@-std=gnu17,--erase-enums 58808c83940de846d7753ebe918ccff7bd66d909d1133381f49479c47498073b
 tests/elab/ok/init-string-extension.c@-std=gnu17,--target=x86_64-linux-ldbl64 40c39b487fc8c42c3543bdf1f38ca3f50a9be88d3c629e799aa5ca6e965b3fae
+tests/elab/ok/init-string-paren-extension.c daccd553449764a798c2951d89020b2f1846ec6d65178dee88b758ea7d774970
+tests/elab/ok/init-string-paren-extension.c@-std=c17,--erase-enums daccd553449764a798c2951d89020b2f1846ec6d65178dee88b758ea7d774970
+tests/elab/ok/init-string-paren-extension.c@-std=c17,--target=x86_64-linux-ldbl64 02957912995cadff88aa94d51890aa016f44b9adddd42fd8c736fd7d8030cdf5
 tests/elab/ok/initializer-nested-designator.c 410cfa5ad981d1f1d5b82b1beba2e74f2d69aeab4a668ae7a26779def4ff288d
 tests/elab/ok/initializer-nested-designator.c@-std=gnu17,--erase-enums 410cfa5ad981d1f1d5b82b1beba2e74f2d69aeab4a668ae7a26779def4ff288d
 tests/elab/ok/initializer-nested-designator.c@-std=gnu17,--target=x86_64-linux-ldbl64 b6485c97441f3b9f545f6097bccde995b7c1e82dcc5b0710019fbf9a468ce3db
