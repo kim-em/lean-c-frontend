@@ -134,6 +134,53 @@ run_meta do
   unless bad.isEmpty do
     throwError "TypedSource.lower reaches constants that a proof cannot unfold:\n{"\n".intercalate bad.toList}"
 
+/-! ## The typed source's name queries reduce in the kernel
+
+`TypedSource.Expr.namesLocal` and `Expr.namesGlobal` (and the statement
+ones) are structural: a proof unfolds them, and the kernel decides them.
+The compiled code runs `Expr.namesLocalFast` and the others instead
+(`@[csimp]`), which do not walk twice the operands of an atomic compound
+assignment that its lowering holds again (#658), and which the walk does
+not follow. -/
+
+run_meta do
+  for root in [``LeanCFrontend.TypedSource.Expr.namesLocal, ``LeanCFrontend.TypedSource.Expr.namesGlobal,
+               ``LeanCFrontend.TypedSource.Stmt.namesLocal, ``LeanCFrontend.TypedSource.Stmt.namesGlobal] do
+    let bad ← problems root
+    unless bad.isEmpty do
+      throwError "{root} reaches constants that a proof cannot unfold:\n{"\n".intercalate bad.toList}"
+
+namespace Names
+open LeanCFrontend LeanCFrontend.TypedSource
+
+/-- `a += 1` for an atomic local `a`, whose lowering holds the operands
+again, the same values. -/
+def lhs : TypedSource.Expr := .mk (.var (.local "a")) (.ofType (.atomic (.int .int) 4 4)) .lvalue default {}
+def rhs : TypedSource.Expr := .mk (.intConst 1) (.ofType (.int .int)) .rvalue default {}
+def low : TypedSource.Expr :=
+  .mk (.atomicRMW (.arith .add (.signed 32) (.ofType (.int .int)) .usualArith .assign false) lhs rhs false
+    .seqCst) rhs.ty .rvalue default {}
+def expr : TypedSource.Expr := .mk (.atomicCompound "+=" lhs (some rhs) (.native low)) rhs.ty .rvalue default {}
+def body : TypedSource.Stmt := .asm default ⟨[]⟩ ⟨[expr]⟩
+
+example : expr.namesLocal (· == "b") = false := by decide +kernel
+example : expr.namesLocal (· == "a") = true := by decide +kernel
+example : expr.namesGlobal (· == "a") = false := by decide +kernel
+example : body.namesLocal (· == "b") = false := by decide +kernel
+example : body.namesGlobal (fun _ => true) = false := by decide +kernel
+
+end Names
+
+/-- The compiled queries agree with the definitions on `Names.expr`. -/
+def namesCompiled : TestCase :=
+  { name := "the compiled name queries on an atomic compound assignment", run := do
+      let got := [LeanCFrontend.TypedSource.Expr.namesLocal (· == "b") Names.expr,
+        LeanCFrontend.TypedSource.Expr.namesLocal (· == "a") Names.expr,
+        LeanCFrontend.TypedSource.Expr.namesGlobal (· == "a") Names.expr,
+        LeanCFrontend.TypedSource.Stmt.namesLocal (· == "a") Names.body,
+        LeanCFrontend.TypedSource.Stmt.namesGlobal (fun _ => true) Names.body]
+      return if got == [false, true, false, true, false] then none else some s!"{got}" }
+
 /-! ## Lowering stays stack-safe
 
 `Link.fixAtomics` (which `lower` runs when `earlyAtomics` is set) maps the
@@ -171,6 +218,6 @@ def longPrototypeLowers : TestCase :=
             else some s!"{f.type.params.length} parameters" }
 
 def suites : List (String × List TestCase) :=
-  [("lowering stack", [longParams, longPrototypeLowers])]
+  [("lowering stack", [longParams, longPrototypeLowers]), ("typed name queries", [namesCompiled])]
 
 end LeanCFrontendTests.LowerTotal
