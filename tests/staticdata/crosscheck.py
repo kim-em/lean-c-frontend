@@ -64,6 +64,17 @@ def run(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+def readelf(args):
+    """readelf's output for `args`, with names as their bytes: in the C
+    locale, as binutils 2.46's readelf cuts a name at its first multibyte
+    character in a UTF-8 one (`a\\u00a8` became `a` and the byte 0xc2), and
+    Python gives its children C.UTF-8 for the C locale (PEP 538); decoded
+    as UTF-8 whatever the locale, as the frontend's names are, with
+    surrogates for bytes that are not (#654)."""
+    return run([READELF] + args, encoding="utf-8", errors="surrogateescape",
+               env=dict(os.environ, LC_ALL="C"))
+
+
 def fcommon(path):
     """Whether the file's first line names -fcommon (#419): then both the
     frontend and GCC are given it, and otherwise GCC -fno-common, its
@@ -199,7 +210,7 @@ def elf(path):
     """Sections, symbols and relocations of an object file. `sections` maps
     index to name; `secinfo` maps name to its type, flags and `sh_info`."""
     sections, secinfo = {}, {}
-    for line in run([READELF, "-SW", path]).stdout.splitlines():
+    for line in readelf(["-SW", path]).stdout.splitlines():
         # [Nr] Name Type Address Off Size ES Flg Lk Inf Al (Flg may be empty)
         m = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
                      r"\s+[0-9a-f]+\s+([A-Za-z]*)\s+\d+\s+(\d+)\s+\d+\s*$", line)
@@ -211,7 +222,7 @@ def elf(path):
             secinfo[name] = {"type": m.group(3), "flags": m.group(4),
                              "info": int(m.group(5))}
     symbols = []
-    for line in run([READELF, "-sW", path]).stdout.splitlines():
+    for line in readelf(["-sW", path]).stdout.splitlines():
         w = line.split()
         if len(w) >= 7 and w[0].endswith(":") and w[0][:-1].isdigit():
             name = w[7] if len(w) >= 8 else ""
@@ -222,7 +233,7 @@ def elf(path):
                             "section": sections.get(int(ndx)) if ndx.isdigit() else None})
     relocs = {}
     cur = None
-    for line in run([READELF, "-rW", path]).stdout.splitlines():
+    for line in readelf(["-rW", path]).stdout.splitlines():
         m = re.match(r"Relocation section '(\S+)'", line)
         if m:
             # The section a relocation section applies to is its sh_info.

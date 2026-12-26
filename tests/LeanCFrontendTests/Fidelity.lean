@@ -702,6 +702,29 @@ def reviewTests : List TestCase :=
      (recon "#define R )\n_Pragma(\"GCC diagnostic push\" R\nint z;\n") none,
    checkEq "a macro name split by ??/ and a new line, in strict C17"
      (recon "#define F??/\nOO 1\nint t = F??/\nOO;\n" (minReparsed := 0) (d := c17strict)) none,
+   -- A literal's escapes are read with the rules of the place of its
+   -- diagnostics, which the node's text alone may not contain (#654).
+   checkEq "a program's literal before a system header's first token re-lexes as the header's"
+     (recon "const char *s = \"\\q\"\n#include \"sys.h\"\n"
+       [("sys.h", "#pragma GCC system_header\n;\n")] (d := c17strict)) none,
+   checkEq "a system header's \\é re-lexes as the header's"
+     (recon "#include \"sys.h\"\n" [("sys.h", "#pragma GCC system_header\nconst char s[] = \"\\é\";\n")]
+       (d := c17strict)) none,
+   checkEq "from the text: a program's literal before a system header's first token"
+     (let text := "# 1 \"main.c\"\nconst char *s = \"\\q\"\n# 1 \"sys.h\" 1 3\n;\n"
+      let (toks, lds) := Syntax.lex c17strict "main.c" text
+      let (tu, _, toks, log) := parseLogged c17strict toks
+      let r := Reconstruct.checkExternal c17strict tu toks log text
+      (lds.size, r.failures, decide (r.stats.reparsed > 0))) (0, 0, true),
+   checkEq "from the text: a system header's \\é"
+     (let text := "# 1 \"main.c\"\n# 1 \"sys.h\" 1 3\nconst char s[] = \"\\é\";\n"
+      let (toks, lds) := Syntax.lex c17strict "main.c" text
+      let (tu, _, toks, log) := parseLogged c17strict toks
+      let r := Reconstruct.checkExternal c17strict tu toks log text
+      (lds.size, r.failures, decide (r.stats.reparsed > 0))) (0, 0, true),
+   checkEq "the end of a text in a system header: a literal at the end is read as there"
+     ((Syntax.lex c17strict "f" "\"\\q\"" (endSys := some true)).2.size,
+      (Syntax.lex c17strict "f" "\"\\q\"").2.size) (0, 1),
    -- Every node with a span, and every specifier.
    checkEq "initializer items and declarators are nodes"
      (((parsed "int a[2] = { [0] = 1 }, *p;").1.nodes.toList.filterMap fun (_, n) => match n with

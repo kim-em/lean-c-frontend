@@ -30,7 +30,10 @@ preprocessor's `InternalCpp.History`), is lexed, and parsed from the same
 grammar entry point (`Syntax.reparse`) with the names bound as at the node
 (`Syntax.parseLogged`), the same open scopes and the same `__extension__`
 state (or a system header's); the result must equal the node, locations
-erased.
+erased. The text is lexed in its context, a system header's or the
+program's, as the node's first token was read, and the string literals at
+its end as the token after the node is, where GCC 14 reports their
+diagnostics (`endSys`, #654).
 -/
 
 namespace LeanCFrontend.Reconstruct
@@ -234,6 +237,18 @@ def nodesWithParts (r : Report) (tu : TranslationUnit) (toks : Array Token) (plo
       | _, some p => out := out.push (p, .other "attribute arguments")
       | _, none => r := r.fail s!"{where_ l n}: the parentheses of its arguments are not found"
   return (r, out)
+
+/-- Whether the end of a node's text, the tokens to `last`, is in a system
+header for the string literals at its end (`Syntax.lex`'s `endSys`): as
+the token after the node and the literals (and the pragmas the parser
+ignores) after it is, where GCC 14 reports their diagnostics, by `sys`
+(#634, #654). A string literal of the program followed by a system
+header's first token is read with a system header's rules, which its text
+alone does not tell. -/
+def endSys (toks : Array Token) (last : Nat) (sys : Token → Bool) : Option Bool := Id.run do
+  let mut u := last + 1
+  while u < toks.size && Syntax.lex.concatenated toks[u]!.kind do u := u + 1
+  return toks[u]?.map sys
 
 /-- Re-parse the tokens of a node's text and compare with the node. -/
 def reparseCheck (d : Dialect) (r : Report) (l : Loc) (n : NodeRef) (e : Entry)
@@ -452,9 +467,16 @@ def checkBuiltin (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plog
       | r := r.fail s!"{where_ l n}: the contents of {p.file} are not known"; continue
     let frag := bs.extract p.start p.stop
     let shownText := shown bs p.start p.stop
-    let some text := InternalCpp.preprocessFragment h.cfg macros.macros p.file frag
+    -- A token's context for its literals' escapes is its expansion site's
+    -- (`Syntax.lex`'s `sites`): the text is read as a system header's when
+    -- the node's first token was read in one, and the end of the text as
+    -- the token after the node is (#654).
+    let siteSys (u : Token) : Bool :=
+      if u.pp == 0 then u.sysHeader else ((o.prov.site? (u.pp - 1)).map (·.2)).getD u.sysHeader
+    let sys := if t.pp == 0 then t.sysFile else siteSys t
+    let some text := InternalCpp.preprocessFragment h.cfg macros.macros p.file frag sys
       | r := r.fail s!"{where_ l n}: its text does not preprocess: {shownText}"; continue
-    let (ts, lds) := Syntax.lex d p.file text
+    let (ts, lds) := Syntax.lex d p.file text (endSys := endSys toks l.last siteSys)
     if let some ld := lds[0]? then
       r := r.fail s!"{where_ l n}: its text does not lex ({ld.message}): {shownText}"; continue
     r := reparseCheck d r l n e ts names.top ctx (ctx.ext || t.sysHeader) shownText
@@ -501,7 +523,10 @@ def checkExternal (d : Dialect) (tu : TranslationUnit) (toks : Array Token) (plo
     let a := t.start
     let b := toks[l.last]!.stop
     let slice := String.fromUTF8? (bs.extract a b) |>.getD ""
-    let (ts, lds) := Syntax.lex d t.pos.file slice
+    -- The text starts in the first token's context, by the line markers,
+    -- and ends in the next token's (#654).
+    let (ts, lds) := Syntax.lex d t.pos.file slice (sysHeader := t.sysHeader)
+      (endSys := endSys toks l.last (·.sysHeader))
     if let some ld := lds[0]? then
       r := r.fail s!"{where_ l n}: its text does not lex ({ld.message}): {shown bs a b}"; continue
     r := reparseCheck d r l n e ts names.top ctx (ctx.ext || t.sysHeader) (shown bs a b)

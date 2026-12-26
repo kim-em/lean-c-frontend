@@ -508,19 +508,21 @@ where
 
 /-- Preprocess the source text of a syntax tree node, `bytes`, as at the
 node: with the configuration `cfg` and the macro table `macros` (replayed
-from `History.macroLog`), reading no file. The text is named `name`. `none`
-when preprocessing fails. For the reconstruction test (PLAN.md, *Source
+from `History.macroLog`), reading no file. The text is named `name`, and
+with `sys` it is a system header's (its line marker has flag 3, as the
+node's file had when its tokens were read, #654). `none` when
+preprocessing fails. For the reconstruction test (PLAN.md, *Source
 fidelity*). -/
 def preprocessFragment (cfg : Config) (macros : HashMap String Macro) (name : String)
-    (bytes : ByteArray) : Option String :=
+    (bytes : ByteArray) (sys : Bool := false) : Option String :=
   let cfg := { cfg with track := false, history := false, collect := false }
   let go {ω : Type} : EST IO.Error ω (Option String) := do
     let st0 : St ω := { cold := { cfg, host := default, macros, baseFile := name } }
     let body : PPM ω Unit := do
       let fid ← internName name
       let f : FileState := { src := Src.ofBytes bytes cfg.trigraphs, lp := { pos := 0, line := 1 },
-                             fid, ofid := fid, path := "", key := name, kind := .main }
-      modify fun st => { st with files := #[f], w := st.w.marker st.names fid 1 false }
+                             fid, ofid := fid, path := "", key := name, kind := .main, sys }
+      modify fun st => { st with files := #[f], w := st.w.marker st.names fid 1 sys }
       mainLoop
     let (_, st) ← (try body catch e =>
         if e.toString == abortMessage then pure () else throw e).run st0

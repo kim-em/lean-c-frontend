@@ -41,6 +41,20 @@ import subprocess
 import sys
 import tempfile
 
+
+def readelf(args, check=False):
+    """readelf's output for `args`, with names as their bytes: in the C
+    locale, as binutils 2.46's readelf cuts a name at its first multibyte
+    character in a UTF-8 one (`a\\u00a8` became `a` and the byte 0xc2), and
+    Python gives its children C.UTF-8 for the C locale (PEP 538); decoded
+    as UTF-8 whatever the locale, with surrogates for bytes that are not,
+    so that no name stops the check and the TLS stubs (written so) spell
+    the names as the object does (#654)."""
+    return subprocess.run(["readelf"] + args, capture_output=True, encoding="utf-8",
+                          errors="surrogateescape", check=check,
+                          env=dict(os.environ, LC_ALL="C")).stdout
+
+
 GENERIC_TYPES = ["_Bool", "char", "signed char", "unsigned char", "short", "unsigned short",
                  "int", "unsigned int", "long", "unsigned long", "long long",
                  "unsigned long long", "__int128", "unsigned __int128"]
@@ -112,8 +126,7 @@ INDIRECT_RE = re.compile(r"^\(indirect[^)]*\):\s*")
 def read_dies(obj):
     """The DIEs of an object file: a list of dicts with depth, offset, tag,
     attributes, and children (offsets)."""
-    out = subprocess.run(["readelf", "--debug-dump=info", obj], capture_output=True,
-                         text=True, check=True).stdout
+    out = readelf(["--debug-dump=info", obj], check=True)
     dies = {}
     order = []
     stack = []
@@ -444,12 +457,12 @@ def main():
             # objects defined in another unit. Ignoring those undefined
             # references crashes some linkers (binutils 2.46 for AArch64),
             # so they are given placeholder definitions (never accessed).
-            syms = subprocess.run(["readelf", "-sW", obj], capture_output=True, text=True).stdout
+            syms = readelf(["-sW", obj])
             tls = sorted({l.split()[7] for l in syms.splitlines()
                           if len(l.split()) >= 8 and l.split()[3] == "TLS" and l.split()[6] == "UND"})
             if tls:
                 stub = os.path.join(tmp, "tls.c")
-                with open(stub, "w") as out:
+                with open(stub, "w", encoding="utf-8", errors="surrogateescape") as out:
                     for name in tls:
                         out.write("__thread unsigned char %s[256] __attribute__((aligned(64)));\n" % name)
                 objs.append(stub)
