@@ -2116,7 +2116,21 @@ same). A parenthesized `mode` argument, `mode((QI))`, is now rejected
   operand only some values evaluate is refused also where that operand
   is one a fold drops (`h * (g ? (0.0 / 0.0 == 0) : 0)`, which #631
   accepted). Not in `asm` immediates, nor in integer constant
-  expressions.
+  expressions. Since #648 each node of such an initialiser is evaluated
+  once for each of the evaluators' settings (`Elab.IntPtrMemo.nodes`):
+  the sum of addresses (`addrSum`) evaluated every node as an
+  arithmetic constant before taking it apart, and each fold checked the
+  operand it drops through it, so nested folds took time about n^3 to
+  n^4 in their depth (1.5 s to elaborate 64 levels of `& 0`, 3.9 s 128
+  of `* 0`, 8 s 100 levels of `& 0` in redundant parentheses) and
+  chains of `-` and `^` quadratic in their length (0.2 s and 0.9 s at
+  1000). They are linear now (2.7, 4 and 2.5 ms at those depths, 9.5
+  and 16 ms at 1000; new shapes `nested-folds` and `fold-chains`). The
+  values accepted and refused are unchanged. Only nodes made of the
+  constructors `Elab.sameExprC` compares exactly are kept (a `sizeof`
+  of an expression, `__extension__`, unary `+` and parentheses are), so
+  an initialiser with a call, an assignment or a bit-field in it (in an
+  unselected arm, say) is evaluated as before.
 - **`--empty-params-as-void` only refuses (#460; a change of the option's
   meaning, and of what the capability `empty-ident-list-as-void`
   announces, which keeps its name; no change to the AST or its JSON

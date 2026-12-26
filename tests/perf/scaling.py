@@ -1108,6 +1108,47 @@ def gen_int_pointer_conditions(n):
     return "\n".join(["int g;"] + [f"long x{k} = {e};" for k in range(n)]) + "\n"
 
 
+def gen_nested_folds(n):
+    """Static initialisers in which a fold of GCC's identities (`x & 0`,
+    `x * 0`, `x % 1`, `x | -1`) nests n deep, each in a sum of addresses
+    (`((E & 0) + (long)&x + 1)`, from `E = (long)&x`), 16 of each. Each
+    fold checks that the operand it drops is defined for every value
+    (`Elab.anyVal`), through the sum of addresses (`addrSum`), which
+    evaluates each node as an arithmetic constant (`evalArith`) before it
+    takes it apart: each node evaluated again for each one above it, about
+    n^3 to n^4 (#648: 1.5 s for one `& 0` initialiser 64 deep, 3.9 s for
+    one `* 0` 128 deep). Each node's evaluations are memoised
+    (`Elab.IntPtrMemo.nodes`). The parser's nesting limit keeps n at 250
+    or less."""
+    out = ["int x;"]
+    for j, op in enumerate(["& 0", "* 0", "% 1", "| -1"]):
+        e = "(long)&x"
+        for _ in range(n):
+            e = f"(({e} {op}) + (long)&x + 1)"
+        out += [f"long q{j}_{k} = {e};" for k in range(16)]
+    return "\n".join(out) + "\n"
+
+
+def gen_fold_chains(n):
+    """Static initialisers that are chains of n operations that GCC's
+    identities fold (#638), 12 of each kind: differences and sums of an
+    address (`(long)&x - (long)&x + (long)&x ...`, which `addrSum` folds,
+    comparing the operands of each `-`), `^` of an address with itself,
+    and a product by 0 of differences of unsigned objects, whose check
+    that it is defined for every value (`Elab.anyVal`) walks the chain.
+    `addrSum` evaluated every node as an arithmetic constant before taking
+    it apart, quadratic (#648: 196 ms for one chain of 1000 differences of
+    an address, 0.9 s for one of 1000 `^`). The parser's nesting limit
+    keeps n at 1000 or less."""
+    diff = " ".join(["(long)&x"] + [("- (long)&x" if i % 2 == 0 else "+ (long)&x") for i in range(n)])
+    xor = " ".join(["(long)&x"] + ["^ (long)&x"] * n)
+    objs = " ".join(["g"] + [("- h" if i % 2 == 0 else "- g") for i in range(n)])
+    out = ["int x;", "unsigned g, h;"]
+    for k in range(12):
+        out += [f"long d{k} = {diff};", f"long e{k} = {xor};", f"unsigned u{k} = 0 * ({objs});"]
+    return "\n".join(out) + "\n"
+
+
 def gen_typeof_pointer_chain(n):
     """A chain of n objects, each a pointer to a function taking and
     returning the type of the one before (`__typeof__(f0) (*f1)(__typeof__(f0));`),
@@ -1244,7 +1285,8 @@ LINKED = {"linked-chains", "linked-struct-chains", "linked-wide-members", "linke
 # tests the elaborator and the checker, and
 # function-typedefs, which tests the elaborator and the summary;
 # knr-wide-definitions and callback-bounds with `--no-check`, which test the
-# elaborator only; int-pointer-conditions, which tests the elaborator; and
+# elaborator only; int-pointer-conditions, nested-folds and fold-chains,
+# which test the elaborator; and
 # typeof-pointer-chain with `--no-check`, which tests the summary, its check
 # growing by 2.5 to 2.8 per doubling from 8000 to 64000 on an AMD EPYC 9R14
 # host for exactly twice the checker's instructions, the step of the
@@ -1259,6 +1301,7 @@ EMIT = {"emit-c-members": ["--emit=c"], "emit-c-functions": ["--emit=c"],
         "separate-chains": [], "pointer-conditions": [], "knr-wide-definitions": ["--no-check"],
         "function-array-inits": ["--no-check"], "discarded-operands": ["--no-check"],
         "callback-bounds": ["--no-check"], "int-pointer-conditions": [],
+        "nested-folds": [], "fold-chains": [],
         "typeof-pointer-chain": ["--no-check"], "linked-chains": ["--run", "--no-check"],
         "linked-struct-chains": ["--run", "--no-check"],
         "linked-wide-members": ["--run", "--no-check"],
@@ -1494,6 +1537,14 @@ SHAPES = [
     ("typeof-pointer-links", gen_typeof_pointer_chain, [4000, 8000, 16000]),
     ("function-array-inits", gen_function_array_inits, [4000, 8000, 16000, 32000]),
     ("discarded-operands", gen_discarded_operands, [8000, 16000, 32000, 64000]),
+    # nested-folds and fold-chains: summary only (#648). Their elaboration
+    # takes 102, 207 and 421 ms at 50, 100 and 200 (nested-folds) and 72,
+    # 151 and 312 ms at 250, 500 and 1000 (fold-chains) on an AMD EPYC 9R14
+    # host; on a198b949, 20 s for the 16 `& 0` initialisers 50 deep alone.
+    # Only the 9R14's baselines are recorded, in "default"; the CI runners'
+    # come from the next perf-baselines dispatch.
+    ("nested-folds", gen_nested_folds, [50, 100, 200]),
+    ("fold-chains", gen_fold_chains, [250, 500, 1000]),
     # JSON only (the summary spells each type in full, quadratic output).
     # Their encodings take 180, 445 and 990 ms (reversed-typedef-pointers)
     # and 215, 470 and 1250 ms (typeof-derefs) at 32000, 64000 and 128000
@@ -1769,6 +1820,8 @@ COVERED = {
     "function-array-inits": {"elaborate"},
     "discarded-operands": {"elaborate"},
     "int-pointer-conditions": {"elaborate"},
+    "nested-folds": {"elaborate"},
+    "fold-chains": {"elaborate"},
     "typeof-pointer-chain": {"elaborate", "serialise"},
     "typeof-pointer-links [json]": {"serialise"},
     "array-typedefs": {"elaborate"},

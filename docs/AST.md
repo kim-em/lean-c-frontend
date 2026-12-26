@@ -4678,7 +4678,10 @@ agree:
   evaluates the operation without checking them again
   (`IntPtrMemo.trusted`), so that nested checks (`((((long)&x & 0) +
   (long)&x + 1) & 0) + ...`, and so of `* 0`) take time polynomial in
-  their depth, not exponential. The other
+  their depth, not exponential; and each node of an initialiser is
+  evaluated, checked and summed as addresses once (`IntPtrMemo.nodes`,
+  #648), so that they, and chains of `-` and `^`, take time linear in
+  their size. The other
   factor, and the condition, must have no side effect where they are
   evaluated (as GCC counts them: a call, or the value of a volatile or
   atomic object, is `init.not-constant`, as GCC says; not in an operand of
