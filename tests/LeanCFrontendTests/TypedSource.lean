@@ -1308,8 +1308,10 @@ def dropSites : List String :=
     "int f(void) { _Atomic int x = 0; x += (int){1}; return x; }",
     "int f(int n) { int b[n]; int (*p)[n] = &b; return ({ int k = 1; (int (*)[n]) p; }) == p; }",
     "int f(void) { enum { A = sizeof ({ int z; z; }) }; return A; }",
-    -- A GNU range whose value holds one (Codex review of 30fab01b, 2).
-    "int x; int f(void) { int a[2][3] = { [0 ... 1] = { [2] = 0, [0 ... 1] = x, [2] = 1 } }; return a[1][1]; }",
+    -- A GNU range whose value holds one (Codex review of 30fab01b, 2); of
+    -- structures, as GCC 14 refuses a non-constant list for an array there
+    -- (#349).
+    "int x; struct R { int m[3]; }; int f(void) { struct R a[2] = { [0 ... 1] = { { [2] = 0, [0 ... 1] = x, [2] = 1 } } }; return a[1].m[1]; }",
     -- Bounds that are not evaluated, kept as written (`unevaluatedBounds`,
     -- #509): a compound literal, a statement expression's object and a
     -- hidden bound in them.

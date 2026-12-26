@@ -183,6 +183,7 @@
 # #510 (Codex review): tests/elab/fail/compound-literal-param-range.c, new in #510, added with the branch's binary (on ba82f90b; unsupported.init-range, a GNU range with a value that is not constant in a compound literal of a parameter's size expression outside a function)
 # entries added with the #349 branch binary: the init.string-paren and init.array fixtures
 # entries added with the #349 branch binary: the init.range-array and GNU range init.array fixtures
+# entries added with the #349 branch binary: the unknown-bound fixture (Codex review), and the stmt-expr profile configuration of init-string-paren-extension.c
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c f684c862376d4a68b5522d81b48818cf5f3b09978f3bc9fa6398273ad3ba3159 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c abba7c31a88a89b6356153da5dd8e84efa921f28f13dff94b29da7f08e0e1884
@@ -1607,6 +1608,9 @@ tests/elab/ok/if-system-header-escapes.c@-std=c17,--target=x86_64-linux-ldbl64 e
 tests/elab/ok/init-array-compound-static.c 327826d3d2c9173ebab2a2d3fe4247ac22fd476b9dd85f5a08318b1fbf3ec020
 tests/elab/ok/init-array-compound-static.c@-std=gnu17,--erase-enums 327826d3d2c9173ebab2a2d3fe4247ac22fd476b9dd85f5a08318b1fbf3ec020
 tests/elab/ok/init-array-compound-static.c@-std=gnu17,--target=x86_64-linux-ldbl64 160444997f4fa56691994097d8430826931f2947280f773c9da0338f1d242697
+tests/elab/ok/init-array-compound-unknown-bound.c cd90cd22bef41e85fa54280c49d86ba953b1ca4adf58d62cfcce20ec27dcd1c9
+tests/elab/ok/init-array-compound-unknown-bound.c@-std=gnu17,--erase-enums cd90cd22bef41e85fa54280c49d86ba953b1ca4adf58d62cfcce20ec27dcd1c9
+tests/elab/ok/init-array-compound-unknown-bound.c@-std=gnu17,--target=x86_64-linux-ldbl64 5b098148380b12a8c4a43e072e0abadab50c1a0c099034f905884e7e3b745a96
 tests/elab/ok/init-override-literal-kept.c 61af9769b9f14bb217f30ea255af42122195dedf109766d09eda588ad4a64118
 tests/elab/ok/init-override-literal-kept.c@-std=gnu17,--erase-enums 61af9769b9f14bb217f30ea255af42122195dedf109766d09eda588ad4a64118
 tests/elab/ok/init-override-literal-kept.c@-std=gnu17,--target=x86_64-linux-ldbl64 6ace09abcf76847c7ca7509385eb7f0f6d5812116082762b5c44fc3d78dba345
@@ -1621,6 +1625,7 @@ tests/elab/ok/init-string-extension.c@-std=gnu17,--erase-enums 58808c83940de846d
 tests/elab/ok/init-string-extension.c@-std=gnu17,--target=x86_64-linux-ldbl64 40c39b487fc8c42c3543bdf1f38ca3f50a9be88d3c629e799aa5ca6e965b3fae
 tests/elab/ok/init-string-paren-extension.c daccd553449764a798c2951d89020b2f1846ec6d65178dee88b758ea7d774970
 tests/elab/ok/init-string-paren-extension.c@-std=c17,--erase-enums daccd553449764a798c2951d89020b2f1846ec6d65178dee88b758ea7d774970
+tests/elab/ok/init-string-paren-extension.c@-std=c17,--reject=stmt-expr 9b584b1649dbbfa9233ad03a70afaeb0ee3b95913d4dc4349283bb04bfde8524
 tests/elab/ok/init-string-paren-extension.c@-std=c17,--target=x86_64-linux-ldbl64 02957912995cadff88aa94d51890aa016f44b9adddd42fd8c736fd7d8030cdf5
 tests/elab/ok/initializer-nested-designator.c 410cfa5ad981d1f1d5b82b1beba2e74f2d69aeab4a668ae7a26779def4ff288d
 tests/elab/ok/initializer-nested-designator.c@-std=gnu17,--erase-enums 410cfa5ad981d1f1d5b82b1beba2e74f2d69aeab4a668ae7a26779def4ff288d

@@ -32,6 +32,7 @@ tests/elab/ok/complex.c complex
 tests/elab/ok/compound-literal-array-qualified.c atomics
 tests/elab/ok/compound-literal-param-bounds.c vla
 tests/elab/ok/constant-p-addresses.c thread-local,asm-label
+tests/elab/ok/init-string-paren-extension.c stmt-expr
 tests/elab/ok/int128-declarations.c int128
 tests/elab/ok/int128.c int128
 tests/elab/ok/kr-array-param-qualifiers.c vla
