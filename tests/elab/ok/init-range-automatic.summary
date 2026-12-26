@@ -1,0 +1,11 @@
+composite #1 struct P: size 12, align 4
+  a: int at byte 0
+  b: int [2] at byte 4
+composite #2 union U: size 8, align 8
+  a: int [2] at byte 0
+  l: long at byte 0
+object sy: int, internal linkage, tentative definition, align 4
+object sa: int [4], internal linkage, tentative definition, align 16
+string .str.f.0: 3 units of char
+function g: int (void), external linkage, no definition
+function f: int (int), external linkage, external definition

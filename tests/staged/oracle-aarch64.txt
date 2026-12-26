@@ -171,6 +171,7 @@
 # #510 (Codex review): tests/emitc/progs/vla_param_compound_literals.c re-recorded with the branch's binary (on ba82f90b): the test itself changed (an outermost bound with a literal before a later parameter's bound, a typeof operand with a literal, a literal of variably modified type initialised from a void *), in the lcf-aarch64 container
 # #510 (Codex review): tests/elab/fail/compound-literal-param-range.c, new in #510, added with the branch's binary (on ba82f90b; unsupported.init-range, a GNU range with a value that is not constant in a compound literal of a parameter's size expression outside a function), in the lcf-aarch64 container
 # entries added with the #349 branch binary: the init.string-paren and init.array fixtures
+# entries added with the #349 branch binary: the init.range-array and GNU range init.array fixtures
 tests/aarch64/guest_preload.c d6795df88a00cc4dff563630a43299374c80b00180633deeb11b1eb46f8d1958 host
 tests/asm/aarch64-linux/basics.c 38e2816aeb0fa9f5bf0cdfbf167c7e722646b94e27540f857ab3318f055a95f3 host
 tests/asm/aarch64-linux/fail/frame-pointer-clobber.c 74079561b7aa0d04b925964464a170480c527c1e286124e164badd53781bc5d8
@@ -919,6 +920,11 @@ tests/elab/fail/init-incompatible-struct.c bcc23b9d6cda1e2e3291b533a7fbbf5408cf9
 tests/elab/fail/init-not-constant-local-addr.c 33596a1ab2386cccee32518d35c1b7d369abcf265170a255b654e57e992d5263
 tests/elab/fail/init-not-constant.c 7fd34824e25bfb46a801110968828af005cfe5904d6587bb6f6992355c41c0dc
 tests/elab/fail/init-override-whole-subobject.c ad22c43c10a4093cb3d5d4effc0d6c1b3f060bf032f7851c4a6f8cc86aaad041
+tests/elab/fail/init-range-array-literal-member.c 00ae8fde07be5bf09c68bb847d608fe7809e8b55c242217efec3b15b0c22efc4
+tests/elab/fail/init-range-array-literal.c 839fc9bee875fba52db32fca7b0da2ecf35fceb92e1d60ac02802a7bb7755e2b
+tests/elab/fail/init-range-array-nonconstant-address.c 9b81e168b353eab7300d37a087f5add9476fd0cff21d0780883e2779bf355060
+tests/elab/fail/init-range-array-nonconstant-literal.c 8deb4156841d087e9e564ffa32e87d614aed199b8a1ffec8ae78334abc8f7a1f
+tests/elab/fail/init-range-array-nonconstant.c d40e8736052de639c9a9f7ed7f7c4c0a879abd835debbdb47f6c6abe602c1224
 tests/elab/fail/init-range-constexpr-int.c f2c4448ec98352531d45fbff2e583e5046a49abda78e02ce8da91481f6dea64f
 tests/elab/fail/init-range-iso.c bd9939417fc6a6034ec50211f42fd98d1738baad717da449b355b99a9c9edbd3
 tests/elab/fail/init-range-static-block-call.c 6b30024474991cd0f76bd4e7c3f94bb710e5b1e805494775d5cb43c48c010430
@@ -1506,6 +1512,8 @@ tests/elab/ok/init-array-compound-static.c 31da50c1d4da02e7b8803d21a50693f857af2
 tests/elab/ok/init-array-compound-static.c@-std=gnu17,--erase-enums 31da50c1d4da02e7b8803d21a50693f857af203b3fca742734889fdb82fcbe9d
 tests/elab/ok/init-override-literal-kept.c fd5e0a7e1916456ed21e5839e643d279e4dd73f0def09775dcfc63f319ef4dbc
 tests/elab/ok/init-override-literal-kept.c@-std=gnu17,--erase-enums fd5e0a7e1916456ed21e5839e643d279e4dd73f0def09775dcfc63f319ef4dbc
+tests/elab/ok/init-range-automatic.c 7fe495d789bfbf1c99f680a21c76302564b95a3aba74827c771dba20c9e684fa
+tests/elab/ok/init-range-automatic.c@-std=gnu17,--erase-enums 7fe495d789bfbf1c99f680a21c76302564b95a3aba74827c771dba20c9e684fa
 tests/elab/ok/init-range-static-block.c c0b8a3ab0060e4feb1ff309327ecac0ad8791e1272fc4bb013bcfaf7a18de0e8
 tests/elab/ok/init-range-static-block.c@-std=gnu17,--erase-enums c0b8a3ab0060e4feb1ff309327ecac0ad8791e1272fc4bb013bcfaf7a18de0e8
 tests/elab/ok/init-string-extension.c 7f7a31b5dba4538b90358d19bf5406327154c66aaa62aad071dab968b34c2368

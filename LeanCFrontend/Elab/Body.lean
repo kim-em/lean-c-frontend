@@ -4123,6 +4123,23 @@ partial def compoundAsList? (t : QualType) (e : Syntax.Expr) (outer : Option Src
   -- as GCC does.)
   let arrayPos := outer.getD e.loc.pos
   if same && !s0.inStaticInit && !s0.inConstexprInit && t.ty matches .array .. then
+    -- A literal of unknown bound is of the array's type only when its list
+    -- completes it to the array's length (`compoundListInit?`): `(void
+    -- *[]){0}` is a `void *[1]`, which initialises the first element of a
+    -- `void *[2]` by brace elision, as in GCC 14 (the Codex review of
+    -- #349). Its list is elaborated with every effect then undone.
+    let exact ← match need with
+      | none => pure true
+      | some k => do
+        let s ← get
+        let r ← tryCatch (some <$> elabInitializer t (.list l items)) fun _ => pure none
+        let ok := match r with
+          | some (tree, _) => tree.arrayLength == k
+          | none => false
+        let ok := ok && (← get).errors == s.errors
+        set (s.withDigestsOf (← get))
+        pure ok
+    if !exact then return none
     fail arrayPos "init.array" "array initialized from non-constant array expression"
   -- Not a literal with a volatile part (through `_Atomic` too) in an
   -- initialiser run at run time: its accesses are observable (C11
@@ -4347,6 +4364,24 @@ partial def initListItems (t : QualType) (l : Syntax.Loc) (items : Array InitIte
       else resolveDesignators t ds
     let (tree', placed, v, w) ← placeItem t tree target init
     tree := tree'
+    -- A GNU range in an automatic initialiser, as in GCC 14 (black-box
+    -- tests, #349), which evaluates its value once and copies it to each
+    -- element: an expression that is a compound literal of array type (in
+    -- parentheses, after `__extension__`), converted to a pointer, is not
+    -- allowed ("invalid use of non-lvalue array"), and a braced list for a
+    -- subobject of array type must be constant, as in a static
+    -- initialiser (`ITree.staticConstant`).
+    if placed.any (fun (lo, hi) => lo < hi) && (← getFn).isSome && !(← get).inStaticInit &&
+        !(← get).inConstexprInit then
+      match init with
+      | .expr e =>
+        if let some lp := litPos e then
+          if v.decaysLiteral lp then
+            fail e.loc.pos "init.range-array" "invalid use of non-lvalue array"
+      | .list bl _ =>
+        let s ← get
+        if (typeAt s t placed).any (·.ty matches .array ..) && !v.staticConstant s then
+          fail bl.pos "init.array" "array initialized from non-constant array expression"
     let mut w := w
     -- The earlier reads of compound literals that the item split
     -- (`splitAlong`), as split.
@@ -4459,6 +4494,45 @@ partial def resolveDesignators (t : QualType) (ds : Array Designator) :
 what it computes from constants and addresses. -/
 partial def readsObject (e : AExpr) : Bool :=
   TypedSource.foldE (fun b x => b || x.node matches .conv .lvalue ..) (fun b _ => b) false e
+
+/-- Whether the initialiser has an expression that is the compound literal
+at `pos` (inside parentheses and `__extension__`), of array type,
+converted to a pointer, which GCC does not allow as a GNU range's value in
+an automatic initialiser (#349); not one inside another literal taken as
+its list (`compoundAsList?`). -/
+partial def ITree.decaysLiteral (pos : SrcPos) : ITree → Bool
+  | .expr _ v _ => match v.node with
+    | .conv .arrayDecay x _ _ _ => isLit x
+    | _ => false
+  | .arr es => es.any (·.2.2.decaysLiteral pos)
+  | .struct es => es.any (·.decaysLiteral pos)
+  | .uni _ t => t.decaysLiteral pos
+  | _ => false
+where
+  isLit (x : AExpr) : Bool := match x.node with
+    | .paren y _ | .extension y => isLit y
+    | .compoundLit .. => x.loc == pos
+    | _ => false
+
+/-- The position of the compound literal that `e` is, inside parentheses
+and `__extension__`. -/
+partial def litPos : Syntax.Expr → Option SrcPos
+  | .paren _ x | .extension _ x => litPos x
+  | .compoundLit l .. => some l.pos
+  | _ => none
+
+/-- Whether every expression of the initialiser is constant as the
+initialiser of an object with static storage is (`staticScalar`): GCC
+14's condition for a GNU range's braced list for an array in an
+automatic initialiser (#349). -/
+partial def ITree.staticConstant (s : State) : ITree → Bool
+  | .expr c _ _ => match (staticScalar s c.ty c).run (#[], none) with
+    | .ok _ => true
+    | .error _ => false
+  | .arr es => es.all (·.2.2.staticConstant s)
+  | .struct es => es.all (·.staticConstant s)
+  | .uni _ t => t.staticConstant s
+  | _ => true
 
 /-- Whether the initialiser has an expression that has side effects or
 reads an object (`readsObject`): one a GNU range evaluates once. -/
