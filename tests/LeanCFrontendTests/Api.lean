@@ -1055,8 +1055,8 @@ def ioCases : List TestCase := [
 the command, the arguments and the standard input. -/
 abbrev ProbeCall := String × Array String × Option String
 
-/-- Whether `t` occurs in `s`. -/
-def hasSub (s t : String) : Bool := (s.splitOn t).length > 1
+/-- Whether `t` occurs in `s` (the empty string occurs in every string). -/
+def hasSub (s t : String) : Bool := t.isEmpty || (s.splitOn t).length > 1
 
 /-- A runner that runs the host compiler as the default one does
 (`ExternalCpp.ProbeRunner.default`) and records each run with its output. -/
@@ -1083,23 +1083,35 @@ def replayRunner (log : Array (ProbeCall × IO.Process.Output)) (asked : IO.Ref 
     let args := args.extract drop args.size
     answer args ((log.find? fun ((_, a, i), _) => a == args && (!sameInput || i == input?)).map (·.2))
 
+/-- A probe's runs and the environment it checked (`recordProbe`). -/
+abbrev Recorded := ExternalCpp.CheckedEnv × Array (ProbeCall × IO.Process.Output)
+
+/-- The probe recorded by the first `recordProbe`. -/
+initialize recordedProbe : IO.Ref (Option Recorded) ← IO.mkRef none
+
 /-- The probe's runs, recorded from the host compiler (`recordingRunner`),
-with the environment that probe checked. -/
-def recordProbe : IO (Except String (ExternalCpp.CheckedEnv × Array (ProbeCall × IO.Process.Output))) := do
+with the environment that probe checked: recorded once, by the first call,
+and reused by the others, so that the suite starts the host compiler for
+two probes only (this and the default runner's). -/
+def recordProbe : IO (Except String Recorded) := do
+  if let some r ← recordedProbe.get then return .ok r
   let log ← IO.mkRef #[]
   match ← ExternalCpp.probeChecked {} (recordingRunner log) with
-  | .ok c => return .ok (c, ← log.get)
+  | .ok c =>
+    let r := (c, ← log.get)
+    recordedProbe.set (some r)
+    return .ok r
   | .error d => return .error s!"recording probe failed: {d.message} [{d.id}]"
 
 /-- A command that names no host compiler, so that a probe of it that
 succeeds started no process of it. -/
 def noCC : String := "/nonexistent/lean-cfront-no-cc"
 
-/-- The requests `asked` of a probe for `opts`, checked: those of the
-default dialect's probe, nine (each of its runs once, as `probe` starts
-them), each for the command `opts.hostCC` with the target's flags
-(`Target.ccFlags`) first, and the standard input given to the `-undef`
-run alone, the probe text. -/
+/-- The requests `asked` of a probe for `opts`, checked: nine, with
+distinct arguments (the default dialect's runs, which `probe` starts at
+once), each for the command `opts.hostCC` with the target's flags
+(`Target.ccFlags`) first, and a standard input given to the `-undef` run
+alone, one that holds the probe's marker (`probeMarker`). -/
 def checkRequests (opts : Options) (asked : Array ProbeCall) : Option String := Id.run do
   let flags := opts.target.ccFlags.toArray
   if asked.size != 9 then return some s!"{asked.size} runs went through the runner, not 9"

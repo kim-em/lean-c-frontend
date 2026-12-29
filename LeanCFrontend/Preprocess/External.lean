@@ -348,19 +348,25 @@ def profileMacroNames : List String :=
 (the target's `Target.ccFlags` first) and the standard input (`none`:
 empty), the process's exit code with its captured standard output and
 standard error, or an error message when it cannot be run or its output
-cannot be captured or decoded (an exception it throws is taken the same
-way). The default, `ProbeRunner.default`, is `runCapture`, which runs it
-with `childEnv`. Another runner (one that replays outputs recorded for the
-same command, arguments and standard input under the same environment and
-the same host-compiler installation, say) must give what `runCapture` would
-now: the probe parses its output as the host compiler's, and only the
-facts `validateTarget` compares are checked against the target
-(`probeChecked`).
+cannot be captured or decoded. An error (or an exception the runner
+throws) for a request the probe awaits fails the probe (`cpp.probe` from
+`probeChecked`); a nonzero exit code is the host compiler's answer, which
+the probe may accept (`-print-sysroot`, a dialect flag it then retries).
+The default, `ProbeRunner.default`, is `runCapture`, which runs it with
+`childEnv`. Another runner (one that replays recorded outputs, say) must
+give what `runCapture` would give now: for the same command as it is found
+from the working directory and `PATH`, the same arguments and standard
+input, the same environment after `childEnv`'s changes, and the same files
+and directories the host compiler reads (its installation, and the include
+directories its search list names). The probe parses its answers as the
+host compiler's, and only the facts `validateTarget` compares are checked
+against the target (`probeChecked`).
 
 The probe makes nine requests at once, from tasks of their own, so a
-runner's calls can overlap. More can follow: a check of `-std=gnu11` for
-Clang in `gnu99`, and, when the host compiler refuses the dialect's first
-`-std=` flag, a check of each other flag tried, then the two macro probes
+runner's calls can overlap. More can follow: for Clang in `gnu99`, a check
+of `-std=gnu11` and, when it passes, the two macro probes for it; and, when
+the host compiler refuses the dialect's first `-std=` flag and the dialect
+has others, a check of each other flag tried, then the two macro probes
 for the one accepted. The probe can return, with an error or after such a
 retry, while requests it no longer needs are still running. -/
 abbrev ProbeRunner :=

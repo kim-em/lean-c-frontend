@@ -1252,12 +1252,14 @@ requirement `hardwarefloat`).
   with the captured standard output and standard error, or an error. The
   default, `ProbeRunner.default`, is `runCapture`, so callers that pass
   none see no change. A caller can give one that replays the outputs of an
-  earlier probe, sparing its host-compiler runs (nine, and more when the
-  host refuses the dialect's first `-std=` flag); the replayed outputs must
-  be what `runCapture` would give now, for the same installation and
-  environment. The probe still reads `CPATH` and `C_INCLUDE_PATH` and
-  writes the frontend's headers, a successful probe is checked for the
-  target on the environment parsed from the answers (`cpp.target`), so
+  earlier probe, sparing its host-compiler runs (nine at first, and more
+  for Clang in `gnu99` and for a dialect flag the host refuses); the
+  replayed outputs must be what `runCapture` would give now, for the same
+  command as found from the working directory and `PATH`, environment and
+  installation and include directories. The probe still reads `CPATH` and
+  `C_INCLUDE_PATH` and writes the frontend's headers, `probeChecked` checks
+  a successful probe for the target on the environment parsed from the
+  answers (`cpp.target`), so
   `CheckedEnv` still comes only from a check (its constructor stays
   private), and `ExternalCpp.run` runs the host compiler itself. Tests in
   `tests/LeanCFrontendTests/Api.lean` (*api: probe runner*), among them
