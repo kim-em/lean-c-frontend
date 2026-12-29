@@ -344,9 +344,26 @@ def profileMacroNames : List String :=
     (·.name)).filter
     fun n => !((predefinedMacros Target.x86_64_linux Dialect.default).map (·.name)).contains n
 
+/-- How the probe runs the host compiler: given the command, its arguments
+(the target's `Target.ccFlags` first) and the standard input (`none`:
+empty), the process's exit code and captured output, or an error message
+when it cannot be run. The default, `ProbeRunner.default`, is `runCapture`,
+which runs it with `childEnv`. Another runner (one that replays outputs
+recorded from the same command under the same environment, say) must give
+what `runCapture` would: the probe parses its output as the host
+compiler's, and `probeChecked` checks the target on what the parse gives. -/
+abbrev ProbeRunner :=
+  String → Array String → Option String → IO (Except String IO.Process.Output)
+
+/-- The probe's default runner: `runCapture`. -/
+def ProbeRunner.default : ProbeRunner := fun cmd args input? => runCapture cmd args input?
+
 /-- Probe the host compiler for the options `opts` (compiler, dialect and
-target). Also reads `CPATH` and `C_INCLUDE_PATH`. -/
-def probe (opts : Options) : IO (Except String CppEnv) := do
+target), running every host-compiler process through `runner`
+(`ProbeRunner`). Also reads `CPATH` and `C_INCLUDE_PATH`, and writes the
+frontend's own headers (`Headers.materialise`). -/
+def probe (opts : Options) (runner : ProbeRunner := ProbeRunner.default) :
+    IO (Except String CppEnv) := do
   let cc := opts.hostCC
   let firstLine (s : String) := Str.trim ((s.splitOn "\n").headD "")
   -- The host-compiler runs are independent (but for the dialect flag, see
@@ -356,7 +373,7 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
   -- first in every run, so that the host's predefined macros describe it.
   let start (args : Array String) (input? : Option String := none) :
       IO (Task (Except IO.Error (Except String IO.Process.Output))) :=
-    IO.asTask (prio := .dedicated) (runCapture cc (opts.target.ccFlags.toArray ++ args) input?)
+    IO.asTask (prio := .dedicated) (runner cc (opts.target.ccFlags.toArray ++ args) input?)
   let await (t : Task (Except IO.Error (Except String IO.Process.Output))) :
       ExceptT String IO IO.Process.Output :=
     match t.get with
@@ -516,9 +533,12 @@ structure CheckedEnv where
 
 /-- Probe the host compiler for `opts` (`probe`) and check it for the target
 of `opts` (`validateTarget`). A failure is a diagnostic: `cpp.probe` when
-the probe fails, `cpp.target` when the check does. -/
-def probeChecked (opts : Options) : IO (Except Diagnostic CheckedEnv) := do
-  match ← probe opts with
+the probe fails, `cpp.target` when the check does. The host compiler runs
+through `runner` (`ProbeRunner`); whatever it returns, the target is checked
+on the environment parsed from it. -/
+def probeChecked (opts : Options) (runner : ProbeRunner := ProbeRunner.default) :
+    IO (Except Diagnostic CheckedEnv) := do
+  match ← probe opts runner with
   | .error e => return .error (Diagnostic.error "cpp.probe" e)
   | .ok env =>
     match validateTarget env opts.target with

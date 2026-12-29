@@ -164,7 +164,14 @@ way to obtain an `ExternalCpp.CheckedEnv` (its constructor is private, and
 no function turns a `CppEnv`, whose fields a caller can change, into one),
 and `ExternalCpp.run`, `preprocessFile` and `parseFile` take a `CheckedEnv`,
 not a bare probed `CppEnv` (`tests/LeanCFrontendTests/CheckedEnv.lean`
-checks at compile time that nothing else is accepted). They also reject
+checks at compile time that nothing else is accepted). A caller may give
+`probeChecked` its own way of running the host compiler
+(`ExternalCpp.ProbeRunner`, by default `runCapture`): one that replays the
+outputs of an earlier probe, to spare the processes, say. The runner gives
+only the processes' outputs: the probe parses them as before, and the
+target is checked on the environment parsed from them, so a runner that
+answers for another ABI is refused (`cpp.target`) as a host compiler for it
+would be. `ExternalCpp.run`, `preprocessFile` and `parseFile` also reject
 (`CheckedEnv.mismatch?`) options whose target record differs in any field
 from the one the environment was checked against, even with the same name
 (`cpp.target`; `Target.sameFacts` compares every field), and options whose
@@ -916,8 +923,9 @@ path. Only what `realpath` shows is seen:
 - the same directory under another mount (a bind mount) has another real
   path, and stays on the list as another directory. The built-in
   preprocessor then reads the bundled headers' files from the disk through
-  it, as files of a host directory, and the external preprocessor finds
-  them there, under that name, if it comes first;
+  it, as files of a host directory, if it comes first; the external
+  preprocessor passes it to the host compiler, whose own rules for a
+  directory named twice then decide where it finds them;
 - the directory has no subdirectories (the probe refuses one, above), so a
   link to a subdirectory of it names nothing that the frontend serves;
 - a directory that holds the frontend's directory (`$XDG_CACHE_HOME/cfrontend`)

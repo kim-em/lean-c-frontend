@@ -1244,6 +1244,25 @@ requirement `hardwarefloat`).
 
 ## Notes for consumers
 
+- **The probe's runner** (docs/PREPROCESSING.md, *The probed environment*).
+  `ExternalCpp.probe` and `ExternalCpp.probeChecked` take an optional
+  `ExternalCpp.ProbeRunner`, the function that runs each host-compiler
+  process of the probe (the command, its arguments with the target's
+  `Target.ccFlags` first, and the standard input, to the exit code and
+  captured output). The default, `ProbeRunner.default`, is `runCapture`,
+  so callers that pass none see no change. A caller can give one that
+  replays the outputs of an earlier probe, sparing the nine host-compiler
+  runs (and their `cc1` children); the probe parses what it returns as
+  before, and `probeChecked` checks the target on the environment parsed
+  from it (`cpp.target`), so `CheckedEnv` still comes only from a check
+  (its constructor stays private). Tests in
+  `tests/LeanCFrontendTests/Api.lean` (*api: probe runner*), one of them
+  a probe of a command that does not exist, answered by replay.
+- **A bind mount of the header cache before it in the search list**
+  (docs/PREPROCESSING.md, *The frontend's headers*): the external preprocessor passes the mount to
+  the host compiler, whose own rules for a directory named twice decide
+  where it finds the bundled headers; the text said it finds them through
+  the mount.
 - **Compound literals in parameters' size expressions outside a
   function** (#510; docs/AST.md, *Printing C*). A compound literal in a
   parameter declarator at file scope (`void h(int n, int a[(int){n}]);`,
