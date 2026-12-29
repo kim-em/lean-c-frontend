@@ -344,9 +344,43 @@ def profileMacroNames : List String :=
     (·.name)).filter
     fun n => !((predefinedMacros Target.x86_64_linux Dialect.default).map (·.name)).contains n
 
+/-- How the probe runs the host compiler: given the command, its arguments
+(the target's `Target.ccFlags` first) and the standard input (`none`:
+empty), the process's exit code with its captured standard output and
+standard error, or an error message when it cannot be run or its output
+cannot be captured or decoded. An error (or an exception the runner
+throws) for a request the probe awaits fails the probe (`cpp.probe` from
+`probeChecked`); a nonzero exit code is the host compiler's answer, which
+the probe may accept (`-print-sysroot`, a dialect flag it then retries).
+The default, `ProbeRunner.default`, is `runCapture`, which runs it with
+`childEnv`. Another runner (one that replays recorded outputs, say) must
+give what `runCapture` would give now: for the same command as it is found
+from the working directory and `PATH`, the same arguments and standard
+input, the same environment after `childEnv`'s changes, and the same files
+and directories the host compiler reads (its installation, and the include
+directories its search list names). The probe parses its answers as the
+host compiler's, and only the facts `validateTarget` compares are checked
+against the target (`probeChecked`).
+
+The probe makes nine requests at once, from tasks of their own, so a
+runner's calls can overlap. More can follow: for Clang in `gnu99`, a check
+of `-std=gnu11` and, when it passes, the two macro probes for it; and, when
+the host compiler refuses the dialect's first `-std=` flag and the dialect
+has others, a check of each other flag tried, then the two macro probes
+for the one accepted. The probe can return, with an error or after such a
+retry, while requests it no longer needs are still running. -/
+abbrev ProbeRunner :=
+  String → Array String → Option String → IO (Except String IO.Process.Output)
+
+/-- The probe's default runner: `runCapture`. -/
+def ProbeRunner.default : ProbeRunner := fun cmd args input? => runCapture cmd args input?
+
 /-- Probe the host compiler for the options `opts` (compiler, dialect and
-target). Also reads `CPATH` and `C_INCLUDE_PATH`. -/
-def probe (opts : Options) : IO (Except String CppEnv) := do
+target), running every host-compiler process through `runner`
+(`ProbeRunner`). Also reads `CPATH` and `C_INCLUDE_PATH`, and writes the
+frontend's own headers (`Headers.materialise`). -/
+def probe (opts : Options) (runner : ProbeRunner := ProbeRunner.default) :
+    IO (Except String CppEnv) := do
   let cc := opts.hostCC
   let firstLine (s : String) := Str.trim ((s.splitOn "\n").headD "")
   -- The host-compiler runs are independent (but for the dialect flag, see
@@ -356,7 +390,7 @@ def probe (opts : Options) : IO (Except String CppEnv) := do
   -- first in every run, so that the host's predefined macros describe it.
   let start (args : Array String) (input? : Option String := none) :
       IO (Task (Except IO.Error (Except String IO.Process.Output))) :=
-    IO.asTask (prio := .dedicated) (runCapture cc (opts.target.ccFlags.toArray ++ args) input?)
+    IO.asTask (prio := .dedicated) (runner cc (opts.target.ccFlags.toArray ++ args) input?)
   let await (t : Task (Except IO.Error (Except String IO.Process.Output))) :
       ExceptT String IO IO.Process.Output :=
     match t.get with
@@ -516,9 +550,13 @@ structure CheckedEnv where
 
 /-- Probe the host compiler for `opts` (`probe`) and check it for the target
 of `opts` (`validateTarget`). A failure is a diagnostic: `cpp.probe` when
-the probe fails, `cpp.target` when the check does. -/
-def probeChecked (opts : Options) : IO (Except Diagnostic CheckedEnv) := do
-  match ← probe opts with
+the probe fails, `cpp.target` when the check does. The host compiler runs
+through `runner` (`ProbeRunner`); when the probe succeeds on what it
+returns, the target is checked on the environment parsed from it, as for
+the default runner. -/
+def probeChecked (opts : Options) (runner : ProbeRunner := ProbeRunner.default) :
+    IO (Except Diagnostic CheckedEnv) := do
+  match ← probe opts runner with
   | .error e => return .error (Diagnostic.error "cpp.probe" e)
   | .ok env =>
     match validateTarget env opts.target with

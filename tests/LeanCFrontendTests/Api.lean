@@ -13,6 +13,8 @@ Unit tests for the library entry points (`LeanCFrontend.elaborate`,
   environment, its diagnostics, and the environment's JSON form;
 * `Env.probe` and `elaborateIO`, whose returned environment reproduces the
   result with the pure entry point;
+* the probe's runner (`ExternalCpp.ProbeRunner`): recording, replaying
+  without a process, and the target checked on what it returns;
 * the profile's diagnostics and macros through the pure entry point;
 * the completeness of the profile on the corpus: for each program of
   `tests/elab/ok`, `tests/emitc/progs` and `tests/profile/fail`, and each feature class that its
@@ -1049,8 +1051,209 @@ def ioCases : List TestCase := [
       return if fs.contains .stmtExpr && !fs.contains .atomics then none else some s!"features {fs}" }
 ]
 
+/-- One host-compiler run of the probe, as a `ProbeRunner` is asked for it:
+the command, the arguments and the standard input. -/
+abbrev ProbeCall := String × Array String × Option String
+
+/-- Whether `t` occurs in `s` (the empty string occurs in every string). -/
+def hasSub (s t : String) : Bool := t.isEmpty || (s.splitOn t).length > 1
+
+/-- A runner that runs the host compiler as the default one does
+(`ExternalCpp.ProbeRunner.default`) and records each run with its output. -/
+def recordingRunner (log : IO.Ref (Array (ProbeCall × IO.Process.Output))) :
+    ExternalCpp.ProbeRunner := fun cmd args input? => do
+  let r ← ExternalCpp.ProbeRunner.default cmd args input?
+  if let .ok out := r then log.modify (·.push ((cmd, args, input?), out))
+  return r
+
+/-- A runner that starts no process: it records each request in `asked`
+and answers it with `answer`, given the arguments without the first `drop`
+(the target's flags), from the output recorded for the same arguments and
+standard input (any input unless `sameInput`; `none` when there is no
+record). -/
+def replayRunner (log : Array (ProbeCall × IO.Process.Output)) (asked : IO.Ref (Array ProbeCall))
+    (drop : Nat := 0) (sameInput := true)
+    (answer : Array String → Option IO.Process.Output → IO (Except String IO.Process.Output) :=
+      fun args o => pure (match o with
+        | some o => .ok o
+        | none => .error s!"no recorded run for {args}")) :
+    ExternalCpp.ProbeRunner :=
+  fun cmd args input? => do
+    asked.modify (·.push (cmd, args, input?))
+    let args := args.extract drop args.size
+    answer args ((log.find? fun ((_, a, i), _) => a == args && (!sameInput || i == input?)).map (·.2))
+
+/-- A probe's runs and the environment it checked (`recordProbe`). -/
+abbrev Recorded := ExternalCpp.CheckedEnv × Array (ProbeCall × IO.Process.Output)
+
+/-- The probe recorded by the first `recordProbe`. -/
+initialize recordedProbe : IO.Ref (Option Recorded) ← IO.mkRef none
+
+/-- The probe's runs, recorded from the host compiler (`recordingRunner`),
+with the environment that probe checked: recorded once, by the first call,
+and reused by the others, so that the suite starts the host compiler for
+two probes only (this and the default runner's). -/
+def recordProbe : IO (Except String Recorded) := do
+  if let some r ← recordedProbe.get then return .ok r
+  let log ← IO.mkRef #[]
+  match ← ExternalCpp.probeChecked {} (recordingRunner log) with
+  | .ok c =>
+    let r := (c, ← log.get)
+    recordedProbe.set (some r)
+    return .ok r
+  | .error d => return .error s!"recording probe failed: {d.message} [{d.id}]"
+
+/-- A command that names no host compiler, so that a probe of it that
+succeeds started no process of it. -/
+def noCC : String := "/nonexistent/lean-cfront-no-cc"
+
+/-- The requests `asked` of a probe for `opts`, checked: nine, with
+distinct arguments (the default dialect's runs, which `probe` starts at
+once), each for the command `opts.hostCC` with the target's flags
+(`Target.ccFlags`) first, and a standard input given to the `-undef` run
+alone, one that holds the probe's marker (`probeMarker`). -/
+def checkRequests (opts : Options) (asked : Array ProbeCall) : Option String := Id.run do
+  let flags := opts.target.ccFlags.toArray
+  if asked.size != 9 then return some s!"{asked.size} runs went through the runner, not 9"
+  for (cmd, args, input?) in asked do
+    if cmd != opts.hostCC then return some s!"a run of '{cmd}', not of '{opts.hostCC}'"
+    if args.extract 0 flags.size != flags then return some s!"a run without the target's flags first: {args}"
+    let undef := args.contains "-undef" && args.back? == some "-"
+    match input? with
+    | some i => if !undef || !hasSub i ExternalCpp.probeMarker then
+        return some s!"standard input {i.take 40} for {args}"
+    | none => if undef then return some "the -undef run had no standard input"
+  let distinct := asked.foldl (fun (acc : Array (Array String)) (_, a, _) =>
+    if acc.contains a then acc else acc.push a) #[]
+  if distinct.size != 9 then return some "a run was asked for twice"
+  return none
+
+/-- `ExternalCpp.probe` and `probeChecked` with a runner of the caller's
+(`ExternalCpp.ProbeRunner`): every host-compiler run goes through it, and
+the target is checked on what it returns. -/
+def runnerCases : List TestCase := [
+  { name := "probeChecked with a recording runner gives the default runner's environment", run := do
+      let plain ← match ← ExternalCpp.probeChecked {} with
+        | .ok c => pure c
+        | .error d => return some s!"probe failed: {d.message} [{d.id}]"
+      let (c, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      if c.env != plain.env then return some "the environments differ"
+      return checkRequests {} (log.map (·.1)) },
+  { name := "probeChecked with a replaying runner starts no process", run := do
+      let (c, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let asked ← IO.mkRef #[]
+      let opts : Options := { hostCC := noCC }
+      match ← ExternalCpp.probeChecked opts (replayRunner log asked) with
+      | .error d => return some s!"replayed probe failed: {d.message} [{d.id}]"
+      | .ok r =>
+        if let some e := checkRequests opts (← asked.get) then return some e
+        return if r.env == { c.env with compiler := noCC } then none
+          else some "the replayed environment differs" },
+  { name := "probe runs through the runner with the target's flags first", run := do
+      -- A target with flags of its own (`x86_64-linux-ldbl64`), answered
+      -- from the default target's runs: the probe completes (the check
+      -- would refuse its answers), and every request has the flags first.
+      -- The target's probe text names its own macros, so any input is
+      -- answered.
+      let some t := Target.all.find? (!·.ccFlags.isEmpty) | return some "no target with flags"
+      let (_, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let asked ← IO.mkRef #[]
+      let opts : Options := { hostCC := noCC, target := t }
+      match ← ExternalCpp.probe opts (replayRunner log asked (drop := t.ccFlags.length) (sameInput := false)) with
+      | .error e => return some s!"probe failed: {e}"
+      | .ok _ => return checkRequests opts (← asked.get) },
+  { name := "probe tries the dialect's next flag through the runner", run := do
+      -- gnu23's first flag refused, its second (`-std=gnu2x`) accepted: the
+      -- flag check and the two macro probes for it go through the runner,
+      -- with the probe text as the `-undef` run's input. Answered from the
+      -- default dialect's runs (gnu17), whatever the input.
+      let (_, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let asked ← IO.mkRef #[]
+      let gnu23 : Dialect := ⟨.c23, true⟩
+      let some f1 := gnu23.hostStdFlags[1]? | return some "gnu23 has one flag"
+      let f0 := gnu23.hostStdFlags.headD ""
+      let sub (args : Array String) := args.map fun a => if a == f0 || a == f1 then "-std=gnu17" else a
+      let answer (args : Array String) (_ : Option IO.Process.Output) :
+          IO (Except String IO.Process.Output) :=
+        if args.contains f0 && args.contains "/dev/null" && !args.contains "-dM" then
+          pure (.ok { exitCode := 1, stdout := "", stderr := "unknown standard" })
+        else pure (match log.find? (fun ((_, a, _), _) => a == sub args) with
+          | some (_, o) => .ok o
+          | none => .error s!"no recorded run for {args}")
+      match ← ExternalCpp.probe { hostCC := noCC, dialect := gnu23 } (replayRunner log asked (answer := answer)) with
+      | .error e => return some s!"probe failed: {e}"
+      | .ok env =>
+        if env.stdFlag != f1 then return some s!"probed flag {env.stdFlag}"
+        let calls ← asked.get
+        let has (p : ProbeCall → Bool) := calls.any p
+        if !has (fun (_, a, i) => a.contains f1 && a.contains "-o" && i.isNone) then return some "no flag check"
+        if !has (fun (_, a, i) => a.contains f1 && a.contains "-undef" && a.back? == some "-" &&
+            (i.map (hasSub · ExternalCpp.probeMarker)).getD false) then return some "no -undef run"
+        if !has (fun (_, a, i) => a.contains f1 && a.contains "-dM" && i.isNone) then return some "no -dM run"
+        return none },
+  { name := "probeChecked checks the target on what the runner returns (cpp.target)", run := do
+      let (_, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let native := #["-dM", "-E", "-x", "c", "/dev/null"]
+      let asked ← IO.mkRef #[]
+      let edited ← IO.mkRef false
+      let answer (args : Array String) (o : Option IO.Process.Output) :
+          IO (Except String IO.Process.Output) := do
+        let some o := o | return .error s!"no recorded run for {args}"
+        if args == native then
+          let s := o.stdout.replace "#define __SIZEOF_LONG__ 8" "#define __SIZEOF_LONG__ 4"
+          if s != o.stdout then edited.set true
+          return .ok { o with stdout := s }
+        return .ok o
+      match ← ExternalCpp.probeChecked { hostCC := noCC } (replayRunner log asked (answer := answer)) with
+      | .ok _ => return some "accepted a host that answers for another ABI"
+      | .error d =>
+        if !(← edited.get) then return some "the native macros were not edited"
+        return if d.id == "cpp.target" && hasSub d.message "__SIZEOF_LONG__" then none
+          else some s!"{d.id}: {d.message}" },
+  { name := "probeChecked reports a run the runner cannot make (cpp.probe)", run := do
+      let (_, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let asked ← IO.mkRef #[]
+      let answer (args : Array String) (o : Option IO.Process.Output) :
+          IO (Except String IO.Process.Output) :=
+        if args == #["--version"] then pure (.error "runner-cannot-run-this")
+        else pure (match o with | some o => .ok o | none => .error s!"no recorded run for {args}")
+      match ← ExternalCpp.probeChecked { hostCC := noCC } (replayRunner log asked (answer := answer)) with
+      | .ok _ => return some "accepted"
+      | .error d =>
+        return if d.id == "cpp.probe" && hasSub d.message "runner-cannot-run-this" then none
+          else some s!"{d.id}: {d.message}" },
+  { name := "probeChecked reports a runner's exception (cpp.probe)", run := do
+      let (_, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let asked ← IO.mkRef #[]
+      let answer (args : Array String) (o : Option IO.Process.Output) :
+          IO (Except String IO.Process.Output) := do
+        if args == #["--version"] then throw (IO.userError "runner-threw-this")
+        return match o with | some o => .ok o | none => .error s!"no recorded run for {args}"
+      match ← ExternalCpp.probeChecked { hostCC := noCC } (replayRunner log asked (answer := answer)) with
+      | .ok _ => return some "accepted"
+      | .error d =>
+        return if d.id == "cpp.probe" && hasSub d.message "runner-threw-this" then none
+          else some s!"{d.id}: {d.message}" },
+  { name := "probeChecked reports a run the runner says failed (cpp.probe)", run := do
+      let (_, log) ← match ← recordProbe with | .ok r => pure r | .error e => return some e
+      let asked ← IO.mkRef #[]
+      let answer (args : Array String) (o : Option IO.Process.Output) :
+          IO (Except String IO.Process.Output) :=
+        match o with
+        | none => pure (.error s!"no recorded run for {args}")
+        | some o => pure (.ok (if args == #["-dumpmachine"] then
+            { o with exitCode := 1, stderr := "machine-refused-here" } else o))
+      match ← ExternalCpp.probeChecked { hostCC := noCC } (replayRunner log asked (answer := answer)) with
+      | .ok _ => return some "accepted"
+      | .error d =>
+        return if d.id == "cpp.probe" && hasSub d.message "-dumpmachine" &&
+            hasSub d.message "machine-refused-here" then none
+          else some s!"{d.id}: {d.message}" }
+]
+
 def suites : List (String × List TestCase) :=
   [("api: pure elaborate", pureCases), ("api: environment JSON", jsonCases),
-   ("api: profiles", profileCases), ("api: probe and elaborateIO", ioCases)]
+   ("api: profiles", profileCases), ("api: probe and elaborateIO", ioCases),
+   ("api: probe runner", runnerCases)]
 
 end LeanCFrontendTests.ApiTests
