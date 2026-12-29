@@ -167,11 +167,17 @@ not a bare probed `CppEnv` (`tests/LeanCFrontendTests/CheckedEnv.lean`
 checks at compile time that nothing else is accepted). A caller may give
 `probeChecked` its own way of running the host compiler
 (`ExternalCpp.ProbeRunner`, by default `runCapture`): one that replays the
-outputs of an earlier probe, to spare the processes, say. The runner gives
-only the processes' outputs: the probe parses them as before, and the
-target is checked on the environment parsed from them, so a runner that
-answers for another ABI is refused (`cpp.target`) as a host compiler for it
-would be. `ExternalCpp.run`, `preprocessFile` and `parseFile` also reject
+outputs of an earlier probe, to spare the processes, say. The runner is
+given each run's command, arguments and standard input, and gives its exit
+code with its captured standard output and standard error, or an error
+(`cpp.probe`). It must give what `runCapture` would give now, for the same
+host-compiler installation and environment (`childEnv`): the probe parses
+its answers as the host compiler's. Everything else is as with the default
+runner: the probe still reads `CPATH` and `C_INCLUDE_PATH` and writes the
+frontend's headers, a successful probe is checked for the target on the
+environment parsed from the answers (a mismatch in the facts checked is
+`cpp.target`, as for a host compiler of another ABI), and preprocessing
+(`ExternalCpp.run`) runs the host compiler itself. `ExternalCpp.run`, `preprocessFile` and `parseFile` also reject
 (`CheckedEnv.mismatch?`) options whose target record differs in any field
 from the one the environment was checked against, even with the same name
 (`cpp.target`; `Target.sameFacts` compares every field), and options whose

@@ -346,12 +346,23 @@ def profileMacroNames : List String :=
 
 /-- How the probe runs the host compiler: given the command, its arguments
 (the target's `Target.ccFlags` first) and the standard input (`none`:
-empty), the process's exit code and captured output, or an error message
-when it cannot be run. The default, `ProbeRunner.default`, is `runCapture`,
-which runs it with `childEnv`. Another runner (one that replays outputs
-recorded from the same command under the same environment, say) must give
-what `runCapture` would: the probe parses its output as the host
-compiler's, and `probeChecked` checks the target on what the parse gives. -/
+empty), the process's exit code with its captured standard output and
+standard error, or an error message when it cannot be run or its output
+cannot be captured or decoded (an exception it throws is taken the same
+way). The default, `ProbeRunner.default`, is `runCapture`, which runs it
+with `childEnv`. Another runner (one that replays outputs recorded for the
+same command, arguments and standard input under the same environment and
+the same host-compiler installation, say) must give what `runCapture` would
+now: the probe parses its output as the host compiler's, and only the
+facts `validateTarget` compares are checked against the target
+(`probeChecked`).
+
+The probe makes nine requests at once, from tasks of their own, so a
+runner's calls can overlap. More can follow: a check of `-std=gnu11` for
+Clang in `gnu99`, and, when the host compiler refuses the dialect's first
+`-std=` flag, a check of each other flag tried, then the two macro probes
+for the one accepted. The probe can return, with an error or after such a
+retry, while requests it no longer needs are still running. -/
 abbrev ProbeRunner :=
   String → Array String → Option String → IO (Except String IO.Process.Output)
 
@@ -534,8 +545,9 @@ structure CheckedEnv where
 /-- Probe the host compiler for `opts` (`probe`) and check it for the target
 of `opts` (`validateTarget`). A failure is a diagnostic: `cpp.probe` when
 the probe fails, `cpp.target` when the check does. The host compiler runs
-through `runner` (`ProbeRunner`); whatever it returns, the target is checked
-on the environment parsed from it. -/
+through `runner` (`ProbeRunner`); when the probe succeeds on what it
+returns, the target is checked on the environment parsed from it, as for
+the default runner. -/
 def probeChecked (opts : Options) (runner : ProbeRunner := ProbeRunner.default) :
     IO (Except Diagnostic CheckedEnv) := do
   match ← probe opts runner with

@@ -1247,16 +1247,20 @@ requirement `hardwarefloat`).
 - **The probe's runner** (docs/PREPROCESSING.md, *The probed environment*).
   `ExternalCpp.probe` and `ExternalCpp.probeChecked` take an optional
   `ExternalCpp.ProbeRunner`, the function that runs each host-compiler
-  process of the probe (the command, its arguments with the target's
-  `Target.ccFlags` first, and the standard input, to the exit code and
-  captured output). The default, `ProbeRunner.default`, is `runCapture`,
-  so callers that pass none see no change. A caller can give one that
-  replays the outputs of an earlier probe, sparing the nine host-compiler
-  runs (and their `cc1` children); the probe parses what it returns as
-  before, and `probeChecked` checks the target on the environment parsed
-  from it (`cpp.target`), so `CheckedEnv` still comes only from a check
-  (its constructor stays private). Tests in
-  `tests/LeanCFrontendTests/Api.lean` (*api: probe runner*), one of them
+  process of the probe: given the command, its arguments with the target's
+  `Target.ccFlags` first and the standard input, it gives the exit code
+  with the captured standard output and standard error, or an error. The
+  default, `ProbeRunner.default`, is `runCapture`, so callers that pass
+  none see no change. A caller can give one that replays the outputs of an
+  earlier probe, sparing its host-compiler runs (nine, and more when the
+  host refuses the dialect's first `-std=` flag); the replayed outputs must
+  be what `runCapture` would give now, for the same installation and
+  environment. The probe still reads `CPATH` and `C_INCLUDE_PATH` and
+  writes the frontend's headers, a successful probe is checked for the
+  target on the environment parsed from the answers (`cpp.target`), so
+  `CheckedEnv` still comes only from a check (its constructor stays
+  private), and `ExternalCpp.run` runs the host compiler itself. Tests in
+  `tests/LeanCFrontendTests/Api.lean` (*api: probe runner*), among them
   a probe of a command that does not exist, answered by replay.
 - **A bind mount of the header cache before it in the search list**
   (docs/PREPROCESSING.md, *The frontend's headers*): the external preprocessor passes the mount to
